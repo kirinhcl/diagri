@@ -714,3 +714,30 @@ async def test_firecrest_cancelling_the_fetch_cancels_the_download_and_cleans_up
         await task
 
     assert client.download_cancelled and local_files(tmp_path) == []
+
+
+# --- time limits -------------------------------------------------------------------------------
+
+
+async def test_a_control_call_that_never_answers_fails_at_its_limit(backend, client, monkeypatch):
+    monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.05)
+
+    async def never(**kwargs):
+        await asyncio.Event().wait()
+
+    client.job_info = never
+
+    with pytest.raises(BackendError, match="did not answer"):
+        await asyncio.wait_for(backend.status("1001"), 2.0)
+
+
+async def test_a_slow_download_is_not_cut_by_the_call_limit(backend, client, tmp_path, monkeypatch):
+    job_id = await finished(backend, client)
+    monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.02)
+    client.chunk_size = 2  # each file arrives two bytes at a time
+    client.chunk_delay = 0.02  # so result.csv alone takes about 0.08 s
+
+    sums = await asyncio.wait_for(backend.fetch(job_id, tmp_path, BIG), 2.0)
+
+    assert sums["result.csv"] == hashlib.sha256(b"a,b\n1,2\n").hexdigest()
+    assert (tmp_path / "result.csv").read_bytes() == b"a,b\n1,2\n"
