@@ -123,11 +123,13 @@ def method(tree: ast.Module, name: str) -> ast.FunctionDef | ast.AsyncFunctionDe
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
             return node
-    raise AssertionError(f"no function {name} in runtime.py")
+    raise AssertionError(f"no function {name} in the parsed module")
 
 
 def test_console_lists_every_tick_step_probe_and_heartbeat():
-    tree = ast.parse((Path(growbridge.__file__).parent / "runtime.py").read_text(encoding="utf-8"))
+    source = Path(growbridge.__file__).parent
+    tree = ast.parse((source / "runtime.py").read_text(encoding="utf-8"))
+    heartbeat = ast.parse((source / "runtime_heartbeat.py").read_text(encoding="utf-8"))
     steps = {
         node.elts[0].value
         for node in ast.walk(method(tree, "tick"))
@@ -138,14 +140,14 @@ def test_console_lists_every_tick_step_probe_and_heartbeat():
     }
     signals = {
         key.value
-        for node in ast.walk(method(tree, "_monitor_alerts"))
+        for node in ast.walk(method(heartbeat, "monitor_alerts"))
         if isinstance(node, ast.Assign)
         and any(isinstance(target, ast.Name) and target.id == "signals" for target in node.targets)
         and isinstance(node.value, ast.Dict)
         for key in node.value.keys
         if isinstance(key, ast.Constant)
     }
-    assert {"archive", "health", "backup"} <= steps and signals == {"host", "run"}
+    assert {"archive", "health", "heartbeat", "backup"} <= steps and signals == {"host", "run"}
     codes = known()
     assert steps <= codes["tickStep"]
     assert set(PROBE_NAMES) <= codes["probe"]

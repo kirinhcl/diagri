@@ -257,6 +257,7 @@ export default {
   "tickStep.report": "daily report",
   "tickStep.backup": "backup",
   "tickStep.health": "health check",
+  "tickStep.heartbeat": "external heartbeat",
   "probe.growbridge_response": "device bridge responding",
   "probe.executor_evaluation": "executor evaluating",
   "probe.capture": "data capture",
