@@ -163,15 +163,26 @@ async def _serve_auto_research(settings) -> None:
     ticker = asyncio.create_task(_tick_forever(runtime))
     client = model_client_or_none(runtime) if settings.roles else None
     agents = None if client is None else asyncio.create_task(_agents_forever(runtime, client))
-    app = create_app(settings, bridge=runtime.bridge, workbench=router)
+    background = [t for t in (ticker, agents) if t is not None]
+
+    async def stop() -> None:
+        await _shutdown(runtime, background)
+
+    app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stop)
     try:
         await _serve_listeners(app, settings)
     finally:
-        background = [t for t in (ticker, agents) if t is not None]
-        for background_task in background:
-            background_task.cancel()
-        await asyncio.gather(*background, return_exceptions=True)
-        await runtime.stop()
+        await stop()  # nothing left to do after a signal: the app's shutdown already ran it
+
+
+async def _shutdown(runtime, tasks: list[asyncio.Task]) -> None:
+    """Stop the tick and the model roles, then the runtime (background jobs, backups, the bridge,
+    the databases). The web app's shutdown calls it: uvicorn runs that before it re-raises
+    SIGTERM or SIGINT, after which no ``finally`` here may run. ``runtime.stop`` runs once."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await runtime.stop()
 
 
 def _export_dataset(settings, args) -> None:
