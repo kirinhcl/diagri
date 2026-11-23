@@ -104,3 +104,33 @@ async def test_a_correct_login_racing_wrong_ones_still_succeeds(operators, monke
 
     assert all(isinstance(result, Denied) for result in refused)
     assert isinstance(token, str)
+
+
+async def login_while(operators, monkeypatch, change) -> asyncio.Task:
+    """Start a correct login, then ``change`` the account while its key is being derived."""
+    wrap_derive(monkeypatch, delay=0.1)
+    login = asyncio.create_task(operators.login_async("alice", SECRET, Entry.LAN, source=SOURCE))
+    await asyncio.sleep(0.02)  # the login has read the account and waits for its key
+    change()
+    return login
+
+
+async def test_a_login_whose_secret_is_reset_while_its_key_is_derived_is_refused(
+    operators, monkeypatch
+):
+    login = await login_while(
+        operators, monkeypatch, lambda: operators.reset_secret("alice", "another long secret")
+    )
+
+    with pytest.raises(Denied) as refused:
+        await login
+    assert refused.value.reason == "bad_credentials"
+
+
+async def test_a_login_whose_account_is_disabled_while_its_key_is_derived_is_refused(
+    operators, monkeypatch
+):
+    login = await login_while(operators, monkeypatch, lambda: operators.disable("alice"))
+
+    with pytest.raises(Denied):
+        await login

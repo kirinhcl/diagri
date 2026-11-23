@@ -77,6 +77,7 @@ async def _off_loop(derive: Callable[[str, bytes, int], bytes], *args) -> bytes:
 class _Attempt:
     """A credential check that passed the lockout and was counted; its key is still to come."""
 
+    name: str
     key: str  # the name as the failure count stores it
     source: str
     salt: bytes
@@ -391,19 +392,38 @@ class Operators:
         now = self.clock.now()
         self._require_unlocked(key, source, now, session)
         self._record_failure(key, source, now)
-        row = self.db.one(
-            "SELECT salt, hash, n, disabled_at FROM operators WHERE name = ?", (name,)
-        )
+        row = self._credential(name)
         if row is None:
             salt, expected, cost = _NO_SALT, _NO_HASH, self.scrypt_n
         else:
             salt, expected, cost = bytes(row["salt"]), bytes(row["hash"]), row["n"]
         fits = len(secret) <= MAX_SECRET_LENGTH
         refused = row is None or row["disabled_at"] is not None or not fits  # same work anyway
-        return _Attempt(key, source, salt, expected, cost, secret if fits else "", refused)
+        secret = secret if fits else ""
+        return _Attempt(name, key, source, salt, expected, cost, secret, refused)
+
+    def _credential(self, name: str):
+        return self.db.one(
+            "SELECT salt, hash, n, disabled_at FROM operators WHERE name = ?", (name,)
+        )
+
+    def _changed(self, attempt: _Attempt) -> bool:
+        """Whether the account was disabled, or its secret reset, while the key was derived."""
+        row = self._credential(attempt.name)
+        if row is None or row["disabled_at"] is not None:
+            return True
+        return (bytes(row["salt"]), bytes(row["hash"]), row["n"]) != (
+            attempt.salt,
+            attempt.expected,
+            attempt.cost,
+        )
 
     def _conclude(self, attempt: _Attempt, derived: bytes) -> None:
-        if attempt.refused or not hmac.compare_digest(derived, attempt.expected):
+        """Compare the key, then read the account again: a session must not open on a secret
+        that was reset, or for an account that was disabled, while the key was derived. Nothing
+        awaits between this and the caller opening the session."""
+        matches = not attempt.refused and hmac.compare_digest(derived, attempt.expected)
+        if not matches or self._changed(attempt):
             raise Denied("session", "invalid credentials", reason="bad_credentials")
         pair = (attempt.key, attempt.source)
         self.db.execute("DELETE FROM login_failures WHERE name = ? AND source = ?", pair)
