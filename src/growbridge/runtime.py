@@ -2,9 +2,11 @@
 
 ``build_runtime`` creates one SQLite file per owner under ``settings.data_dir`` and wires the
 services together through their public surfaces. ``Runtime.tick`` is the once-a-second loop:
-archive ingestion, executor, recovery follow-ups, observer, notifications, task deadlines, the
-daily report and the run-health check. Every step runs on its own: a failing step raises an alert
-and the later steps still run. ``tick`` never calls a model.
+archive ingestion, executor, recovery follow-ups, observer, task deadlines, the daily report,
+backups and the run-health check, in order. Notification delivery, compute recovery and the
+external heartbeat wait on services outside this host, so the tick only starts them as background
+jobs (``runtime_background``). Every step runs on its own: a failing step raises an alert and the
+later steps still run. ``tick`` never calls a model.
 """
 
 import asyncio
@@ -541,6 +543,9 @@ class Runtime:
         return stage.run_sheet.sampling.max_gap_seconds
 
     def _check_health(self) -> None:
+        self.last_health = (
+            None  # a check that raises leaves nothing to beat with: silence is noticed
+        )
         self.health.limits["capture"] = self._capture_limit()
         health = self.last_health = self.health.check()
         if health.ok:

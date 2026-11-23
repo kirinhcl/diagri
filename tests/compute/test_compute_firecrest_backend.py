@@ -741,3 +741,17 @@ async def test_a_slow_download_is_not_cut_by_the_call_limit(backend, client, tmp
 
     assert sums["result.csv"] == hashlib.sha256(b"a,b\n1,2\n").hexdigest()
     assert (tmp_path / "result.csv").read_bytes() == b"a,b\n1,2\n"
+
+
+async def test_a_transfer_that_raises_timeout_error_fails_like_any_backend_error(
+    backend, client, tmp_path
+):
+    job_id = await finished(backend, client)
+
+    async def times_out(**kwargs):
+        raise TimeoutError  # a socket timeout inside the client, not the per-call limit
+
+    client.download = times_out
+
+    with pytest.raises(BackendError, match="download failed"):
+        await asyncio.wait_for(backend.fetch(job_id, tmp_path, BIG), 2.0)

@@ -259,13 +259,15 @@ class FirecrestBackend:
     ) -> Any:
         """Await one client call; an upload or download (``transfer``) has no time limit."""
         limit = None if transfer else CALL_LIMIT_SECONDS
+        timer = asyncio.timeout(limit)
         try:
-            return await asyncio.wait_for(call, limit)
+            async with timer:
+                return await call
         except BackendError:
             raise
-        except TimeoutError:
-            raise failure(f"FirecREST {operation} did not answer within {limit:g} s") from None
         except Exception as error:  # never echo the message: it may carry a token or a URL
+            if timer.expired():  # this limit, not a timeout the client raised itself
+                raise failure(f"FirecREST {operation} did not answer within {limit:g} s") from None
             raise failure(f"FirecREST {operation} failed ({type(error).__name__})") from None
 
     def _job_dir(self, job_name: str, failure: type[BackendError] = BackendError) -> str:

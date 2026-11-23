@@ -102,3 +102,27 @@ async def test_stop_cancels_a_stuck_job_and_the_notification_stays_queued(world)
 
     restarted = await world.boot(channels={})
     assert restarted.outbox.status("e1", "telegram") == "pending"
+
+
+async def test_no_heartbeat_goes_out_while_the_health_check_itself_fails(world, monkeypatch):
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(200)
+
+    monkeypatch.setenv(HOST_ENV, "https://hc.example/host")
+    monkeypatch.setenv(RUN_ENV, "https://hc.example/run")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    runtime = await world.boot(heartbeats=heartbeats_from_env(client=client), channels={})
+    await world.beat(runtime, 1)
+    assert sent  # the first beat went out
+
+    def broken():
+        raise RuntimeError("the health check itself fails")
+
+    monkeypatch.setattr(runtime.health, "check", broken)
+    before = len(sent)
+    await world.beat(runtime, 61)  # a beat would be due again
+
+    assert len(sent) == before  # silence lets the external monitor notice
