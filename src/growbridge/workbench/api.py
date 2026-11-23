@@ -397,7 +397,9 @@ class Workbench:
             self.check_browser(request)
             recovery = self.control.recovery_number()
             source = request.client.host if request.client else ""
-            token = self.operators.login(body.name, body.secret, entry, recovery, source)
+            token = await self.operators.login_async(
+                body.name, body.secret, entry, recovery, source
+            )
             response.set_cookie(
                 COOKIE,
                 token,
@@ -421,7 +423,7 @@ class Workbench:
         async def reauth(
             request: Request, body: Reauth, actor: Annotated[Actor, Depends(operator)]
         ):
-            self.operators.reauthenticate(request.cookies.get(COOKIE, ""), body.secret)
+            await self.operators.reauthenticate_async(request.cookies.get(COOKIE, ""), body.secret)
             return {"reauth_seconds": REAUTH_SECONDS}
 
         @router.get("/me")
