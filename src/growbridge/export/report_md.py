@@ -65,16 +65,36 @@ def _items(values: object, t: Mapping[str, str]) -> str:
     return "\n".join(f"- {value}" for value in values) if values else t["none"]
 
 
+def _lists(report: Mapping[str, Any], lang: str) -> tuple[object, object]:
+    """Reasons and limitations as the round page shows them: the coded notes in ``lang``, then
+    the model's own limitations; a report without notes keeps its plain fields."""
+    notes = report.get("notes")
+    if not isinstance(notes, list):
+        return report.get("reasons"), report.get("limitations")
+
+    def of(kind: str) -> list[str]:
+        found = [n for n in notes if isinstance(n, Mapping) and n.get("kind") == kind]
+        texts = [n.get("text") if isinstance(n.get("text"), Mapping) else {} for n in found]
+        return [
+            str(t.get(lang) or t.get("en") or n.get("code"))
+            for t, n in zip(texts, found, strict=True)
+        ]
+
+    model = report.get("model_limitations") or []
+    return of("reason"), [*of("limitation"), *model]
+
+
 def report_markdown(
     report: Mapping[str, Any], *, label: str, sha256: str, round_name: str, lang: str
 ) -> str:
     t = TEXT[lang]
+    reasons, limitations = _lists(report, lang)
     sections = [
         (t["label"], label or t["not_stated"]),
         (t["conclusion"], _conclusion(report, lang) or t["not_stated"]),
         (t["estimate"], _estimate(report, t) or t["not_stated"]),
-        (t["reasons"], _items(report.get("reasons"), t)),
-        (t["limitations"], _items(report.get("limitations"), t)),
+        (t["reasons"], _items(reasons, t)),
+        (t["limitations"], _items(limitations, t)),
         (t["unresolved"], _items(report.get("unresolved"), t)),
         (t["next_round"], _items(report.get("next_round"), t)),
         (t["digest"], t["digest_line"].format(sha256=sha256)),

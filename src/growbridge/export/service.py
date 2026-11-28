@@ -6,27 +6,28 @@ raises, so a caller never sends half a zip.
 
 from __future__ import annotations
 
-import json
 import re
+import threading
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
 from typing import IO
 
+from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
 from growbridge.export.bundle import (
     Entry,
     ExportSources,
     project_name,
-    round_entries,
     round_name,
+    write_round,
 )
 from growbridge.export.readme import ProjectInfo, missing_text, project_readme
 from growbridge.ports import Denied
 from growbridge.workflow import denials
 from growbridge.workflow.listing import project_detail
 
-__all__ = ["ExportService", "ExportSources", "ZipResult", "slug"]
+__all__ = ["ExportService", "ExportSources", "LazyPseudonym", "ZipResult", "slug"]
 
 SPOOL_BYTES = 32 * 1024 * 1024
 SLUG_CHARS = 40
@@ -45,12 +46,31 @@ def slug(name: str, ident: str) -> str:
     return text or ident.rsplit("_", 1)[-1][:8]
 
 
+class LazyPseudonym:
+    """The installation's pseudonym key, read (or made) on the first export rather than when the
+    daemon starts, so a broken key file stops only the export."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._inner: Pseudonymizer | None = None
+        self._lock = threading.Lock()
+
+    def __call__(self, name: str | None) -> str | None:
+        with self._lock:
+            if self._inner is None:
+                self._inner = Pseudonymizer(load_or_create_key(self.path))
+        return self._inner(name)
+
+
 class _Writer:
     """A zip in a spooled file that refuses to grow past ``max_bytes``."""
 
-    def __init__(self, max_bytes: int):
+    def __init__(self, max_bytes: int, tmp_dir: Path | None):
         self.max_bytes = max_bytes
-        self.file = SpooledTemporaryFile(max_size=SPOOL_BYTES)  # noqa: SIM115 - handed back
+        if tmp_dir is not None:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+        folder = None if tmp_dir is None else str(tmp_dir)
+        self.file = SpooledTemporaryFile(max_size=SPOOL_BYTES, dir=folder)  # noqa: SIM115
         self.zip = zipfile.ZipFile(self.file, "w", zipfile.ZIP_DEFLATED)
 
     def add(self, entries: list[Entry]) -> None:
@@ -79,26 +99,32 @@ class _Writer:
 
 
 class ExportService:
-    def __init__(self, sources: ExportSources, max_bytes: int):
+    """Builds one export at a time: a second waits, so memory and the spool never double up."""
+
+    def __init__(self, sources: ExportSources, max_bytes: int, tmp_dir: Path | None = None):
         self.sources = sources
         self.max_bytes = max_bytes
+        self.tmp_dir = tmp_dir  # where a large zip spills to disk; None: the system default
+        self._one_at_a_time = threading.Lock()
 
     def _write(self, filename: str, fill) -> ZipResult:
-        writer = _Writer(self.max_bytes)
-        try:
-            fill(writer)
-            return writer.finish(filename)
-        except BaseException:
-            writer.discard()
-            raise
+        with self._one_at_a_time:
+            writer = _Writer(self.max_bytes, self.tmp_dir)
+            try:
+                fill(writer)
+                return writer.finish(filename)
+            except BaseException:
+                writer.discard()
+                raise
 
     def round_zip(self, round_id: str, lang: str) -> ZipResult:
         store = self.sources.workflow.store
         rnd = store.round(round_id)
         name = slug(project_name(self.sources, rnd.project_id), rnd.project_id)
         filename = f"diagri-{name}-round-{store.round_number(round_id)}.zip"
-        entries = round_entries(self.sources, round_id, lang).entries
-        return self._write(filename, lambda writer: writer.add(entries))
+        return self._write(
+            filename, lambda writer: write_round(self.sources, round_id, lang, writer.add)
+        )
 
     def project_zip(self, project_id: str, lang: str, actor_id: str) -> ZipResult:
         detail = project_detail(self.sources.workflow.store, project_id)
@@ -127,17 +153,15 @@ class ExportService:
         self, writer: _Writer, round_id: str, folder: str, lang: str, info: ProjectInfo
     ) -> None:
         name = round_name(self.sources, round_id, lang)
-        try:
-            entries = round_entries(self.sources, round_id, lang, prefix=f"{folder}/").entries
+        try:  # a refusal comes before the round's first file, so nothing of it is left behind
+            label = write_round(self.sources, round_id, lang, writer.add, prefix=f"{folder}/")
         except Denied as refused:
-            reason = refused.reason or ""
-            known = missing_text(reason, lang) if reason in _ROUND_REASONS else str(refused)
-            info.skipped.append((name, known))
+            if refused.reason not in _ROUND_REASONS:
+                raise  # the zip itself failed (too large): the whole export is refused
+            info.skipped.append((name, missing_text(refused.reason, lang)))
             return
-        writer.add(entries)
         rnd = self.sources.workflow.store.round(round_id)
-        label = _label(entries, folder)
-        info.rounds.append((folder, name, rnd.state.value, label))
+        info.rounds.append((folder, name, rnd.state.value, label or ""))
 
 
 _ROUND_REASONS = frozenset(
@@ -148,13 +172,6 @@ _ROUND_REASONS = frozenset(
         "export_holdout_conflict",
     }
 )
-
-
-def _label(entries: list[Entry], folder: str) -> str:
-    for path, data in entries:
-        if path == f"{folder}/report/report.json" and isinstance(data, bytes):
-            return str(json.loads(data).get("label") or "")
-    return ""
 
 
 def _folders(rounds: list[dict]) -> list[str]:

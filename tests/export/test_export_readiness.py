@@ -95,3 +95,40 @@ def test_a_newer_freeze_that_fails_verification_is_skipped(bench):
     found = round_snapshots(bench.workflow.store, bench.archive, round_id)
     assert [s.id for _, s in found.included] == [first.id]
     assert found.skipped == ((broken.id, "snapshot_fails_verification"),)
+
+
+def test_a_started_stage_with_only_an_incomplete_freeze_is_named(bench):
+    round_id, first = frozen_round(bench)
+    bench.pending("stage-2")
+    started(bench, "stage-2", START + 100)
+    thin = snapshot_of(
+        bench, [], experiment="experiment-stage-2", start=START + 100, complete=False
+    )
+    found = round_snapshots(bench.workflow.store, bench.archive, round_id)
+    assert [(n, s.id) for n, s in found.included] == [(1, first.id)]
+    assert found.unfrozen == (2,)
+    assert (thin.id, "snapshot_not_complete") in found.skipped
+
+
+def test_stage_numbers_count_every_stage_of_the_round(bench):
+    round_id, first = frozen_round(bench)
+    bench.pending("stage-2")  # never started
+    bench.pending("stage-3")
+    started(bench, "stage-3", START + 200)
+    third = snapshot_of(
+        bench,
+        [measurement(number=5, experiment="experiment-stage-3")],
+        experiment="experiment-stage-3",
+        start=START + 200,
+    )
+    found = round_snapshots(bench.workflow.store, bench.archive, round_id)
+    assert [(n, s.id) for n, s in found.included] == [(1, first.id), (3, third.id)]
+    assert found.unfrozen == ()
+
+
+def test_a_newer_freeze_beside_the_round_snapshot_is_listed(bench):
+    round_id, own = frozen_round(bench)
+    newer = snapshot_of(bench, [measurement(number=6)])
+    found = round_snapshots(bench.workflow.store, bench.archive, round_id)
+    assert [s.id for _, s in found.included] == [own.id]
+    assert found.skipped == ((newer.id, "newer_freeze_not_used"),)

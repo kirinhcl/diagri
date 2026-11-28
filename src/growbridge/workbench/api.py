@@ -30,8 +30,7 @@ from growbridge.archive.models import (
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
-from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
-from growbridge.export.service import ExportService, ExportSources
+from growbridge.export.service import ExportService, ExportSources, LazyPseudonym
 from growbridge.jsonsafe import json_safe
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
@@ -322,17 +321,17 @@ class Workbench:
         """The result downloads; they need an archive to export from."""
         if archive is None:
             return
-        key = load_or_create_key(self.settings.data_dir / "export" / "pseudonym.key")
+        folder = self.settings.data_dir / "export"
         sources = ExportSources(
             workflow=self.workflow,
             archive=archive,
             runner=runner,
             holdout=holdout,
-            pseudonym=Pseudonymizer(key),
+            pseudonym=LazyPseudonym(folder / "pseudonym.key"),
             software_version=__version__,
             max_run_output_bytes=self.settings.export_max_run_output_bytes,
         )
-        service = ExportService(sources, self.settings.export_max_bytes)
+        service = ExportService(sources, self.settings.export_max_bytes, folder / "tmp")
         add_export_routes(self.router, self.operator, service, self.workflow, self.access)
 
     # --- who is calling ------------------------------------------------------------------------

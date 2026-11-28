@@ -101,3 +101,24 @@ def test_export_runs_off_the_event_loop(bench, operator, monkeypatch):
     assert operator.get(f"/wb/rounds/{round_id}/export").status_code == 200
     assert operator.get(f"/wb/projects/{bench.project_id}/export").status_code == 200
     assert calls == ["round_zip", "project_zip"]
+
+
+def test_the_workbench_starts_without_touching_the_export_key(tmp_path):
+    from workbench_support import Bench
+
+    key = tmp_path / "export" / "pseudonym.key"
+    key.parent.mkdir()
+    key.write_bytes(b"short")  # a broken key file must not stop the workbench
+    instance = Bench(tmp_path)
+    try:
+        assert key.read_bytes() == b"short"
+    finally:
+        instance.db.close()
+
+
+def test_the_export_key_is_made_on_the_first_export(bench, operator, tmp_path):
+    key = tmp_path / "export" / "pseudonym.key"
+    assert not key.exists()
+    round_id, _ = frozen_round(bench)
+    assert operator.get(f"/wb/rounds/{round_id}/export").status_code == 200
+    assert key.exists()

@@ -138,7 +138,14 @@ def test_project_readme_names_skipped_rounds():
 
 
 def test_every_missing_reason_has_both_languages():
-    params = {"detail": "d", "limit_mb": 200, "snapshot_id": "s", "reason": "r", "run_id": "x"}
+    params = {
+        "detail": "d",
+        "limit_mb": 200,
+        "snapshot_id": "s",
+        "reason": "r",
+        "run_id": "x",
+        "stage": 2,
+    }
     for key in MISSING_KEYS:
         en = missing_text(key, "en", **params)
         zh = missing_text(key, "zh", **params)
@@ -151,3 +158,24 @@ def test_every_missing_reason_has_both_languages():
         "export_holdout_conflict",
     ):
         assert key in MISSING_KEYS
+
+
+def test_report_markdown_reads_coded_notes_in_the_chosen_language():
+    report = {
+        **REPORT,
+        "reasons": ["只有一个区组"],
+        "limitations": ["单个帐篷", "只有一个区组"],
+        "model_limitations": ["single tent"],
+        "notes": [
+            {
+                "code": "no_replicates",
+                "kind": "reason",
+                "text": {"en": "one block only", "zh": "只有一个区组"},
+            },
+            {"code": "x", "kind": "limitation", "text": {"en": "data gap", "zh": "数据缺口"}},
+        ],
+    }
+    text = report_markdown(report, label="descriptive", sha256="0", round_name="R", lang="en")
+    assert "one block only" in text and "data gap" in text and "single tent" in text
+    assert "只有一个区组" not in text and "单个帐篷" not in text
+    assert text.count("one block only") == 1

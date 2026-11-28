@@ -25,7 +25,8 @@ class ExportState(Model):
 @dataclass(frozen=True)
 class RoundSnapshots:
     included: tuple[tuple[int, Snapshot], ...]  # (stage number from 1, snapshot), stage order
-    skipped: tuple[tuple[str, str], ...]  # (snapshot id, reason) of newer freezes left out
+    skipped: tuple[tuple[str, str], ...]  # (snapshot id, reason) of freezes left out
+    unfrozen: tuple[int, ...] = ()  # started stages with no complete, sound freeze
 
 
 def export_state(store: WorkflowStore, archive: Archive | None, round_id: str) -> ExportState:
@@ -85,12 +86,12 @@ def _problem(archive: Archive, snapshot_id: str) -> str | None:
     return None
 
 
-def _candidates(archive: Archive, stage: StageRow) -> list[Snapshot]:
-    """Complete freezes of the stage's own window, newest first."""
+def _window_freezes(archive: Archive, stage: StageRow) -> list[Snapshot]:
+    """Freezes of the stage's own window, newest first."""
     found = [
         s
         for s in archive.snapshots(stage.experiment_id)
-        if s.complete and _window_start(archive, s.id) == stage.started_at
+        if _window_start(archive, s.id) == stage.started_at
     ]
     return sorted(found, key=lambda s: s.version, reverse=True)
 
@@ -98,32 +99,57 @@ def _candidates(archive: Archive, stage: StageRow) -> list[Snapshot]:
 def _pick(
     archive: Archive, stage: StageRow, own: str | None
 ) -> tuple[Snapshot | None, list[tuple[str, str]]]:
-    """The round's own snapshot when it belongs to this stage, else the newest sound freeze."""
-    candidates = _candidates(archive, stage)
-    mine = [s for s in candidates if s.id == own]
-    if mine:
-        return mine[0], []
+    """The round's own snapshot when it belongs to this stage, else the newest sound freeze;
+    and every other freeze of the window that is left out, with why."""
+    freezes = _window_freezes(archive, stage)
+    mine = [s for s in freezes if s.id == own]
+    chosen: Snapshot | None = mine[0] if mine else None
     skipped: list[tuple[str, str]] = []
-    for snap in candidates:
-        problem = _problem(archive, snap.id)
+    for snap in freezes:
+        problem = _left_out(archive, snap, chosen)
         if problem is None:
-            return snap, skipped
-        skipped.append((snap.id, problem))
-    return None, skipped
+            chosen = snap
+        elif problem != "older":
+            skipped.append((snap.id, problem))
+    return chosen, skipped
+
+
+def _left_out(archive: Archive, snap: Snapshot, chosen: Snapshot | None) -> str | None:
+    """None when ``snap`` is the one to take now; otherwise why it is left out."""
+    if chosen is not None:
+        if snap.id == chosen.id or snap.version < chosen.version:
+            return "older"  # the chosen one, or a freeze it replaces: nothing to say
+        return "newer_freeze_not_used"
+    if not snap.complete:
+        return "snapshot_not_complete"
+    return _problem(archive, snap.id)
 
 
 def round_snapshots(store: WorkflowStore, archive: Archive, round_id: str) -> RoundSnapshots:
     own = store.round(round_id).snapshot_id
     included: list[tuple[int, Snapshot]] = []
     skipped: list[tuple[str, str]] = []
-    stages = [s for s in store.stages_of_round(round_id) if s.started_at is not None]
+    unfrozen: list[int] = []
+    stages = store.stages_of_round(round_id)
     for number, stage in enumerate(stages, start=1):
+        if stage.started_at is None:
+            continue
         snap, left_out = _pick(archive, stage, own)
         skipped.extend(left_out)
-        if snap is not None:
+        if snap is None:
+            unfrozen.append(number)
+        else:
             included.append((number, snap))
-    if own is not None and own not in {s.id for _, s in included}:
-        found = archive.snapshot(own)
-        if found is not None:
-            included.append((len(stages) or 1, found))
-    return RoundSnapshots(included=tuple(included), skipped=tuple(skipped))
+    _add_own(archive, own, stages, included)
+    return RoundSnapshots(tuple(included), tuple(skipped), tuple(unfrozen))
+
+
+def _add_own(archive: Archive, own: str | None, stages, included: list) -> None:
+    """The round's snapshot is always exported, under its experiment's stage when no window
+    matched it."""
+    found = archive.snapshot(own) if own else None
+    if found is None or found.id in {s.id for _, s in included}:
+        return
+    numbers = [n for n, st in enumerate(stages, start=1) if st.experiment_id == found.experiment_id]
+    included.append((numbers[0] if numbers else len(stages) or 1, found))
+    included.sort(key=lambda pair: pair[0])

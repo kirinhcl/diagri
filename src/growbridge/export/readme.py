@@ -29,6 +29,12 @@ MISSING: dict[str, dict[str, str]] = {
         "output_not_saved": "Run {run_id} ran before DiAGRI kept the full printed output, so its "
         "`stdout.txt` and `stderr.txt` are absent.",
         "snapshot_skipped": "Snapshot {snapshot_id} was left out: {reason}",
+        "stage_not_frozen": "Stage {stage} started but has no complete, checked snapshot, so "
+        "none of its data is here.",
+        "snapshot_not_complete": "its sensor coverage was below the protocol's minimum when it "
+        "was frozen.",
+        "newer_freeze_not_used": "it is a newer freeze of a stage whose data the round's report "
+        "and analysis used; that earlier snapshot is the one exported.",
         "export_not_ready": "This round has no frozen data snapshot yet.",
         "snapshot_invalidated": "The round's snapshot was invalidated by a later correction.",
         "archive_not_mounted": "No archive is set up on the server.",
@@ -48,6 +54,11 @@ MISSING: dict[str, dict[str, str]] = {
         "output_not_saved": "运行 {run_id} 发生在 DiAGRI 开始保存完整打印输出之前，所以没有 "
         "`stdout.txt` 和 `stderr.txt`。",
         "snapshot_skipped": "快照 {snapshot_id} 没有放进来：{reason}",
+        "stage_not_frozen": "第 {stage} 阶段已经开始，但没有完整并校验通过的快照，"
+        "所以这里没有它的数据。",
+        "snapshot_not_complete": "冻结时它的传感器覆盖率低于方案要求的最低值。",
+        "newer_freeze_not_used": "它是某个阶段后来又冻结的一份，而这一轮的报告和分析"
+        "用的是之前那份快照，导出的是之前那份。",
         "export_not_ready": "这一轮还没有冻结的数据快照。",
         "snapshot_invalidated": "这一轮的快照被后来的更正作废了。",
         "archive_not_mounted": "服务器上没有配置档案。",

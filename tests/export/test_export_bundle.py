@@ -250,10 +250,105 @@ def test_failure_mid_pack_raises_and_closes_file(bench, monkeypatch):
 
 def test_cited_snapshot_of_another_round_is_named_in_the_readme(bench):
     round_id, snap = frozen_round(bench)
-    body = {"evidence_chain": [f"snapshot:{snap.id} v1", "snapshot:snap_elsewhere"]}
+    bench.round_id = bench.workflow.create_round(bench.project_id, "protocol-1", bench.designer)
+    bench.pending("stage-9")
+    other = snapshot_of(
+        bench,
+        [measurement(number=9, experiment="experiment-stage-9")],
+        experiment="experiment-stage-9",
+    )
+    body = {"evidence_chain": [f"snapshot:{snap.id} v1", f"snapshot:{other.id}"]}
     publish(bench, round_id, body)
     text = readme(opened(service(bench).round_zip(round_id, "en")))
-    assert "snap_elsewhere" in text
+    assert other.id in text and "Round 2 of protocol-1" in text
+
+
+def test_a_cited_id_outside_the_project_is_never_resolved(bench):
+    round_id, snap = frozen_round(bench)
+    foreign = snapshot_of(
+        bench,
+        [measurement(number=8, experiment="experiment-foreign")],
+        experiment="experiment-foreign",
+    )
+    body = {"evidence_chain": [f"snapshot:{foreign.id}", "snapshot:snap_made_up"]}
+    publish(bench, round_id, body)
+    text = readme(opened(service(bench).round_zip(round_id, "en")))
+    assert foreign.id not in text and "snap_made_up" not in text
+
+
+def test_an_unfrozen_stage_is_named_in_the_readme(bench):
+    round_id, _ = frozen_round(bench)
+    bench.pending("stage-2")
+    started(bench, "stage-2", START + 100)
+    text = readme(opened(service(bench).round_zip(round_id, "en")))
+    assert "Stage 2 started but has no complete, checked snapshot" in text
+
+
+def test_readme_is_written_last(bench):
+    round_id, *_ = full_round(bench)
+    assert opened(service(bench).round_zip(round_id, "en")).namelist()[-1] == "README.md"
+
+
+def test_a_project_round_refused_for_holdouts_leaves_nothing_behind(bench):
+    first, _ = frozen_round(bench)
+    bench.round_id = bench.workflow.create_round(bench.project_id, "protocol-1", bench.designer)
+    bench.pending("stage-2")
+    started(bench, "stage-2", START + 100)
+    held = measurement(
+        number=7, batch="b9", experiment="experiment-stage-2", measured_at=START + 101
+    )
+    second = snapshot_of(bench, [held], experiment="experiment-stage-2", start=START + 100)
+    bench.workflow.store.update_round(bench.round_id, snapshot_id=second.id)
+    bench.db.execute(
+        "INSERT INTO holdouts(holdout_id, project_id, batch_ids, outcome_fields, registered_at, "
+        "development_batches) VALUES (?, ?, ?, ?, ?, ?)",
+        ("h1", bench.project_id, '["b9"]', '["canopy_area_growth"]', START, '["b1", "b2"]'),
+    )
+    zipped = opened(service(bench).project_zip(bench.project_id, "en", "alice"))
+    assert not [n for n in zipped.namelist() if n.startswith("round-2/")]
+    assert "held-out outcome data" in readme(zipped)
+    assert "round-1/README.md" in zipped.namelist()
+
+
+def test_exports_run_one_at_a_time(bench, monkeypatch):
+    import threading
+    import time
+
+    round_id, _ = frozen_round(bench)
+    active, peak, real = [0], [0], bundle.spreadsheet_copy
+
+    def slow(file, data):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        time.sleep(0.002)
+        active[0] -= 1
+        return real(file, data)
+
+    monkeypatch.setattr(bundle, "spreadsheet_copy", slow)
+    exporter = service(bench)
+    threads = [threading.Thread(target=exporter.round_zip, args=(round_id, "en")) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 1
+
+
+def test_the_spool_lives_in_the_given_folder(bench, monkeypatch, tmp_path):
+    from growbridge.export import service as service_module
+
+    seen = []
+    real = service_module.SpooledTemporaryFile
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("dir"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(service_module, "SpooledTemporaryFile", spy)
+    round_id, _ = frozen_round(bench)
+    sources = service(bench).sources
+    ExportService(sources, 10**9, tmp_dir=tmp_path / "spool").round_zip(round_id, "en")
+    assert seen == [str(tmp_path / "spool")]
 
 
 def test_settings_carry_the_export_limits(tmp_path):
