@@ -357,7 +357,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
   "$BASE/wb/analysis/runs"
 ```
 
-The answer has `run_id`, `status` (`succeeded` or `failed`), `exit_code`, `timed_out`, and `stdout` and `stderr`, each cut at 4000 characters. The answer comes when the run is over, after at most 600 seconds. The rest of the daemon, the protection rules and the pump-off included, keeps running meanwhile.
+The answer has `run_id`, `status` (`succeeded` or `failed`), `exit_code`, `timed_out`, and `stdout` and `stderr`, each cut at 4000 characters; the full printed output is kept with the run and goes into the [result export](#export-the-results). The answer comes when the run is over, after at most 600 seconds. The rest of the daemon, the protection rules and the pump-off included, keeps running meanwhile.
 
 The request is refused before the sandbox starts, in this order:
 
@@ -373,6 +373,27 @@ The request is refused before the sandbox starts, in this order:
 A report is analysed under the protocol version its data was collected under, read from the rounds of the snapshots it cites; snapshots of more than one version are refused with `param`. While a script is frozen for that version, the researcher's `publish_research_report` is refused with `state` as long as the run of any snapshot it cites is `none` or `running`. If every run has ended, the report is published: it can be confirmatory when all runs succeeded and nothing else lowers the label, and it is exploratory when one run failed. Without a frozen script nothing changes: the report is exploratory.
 
 There is **no route** to read the report, to read or list research tasks, or to settle a task in `needs_review` or `needs_attention`. An alert of kind `agent_task` in `GET /wb/alerts` tells you that a model task failed or needs attention; for an audit it is `audit_task`, a warning, one per stage.
+
+## Export the results
+
+Once a stage's data has been frozen and checked, the round's results can be downloaded as one zip, to read on your own computer or to hand to another AI model for further analysis. The console has three buttons for it: "Export this round" in the head of the round page, a small export button in each row of the project page's rounds table, and "Export the whole project" in the head of the project page. The zip's texts follow the console's language.
+
+A round's zip holds:
+
+| Path | What it is |
+| --- | --- |
+| `README.md` | What the round is, what every file is for, what is missing and why, and what every column of every table means. Start here. |
+| `report/report.md`, `report/report.json` | The published report, as Markdown for reading and exactly as archived. `report.md` gives the SHA-256 of `report.json`. |
+| `protocol.json` | The protocol version the round ran under. |
+| `analysis/<run>/` | Each analysis run on the round's snapshots: `run.json` (when it ran and how it ended), `script.py` (the frozen script), `stdout.txt` and `stderr.txt` (everything it printed) and `outputs/` (the files it wrote). |
+| `data/stage-<k>-<snapshot>/` | The data tables of each stage's frozen snapshot, the same files as [Training dataset export](Training-Dataset-Export.md), with `croissant.json`. Give these to programs and AI models. |
+| `spreadsheet/stage-<k>-<snapshot>/` | The same tables, safe to open in Excel or LibreOffice. |
+
+The project's zip has a `README.md` and one folder `round-<n>/` per round that can be exported. The README names the rounds left out and why.
+
+A button is greyed out, with the reason beside it, while there is nothing to export: no stage of the round has frozen data yet, or a later correction invalidated it. The files are checked again when you click; if one changed since it was frozen, nothing is downloaded and the console says so. A round whose data would contain held-out outcomes is refused as a whole. Anything else that is missing (no report yet, no analysis run, a report file that changed) is simply left out, and the README says what and why. Runs from before this version kept only the first 4000 characters of their printed output, so their `stdout.txt` and `stderr.txt` are absent.
+
+The zip never holds the raw snapshot files, evidence cards, the conversation with the assistant or the stage history. People appear only as pseudonyms (`op-` and 12 characters). The size limits are `export_max_run_output_bytes` and `export_max_bytes` in the [configuration](Configuration-Reference.md).
 
 ## Steps with no route or command today
 
