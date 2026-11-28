@@ -3,6 +3,7 @@ import { ApiError } from "../api.js";
 import { formatMoney, formatNumber } from "../format.js";
 import { hrefFor } from "../router.js";
 import { h } from "../ui/dom.js";
+import { exportButton } from "../ui/export-button.js";
 import { displayName, nameDetails, protocolName, roleLabel } from "../ui/names.js";
 import { errorParts, foldedText, keyValues, note, pageHead, section, techDetails, timeText } from "../ui/section.js";
 import { statePill } from "../ui/status.js";
@@ -30,6 +31,7 @@ function roundsTable(ctx, project) {
     { label: ctx.t("col.protocol"), cell: (row) => protocolName(ctx.t, row.protocol_id, row.protocol_version) },
     { label: ctx.t("round.awaitingChoice"), cell: (row) => (row.awaiting_choice ? ctx.t("project.rounds.awaiting") : "—") },
     { label: ctx.t("col.created"), cell: (row) => timeText(ctx, row.created_at) },
+    { label: ctx.t("col.export"), cell: (row) => exportButton(ctx, { scope: "round", id: row.round_id, state: row.export, compact: true }) },
   ];
   return table(columns, rounds, { label: ctx.t("project.rounds.title") });
 }
@@ -112,6 +114,11 @@ function holdoutsBlock(ctx, project, read) {
   return section(ctx.t("project.holdouts.title"), problem, shown, holdoutEditor(ctx, project));
 }
 
+function projectExport(ctx, project) {
+  const ready = project.export_ready === true;
+  return exportButton(ctx, { scope: "project", id: project.project_id, state: { ready, reason: ready ? null : "project_not_ready" } });
+}
+
 // The conversation and the rounds come first; the editors wait closed in their sections.
 export async function render(ctx, params) {
   const projectId = params.projectId;
@@ -127,7 +134,7 @@ export async function render(ctx, params) {
   const element = h(
     "div",
     { class: "page project" },
-    pageHead(name, lead),
+    pageHead(name, lead, projectExport(ctx, project)),
     techDetails(ctx.t, nameDetails(project, ctx.t)),
     section(ctx.t("chat.title"), chat.element),
     section(ctx.t("project.rounds.title"), roundsTable(ctx, project), startRoundForm(ctx, project)),

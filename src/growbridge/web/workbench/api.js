@@ -129,7 +129,39 @@ export function createApi({ fetchImpl, askReauth, onSessionLost } = {}) {
     }
   }
 
-  return { get, post };
+  // A file answer (the result export): its bytes and the name the server gave it. A refusal is read
+  // as JSON like any other.
+  async function fetchFile(path) {
+    let response;
+    try {
+      response = await doFetch(BASE + path, { method: "GET", headers: { "x-growbridge-ui": "1" } });
+    } catch (cause) {
+      throw new ApiError(0, "network", String(cause && cause.message ? cause.message : cause));
+    }
+    if (!response.ok) {
+      const { data, valid } = await readBody(response);
+      if (!valid || data === null) throw new ApiError(response.status, "server_error", `HTTP ${response.status}`);
+      throw toError(response.status, data);
+    }
+    return { blob: await response.blob(), filename: fileName(response.headers.get("content-disposition")) };
+  }
+
+  async function download(path) {
+    try {
+      return await fetchFile(path);
+    } catch (error) {
+      throw await sessionCheck(error);
+    }
+  }
+
+  return { get, post, download };
+}
+
+const FALLBACK_FILENAME = "diagri-export.zip";
+
+function fileName(disposition) {
+  const match = /filename="([^"]+)"/.exec(String(disposition || ""));
+  return match ? match[1] : FALLBACK_FILENAME;
 }
 
 export function singleFlight(fn) {

@@ -335,7 +335,7 @@ export default {
   "msg.denial.export_project_not_ready.action": "请等至少一轮的数据冻结并校验通过后再导出。",
   "msg.denial.export_holdout_conflict": "导出的内容会包含留出的结果数据，所以什么都没有导出。",
   "msg.denial.export_holdout_conflict.action": "请让负责这个项目的人检查这一轮的留出登记。",
-  "msg.denial.export_too_large": "导出的内容超过了 {limit_bytes} 字节的上限。",
+  "msg.denial.export_too_large": "导出的内容超过了 {limit_bytes} 的上限。",
   "msg.denial.export_too_large.action": "请逐轮导出，或者请管理服务器的人调高导出大小上限。",
   "msg.denial.holdout_outcome_fields_unknown": "有结果字段不在变量目录里。",
   "msg.denial.holdout_outcome_fields_unknown.action": "请用变量目录里的 ID 填写结果字段；不认识的名字列在技术详情里。",

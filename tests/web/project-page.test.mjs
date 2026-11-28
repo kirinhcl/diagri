@@ -297,3 +297,26 @@ test("every new save notice exists in both languages", () => {
   assert.equal(zh["analysis.ran"], "已运行确认性分析");
   assert.equal(zh["round.aborted"], "已中止本轮");
 });
+
+// --- the export buttons -------------------------------------------------------------------------
+
+test("the project head has the project export button and each round row its own", async () => {
+  const { element } = await renderPage("project", PARAMS, { lang: "en" });
+  const head = elements(element, "header").find((node) => hasClass(node, "page-head"));
+  const button = elements(head, "button").find((node) => node.textContent === "Export the whole project");
+  assert.ok(button, "no export button in the page head");
+  assert.equal(button.disabled, false);
+  const rounds = sectionTitled(element, en["project.rounds.title"]);
+  assert.ok(elements(rounds, "th").some((th) => th.textContent === "Export"));
+  const rowButtons = elements(rounds, "button").filter((node) => node.getAttribute("aria-label") === "Export round");
+  assert.equal(rowButtons.length, PROJECT.rounds.length);
+});
+
+test("a project with nothing frozen shows a disabled project button and says why", async () => {
+  const fixtures = { "project.json": { ...PROJECT, export_ready: false } };
+  const { element } = await renderPage("project", PARAMS, { lang: "zh", fixtures });
+  const head = elements(element, "header").find((node) => hasClass(node, "page-head"));
+  const button = elements(head, "button").find((node) => node.textContent === "导出整个项目");
+  assert.equal(button.disabled, true);
+  assert.match(head.textContent, /这个项目还没有任何一轮/);
+});

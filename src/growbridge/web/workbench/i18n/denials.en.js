@@ -335,7 +335,7 @@ export default {
   "msg.denial.export_project_not_ready.action": "Wait until at least one round has frozen and checked its data, then export again.",
   "msg.denial.export_holdout_conflict": "The export would contain held-out outcome data, so nothing was exported.",
   "msg.denial.export_holdout_conflict.action": "Ask whoever looks after the project to check the holdout registrations of this round.",
-  "msg.denial.export_too_large": "The export is larger than the limit of {limit_bytes} bytes.",
+  "msg.denial.export_too_large": "The export is larger than the limit of {limit_bytes}.",
   "msg.denial.export_too_large.action": "Export the rounds one by one, or ask whoever runs the server to raise the export size limit.",
   "msg.denial.holdout_outcome_fields_unknown": "Some outcome fields are not in the variable catalog.",
   "msg.denial.holdout_outcome_fields_unknown.action": "Name the outcome fields by their catalog IDs; the technical details list the unknown ones.",
