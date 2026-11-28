@@ -24,7 +24,7 @@ from growbridge.dataset.schema import TABLES
 from growbridge.dataset.source import ExportRefused, SnapshotData, read_snapshot
 from growbridge.research import holdout as holdout_module
 from growbridge.research.holdout import HoldoutRegistry
-from growbridge.vocab import packaged_catalog
+from growbridge.vocab import Catalog, packaged_catalog
 from growbridge.workflow import store as workflow_store
 from growbridge.workflow.store import WorkflowStore
 
@@ -202,23 +202,23 @@ def assemble_inputs(
     creator: str,
     url: str | None,
     software_version: str,
+    catalog: Catalog | None = None,
 ) -> ExportInputs:
-    """Everything one snapshot's dataset is built from; no holdout registry exports none."""
+    """One snapshot's dataset inputs; no registry exports no holdouts, no catalog the packaged."""
     data = read_snapshot(archive, snapshot_id)
-    experiment_id = data.snapshot.experiment_id
-    project_id, round_number, protocol = _round_protocol(store, experiment_id)
+    project_id, round_number, protocol = _round_protocol(store, data.snapshot.experiment_id)
     return ExportInputs(
         data=data,
         protocol=protocol,
         round_number=round_number,
-        catalog=packaged_catalog(),
+        catalog=catalog or packaged_catalog(),
         holdouts=holdouts.holdouts(project_id) if holdouts else (),
         keep=holdouts.development_filter(project_id) if holdouts else _keep_all,
         pseudonym=pseudonym,
         licence=licence,
         creator=creator,
         url=url,
-        corrected_after_freeze=_corrected_after_freeze(archive, experiment_id, data),
+        corrected_after_freeze=_corrected_after_freeze(archive, data.snapshot.experiment_id, data),
         software_version=software_version,
     )
 

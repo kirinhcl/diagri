@@ -94,6 +94,9 @@ class Settings(BaseModel):
     pump_outlet: int = Field(default=4, ge=1, le=5)
     light_outlet: int = Field(default=1, ge=1, le=5)
     exhaust_outlet: int = Field(default=2, ge=1, le=5)
+    # result export: one run's output files at most, and one zip at most
+    export_max_run_output_bytes: int = Field(default=200_000_000, gt=0)
+    export_max_bytes: int = Field(default=1_000_000_000, gt=0)
     fan_outlet: int = Field(default=3, ge=1, le=5)
     retention_days: int = Field(default=30, ge=1, le=365)
     # Auto Research (off by default: the daemon then behaves exactly as before).
