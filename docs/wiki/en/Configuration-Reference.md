@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 28 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 30 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -35,6 +35,8 @@ There are 28 fields. "Required" means the field has no default. The last column 
 | `exhaust_outlet` | integer | `2` | 1 to 5 | Outlet of the exhaust fan. | no |
 | `fan_outlet` | integer | `3` | 1 to 5 | Outlet of the circulation fan. | no |
 | `retention_days` | integer | `30` | 1 to 365 | Days of samples the daemon's sample store keeps. In DiAGRI mode only samples already copied to the project archive are deleted. | no |
+| `export_max_run_output_bytes` | integer | `200000000` | more than 0 | Largest total size in bytes of one analysis run's output files in a result export. Larger outputs are left out and the export's README says so. | yes |
+| `export_max_bytes` | integer | `1000000000` | more than 0 | Largest size in bytes of one result export zip. A larger export is refused with `export_too_large`. | yes |
 | `auto_research` | boolean | `false` | `true`, `false` | Switches the daemon to DiAGRI mode: the runtime and the workbench routes start, the three bridge write routes answer 403, and the MCP server offers its read tools only. | it is the switch |
 | `multi_user` | boolean | `false` | `true`, `false` | With `auto_research`, turns on accounts with roles, greenhouse locks, project owners and per-operator visibility in the workbench (see [Multi-user](#multi-user)). Off, the workbench behaves as before. | yes |
 | `greenhouses` | list of tables | `[]` | each `{id, name, device_id}`, optionally `idle`; `id` is `[a-z0-9][a-z0-9-]{0,31}`; ids and devices unique; `device` must be one of them | The greenhouses operators can lock. Empty means one greenhouse, `gh-01`, for `device`. | yes |

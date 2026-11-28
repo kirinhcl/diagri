@@ -102,9 +102,12 @@
 | 数据快照 | 一个目录，内含若干 JSON Lines 文件和 `manifest.json` | `freeze()` |
 | 研究报告 | `research_report_<artifact_id>.json` | `publish_research_report` |
 | 训练数据集 | CSV 文件和 `croissant.json` | `growbridge export-dataset`（[`dataset/command.py`](../../../src/growbridge/dataset/command.py)） |
+| 结果包 | zip：README、报告、方案、分析运行、数据集表格和表格软件副本 | 工作台的导出按钮，`GET /wb/rounds/{round_id}/export` 和 `GET /wb/projects/{project_id}/export`（[`export/`](../../../src/growbridge/export)） |
 | 旧表里的读数 | CSV，最多 168 小时 | [`api.py`](../../../src/growbridge/api.py) 的 `GET /history/export.csv` |
 
 `growbridge export-dataset` 把一个冻结的快照导出为模型训练用的数据集：长格式的 CSV 表，加一份描述它们的 `croissant.json`。记录取自快照自己的文件；现行档案只用来统计冻结之后又被更正的测量。它先校验快照：文件和摘要不再一致的快照会被拒绝。输出里没有操作员的名字，只有假名。它按导出时的留出登记重新过滤，所以冻结之后才登记的留出，结局同样不会进入导出。命令除假名密钥外不向数据目录写任何东西；数据目录的结构比已安装的 growbridge 旧时也拒绝导出，而不是替你升级：先用新版本启动一次守护进程，再导出。表和列、假名以及自由文本的提醒见[训练数据集导出](Training-Dataset-Export.md)；选项和拒绝的情形见 [CLI 参考](CLI-Reference.md#export-dataset)；代码在 [`dataset/command.py`](../../../src/growbridge/dataset/command.py)。
+
+结果包是给人看的：每轮或每个项目一个 zip，操作员点导出按钮时由守护进程生成。它先校验这一轮的快照，对这一轮冻结过的每个阶段都放入和 `export-dataset` 相同的数据集表格，并以同样的方式重新套用留出登记；数据里会包含留出结果的轮次拒绝导出。里面有什么、按钮什么时候是灰的，见[运行一轮研究](Run-a-Research-Round.md#导出结果)。
 
 ## 追溯一个报告数字
 

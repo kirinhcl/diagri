@@ -246,3 +246,41 @@ test("a denial carries its reason and params; params that are not an object beco
   assert.deepEqual(first.params, { state: "paused" });
   for (const _ of [1, 2]) assert.deepEqual((await api.get("/a").catch((e) => e)).params, {});
 });
+
+function binaryReply(status, bytes, headers = {}) {
+  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (name) => lower[name.toLowerCase()] ?? null },
+    blob: async () => new Blob([bytes]),
+    text: async () => new TextDecoder().decode(bytes),
+  };
+}
+
+test("api.download reads the filename from Content-Disposition", async () => {
+  const disposition = 'attachment; filename="diagri-lettuce-round-1.zip"';
+  const f = fakeFetch([binaryReply(200, new Uint8Array([80, 75]), { "Content-Disposition": disposition })]);
+  const api = createApi({ fetchImpl: f });
+  const { blob, filename } = await api.download("/rounds/r1/export?lang=en");
+  assert.equal(filename, "diagri-lettuce-round-1.zip");
+  assert.equal(blob.size, 2);
+  assert.equal(f.calls[0].url, "/wb/rounds/r1/export?lang=en");
+  assert.equal(f.calls[0].init.method, "GET");
+  assert.equal(f.calls[0].init.headers["x-growbridge-ui"], "1");
+});
+
+test("api.download falls back to a plain name and turns a refusal into an ApiError", async () => {
+  const f = fakeFetch([
+    binaryReply(200, new Uint8Array([1])),
+    reply(409, { detail: { code: "state", reason: "export_not_ready", params: { round_id: "r1" } } }),
+  ]);
+  const api = createApi({ fetchImpl: f });
+  assert.equal((await api.download("/rounds/r1/export")).filename, "diagri-export.zip");
+  await assert.rejects(api.download("/rounds/r1/export"), (e) => {
+    assert.ok(e instanceof ApiError);
+    assert.equal(e.status, 409);
+    assert.equal(e.reason, "export_not_ready");
+    return true;
+  });
+});

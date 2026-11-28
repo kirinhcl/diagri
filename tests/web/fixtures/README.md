@@ -125,3 +125,8 @@ or not (`null` before the first approval); a new approval must go above it. Adde
 captured: safety.json's set is version 1 and the only one approved, so its `highest_version` is `1`;
 safety-none.json has nothing approved, so `null`. A recovery leaves `safety` null while
 `highest_version` keeps its number; safety-form.test.mjs gives that case inline.
+
+The result export added `export` (`{ready, reason}`) by hand, following the server's rules: in
+round.json ready (the delivered round has a snapshot), in round-pending.json not ready with
+`export_not_ready` (no snapshot yet), in each round row of project.json ready, and project.json's
+`export_ready` true.

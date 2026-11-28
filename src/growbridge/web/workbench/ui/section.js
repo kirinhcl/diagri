@@ -35,9 +35,10 @@ export function timeCell(ctx, epoch) {
   return h("time", { text, attrs: { datetime: new Date(epoch * 1000).toISOString(), title: full } });
 }
 
-export function pageHead(title, lead) {
+// The page's title and lead; `action` (a button block) sits beside them.
+export function pageHead(title, lead, action = null) {
   const text = h("div", {}, h("h1", { text: title }), lead ? h("p", { class: "page-lead", text: lead }) : null);
-  return h("header", { class: "page-head" }, text);
+  return h("header", { class: "page-head" }, text, action);
 }
 
 // A titled block of a page; the heading names the section for assistive technology.

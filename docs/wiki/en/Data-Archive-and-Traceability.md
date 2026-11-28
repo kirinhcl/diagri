@@ -102,9 +102,12 @@ When a holdout is registered, its outcome measurements are left out of `measurem
 | Data snapshot | A folder of JSON Lines files and `manifest.json` | `freeze()` |
 | Research report | `research_report_<artifact_id>.json` | `publish_research_report` |
 | Training dataset | CSV files and `croissant.json` | `growbridge export-dataset` ([`dataset/command.py`](../../../src/growbridge/dataset/command.py)) |
+| Result package | zip: README, report, protocol, analysis runs, dataset tables and spreadsheet copies | the workbench export buttons, `GET /wb/rounds/{round_id}/export` and `GET /wb/projects/{project_id}/export` ([`export/`](../../../src/growbridge/export)) |
 | Legacy readings | CSV, at most 168 hours | `GET /history/export.csv` in [`api.py`](../../../src/growbridge/api.py) |
 
 `growbridge export-dataset` exports one frozen snapshot for model training, as long-format CSV tables and a `croissant.json` that describes them. Its records come from the snapshot's own files; the live archive is consulted only to count measurements corrected after the freeze. It verifies the snapshot first: a snapshot whose files no longer match their digests is refused. Operator names do not appear in the output, only pseudonyms. It re-applies the holdout registry as it is at export time, so a holdout registered after the freeze still keeps its outcomes out. The command writes nothing to the data directory except the pseudonym key, and it refuses a data directory whose schema is older than the installed growbridge instead of upgrading it: start the daemon once with the new version, then export. The tables and columns, the pseudonyms and the free-text warning are on [Training dataset export](Training-Dataset-Export.md); the options and refusals are in the [CLI reference](CLI-Reference.md#export-dataset); the code is in [`dataset/command.py`](../../../src/growbridge/dataset/command.py).
+
+The result package is for people: one zip per round or per project, built by the daemon when an operator clicks an export button. It verifies the round's snapshot first, holds the same dataset tables as `export-dataset` for every stage the round froze, and re-applies the holdout registry the same way; a round whose data would contain held-out outcomes is refused. What is inside, and when a button is greyed out, is on [Run a research round](Run-a-Research-Round.md#export-the-results).
 
 ## Tracing one reported number
 
