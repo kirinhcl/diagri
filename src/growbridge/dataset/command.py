@@ -16,6 +16,7 @@ from pathlib import Path
 from growbridge.archive import store as archive_store
 from growbridge.archive.clock import SystemClock
 from growbridge.archive.db import Database
+from growbridge.archive.models import ManualMeasurement, ResearchProtocol
 from growbridge.archive.store import Archive
 from growbridge.dataset.build import COUNT_NAMES, METADATA_FILE, ExportInputs, build_dataset
 from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
@@ -173,14 +174,12 @@ def _opened(stack: ExitStack, path: Path) -> Database:
     return db
 
 
-def _inputs(
-    data_dir: Path, snapshot_id: str, dbs: Mapping[str, Database], extra: Mapping[str, object]
-) -> ExportInputs:
-    archive = Archive(dbs["archive"], data_dir / "archive", SystemClock())
-    store = WorkflowStore(dbs["workflow"])
-    catalog = packaged_catalog()
-    data = read_snapshot(archive, snapshot_id)
-    experiment_id = data.snapshot.experiment_id
+def _keep_all(_record: ManualMeasurement) -> bool:
+    return True
+
+
+def _round_protocol(store: WorkflowStore, experiment_id: str) -> tuple[str, int, ResearchProtocol]:
+    """Project id, round number and protocol the experiment runs under."""
     project_id = str(_only(store.projects_of_experiment(experiment_id), "project", experiment_id))
     protocol_id, version = _only(
         store.protocol_versions_of(experiment_id), "protocol version", experiment_id
@@ -189,17 +188,53 @@ def _inputs(
     protocol = store.protocol(protocol_id, version)
     if protocol is None:
         raise ExportRefused(f"Protocol {protocol_id} version {version} is not saved.")
-    holdouts = HoldoutRegistry(dbs["agents"], SystemClock(), None, catalog)
-    key = load_or_create_key(data_dir / "export" / "pseudonym.key")
+    return project_id, store.round_number(round_id), protocol
+
+
+def assemble_inputs(
+    archive: Archive,
+    store: WorkflowStore,
+    holdouts: HoldoutRegistry | None,
+    pseudonym: Pseudonymizer,
+    snapshot_id: str,
+    *,
+    licence: str,
+    creator: str,
+    url: str | None,
+    software_version: str,
+) -> ExportInputs:
+    """Everything one snapshot's dataset is built from; no holdout registry exports none."""
+    data = read_snapshot(archive, snapshot_id)
+    experiment_id = data.snapshot.experiment_id
+    project_id, round_number, protocol = _round_protocol(store, experiment_id)
     return ExportInputs(
         data=data,
         protocol=protocol,
-        round_number=store.round_number(round_id),
-        catalog=catalog,
-        holdouts=holdouts.holdouts(project_id),
-        keep=holdouts.development_filter(project_id),
-        pseudonym=Pseudonymizer(key),
+        round_number=round_number,
+        catalog=packaged_catalog(),
+        holdouts=holdouts.holdouts(project_id) if holdouts else (),
+        keep=holdouts.development_filter(project_id) if holdouts else _keep_all,
+        pseudonym=pseudonym,
+        licence=licence,
+        creator=creator,
+        url=url,
         corrected_after_freeze=_corrected_after_freeze(archive, experiment_id, data),
+        software_version=software_version,
+    )
+
+
+def _inputs(
+    data_dir: Path, snapshot_id: str, dbs: Mapping[str, Database], extra: Mapping[str, object]
+) -> ExportInputs:
+    archive = Archive(dbs["archive"], data_dir / "archive", SystemClock())
+    holdouts = HoldoutRegistry(dbs["agents"], SystemClock(), None, packaged_catalog())
+    key = load_or_create_key(data_dir / "export" / "pseudonym.key")
+    return assemble_inputs(
+        archive,
+        WorkflowStore(dbs["workflow"]),
+        holdouts,
+        Pseudonymizer(key),
+        snapshot_id,
         **extra,  # type: ignore[arg-type]
     )
 
