@@ -289,6 +289,13 @@ _register(
     ("mixed_protocol", ()),
     ("holdout_rows", ("project_id",)),  # the plan names holdout_id; the site holds only the project
 )
+_register(
+    "state",
+    ("export_not_ready", ("round_id",)),
+    ("export_project_not_ready", ("project_id",)),
+    ("export_holdout_conflict", ("round_id",)),
+    ("export_too_large", ("limit_bytes",)),
+)
 _register("model_unregistered", ("model_unregistered", ()), action=False)
 _register("sandbox_unavailable", ("sandbox_unavailable", ()))
 _register("clock_unsynced", ("clock_unsynced", ()))
