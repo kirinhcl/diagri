@@ -7,7 +7,7 @@ ignored. Model roles may read and may submit a draft run sheet, nothing else.
 
 import hmac
 from collections.abc import Mapping
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import (
@@ -29,6 +30,8 @@ from growbridge.archive.models import (
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
+from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
+from growbridge.export.service import ExportService, ExportSources
 from growbridge.jsonsafe import json_safe
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
@@ -50,6 +53,7 @@ from growbridge.workbench.common import REQUEST_ID, Body, rejected
 from growbridge.workbench.compute import add_compute_routes
 from growbridge.workbench.evidence import add_evidence_routes
 from growbridge.workbench.evidence_relations import add_evidence_relation_routes
+from growbridge.workbench.export import add_export_routes
 from growbridge.workbench.greenhouses import add_greenhouse_routes
 from growbridge.workbench.holdouts import add_holdout_routes
 from growbridge.workbench.manual_tasks import add_manual_task_routes
@@ -291,6 +295,7 @@ class Workbench:
             access=access,
             holdout=holdout,
         )
+        self._export_routes(archive, runner, holdout)
         add_evidence_routes(self.router, self.operator, archive, workflow, access)
         add_evidence_relation_routes(self.router, self.operator, archive, access)
         add_round_card_routes(self.router, self.operator, archive, workflow, holdout, access)
@@ -310,6 +315,25 @@ class Workbench:
             )
             routes = (self.router, self.operator, self.fresh, operators, locks, workflow.store)
             add_admin_routes(*routes, access)
+
+    def _export_routes(
+        self, archive: Archive | None, runner: ConfirmatoryRunner | None, holdout: Any
+    ) -> None:
+        """The result downloads; they need an archive to export from."""
+        if archive is None:
+            return
+        key = load_or_create_key(self.settings.data_dir / "export" / "pseudonym.key")
+        sources = ExportSources(
+            workflow=self.workflow,
+            archive=archive,
+            runner=runner,
+            holdout=holdout,
+            pseudonym=Pseudonymizer(key),
+            software_version=__version__,
+            max_run_output_bytes=self.settings.export_max_run_output_bytes,
+        )
+        service = ExportService(sources, self.settings.export_max_bytes)
+        add_export_routes(self.router, self.operator, service, self.workflow, self.access)
 
     # --- who is calling ------------------------------------------------------------------------
 

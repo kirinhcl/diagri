@@ -26,6 +26,7 @@ from growbridge.archive.models import (
     non_finite_paths,
 )
 from growbridge.archive.store import Archive
+from growbridge.export.readiness import export_state
 from growbridge.planning.evidence_validity import GATE_CODES, evidence_review
 from growbridge.ports import Actor, Denied, Finding, StageRuntime
 from growbridge.research.notes import TEXT_LANGUAGE
@@ -334,7 +335,8 @@ def _steering_routes(
     @router.get("/rounds/{round_id}")
     async def read_round(round_id: PathId, actor: Operator):
         visible_round(round_id, actor)
-        return round_json(workflow, round_id)
+        export = export_state(workflow.store, archive, round_id)
+        return {**round_json(workflow, round_id), "export": export.model_dump(mode="json")}
 
     @router.get("/rounds/{round_id}/report")
     async def read_report(round_id: PathId, actor: Operator):

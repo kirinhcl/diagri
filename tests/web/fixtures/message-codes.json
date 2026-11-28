@@ -2035,6 +2035,34 @@
       "action": true,
       "of": "scope"
     },
+    "export_not_ready": {
+      "params": [
+        "round_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "export_project_not_ready": {
+      "params": [
+        "project_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "export_holdout_conflict": {
+      "params": [
+        "round_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "export_too_large": {
+      "params": [
+        "limit_bytes"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "model_unregistered": {
       "params": [],
       "action": false,
