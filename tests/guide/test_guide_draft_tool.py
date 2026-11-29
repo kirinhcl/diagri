@@ -143,3 +143,28 @@ def test_the_tool_is_fixed_and_not_strict():
     assert "strict" not in DRAFT_TOOL
     text = json.dumps(DRAFT_TOOL)
     assert "light" not in text and "canopy_area_growth" not in text
+
+
+@pytest.mark.parametrize("absent", [False, True])
+def test_a_left_out_block_is_dropped_with_a_reason(catalog, absent):
+    raw = copy.deepcopy(FULL)
+    if absent:
+        del raw["scale"]
+    else:
+        raw["scale"] = None
+    blocks, _ = read(raw, catalog)
+    assert blocks["scale"] == DraftBlock(dropped="the draft left this block out")
+    for step in ("question", "treatments", "measures", "analysis"):
+        assert blocks[step].answer is not None
+
+
+@pytest.mark.parametrize("hypothesis", [None, 5, "  ", "<absent>"])
+def test_a_missing_hypothesis_is_dropped(catalog, hypothesis):
+    raw = copy.deepcopy(FULL)
+    if hypothesis == "<absent>":
+        del raw["hypothesis"]
+    else:
+        raw["hypothesis"] = hypothesis
+    blocks, _ = read(raw, catalog)
+    assert blocks["question"] == DraftBlock(dropped="the draft has no hypothesis")
+    assert read(raw, catalog, hypothesis="mine")[0]["question"] == DraftBlock(kept=True)

@@ -19,6 +19,8 @@ TOOL_NAME = "draft"
 GAP_CHARS = 200
 REASON_CHARS = 500
 DROPPED_CHARS = 500
+LEFT_OUT = "the draft left this block out"
+NO_HYPOTHESIS = "the draft has no hypothesis"
 
 DRAFTED: tuple[StepId, ...] = ("question", "treatments", "measures", "analysis", "scale")
 
@@ -294,7 +296,7 @@ _READERS: Mapping[StepId, Callable[[Any, Catalog, frozenset[str]], DraftBlock]] 
 
 def _read_block(step: StepId, raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
     if raw is None:
-        return DraftBlock()
+        return DraftBlock(dropped=LEFT_OUT)
     try:
         return _READERS[step](raw, catalog, declared)
     except ValueError as exc:
@@ -305,7 +307,9 @@ def _question(raw: Mapping[str, Any], question: str, hypothesis: str, kept: bool
     if kept or hypothesis.strip():
         return DraftBlock(kept=True)
     text = raw.get("hypothesis")
-    answer = {"question": question, "hypothesis": text if isinstance(text, str) else ""}
+    if not isinstance(text, str) or not text.strip():
+        return DraftBlock(dropped=NO_HYPOTHESIS)
+    answer = {"question": question, "hypothesis": text}
     try:
         parsed = parse_answer("question", answer)
     except ValueError as exc:
