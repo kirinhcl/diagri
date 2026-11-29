@@ -1,0 +1,93 @@
+"""What the guide tells a model when it asks for a whole draft: the fixed instructions and the
+one user message that carries the catalog. Nothing here calls a model or the network."""
+
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+from growbridge.guide.crops import Crop
+from growbridge.guide.draft_tool import TOOL_NAME
+from growbridge.guide.options import DEFAULT_ANALYSIS, DEFAULT_EXPERIMENTAL_UNIT, options_for
+from growbridge.guide.steps import (
+    MAX_BLOCKS,
+    MAX_ROUNDS,
+    MAX_STAGES,
+    MAX_TREATMENTS,
+    MAX_UNITS,
+    StepId,
+)
+from growbridge.vocab.catalog import Catalog, Variable
+
+SYSTEM_PROMPT = f"""You draft a research protocol for a greenhouse experiment. Call the \
+`{TOOL_NAME}` tool exactly once and write nothing else.
+
+Rules:
+- For factors and measured variables use only the ids given in the message. If none means what \
+the research needs, give a `gap` for that block saying what is missing. Never fill a block with \
+an entry that means something different.
+- The primary endpoint must be a manual variable (kind "manual").
+- Name the crop by scientific name only, spelled as NCBI Taxonomy spells it, at most 3 species. \
+Give no identifiers, no random seed and no allocation of units to treatments.
+- Blocks under `kept` were chosen by the researcher. Draft the other blocks around them and do \
+not change them.
+- Give each block one sentence of reason, written in the language named by `lang`.
+"""
+
+
+def _variable(v: Variable) -> dict[str, Any]:
+    return {
+        "id": v.id,
+        "label_en": v.label_en,
+        "label_zh": v.label_zh,
+        "kind": v.kind,
+        "quantity": v.quantity,
+        "unit": v.unit,
+        "method": v.method,
+        "min": v.min,
+        "max": v.max,
+    }
+
+
+def _current(catalog: Catalog, *kinds: str) -> list[dict[str, Any]]:
+    return [_variable(v) for v in catalog.variables if v.kind in kinds and not v.deprecated]
+
+
+def _choices(step: StepId, catalog: Catalog) -> list[dict[str, str]]:
+    return [
+        {"id": o.id, "label_en": o.label_en, "label_zh": o.label_zh}
+        for o in options_for(step, catalog, 0).options
+    ]
+
+
+def draft_message(
+    *,
+    question: str,
+    hypothesis: str,
+    lang: Literal["en", "zh"],
+    catalog: Catalog,
+    crops: Sequence[Crop],
+    kept: Mapping[StepId, dict[str, Any]],
+) -> str:
+    body = {
+        "question": question,
+        "hypothesis": hypothesis,
+        "lang": lang,
+        "factors": _current(catalog, "factor"),
+        "measures": _current(catalog, "manual", "sensor"),
+        "crops": [
+            {"label_en": c.label_en, "label_zh": c.label_zh, "scientific_name": c.scientific_name}
+            for c in crops
+        ],
+        "methods": _choices("analysis", catalog),
+        "layouts": _choices("scale", catalog),
+        "defaults": {**DEFAULT_ANALYSIS, "experimental_unit": DEFAULT_EXPERIMENTAL_UNIT},
+        "limits": {
+            "blocks": MAX_BLOCKS,
+            "rounds": MAX_ROUNDS,
+            "units": MAX_UNITS,
+            "treatments": MAX_TREATMENTS,
+            "stages": MAX_STAGES,
+        },
+        "kept": dict(kept),
+    }
+    return json.dumps(body, ensure_ascii=False, sort_keys=True)
