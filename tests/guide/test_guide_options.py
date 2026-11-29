@@ -2,8 +2,9 @@ from datetime import date
 
 from vocab_support import TEST_CATALOG
 
-from growbridge.guide.crops import CHECKED_ON, CROPS
-from growbridge.guide.options import option_in_answer, options_for
+from growbridge.guide.crops import CHECKED_ON, CROPS, Crop
+from growbridge.guide.ncbi import TaxonHit
+from growbridge.guide.options import option_in_answer, options_for, taxon_option
 from growbridge.guide.steps import STEPS
 from growbridge.vocab.curie import taxon_problems
 
@@ -96,3 +97,38 @@ def test_options_are_a_pure_function_and_never_mention_ai():
     for step in STEPS:
         assert options_for(step, TEST_CATALOG, 3) == options_for(step, TEST_CATALOG, 3)
         assert "AI" not in options_for(step, TEST_CATALOG, 3).model_dump_json()
+
+
+def _added_crop() -> Crop:
+    return Crop(
+        key="ncbi-1759395",
+        label_en="Lactuca sativa var. longifolia",
+        label_zh="Lactuca sativa var. longifolia",
+        scientific_name="Lactuca sativa var. longifolia",
+        taxon="NCBITaxon:1759395",
+    )
+
+
+def test_crop_options_include_added_crops_after_the_table():
+    ids = [o.id for o in options_for("crop", TEST_CATALOG, 1, (*CROPS, _added_crop())).options]
+    assert ids[: len(CROPS)] == [c.key for c in CROPS]
+    assert len(ids) == len(CROPS) + 1 and ids[-1] == "ncbi-1759395"
+
+
+def test_taxon_option_shows_name_rank_id_and_division():
+    hit = TaxonHit(
+        taxid=1759395,
+        scientific_name="Lactuca sativa var. longifolia",
+        rank="varietas",
+        genbank_division="Plants and Fungi",
+    )
+    option = taxon_option(hit)
+    assert option.id == "ncbi-1759395"
+    assert "变种" in option.label_zh
+    assert "NCBITaxon:1759395" in option.label_zh
+    assert "Plants and Fungi" in option.label_zh
+    assert "varietas" in option.label_en
+    assert option.value == {
+        "crop": "Lactuca sativa var. longifolia",
+        "crop_taxon": "NCBITaxon:1759395",
+    }

@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from typing import Any, Literal
 
 from growbridge.archive.models import Model, ResearchProtocol
+from growbridge.guide.ncbi import TaxonHit
 from growbridge.guide.steps import (
     ANSWERED,
     DEPENDS_ON,
@@ -12,12 +13,13 @@ from growbridge.guide.steps import (
     MAX_ROUNDS,
     MAX_TREATMENTS,
     MAX_UNITS,
+    STEPS,
     StepId,
 )
 from growbridge.guide.store import GuideEvent
 from growbridge.planning.design import randomize_series, randomize_tents
 
-Source = Literal["system", "own", "carried"]
+Source = Literal["system", "model", "own", "carried"]
 Status = Literal["pending", "done", "needs_review"]
 
 
@@ -52,6 +54,43 @@ def latest_chosen(events: Sequence[GuideEvent]) -> dict[StepId, Chosen]:
             seq=event.seq,
         )
     return {step: chosen for step, chosen in found.items()}  # type: ignore[misc]
+
+
+def lookup_hits(events: Sequence[GuideEvent]) -> dict[str, tuple[TaxonHit, float]]:
+    """The taxa NCBI returned, by option id, with the time of the lookup that returned them.
+    Only a crop offer that carries a ``lookup`` counts; the last lookup of an id wins, and a
+    lookup that failed has no hits."""
+    found: dict[str, tuple[TaxonHit, float]] = {}
+    for event in events:
+        lookup = event.payload.get("lookup")
+        if event.step != "crop" or event.kind != "offered" or lookup is None:
+            continue
+        for raw in lookup.get("hits", ()):
+            hit = TaxonHit(**raw)
+            found[f"ncbi-{hit.taxid}"] = (hit, event.at)
+    return found
+
+
+def latest_suggestions(events: Sequence[GuideEvent]) -> dict[str, dict[str, Any]]:
+    """The advice of the last ``ok`` suggestion of each step, with its ``seq``. Advice is out of
+    date once a step before it was chosen again."""
+    last_chosen: dict[str, int] = {}
+    last_ok: dict[str, GuideEvent] = {}
+    for event in events:
+        if event.kind == "chosen":
+            last_chosen[event.step] = max(last_chosen.get(event.step, 0), event.seq)
+        elif event.kind == "suggested" and event.payload.get("ok"):
+            last_ok[event.step] = event
+
+    def current(event: GuideEvent) -> bool:
+        earlier = STEPS[: STEPS.index(event.step)]  # type: ignore[arg-type]
+        return all(last_chosen.get(step, 0) < event.seq for step in earlier)
+
+    return {
+        step: {"seq": event.seq, **event.payload["advice"]}
+        for step, event in last_ok.items()
+        if current(event)
+    }
 
 
 def step_states(events: Sequence[GuideEvent]) -> tuple[StepState, ...]:
