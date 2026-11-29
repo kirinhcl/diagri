@@ -80,7 +80,7 @@ def filter_records(
     rejected: list[DroppedTaxon] = []
     for taxid, name in found.items():
         record = records.get(str(taxid))
-        if record is None:
+        if record is None or "error" in record:
             reason = "not_found"
         elif record.get("status") != "active":
             reason = "inactive"
@@ -128,7 +128,10 @@ class NcbiTaxonomy:
                 for taxid in ids:
                     found.setdefault(taxid, name)
             records = await self._summarize(client, list(found)) if found else {}
-        hits, rejected = filter_records(found, records)
+        try:
+            hits, rejected = filter_records(found, records)
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise TaxonomyUnavailable("NCBI esummary record has an unexpected shape") from error
         return Lookup(terms=names, hits=hits, dropped=(*dropped, *rejected))
 
     async def _search(self, client: httpx.AsyncClient, name: str) -> list[int]:

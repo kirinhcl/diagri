@@ -179,6 +179,33 @@ async def test_unreachable_or_broken_answers_raise(
         await ncbi.lookup(["Lactuca sativa"])
 
 
+async def test_error_entry_for_an_unknown_id_is_not_found() -> None:
+    unknown = {"uid": "4236000000", "error": "cannot get document summary"}
+    fake = FakeNcbi({term("Lactuca sativa"): ["4236", "4236000000"]}, [LETTUCE])
+    fake.records["4236000000"] = unknown
+    result = await fake.client().lookup(["Lactuca sativa"])
+    assert [h.taxid for h in result.hits] == [4236]
+    assert [(d.reason, d.taxid) for d in result.dropped] == [("not_found", 4236000000)]
+
+
+@pytest.mark.parametrize(
+    "bad_record",
+    [
+        "not a dict",
+        {**LETTUCE, "taxid": None},
+        {**LETTUCE, "taxid": "abc"},
+        {k: v for k, v in LETTUCE.items() if k != "taxid"},
+        {**LETTUCE, "scientificname": None},
+    ],
+    ids=["not_dict", "taxid_none", "taxid_text", "taxid_missing", "name_none"],
+)
+async def test_malformed_record_raises_unavailable(bad_record: Any) -> None:
+    fake = FakeNcbi({term("Lactuca sativa"): ["4236"]}, [LETTUCE])
+    fake.records["4236"] = bad_record
+    with pytest.raises(TaxonomyUnavailable):
+        await fake.client().lookup(["Lactuca sativa"])
+
+
 async def test_homonyms_are_both_offered_with_their_division() -> None:
     plant = record(1, scientificname="Ficus alba", genbankdivision="Plants and Fungi")
     animal = record(2, scientificname="Ficus alba", genbankdivision="Invertebrates")
