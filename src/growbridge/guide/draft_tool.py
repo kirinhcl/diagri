@@ -185,8 +185,15 @@ class _RawCrop(_Raw):
     reason: str = ""
 
 
+class _RawTreatment(_Raw):
+    id: str
+    name: str
+    description: str = ""
+    factors: dict[str, float] = Field(default_factory=dict)
+
+
 class _RawTreatments(_Raw):
-    treatments: tuple[dict[str, Any], ...] = ()
+    treatments: tuple[_RawTreatment, ...] = ()
     control_treatment_id: str = ""
     reason: str = ""
     gap: _Gap | None = None
@@ -241,7 +248,10 @@ def _treatments(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBl
     read = _RawTreatments.model_validate(raw)
     if read.gap is not None:
         return _gap_block(read.gap)
-    answer = {"treatments": read.treatments, "control_treatment_id": read.control_treatment_id}
+    answer = {
+        "treatments": [t.model_dump() for t in read.treatments],
+        "control_treatment_id": read.control_treatment_id,
+    }
     return _checked("treatments", answer, read.reason, catalog, declared)
 
 

@@ -168,3 +168,11 @@ def test_a_missing_hypothesis_is_dropped(catalog, hypothesis):
     blocks, _ = read(raw, catalog)
     assert blocks["question"] == DraftBlock(dropped="the draft has no hypothesis")
     assert read(raw, catalog, hypothesis="mine")[0]["question"] == DraftBlock(kept=True)
+
+
+def test_extra_fields_inside_a_treatment_are_ignored(catalog):
+    raw = copy.deepcopy(FULL)
+    for item in raw["treatments"]["treatments"]:
+        item["notes"] = "n"
+        item["unit"] = "umol"
+    assert read(raw, catalog) == read(FULL, catalog)
