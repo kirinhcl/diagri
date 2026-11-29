@@ -1,5 +1,7 @@
 # 引导建立协议（第 2 块：接模型）实施计划
 
+任务 3–10 已由 `2026-11-30-guide-one-page-draft.md` 替代。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 引导的每一步在系统选项之外多一份 AI 建议：推荐哪个选项、给理由、生成候选值（问题写法、档位方案、效应量、排除规则、批次名、目标写法），并把用户说的物种转成学名，由服务器到 NCBI Taxonomy 核实后才成为选项。模型不可用时一切照第 1 块的样子走完。
