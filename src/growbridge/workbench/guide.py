@@ -8,6 +8,7 @@ records which saved version the session ended in and what the researcher changed
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NamedTuple
 
 from fastapi import APIRouter, Depends, Query
@@ -21,8 +22,16 @@ from growbridge.guide.compose import (
     next_version,
     review,
 )
-from growbridge.guide.draft import carried_answers, latest_chosen, step_states
-from growbridge.guide.options import option_in_answer, options_for
+from growbridge.guide.crops import CROPS
+from growbridge.guide.draft import carried_answers, latest_chosen, lookup_hits, step_states
+from growbridge.guide.options import (
+    StepOptions,
+    crop_label,
+    option_in_answer,
+    options_for,
+    taxon_option,
+)
+from growbridge.guide.services import GuideServices
 from growbridge.guide.steps import (
     ANSWERED,
     MAX_BLOCKS,
@@ -30,7 +39,7 @@ from growbridge.guide.steps import (
     answer_problems,
     parse_answer,
 )
-from growbridge.guide.store import EventKind, GuideEvent, GuideSession, GuideStore
+from growbridge.guide.store import EventKind, GuideEvent, GuideSession
 from growbridge.planning.design import estimate_sample_size
 from growbridge.ports import Actor, Denied
 from growbridge.workbench.common import Body, rejected
@@ -49,9 +58,15 @@ class GuideStartIn(Body):
     lang: Literal["en", "zh"] = "zh"
 
 
+class DraftRef(Body):
+    draft: Ident
+    seq: int = Field(ge=1)
+
+
 class ChooseIn(Body):
     answer: dict[str, Any]
     option_ids: tuple[str, ...] = ()
+    suggestion: DraftRef | None = None
 
 
 class SavedIn(Body):
@@ -78,8 +93,9 @@ def _refuse_non_finite(step: str, value: dict[str, Any]) -> None:
 
 
 class _Guide:
-    def __init__(self, workflow: WorkflowService, guide: GuideStore, access: Access | None):
-        self.workflow, self.guide, self.access = workflow, guide, access
+    def __init__(self, workflow: WorkflowService, services: GuideServices, access: Access | None):
+        self.workflow, self.services, self.access = workflow, services, access
+        self.guide = services.store
 
     # --- who may see and change a session ------------------------------------------------------
 
@@ -186,11 +202,25 @@ class _Guide:
             for step, answer in carried_answers(protocol).items()
         ]
 
+    def offered(
+        self, session: GuideSession, step: StepId, events: tuple[GuideEvent, ...]
+    ) -> StepOptions:
+        """The options of a step: for the crop step also the taxa NCBI returned in this session."""
+        crops = CROPS + self.guide.added_crops()
+        found = options_for(step, self.workflow.catalog, session.seed, crops)
+        if step != "crop":
+            return found
+        known = {o.id for o in found.options}
+        extra = tuple(
+            taxon_option(hit) for key, (hit, _) in lookup_hits(events).items() if key not in known
+        )
+        return found.model_copy(update={"options": found.options + extra})
+
     def choose(
         self, session: GuideSession, step: StepId, body: ChooseIn, actor: Actor
     ) -> dict[str, Any]:
         events = self.guide.events(session.session_id)
-        offered = options_for(step, self.workflow.catalog, session.seed)
+        offered = self.offered(session, step, events)
         if step not in ANSWERED or not set(body.option_ids) <= {o.id for o in offered.options}:
             raise _invalid(step, "that choice was not offered for this step")
         declared = self.base(session, events).declared_before
@@ -198,13 +228,53 @@ class _Guide:
         picked = [o for o in offered.options if o.id in body.option_ids]
         if not all(option_in_answer(step, option, answer) for option in picked):
             raise _invalid(step, "a chosen option is not in the answer")
-        source = "system" if body.option_ids else "own"
-        chosen = {"answer": answer, "source": source, "option_ids": list(body.option_ids)}
+        chosen = {"answer": answer, "source": "own", "option_ids": list(body.option_ids)}
+        if body.suggestion is not None:
+            drafted = self._drafted(step, body.suggestion, events)
+            fields = sorted(k for k in answer if k != "question" and drafted.get(k) == answer[k])
+            chosen["suggestion"] = {**body.suggestion.model_dump(), "fields": fields}
+            if step != "question" and answer == drafted:
+                chosen["source"] = "model"
+        if chosen["source"] == "own" and body.option_ids:
+            chosen["source"] = "system"
         offer = {"options": [o.model_dump(mode="json") for o in offered.options]}
-        self.guide.append_many(
-            session.session_id, [(step, "offered", offer), (step, "chosen", chosen)], actor.id
-        )
+        rows = [(step, "offered", offer), (step, "chosen", chosen)]
+        with self.guide.db.transaction():
+            self.guide.append_many(session.session_id, rows, actor.id)
+            if step == "crop":
+                self._keep_lookups(body.option_ids, events, actor)
         return self.view(session)
+
+    @staticmethod
+    def _drafted(step: StepId, ref: DraftRef, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
+        for event in events:
+            block = event.payload.get("block") or {}
+            if (
+                event.seq == ref.seq
+                and event.kind == "suggested"
+                and event.step == step
+                and event.payload.get("draft") == ref.draft
+                and block.get("answer")
+            ):
+                return block["answer"]
+        raise _invalid(step, "that draft was not made for this step")
+
+    def _keep_lookups(
+        self, option_ids: tuple[str, ...], events: tuple[GuideEvent, ...], actor: Actor
+    ) -> None:
+        """A crop chosen from a lookup joins the deployment's crop table, with the day NCBI was
+        asked."""
+        have = {c.key for c in self.guide.added_crops()} | {c.key for c in CROPS}
+        for key, (hit, at) in lookup_hits(events).items():
+            if key in option_ids and key not in have:
+                self.guide.add_crop(
+                    taxon=hit.curie,
+                    scientific_name=hit.scientific_name,
+                    label=crop_label(hit),
+                    rank=hit.rank,
+                    checked_on=datetime.fromtimestamp(at, UTC).date().isoformat(),
+                    actor=actor.id,
+                )
 
     def _checked(self, step: StepId, raw: dict[str, Any], declared: frozenset[str]):
         _refuse_non_finite(step, raw)
@@ -262,11 +332,12 @@ def add_guide_routes(
     router: APIRouter,
     operator: Dependency,
     workflow: WorkflowService,
-    guide: GuideStore,
+    services: GuideServices,
     access: Access | None = None,
 ) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
-    run = _Guide(workflow, guide, access)
+    run = _Guide(workflow, services, access)
+    guide = services.store
 
     @router.post("/guide/sessions")
     async def start_session(body: GuideStartIn, actor: Operator):
@@ -279,7 +350,8 @@ def add_guide_routes(
     @router.get("/guide/sessions/{session_id}/steps/{step}")
     async def step_options(session_id: PathId, step: StepId, actor: Operator):
         found = run.session(session_id, actor, write=False)
-        return options_for(step, workflow.catalog, found.seed).model_dump(mode="json")
+        events = guide.events(session_id)
+        return run.offered(found, step, events).model_dump(mode="json")
 
     @router.post("/guide/sessions/{session_id}/steps/{step}/choose")
     async def choose_step(session_id: PathId, step: StepId, body: ChooseIn, actor: Operator):

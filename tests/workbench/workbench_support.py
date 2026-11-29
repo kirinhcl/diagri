@@ -23,6 +23,7 @@ from growbridge.archive.models import (
 )
 from growbridge.archive.store import Archive
 from growbridge.config import Greenhouse, Settings
+from growbridge.guide.services import GuideServices
 from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import DeviceNotes
@@ -221,7 +222,7 @@ class Bench:
             access=self.access,
             locks=self.locks,
             notes=self.notes,
-            guide=self.guide,
+            guide=GuideServices(self.guide),
             tests=self.device_tests if multi_user else None,
         )
         self.app = create_app(self.settings, bridge=object(), workbench=self.router)

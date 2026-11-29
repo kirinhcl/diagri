@@ -41,6 +41,7 @@ from growbridge.config import Settings
 from growbridge.control.ledger import Ledger
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
+from growbridge.guide.services import GuideServices
 from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
@@ -289,7 +290,7 @@ class Runtime:
         more = (self.book, self.tasks, self.budget, self.runner, self.holdout, self.compute)
         extra = {"conversation": self.conversation, **workbench_access(self.access_parts)}
         extra["notes"] = self.notes
-        extra["guide"] = self.guide
+        extra["guide"] = GuideServices(self.guide) if self.guide else None
         return create_workbench(*args, role_tokens or {}, *more, **extra)
 
     @property
