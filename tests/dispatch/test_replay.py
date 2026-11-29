@@ -179,7 +179,7 @@ async def test_a_changed_handler_stops_at_its_step(env, replay_db, tmp_path, mon
     trace = await record(env, drafting(env), tmp_path)
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
     fresh.task("planner")
-    monkeypatch.setattr(handlers_planner, "check_evidence", refuse)
+    monkeypatch.setattr(handlers_planner, "evidence_gate", refuse)
 
     report = await replay_trace(trace, make_for(fresh), clock)
 
@@ -198,7 +198,7 @@ async def test_keep_going_reports_every_mismatch(env, replay_db, tmp_path, monke
     trace = await record(env, drafting(env), tmp_path)
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
     fresh.task("planner")
-    monkeypatch.setattr(handlers_planner, "check_evidence", refuse)
+    monkeypatch.setattr(handlers_planner, "evidence_gate", refuse)
     monkeypatch.setattr(handlers_common, "check_sheet", refuse)
 
     report = await replay_trace(trace, make_for(fresh), clock, keep_going=True)

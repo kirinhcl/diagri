@@ -3,6 +3,7 @@ import { ApiError } from "../api.js";
 import { h } from "../ui/dom.js";
 import { table } from "../ui/table.js";
 import { confirmedButton, errorBox, note, pageHead, section, showErrors, timeText } from "../ui/section.js";
+import { hasTests, testSection } from "./greenhouse-tests.js";
 
 const STATE_KEYS = { free: "greenhouses.state.free", mine: "greenhouses.state.mine", taken: "greenhouses.state.taken" };
 
@@ -20,11 +21,14 @@ export function takenIds(error) {
 function releaseButton(ctx, row) {
   const label = ctx.t("greenhouses.release");
   const run = async () => {
-    await ctx.api.post(`/greenhouses/${encodeURIComponent(row.id)}/release`, {}, { action: label });
+    const body = { plants_removed: true }; // the dialog only confirms once that box is ticked
+    await ctx.api.post(`/greenhouses/${encodeURIComponent(row.id)}/release`, body, { action: label });
     ctx.notify(ctx.t("greenhouses.released", { name: row.name }), "ok");
     ctx.reload();
   };
-  return confirmedButton(ctx, { label, title: ctx.t("greenhouses.releaseTitle", { name: row.name }), lines: [ctx.t("greenhouses.releaseLine")], run });
+  const title = ctx.t("greenhouses.releaseTitle", { name: row.name });
+  const tickLabel = ctx.t("greenhouses.releaseTick");
+  return confirmedButton(ctx, { label, title, lines: [ctx.t("greenhouses.releaseLine")], run, tickLabel });
 }
 
 function checkbox(row, boxes) {
@@ -39,10 +43,11 @@ function columns(ctx, boxes) {
     { label: ctx.t("greenhouses.pick"), cell: (row) => checkbox(row, boxes) },
     { label: ctx.t("greenhouses.name"), cell: (row) => row.name },
     { label: ctx.t("greenhouses.status"), cell: (row) => stateText(ctx, row) },
+    { label: ctx.t("greenhouses.device"), cell: (row) => ctx.t(row.controlled ? "greenhouses.device.here" : "greenhouses.device.none") },
     { label: ctx.t("greenhouses.since"), cell: (row) => (row.locked_at ? timeText(ctx, row.locked_at) : "—") },
     { label: ctx.t("greenhouses.action"), cell: (row) => (row.state === "mine" ? releaseButton(ctx, row) : "") },
   ];
-  if (ctx.me && ctx.me.role === "admin") columnsList.splice(3, 0, { label: ctx.t("greenhouses.holder"), cell: (row) => row.holder || "—" });
+  if (ctx.me && ctx.me.role === "admin") columnsList.splice(4, 0, { label: ctx.t("greenhouses.holder"), cell: (row) => row.holder || "—" });
   return columnsList;
 }
 
@@ -79,7 +84,20 @@ function lockForm(ctx, rows) {
 export async function render(ctx) {
   const data = await ctx.api.get("/greenhouses");
   const rows = data && Array.isArray(data.greenhouses) ? data.greenhouses : [];
-  const body = rows.length ? lockForm(ctx, rows) : note(ctx.t("greenhouses.none"));
-  const element = h("div", { class: "page greenhouses" }, pageHead(ctx.t("nav.greenhouses"), ctx.t("greenhouses.lead")), section(ctx.t("greenhouses.list"), body));
+  const body = rows.length ? [note(ctx.t("greenhouses.deviceNote")), lockForm(ctx, rows)] : note(ctx.t("greenhouses.none"));
+  const tests = await testSections(ctx, rows);
+  const element = h("div", { class: "page greenhouses" }, pageHead(ctx.t("nav.greenhouses"), ctx.t("greenhouses.lead")), section(ctx.t("greenhouses.list"), body), ...tests);
   return { element };
+}
+
+// One device test block per greenhouse of the caller's that this installation drives.
+async function testSections(ctx, rows) {
+  const own = rows.filter(hasTests);
+  const blocks = await Promise.all(
+    own.map(async (row) => {
+      const data = await ctx.api.get(`/greenhouses/${encodeURIComponent(row.id)}/tests`).catch(() => null);
+      return testSection(ctx, row, data && Array.isArray(data.tests) ? data.tests : []);
+    }),
+  );
+  return blocks.length ? [section(ctx.t("greenhouses.tests.section"), ...blocks)] : [];
 }

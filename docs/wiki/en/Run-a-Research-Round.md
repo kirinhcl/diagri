@@ -52,6 +52,8 @@ Before step 4 the operator can also freeze the analysis script of the protocol (
 
 The operator designs the round, gives the project a model call budget and states the goal. The goal becomes a research task of the orchestrator, which hands the design to the planner.
 
+The console can also build the protocol step by step and make the round and the goal at the end: see [Set up research with the guide](Guided-Setup.md). The requests below are what the guide sends for you.
+
 **Create the project, the protocol and the round.**
 
 ```http
@@ -171,7 +173,7 @@ GET /wb/stages/STAGE_ID/run-sheet
 
 The answer has the full `run_sheet`, its `run_sheet_version` and `run_sheet_digest`, the validation `findings` as they are now, and `blocking`, which is `true` when a finding stops the approval. Reading changes nothing. A model role cannot call this route. There is **no route** to read a saved research protocol.
 
-The `findings` also carry the evidence hints of every set point (the timed actions, feedback rules and care steps): `no_evidence` when it cites no card (a card id that does not exist counts as no card, and `user:...` means you told the planner yourself), `unverified_source` when no operator has verified the card (this holds for every class of card, `local` included: a card the planner proposed is never `local`, because a model cannot propose a local card, and an unverified card always gets the hint), and `uncalibrated` when the card's value was not calibrated against a local measurement. A model cannot claim calibration: a card the planner proposed is stored uncalibrated, and the hint stays after you verify it until you attest the calibration yourself. They are hints and never block the approval. A card counts as verified once an operator has recorded a verification. Read and verify the cards before you approve:
+The `findings` also carry the evidence hints of every set point (the timed actions, feedback rules and care steps): `no_evidence` when it cites no card (a card id that does not exist counts as no card, and `user:...` means you told the planner yourself), `unverified_source` when no operator has verified the card (this holds for every class of card, `local` included: a card the planner proposed is never `local`, because a model cannot propose a local card, and an unverified card always gets the hint), and `uncalibrated` when the card's value was not calibrated against a local measurement. A model cannot claim calibration: a card the planner proposed is stored uncalibrated, and the hint stays after you verify it until you attest the calibration yourself. These three are hints and never block the approval (the hints about a card's fit are listed under "When a card stops being valid" below). A card counts as verified once an operator has recorded a verification. Read and verify the cards before you approve:
 
 ```http
 GET /wb/evidence
@@ -189,6 +191,34 @@ POST /wb/evidence
 ```
 
 A card you enter is verified by you in the same step; the answer has the new `id` to give the planner. Neither call asks for a recent re-authentication.
+
+### When a card stops being valid
+
+A card is never edited. When a better source replaces it, when two sources disagree, or when you find it was wrong, you record a relation between cards:
+
+```http
+POST /wb/evidence/relations
+{"kind": "supersedes", "card_id": "NEW_CARD_ID", "other_card_id": "OLD_CARD_ID", "reason": "the 2025 trial repeats it at higher light"}
+```
+
+`kind` is `supersedes` (`card_id` replaces `other_card_id`; both must be public, or both in the same project), `contradicts` (the two disagree and both stay; a public card and a project card may be joined, but cards of two different projects may not) or `retracts` (`card_id` is taken back; leave `other_card_id` out). A relation you record takes effect at once. When the planner proposes one it waits for you: list them with `GET /wb/evidence/relations?project_id=PROJECT_ID`, then answer with `POST /wb/evidence/relations/RELATION_ID/review`, body `{"decision": "confirmed", "note": "..."}` (a note is required only to confirm a planner proposal between public cards: it then takes effect in every project, and other projects see your note instead of the planner's reason) or `{"decision": "rejected"}`. Confirming checks the rules again, so a proposal whose old card was superseded in the meantime is refused with `relation_already_superseded`; you can still reject it. To end a confirmed relation, `POST /wb/evidence/relations/RELATION_ID/withdraw` with a `reason`. The first review and the first withdrawal stay.
+
+`GET /wb/evidence` then shows each card's `status`: `retracted`, `dependency_invalid`, `superseded` or `active` (a card that is several at once shows the first of these). Add `as_of` (epoch seconds) to see the cards and their status at an earlier time (a card entered later is left out), `status` or `variable` to narrow the list. The evidence page of the workbench has the same filters, with a date and time field for `as_of`.
+
+What this does to a run sheet:
+
+- **Blocking.** Submitting a run sheet, replacing one, and approving a stage are refused while a set point cites a card that is no longer active. The findings are `superseded_source` (it names the card that replaces it), `retracted_source` and `dependency_invalid_source` (the report or snapshot the card rests on was invalidated).
+- **A stage that already runs is not stopped.** Once the stage is past review the same findings only inform. The daily report of a running stage lists up to five such citations under "Evidence no longer valid", with the replacement when there is one.
+- **Hints.** `contested_source` (an active card contradicts it), `pending_relation` (a proposal about the card awaits review), `variable_mismatch`, `evidence_unit_mismatch` (the card's variable or unit differs from the rule's; for a sensor name the catalog does not know only the variables are not compared, the units still are; a card that names no catalog variable is not compared, and one that has a value gets `uncataloged_card` instead), `crop_mismatch`, `uncataloged_card` and `exploratory_finding` (the card comes from a round whose report was not confirmatory).
+
+To keep a result for later, turn a delivered round's conclusion into a card:
+
+```http
+POST /wb/rounds/ROUND_ID/evidence
+{}
+```
+
+The body may add `growth_stage`, `conditions`, `conditions_note`, `value` and `unit`. The card is a verified `local` card, visible and citable only in the round's project, and it remembers the report and the snapshots behind it. If a later correction invalidates either, the card becomes `dependency_invalid` and does not recover; a new round gives a new card. A round converts once, and a report with no conclusion is refused.
 
 ## 3. Approve the run sheet
 
@@ -329,7 +359,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
   "$BASE/wb/analysis/runs"
 ```
 
-The answer has `run_id`, `status` (`succeeded` or `failed`), `exit_code`, `timed_out`, and `stdout` and `stderr`, each cut at 4000 characters. The answer comes when the run is over, after at most 600 seconds. The rest of the daemon, the protection rules and the pump-off included, keeps running meanwhile.
+The answer has `run_id`, `status` (`succeeded` or `failed`), `exit_code`, `timed_out`, and `stdout` and `stderr`, each cut at 4000 characters; the full printed output is kept with the run and goes into the [result export](#export-the-results). The answer comes when the run is over, after at most 600 seconds. The rest of the daemon, the protection rules and the pump-off included, keeps running meanwhile.
 
 The request is refused before the sandbox starts, in this order:
 
@@ -345,6 +375,27 @@ The request is refused before the sandbox starts, in this order:
 A report is analysed under the protocol version its data was collected under, read from the rounds of the snapshots it cites; snapshots of more than one version are refused with `param`. While a script is frozen for that version, the researcher's `publish_research_report` is refused with `state` as long as the run of any snapshot it cites is `none` or `running`. If every run has ended, the report is published: it can be confirmatory when all runs succeeded and nothing else lowers the label, and it is exploratory when one run failed. Without a frozen script nothing changes: the report is exploratory.
 
 There is **no route** to read the report, to read or list research tasks, or to settle a task in `needs_review` or `needs_attention`. An alert of kind `agent_task` in `GET /wb/alerts` tells you that a model task failed or needs attention; for an audit it is `audit_task`, a warning, one per stage.
+
+## Export the results
+
+Once a stage's data has been frozen and checked, the round's results can be downloaded as one zip, to read on your own computer or to hand to another AI model for further analysis. The console has three buttons for it: "Export this round" in the head of the round page, a small export button in each row of the project page's rounds table, and "Export the whole project" in the head of the project page. The zip's texts follow the console's language.
+
+A round's zip holds:
+
+| Path | What it is |
+| --- | --- |
+| `README.md` | What the round is, what every file is for, what is missing and why, and what every column of every table means. Start here. |
+| `report/report.md`, `report/report.json` | The published report, as Markdown for reading and exactly as archived. `report.md` gives the SHA-256 of `report.json`. |
+| `protocol.json` | The protocol version the round ran under. |
+| `analysis/<run>/` | Each analysis run on the round's snapshots: `run.json` (when it ran and how it ended), `script.py` (the frozen script), `stdout.txt` and `stderr.txt` (everything it printed) and `outputs/` (the files it wrote). |
+| `data/stage-<k>-<snapshot>/` | The data tables of each stage's frozen snapshot, the same files as [Training dataset export](Training-Dataset-Export.md), with `croissant.json`. Give these to programs and AI models. |
+| `spreadsheet/stage-<k>-<snapshot>/` | The same tables, safe to open in Excel or LibreOffice. |
+
+The project's zip has a `README.md` and one folder `round-<n>/` per round that can be exported. The README names the rounds left out and why.
+
+A button is greyed out, with the reason beside it, while there is nothing to export: the round's data has not yet passed [data verification](#6-data-verification), or a later correction invalidated the snapshot it was verified on. The files are checked again when you click; if one changed since it was frozen, nothing is downloaded and the console says so. A round whose data would contain held-out outcomes is refused as a whole. Anything else that is missing (no report yet, no analysis run, a report file that changed) is simply left out, and the README says what and why. Runs from before this version did not keep their printed output (it was only shown in the answer to the run, cut at 4000 characters), so their `stdout.txt` and `stderr.txt` are absent. A stage that started but has no complete, checked snapshot is named in the README too.
+
+The zip never holds the raw snapshot files, evidence cards, the conversation with the assistant or the stage history. People appear only as pseudonyms (`op-` and 12 characters). The size limits are `export_max_run_output_bytes` and `export_max_bytes` in the [configuration](Configuration-Reference.md).
 
 ## Steps with no route or command today
 

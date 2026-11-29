@@ -75,6 +75,9 @@ export default {
     "Open the stage page, deal with the reason shown, then continue the stage.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",
   "msg.alert.task_deadline.action": "Open this task in its project; finish it or close it.",
+  "msg.alert.device_test_restore_failed": "A device test could not put the settings back: {channel}.",
+  "msg.alert.device_test_restore_failed.action":
+    "Check the device on site, then on the Greenhouses page retry the restore or confirm you handled it.",
   "msg.alert.run_health": "The run's health checks are failing: {failures}.",
   "msg.alert.run_health.action":
     "Fix the items listed; until then the data of this run cannot be trusted.",
@@ -140,6 +143,10 @@ export default {
     "Rule {rule} and protection {protection} disagree. {channel}: the rule can set {level}, the protection sets {protection_level}.",
   "msg.finding.safety_conflict.action":
     "Change the level so it no longer conflicts with the protection.",
+  "msg.finding.safety_conflict.release":
+    "Rule {rule} can release while protection {protection} still holds. {channel}: the release sets {level}, the protection holds {protection_level}.",
+  "msg.finding.safety_conflict.release.action":
+    "Change the release level or the recovery condition so the two cannot meet.",
   "msg.finding.sampling.validity":
     "Rule {rule}: a reading stays valid for {validity_seconds}, less than the sampling interval of {interval_seconds}.",
   "msg.finding.sampling.validity.action":
@@ -192,6 +199,46 @@ export default {
     "{source_kind} {source} rests on an evidence card whose measurement is not calibrated.",
   "msg.finding.uncalibrated.action":
     "Calibrate the measurement the card relies on first.",
+  "msg.finding.superseded_source":
+    "{source_kind} {source} cites an evidence card that a newer card has replaced.",
+  "msg.finding.superseded_source.action":
+    "{replacement_validity}",
+  "msg.finding.retracted_source":
+    "{source_kind} {source} cites an evidence card that has been retracted: {reason}",
+  "msg.finding.retracted_source.action":
+    "Cite another card or remove the citation.",
+  "msg.finding.dependency_invalid_source":
+    "{source_kind} {source} cites an evidence card built on data that has since been invalidated.",
+  "msg.finding.dependency_invalid_source.action":
+    "Cite another card, or redo the round on valid data.",
+  "msg.finding.contested_source":
+    "{source_kind} {source} cites an evidence card that other cards contradict.",
+  "msg.finding.contested_source.action":
+    "Check the conflicting cards before relying on it.",
+  "msg.finding.pending_relation":
+    "{source_kind} {source} cites an evidence card with relations still awaiting review.",
+  "msg.finding.pending_relation.action":
+    "Review those relations first.",
+  "msg.finding.variable_mismatch":
+    "{source_kind} {source} reads {rule_variable}, but its evidence card is about {card_variable}.",
+  "msg.finding.variable_mismatch.action":
+    "Cite a card about the variable the rule reads.",
+  "msg.finding.evidence_unit_mismatch":
+    "{source_kind} {source} uses unit {rule_unit}, but its evidence card is in {card_unit}.",
+  "msg.finding.evidence_unit_mismatch.action":
+    "Convert one of them, or cite a card in the same unit.",
+  "msg.finding.crop_mismatch":
+    "{source_kind} {source} cites an evidence card for crop {card_taxon}, but the protocol grows {protocol_taxon}.",
+  "msg.finding.crop_mismatch.action":
+    "Cite a card for the protocol's crop.",
+  "msg.finding.uncataloged_card":
+    "{source_kind} {source} cites an evidence card with a value but no catalog variable, so its unit cannot be checked.",
+  "msg.finding.uncataloged_card.action":
+    "Cards are never edited: enter a new card that names the catalog variable, and record that it supersedes this one.",
+  "msg.finding.exploratory_finding":
+    "{source_kind} {source} cites an evidence card from a round labelled {label}, not a confirmatory one.",
+  "msg.finding.exploratory_finding.action":
+    "Treat it as a lead, not a confirmed result.",
   "msg.finding.unknown_treatment":
     "The allocations use treatments the protocol does not define: {treatments}.",
   "msg.finding.unknown_treatment.action":

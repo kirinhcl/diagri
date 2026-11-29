@@ -99,6 +99,16 @@ class DeviceState(Model):
     at: float
 
 
+class ChannelSnapshot(Model):
+    """One channel's AC5 configuration block before a device test, to write back unchanged."""
+
+    channel: Channel
+    block: dict[str, Any]  # the module block, or the pump outlet block, as the device had it
+    level: int | None  # the instant read-back level
+    mode: int | None  # the block's modeType
+    block_digest: str  # content digest of channel and block: a restore refuses a changed block
+
+
 class Capabilities(Model):
     version: str
     sensors: dict[str, str]  # sensor name -> unit
@@ -153,6 +163,13 @@ class RawSample(Model):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class IdleRuntime(Model):
+    """The idle write right and the levels it may write (design 2026-11-24)."""
+
+    right: int
+    levels: tuple[RuleAction, ...]
+
+
 class StageRuntime(Model):
     """What the executor may know about the stage whose run sheet governs the device."""
 
@@ -190,7 +207,7 @@ class StageEventKind(StrEnum):
     PUMP_OFF_UNCONFIRMED = "pump_off_unconfirmed"
     TRANSPORT_UNCONFIRMED = "transport_unconfirmed"
     END_CONDITION_MET = "end_condition_met"
-    END_ACTIONS = "end_actions"  # detail: {"confirmed": bool}
+    END_ACTIONS = "end_actions"  # detail: {"confirmed": bool, "held"?: [channels protection held]}
     ALERT_PAUSE = "alert_pause"
     RULE_PAUSE = "rule_pause"
     MAX_WAIT_EXPIRED = "max_wait_expired"
@@ -237,9 +254,10 @@ class RecordSink(Protocol):
 class StagePort(Protocol):
     """Implemented by the workflow service, read by the executor and the observer."""
 
-    def active_stage(self) -> StageRuntime | None:
+    def active_stage(self, include_released: bool = False) -> StageRuntime | None:
         """The stage whose run sheet currently governs the device, including the last ended
-        stage while the next one waits for review (its care rules keep running)."""
+        stage while the next one waits for review (its care rules keep running). After a
+        greenhouse release there is none, unless ``include_released``."""
         ...
 
     async def report(self, event: StageEvent) -> None: ...
@@ -296,6 +314,16 @@ class ControlPort(Protocol):
 
         Never switches the pump on. Raises ``Denied`` before anything is sent.
         """
+        ...
+
+    async def snapshot(self, channel: Channel) -> ChannelSnapshot:
+        """Read one channel's configuration block; needs no right, writes nothing."""
+        ...
+
+    async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
+        """Write a snapshot's block back under a TEST right; confirmed by mode (and level when
+        the mode is manual). Raises ``Denied`` (``restore_invalid``) for any other right or a
+        changed snapshot."""
         ...
 
     async def irrigate(

@@ -8,6 +8,7 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 
 import logging
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from typing import Any, Literal
 
 from growbridge.archive.clock import Clock
@@ -20,12 +21,14 @@ from growbridge.archive.models import (
     RunSheet,
 )
 from growbridge.planning.treatment import check_treatment
+from growbridge.planning.validate import safety_contradictions
 from growbridge.ports import (
     Actor,
     ControlPort,
     Denied,
     Difference,
     Finding,
+    IdleRuntime,
     StageEvent,
     StageEventKind,
     StageRuntime,
@@ -33,8 +36,9 @@ from growbridge.ports import (
 from growbridge.vocab import Catalog, packaged_catalog
 from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.curie import taxon_problems
-from growbridge.workflow import denials
+from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
+from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
 from growbridge.workflow.states import ROUND_TERMINAL, STAGE_TERMINAL, RoundState, StageState
@@ -100,6 +104,8 @@ class WorkflowService(StageRecovery):
         self.store = WorkflowStore(db)
         self.catalog = catalog or packaged_catalog()
         self.access: Access | None = None  # multi-user rules; set once at assembly
+        self.idle_care: IdleCare | None = None  # idle levels with no current stage; at assembly
+        self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built
         self._unsent: list[dict] = []  # saved in a transaction, not yet handed on
 
     # --- design --------------------------------------------------------------------------------
@@ -391,21 +397,39 @@ class WorkflowService(StageRecovery):
             S.RUNNING,
             "start",
             updates={"started_at": self.clock.now(), "right_number": None},
-            handover=held(stage.care_right, *(holder.care_right for holder in holders)),
+            handover=held(
+                stage.care_right, *(holder.care_right for holder in holders), self._idle_right()
+            ),
             grants=(Grant(RightKind.STAGE, "right_number"), Grant(RightKind.CARE, "care_right")),
             reason="next stage starts",
             round_effect="started",
             extra=lambda _row: self._release_care(holders),
         )
-        return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
+        with self.idle_care.held_back() if self.idle_care else nullcontext():
+            return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
 
     def _check_startable(self, stage: StageRow, sheet: RunSheet) -> None:
+        busy = self.device_tests and self.device_tests.open_test(stage.device_id)
+        if busy:
+            raise device_test_denials.unsettled(busy.greenhouse_id, busy.test_id)
         if conflicts := self.control.safety_conflicts(sheet):
             raise denials.safety_conflict(stage.stage_id, conflicts)
+        # the safety configuration in force may be newer than the sheet's review (spec 7.5)
+        if found := safety_contradictions(sheet, self.control.safety()):
+            raise denials.safety_conflict(stage.stage_id, [f.message for f in found])
         if self.control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
         if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
             raise denials.device_busy(stage, other)
+
+    async def _check_returnable(self, stage: StageRow, sheet: RunSheet) -> None:
+        """What a stage needs before it returns to running (resume_stage, handback): a valid
+        approval, a clear pump interlock and no unsettled actions, checked in that order."""
+        self._check_approval(stage, sheet)
+        if self.control.interlocked():
+            raise denials.pump_unconfirmed(stage.device_id)
+        if unsettled := await self.control.reconcile_unsettled():
+            raise denials.unsettled_actions(stage.stage_id, len(unsettled))
 
     def _release_care(self, holders: tuple[StageRow, ...]) -> None:
         for holder in holders:
@@ -438,11 +462,7 @@ class WorkflowService(StageRecovery):
         if stage.state is not S.PAUSED:
             raise denials.stage_not_resumable(stage)
         sheet = self._sheet(stage)
-        self._check_approval(stage, sheet)
-        if self.control.interlocked():
-            raise denials.pump_unconfirmed(stage.device_id)
-        if unsettled := await self.control.reconcile_unsettled():
-            raise denials.unsettled_actions(stage_id, len(unsettled))
+        await self._check_returnable(stage, sheet)
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
         if diffs:
             raise denials.device_differs_from_run_sheet(stage_id, diffs)
@@ -499,13 +519,16 @@ class WorkflowService(StageRecovery):
         self, stage_id: str, actor: Actor, accept_as_intervention: bool
     ) -> tuple[StageRuntime, tuple[Difference, ...]]:
         """Return a manual stage to automation; the differences to the run sheet's target at
-        this moment are listed, and recorded as an intervention when the operator accepts them."""
+        this moment are listed, and recorded as an intervention when the operator accepts them.
+        It makes resume_stage's checks first; a refusal leaves the stage manual, where the
+        operator can still stop it."""
         require_operator(actor, self.clock.now())
         stage = self.store.stage(stage_id)
         guard_stage(self.access, actor, stage)
         if stage.state is not S.MANUAL or stage.manual_right is None:
             raise denials.stage_not_in_manual(stage)
         sheet = self._sheet(stage)
+        await self._check_returnable(stage, sheet)
         # read first: if the device cannot be read the stage keeps its manual right
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
         self._require_unchanged(stage)  # stopped meanwhile: handing over would end irrigation
@@ -619,9 +642,15 @@ class WorkflowService(StageRecovery):
 
     # --- events from the executor and the observer ---------------------------------------------
 
-    def active_stage(self) -> StageRuntime | None:
-        row = self.store.active()
+    def active_stage(self, include_released: bool = False) -> StageRuntime | None:
+        row = self.store.active(include_released)
         return None if row is None else self._runtime(row)
+
+    def idle_runtime(self) -> IdleRuntime | None:
+        return None if self.idle_care is None else self.idle_care.runtime()
+
+    def _idle_right(self) -> int | None:
+        return None if self.idle_care is None else self.idle_care.right
 
     async def report(self, event: StageEvent) -> None:
         stage = self.store.find_stage(event.stage_id)

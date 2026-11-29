@@ -136,6 +136,14 @@
       ],
       "action": true
     },
+    "device_test_restore_failed": {
+      "params": [
+        "greenhouse_id",
+        "channel",
+        "test_id"
+      ],
+      "action": true
+    },
     "run_health": {
       "params": [
         "failures"
@@ -271,6 +279,16 @@
       ],
       "action": true
     },
+    "safety_conflict.release": {
+      "params": [
+        "rule",
+        "protection",
+        "channel",
+        "level",
+        "protection_level"
+      ],
+      "action": true
+    },
     "sampling.validity": {
       "params": [
         "rule",
@@ -360,6 +378,99 @@
         "source_kind",
         "source",
         "card_id"
+      ],
+      "action": true
+    },
+    "superseded_source": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "replacement_id",
+        "replacement_validity"
+      ],
+      "action": true
+    },
+    "retracted_source": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "reason"
+      ],
+      "action": true
+    },
+    "dependency_invalid_source": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "dependency_id"
+      ],
+      "action": true
+    },
+    "contested_source": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "others"
+      ],
+      "action": true
+    },
+    "pending_relation": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "relations"
+      ],
+      "action": true
+    },
+    "variable_mismatch": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "rule_variable",
+        "card_variable"
+      ],
+      "action": true
+    },
+    "evidence_unit_mismatch": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "rule_unit",
+        "card_unit"
+      ],
+      "action": true
+    },
+    "crop_mismatch": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "card_taxon",
+        "protocol_taxon"
+      ],
+      "action": true
+    },
+    "uncataloged_card": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id"
+      ],
+      "action": true
+    },
+    "exploratory_finding": {
+      "params": [
+        "source_kind",
+        "source",
+        "card_id",
+        "label"
       ],
       "action": true
     },
@@ -1205,6 +1316,13 @@
       "action": true,
       "of": "right_held"
     },
+    "restore_invalid": {
+      "params": [
+        "detail"
+      ],
+      "action": true,
+      "of": "param"
+    },
     "right_channel": {
       "params": [
         "right_id",
@@ -1917,6 +2035,34 @@
       "action": true,
       "of": "scope"
     },
+    "export_not_ready": {
+      "params": [
+        "round_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "export_project_not_ready": {
+      "params": [
+        "project_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "export_holdout_conflict": {
+      "params": [
+        "round_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "export_too_large": {
+      "params": [
+        "limit_bytes"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "model_unregistered": {
       "params": [],
       "action": false,
@@ -2037,6 +2183,11 @@
       "action": false,
       "of": "param"
     },
+    "evidence_card_invalid": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
     "unknown_treatment": {
       "params": [
         "treatment_id"
@@ -2062,6 +2213,107 @@
       ],
       "action": false,
       "of": "quota"
+    },
+    "relation_shape": {
+      "params": [
+        "kind"
+      ],
+      "action": true,
+      "of": "param"
+    },
+    "relation_self": {
+      "params": [],
+      "action": true,
+      "of": "param"
+    },
+    "relation_unknown_card": {
+      "params": [
+        "card_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_cross_scope": {
+      "params": [
+        "kind"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_card_inactive": {
+      "params": [
+        "card_id",
+        "validity"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_already_superseded": {
+      "params": [
+        "card_id",
+        "replacement_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_duplicate": {
+      "params": [
+        "relation_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_not_pending": {
+      "params": [
+        "relation_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_not_confirmed": {
+      "params": [
+        "relation_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "relation_note_required": {
+      "params": [],
+      "action": true,
+      "of": "state"
+    },
+    "round_card_not_delivered": {
+      "params": [
+        "round_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_card_report_unusable": {
+      "params": [
+        "round_id",
+        "problem"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_card_exists": {
+      "params": [
+        "round_id",
+        "card_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_card_no_conclusion": {
+      "params": [
+        "round_id"
+      ],
+      "action": true,
+      "of": "state"
     },
     "origin_not_allowed": {
       "params": [],
@@ -2199,6 +2451,51 @@
       "action": true,
       "of": "state"
     },
+    "plants_not_removed": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "device_test_not_local": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "device_test_not_idle": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "device_test_running": {
+      "params": [
+        "greenhouse_id",
+        "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "device_test_unsettled": {
+      "params": [
+        "greenhouse_id",
+        "test_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "device_test_protected": {
+      "params": [
+        "greenhouse_id",
+        "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "operator_name_length": {
       "params": [
         "max_length"
@@ -2249,6 +2546,18 @@
       "params": [],
       "action": false,
       "of": "model_role"
+    },
+    "guide_not_owner": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
+    "guide_answer_invalid": {
+      "params": [
+        "step"
+      ],
+      "action": true,
+      "of": "param"
     }
   }
 }

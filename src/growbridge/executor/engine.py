@@ -7,7 +7,8 @@ pump on (the only pump action is the dedicated switch-off interlock path).
 Tick order (plan Task 12): interlock pump-off, protection rules, link accounting and the
 disconnect decision, RUNNING (external change, timed actions, feedback rules, end condition, end
 actions), care rules when the stage is not running or under takeover, and the longest-wait check
-of a paused stage. A stage that changes state during a tick is acted on at the next tick.
+of a paused stage. A stage that changes state during a tick is acted on at the next tick. With no
+current stage, the idle levels instead (design 2026-11-24), aligned like care rules.
 """
 
 import asyncio
@@ -41,6 +42,7 @@ from growbridge.ports import (
     ControlPort,
     Denied,
     Difference,
+    IdleRuntime,
     StageEvent,
     StagePort,
     StageRuntime,
@@ -114,11 +116,13 @@ class ExecutorEngine:
         stages: StagePort,
         clock: Clock,
         allow: Callable[[str], bool] | None = None,
+        idle: Callable[[], IdleRuntime | None] | None = None,
     ):
         self.control = control
         self.stages = stages
         self.clock = clock
         self._allow = allow  # storage guard: "experiment_action", "care" or "protection"
+        self._idle_source = idle  # the idle right and levels while there is no current stage
         self._trust = ClockTrust(clock)
         # stages the clock anomaly paused -> the stage right they were paused under
         self._clock_paused: dict[str, int | None] = {}
@@ -133,7 +137,7 @@ class ExecutorEngine:
         self._resent: dict[Channel, float] = {}  # last unverifiable protection re-send
         self._feedback: dict[str, RuleState] = {}
         self._protection: dict[str, RuleState] = {}
-        self._phase: tuple[str, StageState, int | None] | None = None
+        self._phase: tuple[object, ...] | None = None
         self._phase_mono = 0.0
         self._sent: frozenset[str] = frozenset()  # event ids already reported in this phase
 
@@ -177,6 +181,7 @@ class ExecutorEngine:
             await self._protect(tick, stage, mono)  # 2
         outage = self._link.observe(online, mono, now)
         if stage is None:
+            await self._idle(tick, online)
             return
         if outage is not None and await self._after_outage(tick, stage, outage, now):  # 3
             return
@@ -213,13 +218,36 @@ class ExecutorEngine:
         start, resume, handback or run-sheet switch the channels are first aligned and only then
         does the confirmed state become the new baseline.
         """
-        key = None if stage is None else (stage.stage_id, stage.state, stage.right_number)
+        key = self._phase_key(stage)
         if key == self._phase:
             return
         self._phase, self._phase_mono = key, mono
         self._applied, self._feedback, self._failed = {}, {}, {}
         self._unreadable_since = None
         self._sent = frozenset()
+
+    def _phase_key(self, stage: StageRuntime | None) -> tuple[object, ...]:
+        """A stage, its state and stage right; with no stage, the idle right (a new one after a
+        restart or a refused start realigns the device)."""
+        if stage is not None:
+            return (stage.stage_id, stage.state, stage.right_number)
+        idle = self._idle_runtime()
+        return ("idle", None if idle is None else idle.right)
+
+    def _idle_runtime(self) -> IdleRuntime | None:
+        return None if self._idle_source is None else self._idle_source()
+
+    async def _idle(self, tick: _Tick, online: bool) -> None:
+        """No current stage: bring each idle channel to its level, skipping protected ones."""
+        idle = self._idle_runtime()
+        if not online or idle is None:
+            return
+        held = self._protected()
+        for action in idle.levels:
+            if action.channel in held or self._applied.get(action.channel) == action.level:
+                continue
+            cause = f"idle:{action.channel.value}"
+            await self._write(tick, None, idle.right, "care", action, cause, str(idle.right))
 
     # --- 1. interlock -------------------------------------------------------------------------
 
@@ -272,12 +300,21 @@ class ExecutorEngine:
         slot = str(int(since * 1000))
         await self._write(tick, stage, right, "protection", action, f"protect:{rule_id}", slot)
 
-    def _protected(self) -> frozenset[Channel]:
-        """Channels a protection rule is holding; schedules and rules leave them alone."""
+    def _protecting(self) -> dict[Channel, str]:
+        """Each channel an active protection rule holds, with that rule's id. Timed schedules,
+        care, feedback rules and end actions all leave these channels alone (spec 7.4)."""
         safety = self.control.safety()
         rules = () if safety is None else safety.rules
-        active = (r.action.channel for r in rules if self._protection.get(r.id, RuleState()).active)
-        return frozenset(active)
+        active = (r for r in rules if self._protection.get(r.id, RuleState()).active)
+        return {rule.action.channel: rule.id for rule in active}
+
+    def protected_channels(self) -> frozenset[Channel]:
+        """The channels an active protection rule holds now (read by device tests)."""
+        return self._protected()
+
+    def _protected(self) -> frozenset[Channel]:
+        """The channels in ``_protecting``."""
+        return frozenset(self._protecting())
 
     async def _verified(self, action: RuleAction) -> bool | None:
         """Does the device show the level now? ``None`` when the state cannot be read: that is
@@ -442,8 +479,8 @@ class ExecutorEngine:
             judged.append((rule, old, decision))
         chosen = resolve([(rule, decision) for rule, _, decision in judged])
         for rule, old, decision in judged:
-            done = await self._apply_decision(tick, stage, rule.id, old, decision, chosen)
-            self._feedback = {**self._feedback, rule.id: decision.state if done else old}
+            state = await self._apply_decision(tick, stage, rule.id, old, decision, chosen)
+            self._feedback = {**self._feedback, rule.id: state}
         paused = [rule.id for rule, _, decision in judged if decision.pause]
         if paused:
             await self._report(tick, stage, Kind.RULE_PAUSE, paused[0], {"rules": paused})
@@ -456,23 +493,31 @@ class ExecutorEngine:
         old: RuleState,
         decision: Decision,
         chosen: Mapping[Channel, RuleAction],
-    ) -> bool:
-        """Write what a rule decided; False keeps the old rule state so the next tick retries."""
+    ) -> RuleState:
+        """Write what a rule decided and return the rule's next state. A write that did not
+        happen keeps the old state, so the rule acts again on the next tick."""
         action = decision.action
         if action is None:
-            return True
+            return decision.state
         outside = action.channel not in stage.run_sheet.host_channels()
         if outside or chosen.get(action.channel) != action:
-            return True  # not a channel the executor may move, or a higher priority rule won
+            return decision.state  # not a channel the executor may move, or a rule won
         if self._applied.get(action.channel) == action.level:
-            return True
+            return decision.state
+        holder = self._protecting().get(action.channel)
+        if holder is not None:
+            cause = f"rule:{rule_id}: {action.channel.value} held by protection {holder}"
+            tick.denied.append(cause)
+            # the reading was seen: a long hold must not look like a gap that restarts the timer
+            return old.model_copy(update={"last_seen": decision.state.last_seen})
         since = old.since if old.since is not None else self.clock.monotonic()
         slot = str(int(since * 1000))
         cause = f"rule:{rule_id}"
         record = await self._write(
             tick, stage, stage.right_number, "experiment_action", action, cause, slot
         )
-        return record is not None and record.state is ActionState.CONFIRMED
+        confirmed = record is not None and record.state is ActionState.CONFIRMED
+        return decision.state if confirmed else old
 
     async def _end_condition(self, tick: _Tick, stage: StageRuntime, now: float) -> bool:
         if stage.started_at is None or now - stage.started_at < stage.run_sheet.duration_seconds:
@@ -486,17 +531,25 @@ class ExecutorEngine:
         if not stage.end_pending or stage.right_number is None:
             return
         hosted = stage.run_sheet.host_channels()
-        actions = [a for a in stage.run_sheet.end_actions if a.channel in hosted]
+        actions = [
+            a
+            for a in stage.run_sheet.end_actions
+            if a.channel in hosted and a.channel is not Channel.PUMP
+        ]
+        protecting = self._protecting()
+        held = [a.channel for a in actions if a.channel in protecting]
+        tick.denied.extend(f"end:{c.value}: held by protection {protecting[c]}" for c in held)
         results = [
             await self._end_action(tick, stage, action)
             for action in actions
-            if action.channel is not Channel.PUMP
+            if action.channel not in protecting
         ]
         if any(result is None for result in results):
             return  # refused or held back: try again next tick
-        confirmed = all(results)
+        confirmed = all(results)  # a held end action counts as done: the stage ends on time
         key = "confirmed" if confirmed else "unconfirmed"
-        await self._report(tick, stage, Kind.END_ACTIONS, key, {"confirmed": confirmed})
+        detail = {"confirmed": confirmed, **({"held": [c.value for c in held]} if held else {})}
+        await self._report(tick, stage, Kind.END_ACTIONS, key, detail)
 
     async def _end_action(
         self, tick: _Tick, stage: StageRuntime, action: RuleAction

@@ -349,6 +349,11 @@ code {
 .evidence-head code { font-size: 12px; overflow-wrap: anywhere; }
 .evidence-card p { margin: 0; overflow-wrap: anywhere; }
 .evidence-claim { font-size: 15px; font-weight: 600; }
+.evidence-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.evidence-card-focused { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; }
+.filter-bar .field { min-width: 180px; }
+.action-row { display: flex; flex-wrap: wrap; gap: 10px; }
 .row-form { min-width: 230px; }
 .row-form summary {
   cursor: pointer;
@@ -507,3 +512,33 @@ code {
 .tasks-rules summary { cursor: pointer; }
 .tasks-rules summary:hover { color: var(--green-dark); }
 .tasks-rules p { margin: 6px 0 0; }
+
+/* guide page: step rail, the open card, the draft so far */
+.guide-layout { display: grid; grid-template-columns: minmax(150px, 200px) minmax(0, 1fr) minmax(180px, 260px); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .guide-layout { grid-template-columns: minmax(0, 1fr); } }
+.guide-rail { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.guide-rail-button { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font: inherit; text-align: left; }
+button.guide-rail-button { cursor: pointer; color: var(--ink); }
+button.guide-rail-button:hover { background: var(--pale); }
+.guide-rail-item[aria-current="step"] .guide-rail-button { background: var(--pale); color: var(--green); font-weight: 650; }
+.guide-rail-number { min-width: 1.2em; font-size: 12px; color: var(--muted-strong); }
+.guide-rail-status { display: block; font-size: 12px; color: var(--amber); }
+.guide-choices { display: grid; gap: 6px; }
+.guide-choice { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.guide-own[hidden], .guide-choices[hidden] { display: none; }
+.guide-helper { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.guide-review-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; justify-items: start; }
+.guide-draft-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.guide-draft-row { display: grid; gap: 2px; font-size: 14px; overflow-wrap: anywhere; }
+
+/* Device tests on the Greenhouses page (design 2026-11-27) */
+.device-tests { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
+.device-tests:first-of-type { border-top: 0; }
+.device-tests h3 { margin: 0; font-size: 15px; }
+.device-tests h4 { margin: 6px 0 2px; font-size: 13px; }
+.test-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.test-buttons .action { display: contents; }
+.block-note.warn { padding: 8px 12px; border-radius: 10px; background: var(--amber-soft); color: var(--amber); }
+.settle-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.settle-form input { flex: 1 1 220px; min-width: 0; }
+.test-history { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted-strong); }

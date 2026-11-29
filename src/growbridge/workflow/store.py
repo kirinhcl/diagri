@@ -195,6 +195,14 @@ class WorkflowStore:
         )
         return None if row is None else ResearchProtocol.model_validate_json(row["body"])
 
+    def protocol_saved_at(self, protocol_id: str, version: int) -> float | None:
+        """When a protocol version was saved; ``None`` for one that was not."""
+        row = self.db.one(
+            "SELECT created_at FROM wf_protocols WHERE id = ? AND version = ?",
+            (protocol_id, version),
+        )
+        return None if row is None else row["created_at"]
+
     def protocol_variables_before(self, protocol_id: str, version: int) -> frozenset[str]:
         rows = self.db.query(
             "SELECT body FROM wf_protocols WHERE id = ? AND version < ?", (protocol_id, version)
@@ -203,6 +211,14 @@ class WorkflowStore:
         for row in rows:
             declared.update(ResearchProtocol.model_validate_json(row["body"]).variables)
         return frozenset(declared)
+
+    def project_protocols(self, project_id: str) -> tuple[tuple[str, int], ...]:
+        """(id, version) of every protocol version of the project, in the order they were saved."""
+        rows = self.db.query(
+            "SELECT id, version FROM wf_protocols WHERE project_id = ? ORDER BY created_at, rowid",
+            (project_id,),
+        )
+        return tuple((row["id"], row["version"]) for row in rows)
 
     def latest_protocol(self, protocol_id: str, project_id: str) -> ResearchProtocol | None:
         row = self.db.one(
@@ -457,6 +473,15 @@ class WorkflowStore:
         )
         return None if row is None else self._stage_row(row)
 
+    def last_started_on(self, device_id: str) -> StageRow | None:
+        """The device's latest started stage, whatever the state of its round."""
+        row = self.db.one(
+            "SELECT * FROM wf_stages WHERE device_id = ? AND started_at IS NOT NULL"
+            " ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            (device_id,),
+        )
+        return None if row is None else self._stage_row(row)
+
     def live_stage_on(self, device_id: str, stage_id: str) -> str | None:
         """The id of another stage still live or being checked on this device, if any."""
         states = [state.value for state in LIVE_STATES]
@@ -467,15 +492,17 @@ class WorkflowStore:
         )
         return None if row is None else str(row["stage_id"])
 
-    def active(self) -> StageRow | None:
-        """Latest started stage of a round that is not yet delivered or aborted."""
+    def active(self, include_released: bool = False) -> StageRow | None:
+        """Latest started stage of a round that is not yet delivered or aborted; ``None`` when a
+        greenhouse release ended it, unless ``include_released`` (design 2026-11-24, 5.2)."""
         row = self.db.one(
             "SELECT s.* FROM wf_stages s JOIN wf_rounds r ON r.id = s.round_id"
             " WHERE s.started_at IS NOT NULL AND r.state NOT IN (?, ?)"
             " ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1",
             (RoundState.DELIVERED.value, RoundState.ABORTED.value),
         )
-        return None if row is None else self._stage_row(row)
+        stage = None if row is None else self._stage_row(row)
+        return None if stage and stage.care_released and not include_released else stage
 
     def protocol_started(self, protocol_id: str, version: int) -> bool:
         """Whether any stage of any round that runs this protocol version has ever started."""

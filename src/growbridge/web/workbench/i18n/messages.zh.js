@@ -56,6 +56,8 @@ export default {
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
   "msg.alert.task_deadline": "有一个研究任务过了截止时间，需要处理。",
   "msg.alert.task_deadline.action": "请打开项目里的这个任务，处理完或者关闭它。",
+  "msg.alert.device_test_restore_failed": "设备测试没能恢复原来的设置：{channel}。",
+  "msg.alert.device_test_restore_failed.action": "请到现场检查设备，然后在「温室」页重试还原，或确认已在现场处理。",
   "msg.alert.run_health": "这次运行的健康检查没有通过：{failures}。",
   "msg.alert.run_health.action": "请修好列出的这几项；修好前，这次运行的数据不可信。",
   "msg.alert.external_monitor": "外部的{signal}心跳没能送出去。",
@@ -112,6 +114,10 @@ export default {
     "规则{rule}可能把{channel}设为{level}，而保护规则{protection}会设为{protection_level}。",
   "msg.finding.safety_conflict.action":
     "改档位，让它不和保护规则冲突。",
+  "msg.finding.safety_conflict.release":
+    "规则{rule}恢复时会把{channel}设为{level}，而这时保护规则{protection}可能仍要设为{protection_level}。",
+  "msg.finding.safety_conflict.release.action":
+    "改恢复时的档位，或改恢复条件，让它和保护规则的触发条件不会同时成立。",
   "msg.finding.sampling.validity":
     "规则{rule}：读数的有效期是{validity_seconds}，短于采样间隔{interval_seconds}。",
   "msg.finding.sampling.validity.action":
@@ -164,6 +170,46 @@ export default {
     "{source_kind}{source}依据的证据卡，其测量没有校准。",
   "msg.finding.uncalibrated.action":
     "先校准这张证据卡依据的测量。",
+  "msg.finding.superseded_source":
+    "{source_kind}{source}引用的证据卡已被新卡取代。",
+  "msg.finding.superseded_source.action":
+    "{replacement_validity}",
+  "msg.finding.retracted_source":
+    "{source_kind}{source}引用的证据卡已被撤销：{reason}",
+  "msg.finding.retracted_source.action":
+    "改引用其他证据卡，或去掉这条引用。",
+  "msg.finding.dependency_invalid_source":
+    "{source_kind}{source}引用的证据卡所依据的数据已经失效。",
+  "msg.finding.dependency_invalid_source.action":
+    "改引用其他证据卡，或在有效数据上重做这一轮。",
+  "msg.finding.contested_source":
+    "{source_kind}{source}引用的证据卡与其他卡相矛盾。",
+  "msg.finding.contested_source.action":
+    "先核对相互矛盾的证据卡再采用。",
+  "msg.finding.pending_relation":
+    "{source_kind}{source}引用的证据卡还有待审核的关系。",
+  "msg.finding.pending_relation.action":
+    "先审核这些关系。",
+  "msg.finding.variable_mismatch":
+    "{source_kind}{source}读取的是{rule_variable}，而它的证据卡讲的是{card_variable}。",
+  "msg.finding.variable_mismatch.action":
+    "改引用讲同一变量的证据卡。",
+  "msg.finding.evidence_unit_mismatch":
+    "{source_kind}{source}用的单位是{rule_unit}，而它的证据卡用{card_unit}。",
+  "msg.finding.evidence_unit_mismatch.action":
+    "换算其中一个，或改引用同单位的证据卡。",
+  "msg.finding.crop_mismatch":
+    "{source_kind}{source}引用的证据卡针对作物{card_taxon}，而协议种的是{protocol_taxon}。",
+  "msg.finding.crop_mismatch.action":
+    "改引用针对协议作物的证据卡。",
+  "msg.finding.uncataloged_card":
+    "{source_kind}{source}引用的证据卡有数值但没有目录变量，无法核对单位。",
+  "msg.finding.uncataloged_card.action":
+    "证据卡不能修改：请录一张写明目录变量的新卡，并记录它取代这张卡。",
+  "msg.finding.exploratory_finding":
+    "{source_kind}{source}引用的证据卡来自标为{label}的轮次，不是确认性的。",
+  "msg.finding.exploratory_finding.action":
+    "只把它当作线索，不当作已确认的结果。",
   "msg.finding.unknown_treatment":
     "分配里用了协议没有定义的处理：{treatments}。",
   "msg.finding.unknown_treatment.action":

@@ -120,6 +120,7 @@ _register(
     ("right_needs_operator", ("right_id",)),
 )
 _register("right_held", ("right_held", ("device_id", "stage_id")))
+_register("param", ("restore_invalid", ("detail",)))
 _register(
     "scope",
     ("right_channel", ("right_id", "channel")),
@@ -288,6 +289,13 @@ _register(
     ("mixed_protocol", ()),
     ("holdout_rows", ("project_id",)),  # the plan names holdout_id; the site holds only the project
 )
+_register(
+    "state",
+    ("export_not_ready", ("round_id",)),
+    ("export_project_not_ready", ("project_id",)),
+    ("export_holdout_conflict", ("round_id",)),
+    ("export_too_large", ("limit_bytes",)),
+)
 _register("model_unregistered", ("model_unregistered", ()), action=False)
 _register("sandbox_unavailable", ("sandbox_unavailable", ()))
 _register("clock_unsynced", ("clock_unsynced", ()))
@@ -325,6 +333,7 @@ _register(
     ("duplicate_experiment", ("experiment_id",)),
     ("table_invalid", ("detail",)),
     ("operator_only_evidence", ()),
+    ("evidence_card_invalid", ()),
     ("unknown_treatment", ("treatment_id",)),
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
     ("snapshots_mixed_protocol", ()),
@@ -332,6 +341,29 @@ _register(
     action=False,
 )
 _register("quota", ("quota_proposal_limit", ("max_proposals",)), action=False)
+
+# --- evidence relations (archive/evidence_relations.py) ----------------------------------------
+_register("param", ("relation_shape", ("kind",)), ("relation_self", ()))
+_register(
+    "state",
+    ("relation_unknown_card", ("card_id",)),
+    ("relation_cross_scope", ("kind",)),
+    ("relation_card_inactive", ("card_id", "validity")),
+    ("relation_already_superseded", ("card_id", "replacement_id")),
+    ("relation_duplicate", ("relation_id",)),
+    ("relation_not_pending", ("relation_id", "state")),
+    ("relation_not_confirmed", ("relation_id", "state")),
+    ("relation_note_required", ()),
+)
+
+# --- a round's conclusion as a card (research/round_cards.py) ----------------------------------
+_register(
+    "state",
+    ("round_card_not_delivered", ("round_id", "state")),
+    ("round_card_report_unusable", ("round_id", "problem")),
+    ("round_card_exists", ("round_id", "card_id")),
+    ("round_card_no_conclusion", ("round_id",)),
+)
 
 # --- root app (/api) and its browser sessions (api.py, dashboard.py) ----------------------------
 _register("entry", ("origin_not_allowed", ()), ("use_workbench", ()))
@@ -361,6 +393,12 @@ _register(
     ("owner_still_active", ("project_id", "owner")),
     ("project_has_unfinished_stages", ("project_id",)),
     ("operator_not_active", ("name",)),
+    ("plants_not_removed", ("greenhouse_id",)),
+    ("device_test_not_local", ("greenhouse_id",)),
+    ("device_test_not_idle", ("greenhouse_id",)),
+    ("device_test_running", ("greenhouse_id", "channel")),
+    ("device_test_unsettled", ("greenhouse_id", "test_id")),
+    ("device_test_protected", ("greenhouse_id", "channel")),
 )
 _register(
     "param",
@@ -373,3 +411,5 @@ _register(
     ("account_change_refused", ("detail",)),
 )
 _register("model_role", ("model_drafts_through_tools", ()), action=False)
+_register("state", ("guide_not_owner", ()), action=False)
+_register("param", ("guide_answer_invalid", ("step",)))

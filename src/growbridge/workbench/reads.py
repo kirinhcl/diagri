@@ -19,6 +19,7 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.readings import DEFAULT_POINTS, MAX_POINTS, bucketed_samples
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
+from growbridge.export.readiness import export_state
 from growbridge.observer.alerts import Alert, AlertBook, awaits_reading
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.ports import Actor, ControlPort, Denied
@@ -311,7 +312,7 @@ def add_read_routes(
     device_id: str = "",
 ) -> None:
     _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, access)
-    _project_routes(router, operator, workflow, tasks, budget, access)
+    _project_routes(router, operator, workflow, tasks, budget, access, archive)
     _stage_read_routes(router, operator, workflow, archive, clock, access)
     environment = (router, operator, workflow, archive, control, clock, alerts, access)
     add_environment_routes(*environment, max_pump_seconds=max_pump_seconds, device_id=device_id)
@@ -364,7 +365,17 @@ def _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, acc
         return {"items": _by_age(kept), "truncated": truncated}
 
 
-def _project_routes(router, operator, workflow, tasks, budget, access=None) -> None:
+def _with_export(store, archive, detail: dict) -> dict:
+    """Each round's export state from table lookups only, and whether any round can export."""
+    rounds = [
+        {**row, "export": export_state(store, archive, row["round_id"]).model_dump(mode="json")}
+        for row in detail["rounds"]
+    ]
+    ready = any(row["export"]["ready"] for row in rounds)
+    return {**detail, "rounds": rounds, "export_ready": ready}
+
+
+def _project_routes(router, operator, workflow, tasks, budget, access=None, archive=None) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
 
     @router.get("/projects")
@@ -386,7 +397,7 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None) -> N
             )
         listed = () if tasks is None else tasks.list(project_id)[:TASK_LIMIT]
         return {
-            **detail,
+            **_with_export(workflow.store, archive, detail),
             "budget": _budget_view(budget, project_id),
             "tasks": [task.model_dump(mode="json") for task in listed],
         }

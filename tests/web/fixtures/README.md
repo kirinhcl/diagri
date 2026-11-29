@@ -58,8 +58,11 @@ against the server's enums and literals.
 | project.json | `/projects/{project_id}` (Lettuce light series) |
 | holdouts.json | `/holdouts?project_id={project_id}` |
 | greenhouses.json | `/greenhouses` (multi-user; synthetic) |
+| greenhouse-tests.json | `/greenhouses/{id}/tests` (device tests; synthetic) |
 | admin-operators.json | `/admin/operators` (multi-user; synthetic) |
 | admin-locks.json | `/admin/locks` (multi-user; synthetic) |
+| guide-session.json | `/guide/sessions/{session_id}` (a new session, nothing answered; shape of the real answer, synthetic ids) |
+| guide-options-crop.json | `/guide/sessions/{session_id}/steps/crop` (four of the real crop options; `guide-options-question.json` is the real answer for the question step, with no options; other steps read `guide-options-<step>.json`, which a test supplies) |
 | conversation.json | `/projects/{project_id}/conversation?after=0` |
 | round.json | `/rounds/{round_id}` (delivered round) |
 | report.json | `/rounds/{round_id}/report` |
@@ -73,6 +76,7 @@ against the server's enums and literals.
 | safety-none.json | `/safety` when no limits are approved yet (`{"safety": null, "highest_version": null}`, synthetic; give it as `fixtures: {"safety.json": ...}`) |
 | alerts.json | `/alerts` |
 | evidence.json | `/evidence` |
+| evidence-relations.json | `/evidence/relations` (synthetic, no relations) |
 | compute.json | `/compute` (synthetic) |
 | variables.json, variables-pending.json | `/experiments/{experiment_id}/variables` of the ended stage's and of `stage-dev`'s experiment (synthetic) |
 
@@ -121,3 +125,8 @@ or not (`null` before the first approval); a new approval must go above it. Adde
 captured: safety.json's set is version 1 and the only one approved, so its `highest_version` is `1`;
 safety-none.json has nothing approved, so `null`. A recovery leaves `safety` null while
 `highest_version` keeps its number; safety-form.test.mjs gives that case inline.
+
+The result export added `export` (`{ready, reason}`) by hand, following the server's rules: in
+round.json ready (the delivered round has a snapshot), in round-pending.json not ready with
+`export_not_ready` (no snapshot yet), in each round row of project.json ready, and project.json's
+`export_ready` true.

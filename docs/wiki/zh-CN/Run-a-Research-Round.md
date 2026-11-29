@@ -52,6 +52,8 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 
 操作员设计这一轮，给项目定下模型调用预算，然后提出目标。目标会成为编排 Agent 的一个研究任务，编排 Agent 再把设计工作交给计划 Agent。
 
+控制台也可以一步一步建立协议，并在最后建轮次、提出目标：见[用引导建立研究](Guided-Setup.md)。下面的请求就是引导替你发出的那些。
+
 **创建项目、协议和轮次。**
 
 ```http
@@ -171,7 +173,7 @@ GET /wb/stages/STAGE_ID/run-sheet
 
 响应里有完整的 `run_sheet`、它的 `run_sheet_version` 和 `run_sheet_digest`、此刻的校验结果 `findings`，以及 `blocking`：有阻断性问题、批准会被拒绝时为 `true`。读取不改变任何东西。模型角色调不了这个路由。读取已保存的研究协议**无路由**。
 
-`findings` 里还有每个设定值（定时动作、反馈规则和养护步骤）的证据提示：`no_evidence` 表示它没有引用任何证据卡（引用了不存在的卡 ID 同样算没有，`user:...` 表示是你自己告诉计划 Agent 的）；`unverified_source` 表示这张卡还没有任何操作员核实（每个类别的卡都一样，包括 `local`：模型不能提议 `local` 卡，所以计划 Agent 提议的卡不会是 `local`；未核实的卡一律带这个提示）；`uncalibrated` 表示这张卡的数值没有用本地测量校准过。模型不能声称已校准：计划 Agent 提议的卡以“未校准”保存，你核实之后这个提示仍然保留，直到你自己证明它校准过。它们只是提示，不阻塞审批。操作员记录了核实之后，这张卡才算已核实。批准之前先读卡、核实卡：
+`findings` 里还有每个设定值（定时动作、反馈规则和养护步骤）的证据提示：`no_evidence` 表示它没有引用任何证据卡（引用了不存在的卡 ID 同样算没有，`user:...` 表示是你自己告诉计划 Agent 的）；`unverified_source` 表示这张卡还没有任何操作员核实（每个类别的卡都一样，包括 `local`：模型不能提议 `local` 卡，所以计划 Agent 提议的卡不会是 `local`；未核实的卡一律带这个提示）；`uncalibrated` 表示这张卡的数值没有用本地测量校准过。模型不能声称已校准：计划 Agent 提议的卡以“未校准”保存，你核实之后这个提示仍然保留，直到你自己证明它校准过。这三条只是提示，不阻塞审批（关于卡是否适用的提示，见下面的“卡不再有效时”）。操作员记录了核实之后，这张卡才算已核实。批准之前先读卡、核实卡：
 
 ```http
 GET /wb/evidence
@@ -189,6 +191,34 @@ POST /wb/evidence
 ```
 
 你录入的卡由你当场核实；响应里的 `id` 就是要告诉计划 Agent 的卡编号。这两个调用都不要求近期重新认证。
+
+### 卡不再有效时
+
+卡从不修改。有更好的来源取代它，两个来源互相矛盾，或者你发现它错了，就记一条卡与卡之间的关系：
+
+```http
+POST /wb/evidence/relations
+{"kind": "supersedes", "card_id": "NEW_CARD_ID", "other_card_id": "OLD_CARD_ID", "reason": "the 2025 trial repeats it at higher light"}
+```
+
+`kind` 是 `supersedes`（`card_id` 取代 `other_card_id`；两张卡必须都是公开卡，或都在同一个项目里）、`contradicts`（两者互相矛盾，都保留；公开卡与项目卡之间可以记，两个不同项目的卡之间不行）或 `retracts`（收回 `card_id`；不填 `other_card_id`）。你记下的关系立即生效。计划 Agent 提议的关系要等你处理：用 `GET /wb/evidence/relations?project_id=PROJECT_ID` 列出，再用 `POST /wb/evidence/relations/RELATION_ID/review` 回答，body 为 `{"decision": "confirmed", "note": "..."}`（只有确认计划 Agent 在公开卡之间的提议时才必须写说明：这样的提议会在所有项目里生效，其他项目看到的是你的说明，而不是计划 Agent 的理由）或 `{"decision": "rejected"}`。确认时会再检查一遍规则，所以旧卡在此期间已被取代的提议会以 `relation_already_superseded` 拒绝；你仍然可以驳回它。要结束一条已确认的关系，用 `POST /wb/evidence/relations/RELATION_ID/withdraw`，带上 `reason`。第一次审核和第一次撤销为准。
+
+之后 `GET /wb/evidence` 会给每张卡显示 `status`：`retracted`、`dependency_invalid`、`superseded` 或 `active`（同时符合几种的，显示其中排在前面的）。加上 `as_of`（epoch 秒）可以看更早时刻的卡和状态（之后才录入的卡不列出），加 `status` 或 `variable` 可以缩小列表。工作台的证据页有同样的筛选，`as_of` 用日期时间框来选。
+
+这对运行单的影响：
+
+- **阻断。** 只要某个设定值引用了不再有效的卡，提交运行单、替换运行单和批准阶段都会被拒绝。对应的问题是 `superseded_source`（会指出取代它的卡）、`retracted_source` 和 `dependency_invalid_source`（卡所依据的报告或快照已失效）。
+- **已经在运行的阶段不会被停掉。** 阶段过了审阅之后，同样的问题只作提示。运行中阶段的日报，会在“Evidence no longer valid”下列出最多五条这样的引用，有替代卡时一并写出。
+- **提示。** `contested_source`（有一张有效的卡与它矛盾）、`pending_relation`（有关于这张卡的提议在等审核）、`variable_mismatch`、`evidence_unit_mismatch`（卡的变量或单位与规则的不同；规则的传感器名不在目录里时，只是不比对变量，单位仍然比对；没有填目录变量的卡不做比对，它若带数值，则给出 `uncataloged_card`）、`crop_mismatch`、`uncataloged_card` 和 `exploratory_finding`（卡来自报告不是确证性的轮次）。
+
+要把一个结果留给以后用，把已交付轮次的结论转成卡：
+
+```http
+POST /wb/rounds/ROUND_ID/evidence
+{}
+```
+
+body 里可以加 `growth_stage`、`conditions`、`conditions_note`、`value` 和 `unit`。这张卡是已核实的 `local` 卡，只在这一轮所属的项目里可见、可引用，并记着它背后的报告和快照。之后的更正只要让其中任何一个失效，这张卡就变成 `dependency_invalid`，不会恢复；新开一轮才有新的卡。一轮只能转一次，没有结论的报告会被拒绝。
 
 ## 3. 批准运行单
 
@@ -329,7 +359,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
   "$BASE/wb/analysis/runs"
 ```
 
-响应有 `run_id`、`status`（`succeeded` 或 `failed`）、`exit_code`、`timed_out`，以及 `stdout` 和 `stderr`，各截到 4000 个字符。运行结束时才有响应，最长 600 秒。守护进程的其余部分，包括保护规则和关泵，在这期间照常运行。
+响应有 `run_id`、`status`（`succeeded` 或 `failed`）、`exit_code`、`timed_out`，以及 `stdout` 和 `stderr`，各截到 4000 个字符；完整的打印输出和这次运行一起保存，会放进[结果导出](#导出结果)。运行结束时才有响应，最长 600 秒。守护进程的其余部分，包括保护规则和关泵，在这期间照常运行。
 
 请求会在沙箱启动之前按下面的顺序被拒绝：
 
@@ -345,6 +375,27 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 报告按它的数据被收集时所在的协议版本来分析，这个版本从它引用的快照所属的轮次读出；快照来自不止一个版本，就以 `param` 被拒绝。那个版本已经冻结脚本时，只要研究 Agent 的 `publish_research_report` 引用的快照里有任何一份的运行状态是 `none` 或 `running`，它就以 `state` 被拒绝。所有运行都结束后，报告才会发布：所有运行都成功、也没有别的原因压低标签时，它可以是确认性的；有一次运行失败，它就是探索性的。没有冻结脚本时一切照旧：报告是探索性的。
 
 读取报告、读取或列出研究任务、处理 `needs_review` 或 `needs_attention` 的任务，都**无路由**。`GET /wb/alerts` 里类型为 `agent_task` 的告警，说明某个模型任务失败了或者需要处理；监察任务对应的是 `audit_task`，警告级，每个阶段一条。
+
+## 导出结果
+
+某个阶段的数据冻结并校验通过后，这一轮的结果就可以下载成一个压缩包，在自己电脑上查看，或者交给其他 AI 模型做进一步分析。控制台有三个地方可以导出：轮次页页头的"导出本轮结果"，项目页轮次表每一行的小导出按钮，以及项目页页头的"导出整个项目"。压缩包里的说明文字跟随控制台的语言。
+
+单轮的压缩包里有：
+
+| 路径 | 是什么 |
+| --- | --- |
+| `README.md` | 这一轮是什么、每个文件做什么用、缺了什么以及为什么、每张表每一列的含义。先看这个。 |
+| `report/report.md`、`report/report.json` | 发布的报告：Markdown 版方便阅读，JSON 版和档案里一模一样。`report.md` 里写着 `report.json` 的 SHA-256。 |
+| `protocol.json` | 这一轮所用的方案版本。 |
+| `analysis/<运行>/` | 这一轮快照上的每次分析运行：`run.json`（何时运行、怎样结束）、`script.py`（冻结的脚本）、`stdout.txt` 和 `stderr.txt`（运行时打印的全部内容）、`outputs/`（脚本写出的文件）。 |
+| `data/stage-<k>-<快照>/` | 每个阶段冻结快照的数据表，和[训练数据集导出](Training-Dataset-Export.md)的文件相同，并附 `croissant.json`。给程序和 AI 模型用这个文件夹。 |
+| `spreadsheet/stage-<k>-<快照>/` | 同样的表格，可以放心用 Excel 或 LibreOffice 打开。 |
+
+整个项目的压缩包里有一个 `README.md`，以及每个能导出的轮次各一个文件夹 `round-<n>/`。README 会列出没有放进去的轮次和原因。
+
+还没有可导出的内容时，按钮是灰的，旁边写着原因：这一轮的数据还没有通过[数据核验](#6-数据核验)，或者核验所用的快照被后来的更正作废了。点击时会重新校验文件；如果冻结后有文件被改动，就什么都不下载，控制台会说明原因。数据里会包含留出结果的轮次整轮拒绝导出。其他缺失的部分（还没有报告、没有分析运行、报告文件被改动）只是不放进去，README 会写明缺了什么、为什么。这个版本之前的分析运行没有保存打印输出（只在运行的响应里显示，截到 4000 个字符），所以没有 `stdout.txt` 和 `stderr.txt`。已经开始、但没有完整并校验通过的快照的阶段，README 里也会写明。
+
+压缩包里始终不包含原始快照文件、证据卡片、和助手的对话以及阶段历史。人员只以化名出现（`op-` 加 12 个字符）。大小上限是[配置](Configuration-Reference.md)里的 `export_max_run_output_bytes` 和 `export_max_bytes`。
 
 ## 目前没有路由或命令的步骤
 

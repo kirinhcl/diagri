@@ -7,7 +7,7 @@ ignored. Model roles may read and may submit a draft run sheet, nothing else.
 
 import hmac
 from collections.abc import Mapping
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import (
@@ -29,6 +30,8 @@ from growbridge.archive.models import (
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
+from growbridge.export.service import ExportService, ExportSources, LazyPseudonym
+from growbridge.guide.store import GuideStore
 from growbridge.jsonsafe import json_safe
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
@@ -49,14 +52,19 @@ from growbridge.workbench.auth import (
 from growbridge.workbench.common import REQUEST_ID, Body, rejected
 from growbridge.workbench.compute import add_compute_routes
 from growbridge.workbench.evidence import add_evidence_routes
+from growbridge.workbench.evidence_relations import add_evidence_relation_routes
+from growbridge.workbench.export import add_export_routes
 from growbridge.workbench.greenhouses import add_greenhouse_routes
+from growbridge.workbench.guide import add_guide_routes
 from growbridge.workbench.holdouts import add_holdout_routes
 from growbridge.workbench.manual_tasks import add_manual_task_routes
 from growbridge.workbench.reads import add_read_routes
+from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
 from growbridge.workbench.scope import project_read, project_write, stage_read, stage_write
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
+from growbridge.workflow.device_test import DeviceTests
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
@@ -237,9 +245,12 @@ class Workbench:
         access: Access | None = None,
         locks: GreenhouseLocks | None = None,
         notes: DeviceNotes | None = None,
+        guide: GuideStore | None = None,
+        tests: DeviceTests | None = None,
     ):
         self.access = access  # multi-user rules; None when multi_user is off
         self.locks = locks
+        self.device_tests = tests
         self.workflow = workflow
         self.control = control
         self.archive = archive
@@ -284,8 +295,14 @@ class Workbench:
             archive,
             conversation,
             access=access,
+            holdout=holdout,
         )
-        add_evidence_routes(self.router, self.operator, archive)
+        self._export_routes(archive, runner, holdout)
+        add_evidence_routes(self.router, self.operator, archive, workflow, access)
+        add_evidence_relation_routes(self.router, self.operator, archive, access)
+        add_round_card_routes(self.router, self.operator, archive, workflow, holdout, access)
+        if guide is not None:
+            add_guide_routes(self.router, self.operator, workflow, guide, access)
         add_manual_task_routes(
             self.router, self.operator, self.on_site, workflow, archive, control, self.clock, access
         )
@@ -297,9 +314,30 @@ class Workbench:
         if compute is not None and tasks is not None:
             add_compute_routes(self.router, self.operator, self.fresh, compute, tasks, access)
         if access is not None and locks is not None:
-            add_greenhouse_routes(self.router, self.operator, self.fresh, locks, access)
+            add_greenhouse_routes(
+                self.router, self.operator, self.fresh, locks, access, self.device_tests
+            )
             routes = (self.router, self.operator, self.fresh, operators, locks, workflow.store)
             add_admin_routes(*routes, access)
+
+    def _export_routes(
+        self, archive: Archive | None, runner: ConfirmatoryRunner | None, holdout: Any
+    ) -> None:
+        """The result downloads; they need an archive to export from."""
+        if archive is None:
+            return
+        folder = self.settings.data_dir / "export"
+        sources = ExportSources(
+            workflow=self.workflow,
+            archive=archive,
+            runner=runner,
+            holdout=holdout,
+            pseudonym=LazyPseudonym(folder / "pseudonym.key"),
+            software_version=__version__,
+            max_run_output_bytes=self.settings.export_max_run_output_bytes,
+        )
+        service = ExportService(sources, self.settings.export_max_bytes, folder / "tmp")
+        add_export_routes(self.router, self.operator, service, self.workflow, self.access)
 
     # --- who is calling ------------------------------------------------------------------------
 
@@ -732,6 +770,8 @@ def create_workbench(
     access: Access | None = None,
     locks: GreenhouseLocks | None = None,
     notes: DeviceNotes | None = None,
+    guide: GuideStore | None = None,
+    tests: DeviceTests | None = None,
 ) -> APIRouter:
     """The ``/wb`` router. ``alerts`` adds the alert list and mark-as-read routes when given;
     ``tasks`` and ``budget`` together add the call budget and research goal routes; ``runner``
@@ -740,4 +780,6 @@ def create_workbench(
     the goal routes) records each goal and adds the project conversation read."""
     args = (workflow, control, archive, operators, settings, role_tokens)
     more = (alerts, tasks, budget, runner, holdout, compute, conversation)
-    return Workbench(*args, *more, access=access, locks=locks, notes=notes).router
+    return Workbench(
+        *args, *more, access=access, locks=locks, notes=notes, guide=guide, tests=tests
+    ).router

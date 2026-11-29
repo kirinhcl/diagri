@@ -393,3 +393,42 @@ def round_already_ended(round_id: str, state: str) -> Denied:
         reason="round_already_ended",
         params={"round_id": round_id, "state": state},
     )
+
+
+# --- result export -------------------------------------------------------------------------------
+
+
+def export_not_ready(round_id: str) -> Denied:
+    return Denied(
+        "state",
+        "this round has no frozen data snapshot to export",
+        reason="export_not_ready",
+        params={"round_id": round_id},
+    )
+
+
+def export_project_not_ready(project_id: str) -> Denied:
+    return Denied(
+        "state",
+        "no round of this project has frozen data to export",
+        reason="export_project_not_ready",
+        params={"project_id": project_id},
+    )
+
+
+def export_holdout_conflict(round_id: str) -> Denied:
+    return Denied(
+        "state",
+        "held-out outcomes would enter the export; nothing was exported",
+        reason="export_holdout_conflict",
+        params={"round_id": round_id},
+    )
+
+
+def export_too_large(limit_bytes: int) -> Denied:
+    return Denied(
+        "state",
+        f"the export is larger than {limit_bytes} bytes",
+        reason="export_too_large",
+        params={"limit_bytes": limit_bytes},
+    )

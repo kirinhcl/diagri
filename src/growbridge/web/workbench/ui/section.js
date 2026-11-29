@@ -1,6 +1,6 @@
 // Building blocks shared by the project, round and stage pages.
 import { formatAge, formatDateTime } from "../format.js";
-import { confirmAction } from "./dialog.js";
+import { confirmAction, confirmWithTick } from "./dialog.js";
 import { clear, h } from "./dom.js";
 import { errorDetail, errorLines } from "./forms.js";
 
@@ -11,7 +11,7 @@ export function timeText(ctx, epoch) {
   return formatDateTime(epoch, siteZone(ctx), ctx.lang, nowSeconds(ctx));
 }
 
-function siteZone(ctx) {
+export function siteZone(ctx) {
   return (ctx.me && ctx.me.timezone) || "UTC";
 }
 
@@ -35,9 +35,10 @@ export function timeCell(ctx, epoch) {
   return h("time", { text, attrs: { datetime: new Date(epoch * 1000).toISOString(), title: full } });
 }
 
-export function pageHead(title, lead) {
+// The page's title and lead; `action` (a button block) sits beside them.
+export function pageHead(title, lead, action = null) {
   const text = h("div", {}, h("h1", { text: title }), lead ? h("p", { class: "page-lead", text: lead }) : null);
-  return h("header", { class: "page-head" }, text);
+  return h("header", { class: "page-head" }, text, action);
 }
 
 // A titled block of a page; the heading names the section for assistive technology.
@@ -190,12 +191,14 @@ export function showErrors(box, error, ctx) {
 }
 
 // A button that asks first. run() does the write; a refusal is written under the button.
-export function confirmedButton(ctx, { label, title, lines = [], tone = "quiet", run }) {
+// With tickLabel the dialog also needs that box ticked before it confirms.
+export function confirmedButton(ctx, { label, title, lines = [], tone = "quiet", run, tickLabel }) {
   const box = errorBox();
   const button = h("button", { class: ["button", `button-${tone}`], attrs: { type: "button" }, text: label });
   button.addEventListener("click", async () => {
     box.hidden = true;
-    if (!(await confirmAction(ctx.t, { title, lines, confirmLabel: label }))) return;
+    const ask = tickLabel ? confirmWithTick : confirmAction;
+    if (!(await ask(ctx.t, { title, lines, confirmLabel: label, tickLabel }))) return;
     button.disabled = true;
     try {
       await run();

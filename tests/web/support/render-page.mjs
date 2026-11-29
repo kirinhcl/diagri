@@ -51,10 +51,15 @@ const ROUTES = [
   [/^\/safety$/, () => "safety.json"],
   [/^\/alerts$/, () => "alerts.json"],
   [/^\/evidence$/, () => "evidence.json"],
+  [/^\/evidence\/relations$/, () => "evidence-relations.json"],
   [/^\/compute$/, () => "compute.json"],
   [/^\/greenhouses$/, () => "greenhouses.json"],
+  [/^\/greenhouses\/[^/]+\/tests$/, () => "greenhouse-tests.json"],
   [/^\/admin\/operators$/, () => "admin-operators.json"],
   [/^\/admin\/locks$/, () => "admin-locks.json"],
+  [/^\/guide\/sessions\/[^/]+$/, () => "guide-session.json"],
+  [/^\/guide\/sessions\/[^/]+\/review$/, () => "guide-review.json"],
+  [/^\/guide\/sessions\/[^/]+\/steps\/([a-z]+)$/, ([step]) => `guide-options-${step}.json`],
 ];
 
 function stageFixture(id, part, pending) {
@@ -81,6 +86,7 @@ function fixtureFor(path, pending) {
 }
 
 // `answers` maps a POST path to a function giving its answer (or throwing a refusal); others get {}.
+// A key "GET <path>" (no query string) does the same for a read, before any fixture.
 function fakeApi(files, answers = {}) {
   const pending = {
     round: files["round-pending.json"]?.round_id,
@@ -89,6 +95,11 @@ function fakeApi(files, answers = {}) {
   };
   const calls = [];
   const get = async (path) => {
+    const read = answers[`GET ${String(path).split("?")[0]}`];
+    if (typeof read === "function") {
+      calls.push({ method: "GET", path, fixture: null });
+      return read();
+    }
     const name = fixtureFor(path, pending);
     const found = name !== null && Object.hasOwn(files, name) && files[name] !== null;
     calls.push({ method: "GET", path, fixture: found ? name : null });

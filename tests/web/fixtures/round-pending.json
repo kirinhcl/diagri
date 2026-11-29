@@ -18,5 +18,9 @@
       "stage_index": 1,
       "phase": "vegetative"
     }
-  ]
+  ],
+  "export": {
+    "ready": false,
+    "reason": "export_not_ready"
+  }
 }

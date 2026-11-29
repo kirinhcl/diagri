@@ -36,6 +36,12 @@ def test_lock_flow_over_http(bench):
     assert states(bob)["gh-03"]["state"] == "free"
 
 
+def test_rows_say_which_greenhouse_this_installation_controls(bench):
+    rows = states(bench.user("alice"))
+
+    assert [rows[g]["controlled"] for g in ("gh-01", "gh-02", "gh-03")] == [True, False, False]
+
+
 def test_lock_needs_reauth(bench):
     alice = bench.user("alice")
     bench.clock.advance(3600)
@@ -53,8 +59,24 @@ def test_release_over_http(bench):
         bench.post(bench.user("bob"), "/wb/greenhouses/gh-02/release").json()["detail"]["code"]
         == "not_lock_holder"
     )
-    assert bench.post(alice, "/wb/greenhouses/gh-02/release").json() == {"released": "gh-02"}
+    confirmed = {"plants_removed": True}
+    assert bench.post(alice, "/wb/greenhouses/gh-02/release", confirmed).json() == {
+        "released": "gh-02"
+    }
     assert states(alice)["gh-02"]["state"] == "free"
+
+
+def test_release_over_http_needs_the_plants_gone(bench):
+    alice = bench.user("alice")
+    bench.post(alice, "/wb/greenhouses/lock", {"greenhouse_ids": ["gh-02"]})
+
+    for body in ({}, {"plants_removed": False}):
+        refused = bench.post(alice, "/wb/greenhouses/gh-02/release", body)
+        assert refused.status_code == 409
+        assert refused.json()["detail"]["reason"] == "plants_not_removed"
+    assert states(alice)["gh-02"]["state"] == "mine"
+    done = bench.post(alice, "/wb/greenhouses/gh-02/release", {"plants_removed": True})
+    assert done.json() == {"released": "gh-02"}
 
 
 def test_admin_force_release_needs_note(bench):

@@ -33,6 +33,12 @@ The files are written to a temporary directory next to `--out` and renamed when 
 
 The CSV files are training data for machines and are written faithfully, without any escaping. Text that operators typed (`plant_id`, `batch`, `position` and the like) is not neutralised against spreadsheet formulas, so a cell that starts with `=`, `+`, `-` or `@` could be run as a formula. Do not open the files directly in a spreadsheet application. Read them with code, or import them into a spreadsheet with every column set to text.
 
+The workbench's result export holds a ready-made safe copy of each table in its `spreadsheet/` folder: a text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, number and time columns stay as they are, and each file starts with a UTF-8 byte-order mark so Excel reads the Chinese text correctly.
+
+## The command and the workbench export
+
+The workbench's export buttons ([Run a research round](Run-a-Research-Round.md#export-the-results)) put the same tables into their zip, one folder per stage the round froze, with the same pseudonym key and the same holdout filter, so the CSV files are identical byte for byte. Two things differ. The command refuses a protocol whose crop is not described and needs `--licence` and `--creator`, because its output is meant for release. The zip is not a release: its `croissant.json` names the project as creator and says "Not released: internal export from DiAGRI" as its licence, and when the crop is not described it leaves out only `croissant.json` and keeps the tables. A round whose data would contain held-out outcomes is refused by the zip, where the command leaves those rows out and counts them.
+
 ## The tables
 
 Column types are `Text`, `Float`, `Integer`, `Boolean` (`true` or `false`) and `DateTime`. A field is empty when the value is none or, for a float, not finite.
