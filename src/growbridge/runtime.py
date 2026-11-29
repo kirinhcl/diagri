@@ -238,6 +238,7 @@ class Runtime:
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
+    pre_run_copies: bool = False  # set only by the dev workbench: copy the data before a traced run
 
     # --- life cycle ----------------------------------------------------------------------------
 
