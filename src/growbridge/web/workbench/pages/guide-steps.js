@@ -164,6 +164,7 @@ function lookupBox(ctx, { base, group, known, before }) {
   const status = h("div", { class: "guide-lookup-status", attrs: { "aria-live": "polite" } });
   const refusal = errorBox();
   const run = async () => {
+    if (button.disabled) return; // one lookup at a time, by click or by Enter
     refusal.hidden = true;
     const name = input.value.trim();
     if (!name) {

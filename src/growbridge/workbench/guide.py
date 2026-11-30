@@ -119,7 +119,9 @@ class _Guide:
         self.workflow, self.services, self.access = workflow, services, access
         self.guide = services.store
         # Sessions whose draft call is under way in this process. Kept in memory on purpose: a
-        # restart ends every call, so nothing can be left drafting by one.
+        # restart ends every call, so nothing can be left drafting by one. It holds because the
+        # workbench is served by one process (``growbridge serve`` runs one uvicorn worker); more
+        # workers would each keep their own set and could each make a call for one session.
         self.drafting: set[str] = set()
 
     # --- who may see and change a session ------------------------------------------------------

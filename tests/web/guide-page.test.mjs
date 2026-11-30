@@ -555,3 +555,25 @@ test("without NCBI on the deployment the crop card has no lookup box, only the l
   assert.equal(lookupInput(element), undefined);
   assert.equal(byClass(element, "guide-lookup").length, 1);
 });
+
+test("a second Enter while a lookup is on its way sends nothing more", async () => {
+  let answer = null;
+  const pending = new Promise((resolve) => {
+    answer = resolve;
+  });
+  const { element, ctx } = await open("crop", { answers: answeringLookup(() => pending) });
+  change(lookupInput(element), "Lactuca sativa var. longifolia");
+  const enter = () => {
+    const event = new Event("keydown", { cancelable: true });
+    event.key = "Enter";
+    lookupInput(element).dispatchEvent(event);
+  };
+
+  enter();
+  enter();
+  answer({ seq: 7, options: [ROMAINE], dropped: [], error: null });
+  await flush();
+
+  assert.equal(lookupCalls(ctx).length, 1);
+  assert.deepEqual(checkedIds(element), ["ncbi-1759395"]);
+});

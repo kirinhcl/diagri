@@ -267,3 +267,18 @@ test("a page loaded with the change in its address shows the sheet, not the roun
   assert.equal(byClass(element, "guide-block").length, 6);
   assert.equal(byClass(element, "guide-make-round").length, 0);
 });
+
+test("a block's button that has the keyboard keeps it when the page is drawn again", async () => {
+  let answerDraft = null;
+  const pending = new Promise((resolve) => {
+    answerDraft = resolve;
+  });
+  const { element } = await openSheet({ answers: { [DRAFT_PATH]: () => pending } });
+  await click(draftButton(element));
+  editButton(element, "analysis").focus();
+
+  answerDraft(withSheet(DRAFTED, { draft: { ...DRAFTED.sheet.draft, draft_id: "d-newer" } }));
+  await flush();
+
+  assert.equal(active(), editButton(element, "analysis"), "the new button of the same block");
+});

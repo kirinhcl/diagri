@@ -255,12 +255,24 @@ function cardFor(ctx, sheet, step) {
   return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step, { focus: true }), waiting });
 }
 
+// The step whose block button has the keyboard (an open editor is not drawn again, so it keeps it anyway).
+function focusedBlock(sheet) {
+  const active = document.activeElement;
+  if (!active || !hasClass("guide-block-edit")(active)) return null;
+  for (const [step, slot] of sheet.slots) if (!sheet.editors.has(step) && slot.contains(active)) return step;
+  return null;
+}
+
+// Draws the state, the draft button and every block anew; a block button that had the keyboard gets it back
+// on the block drawn in its place (a draft landing must not drop it).
 function draw(ctx, sheet) {
+  const kept = focusedBlock(sheet);
   const onDraft = () => startDraft(ctx, sheet);
   const { lines, button } = statusParts(ctx, { sheet: sheet.session.sheet, waiting: isWaiting(sheet), failure: sheet.failure, onDraft });
   tell(sheet.live, lines);
   sheet.actions.replaceChildren(...(button ? [button] : []));
   for (const [step, slot] of sheet.slots) slot.replaceChildren(sheet.editors.get(step) || cardFor(ctx, sheet, step));
+  if (kept) focusBlock(sheet, kept);
 }
 
 // The step's card, framed where the block was; a card the person opened can be put away unsent. The first

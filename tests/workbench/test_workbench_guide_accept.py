@@ -20,6 +20,7 @@ from test_workbench_guide_draft import (
     questioned,
     raw,
     replies,
+    replies_of,
     scripted,
     sid,
     with_crop,
@@ -358,3 +359,26 @@ def test_a_looked_up_synonym_picks_the_table_crop_and_adds_no_row(bench, operato
     assert duplicate.status_code == 422 and table.status_code == 200
     assert latest_chosen(bench.guide.events(sid))["crop"].option_ids == ("lettuce",)
     assert bench.guide.added_crops() == ()  # no second lettuce in the crop table
+
+
+# --- a full form kept while a newer draft landed, then saved as it was ------------------------
+
+NEWER = {**DRAFT, "analysis": {**DRAFT["analysis"], "target_effect": 0.3}}
+
+
+@pytest.mark.parametrize("replies", [replies_of(DRAFT, NEWER)])
+def test_a_form_saved_after_a_newer_draft_names_what_differs_from_the_accepted_blocks(
+    bench, operator, sid
+):
+    drafted(bench, operator, sid)
+    older = operator.get(f"{GUIDE}/{sid}/review").json()  # the form was built from this
+    typed = {**older["protocol"], "question": "A question typed into the form"}
+    assert post_draft(bench, operator, sid).status_code == 200  # a newer draft lands meanwhile
+
+    accept(bench, operator, sid)  # the save accepts the blocks as they now are
+    assert bench.post(operator, "/wb/protocols", {"protocol": typed}).status_code == 200
+    body = {"protocol_id": older["protocol_id"], "version": older["version"]}
+    view = bench.post(operator, f"{GUIDE}/{sid}/saved", body).json()
+
+    assert view["saved"][0]["edited"] == ["analysis.target_effect", "question"]
+    assert latest_chosen(bench.guide.events(sid))["analysis"].answer["target_effect"] == 0.3
