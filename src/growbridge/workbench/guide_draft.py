@@ -1,9 +1,11 @@
 """The guide's draft route: one model call drafts every block from the research question.
 
-The model only drafts. What it sends is read block by block against the catalog and recorded as
-``suggested`` events; nothing here writes ``chosen``. A crop's id comes from the deployment's crop
-table or from NCBI, never from the model: the scientific names it gives are only looked up. Blocks
-the researcher chose are sent to the model as kept and come back marked kept, not redrafted.
+The model only drafts: what it sends is read block by block against the catalog and recorded as
+``suggested`` events, and it never writes ``chosen``. ``accept`` writes ``chosen`` as the
+operator, only for blocks still shown from the draft and only when each checks as drafted. A
+crop's id comes from the deployment's crop table or from NCBI, never from the model: the
+scientific names it gives are only looked up. Blocks the researcher chose are sent to the model
+as kept and come back marked kept, not redrafted.
 """
 
 from collections.abc import Mapping, Sequence
@@ -18,7 +20,15 @@ from growbridge.guide.crops import CROPS, Crop
 from growbridge.guide.draft import latest_chosen
 from growbridge.guide.draft_prompt import draft_message
 from growbridge.guide.draft_tool import DRAFT_TOOL, DROPPED_CHARS, CropDraft, DraftBlock, read_draft
-from growbridge.guide.ncbi import MAX_NAMES, Lookup, NcbiTaxonomy, TaxonomyUnavailable
+from growbridge.guide.ncbi import (
+    MAX_NAME_LENGTH,
+    MAX_NAMES,
+    DroppedTaxon,
+    Lookup,
+    NcbiTaxonomy,
+    TaxonomyUnavailable,
+    is_scientific_name,
+)
 from growbridge.guide.options import crop_label, option_in_answer, taxon_option
 from growbridge.guide.sheet import (
     DraftHead,
@@ -44,6 +54,7 @@ NO_MODEL = "this deployment has no model for the guide"
 NO_QUESTION = "write the research question first"
 NO_LOOKUP = "this deployment does not look species up"
 NOT_OFFERED = "that choice was not offered for this step"
+CHANGED = "the drafted value no longer checks as drafted"
 NOT_IN_ANSWER = "a chosen option is not in the answer"
 
 Rows = list[tuple[str, EventKind, dict[str, Any]]]
@@ -81,7 +92,8 @@ def _lookup_offer(found: Lookup, asked_at: float) -> Offer:
 
 
 def _unreachable_offer(terms: Sequence[str], asked_at: float) -> Offer:
-    lookup = {"terms": list(terms), "asked_at": asked_at, "error": "unavailable"}
+    names = [term for term in terms if is_scientific_name(term)]  # nothing else is recorded
+    lookup = {"terms": names, "asked_at": asked_at, "error": "unavailable"}
     return {"options": [], "lookup": lookup}
 
 
@@ -241,6 +253,8 @@ def _chosen(
     if not set(block.option_ids) <= {o.id for o in options}:
         raise _refused(step, NOT_OFFERED)
     checked = run._checked(step, answer, declared)
+    if checked != answer:
+        raise _refused(step, CHANGED)
     picked = [o for o in options if o.id in block.option_ids]
     if not all(option_in_answer(step, o, checked) for o in picked):
         raise _refused(step, NOT_IN_ANSWER)
@@ -272,7 +286,9 @@ def _accept(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str, Any
 
 
 class LookupIn(Body):
-    names: tuple[str, ...] = Field(min_length=1, max_length=MAX_NAMES)
+    names: tuple[Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)], ...] = Field(
+        min_length=1, max_length=MAX_NAMES
+    )
 
 
 async def _lookup(
@@ -288,10 +304,12 @@ async def _lookup(
         found = await taxonomy.lookup(body.names)
     except (TaxonomyUnavailable, httpx.HTTPError):
         offer, error = _unreachable_offer(body.names, asked_at), "guide_lookup_unavailable"
+        refused = [DroppedTaxon(term=n, reason="bad_name") for n in body.names]
+        dropped = [d.model_dump(mode="json") for d in refused if not is_scientific_name(d.term)]
     else:
         offer = _lookup_offer(found, asked_at)
+        dropped = offer["lookup"]["dropped"]
     event = run.guide.append(session.session_id, "crop", "offered", offer, actor.id)
-    dropped = offer["lookup"].get("dropped", [])
     return {"seq": event.seq, "options": offer["options"], "dropped": dropped, "error": error}
 
 

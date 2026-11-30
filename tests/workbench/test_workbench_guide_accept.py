@@ -250,3 +250,41 @@ def test_drafted_accepted_and_saved_matches_a_hand_filled_protocol(bench, operat
     view = bench.post(operator, f"{GUIDE}/{sid}/saved", body).json()
     assert view["saved"][0]["edited"] == []
     assert view["saved"][0]["digest"] == saved.json()["digest"]
+
+
+def test_a_name_over_the_length_bound_is_refused_and_not_recorded(bench, operator, sid):
+    before = len(bench.guide.events(sid))
+
+    r = lookup(bench, operator, sid, "Lactuca " + "a" * 93)
+
+    assert r.status_code == 422 and len(bench.guide.events(sid)) == before
+
+
+@pytest.mark.parametrize("ncbi_error", [httpx.ConnectError("refused")])
+def test_unreachable_lookup_records_only_scientific_names(bench, operator, sid):
+    body = lookup(bench, operator, sid, ROMAINE_NAME, "tall lettuce <b>").json()
+
+    assert body["error"] == "guide_lookup_unavailable"
+    assert [d["term"] for d in body["dropped"]] == ["tall lettuce <b>"]
+    assert body["dropped"][0]["reason"] == "bad_name"
+    (event,) = [e for e in bench.guide.events(sid) if e.kind == "offered"]
+    assert event.payload["lookup"]["terms"] == [ROMAINE_NAME]
+
+
+def test_a_draft_whose_checked_value_changed_is_not_accepted(bench, operator, sid, monkeypatch):
+    drafted(bench, operator, sid)
+    from growbridge.workbench.guide import _Guide
+
+    real = _Guide._checked
+
+    def altered(self, step, raw, declared):
+        found = real(self, step, raw, declared)
+        return {**found, "batch": "changed"} if step == "crop" else found
+
+    monkeypatch.setattr(_Guide, "_checked", altered)
+    before = len(bench.guide.events(sid))
+
+    r = accept(bench, operator, sid)
+
+    assert r.status_code == 422 and detail(r)["reason"] == "guide_answer_invalid"
+    assert len(bench.guide.events(sid)) == before
