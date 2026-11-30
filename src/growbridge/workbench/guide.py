@@ -2,9 +2,10 @@
 
 A session belongs to the operator who started it and to that operator's project: others get the
 answer for a session that does not exist, and only the owner may change it. Nothing here asks a
-model; every option comes from the system and every answer is checked by the rules the save route
-applies. The protocol itself is still saved by ``POST /wb/protocols``: the ``saved`` route only
-records which saved version the session ended in and what the researcher changed on the way.
+model (the draft route in ``guide_draft`` does, and only drafts); every option comes from the
+system and every answer is checked by the rules the save route applies. The protocol itself is
+still saved by ``POST /wb/protocols``: the ``saved`` route only records which saved version the
+session ended in and what the researcher changed on the way.
 """
 
 from collections.abc import Awaitable, Callable
@@ -32,6 +33,7 @@ from growbridge.guide.options import (
     taxon_option,
 )
 from growbridge.guide.services import GuideServices
+from growbridge.guide.sheet import latest_draft, shown_answers, shown_blocks
 from growbridge.guide.steps import (
     ANSWERED,
     MAX_BLOCKS,
@@ -43,6 +45,7 @@ from growbridge.guide.store import EventKind, GuideEvent, GuideSession
 from growbridge.planning.design import estimate_sample_size
 from growbridge.ports import Actor, Denied
 from growbridge.workbench.common import Body, rejected
+from growbridge.workbench.guide_draft import add_guide_draft_routes
 from growbridge.workbench.rounds import Ident, PathId
 from growbridge.workbench.scope import project_read, project_write
 from growbridge.workflow import denials
@@ -169,6 +172,18 @@ class _Guide:
                 for e in events
                 if e.kind == "saved"
             ],
+            "sheet": self._sheet(events),
+        }
+
+    def _sheet(self, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
+        """The one-page draft: whether a model and NCBI are on, the latest draft call, and what
+        each block shows."""
+        draft = latest_draft(events)
+        return {
+            "model": self.services.advisor is not None,
+            "lookup": self.services.taxonomy is not None,
+            "draft": None if draft is None else draft.model_dump(mode="json"),
+            "blocks": [shown.model_dump(mode="json") for shown in shown_blocks(events)],
         }
 
     def start(self, project_id: str, lang: Literal["en", "zh"], actor: Actor) -> str:
@@ -293,7 +308,7 @@ class _Guide:
         events = self.guide.events(session.session_id)
         base = self.base(session, events)
         found = review(
-            latest_chosen(events),
+            shown_answers(events),  # what the page shows: a draft not yet accepted counts
             project_id=session.project_id,
             protocol_id=base.protocol_id,
             version=base.version,
@@ -383,3 +398,5 @@ def add_guide_routes(
     @router.post("/guide/sessions/{session_id}/saved")
     async def record_saved(session_id: PathId, body: SavedIn, actor: Operator):
         return run.saved(run.session(session_id, actor, write=True), body, actor)
+
+    add_guide_draft_routes(router, operator, run)

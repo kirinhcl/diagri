@@ -1,0 +1,218 @@
+"""The guide's draft route: one model call drafts every block from the research question.
+
+The model only drafts. What it sends is read block by block against the catalog and recorded as
+``suggested`` events; nothing here writes ``chosen``. A crop's id comes from the deployment's crop
+table or from NCBI, never from the model: the scientific names it gives are only looked up. Blocks
+the researcher chose are sent to the model as kept and come back marked kept, not redrafted.
+"""
+
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Annotated, Any
+
+import httpx
+from fastapi import APIRouter, Depends
+
+from growbridge.guide.advisor import REASON_INVALID, Asked
+from growbridge.guide.crops import CROPS, Crop
+from growbridge.guide.draft import latest_chosen
+from growbridge.guide.draft_prompt import draft_message
+from growbridge.guide.draft_tool import DRAFT_TOOL, DROPPED_CHARS, CropDraft, DraftBlock, read_draft
+from growbridge.guide.ncbi import Lookup, NcbiTaxonomy, TaxonomyUnavailable
+from growbridge.guide.options import crop_label, taxon_option
+from growbridge.guide.sheet import DraftHead, draft_events, kept_steps, new_head
+from growbridge.guide.steps import StepId, answer_problems, parse_answer
+from growbridge.guide.store import EventKind, GuideEvent, GuideSession
+from growbridge.ports import Actor, Denied
+from growbridge.vocab.catalog import Catalog
+from growbridge.workbench.common import rejected
+from growbridge.workbench.rounds import PathId
+
+if TYPE_CHECKING:
+    from growbridge.workbench.guide import Dependency, _Guide
+
+ERROR_CHARS = 500
+NO_CROP = "the draft has no crop"
+NO_MODEL = "this deployment has no model for the guide"
+NO_QUESTION = "write the research question first"
+
+Rows = list[tuple[str, EventKind, dict[str, Any]]]
+Offer = dict[str, Any]
+
+
+# --- the crop: the table first, then NCBI ----------------------------------------------------
+
+
+def _in_table(names: Sequence[str], crops: Sequence[Crop]) -> Crop | None:
+    """The first crop of the table named by one of ``names``, in their order, ignoring case."""
+    for name in names:
+        for crop in crops:
+            if crop.scientific_name.casefold() == name.casefold():
+                return crop
+    return None
+
+
+def _crop_block(draft: CropDraft, crop: str, taxon: str, option_id: str) -> DraftBlock:
+    answer = {"crop": crop, "crop_taxon": taxon, "cultivar": draft.cultivar, "batch": draft.batch}
+    return DraftBlock(answer=answer, reason=draft.reason, option_ids=(option_id,))
+
+
+def _lookup_offer(found: Lookup, asked_at: float) -> Offer:
+    """The crop step's ``offered`` payload for an answered lookup, as ``lookup_hits`` reads it."""
+    return {
+        "options": [taxon_option(hit).model_dump(mode="json") for hit in found.hits],
+        "lookup": {
+            "terms": list(found.terms),
+            "asked_at": asked_at,
+            "hits": [hit.model_dump(mode="json") for hit in found.hits],
+            "dropped": [item.model_dump(mode="json") for item in found.dropped],
+        },
+    }
+
+
+def _unreachable_offer(terms: Sequence[str], asked_at: float) -> Offer:
+    lookup = {"terms": list(terms), "asked_at": asked_at, "error": "unavailable"}
+    return {"options": [], "lookup": lookup}
+
+
+async def resolve_crop(
+    draft: CropDraft | None,
+    *,
+    crops: Sequence[Crop],
+    taxonomy: NcbiTaxonomy | None,
+    asked_at: float,
+) -> tuple[DraftBlock, Offer | None]:
+    """The crop block for the crop the model named, and the ``offered`` payload to record when
+    NCBI was asked (``None`` when it was not). The id comes from ``crops`` first, then from the
+    first hit NCBI returns; names neither knows are left unverified."""
+    if draft is None:
+        return DraftBlock(dropped=NO_CROP), None
+    names = draft.scientific_names
+    known = _in_table(names, crops)
+    if known is not None:
+        return _crop_block(draft, known.label_en, known.taxon, known.key), None
+    unverified = DraftBlock(unverified=names)
+    if taxonomy is None:
+        return unverified, None
+    try:
+        found = await taxonomy.lookup(names)
+    except (TaxonomyUnavailable, httpx.HTTPError):
+        return unverified, _unreachable_offer(names, asked_at)
+    offer = _lookup_offer(found, asked_at)
+    if not found.hits:
+        return unverified, offer
+    hit = found.hits[0]
+    return _crop_block(draft, crop_label(hit), hit.curie, f"ncbi-{hit.taxid}"), offer
+
+
+def _checked_crop(block: DraftBlock, catalog: Catalog) -> DraftBlock:
+    """The crop answer through the crop step's own rules; one that fails is dropped."""
+    if block.answer is None:
+        return block
+    try:
+        parsed = parse_answer("crop", block.answer)
+    except ValueError as exc:
+        return DraftBlock(dropped=str(exc)[:DROPPED_CHARS])
+    problems = answer_problems("crop", parsed, catalog)
+    if problems:
+        return DraftBlock(dropped="; ".join(problems)[:DROPPED_CHARS])
+    return block.model_copy(update={"answer": parsed.model_dump(mode="json")})
+
+
+async def _crop(
+    run: "_Guide", drafted: CropDraft | None, kept: frozenset[StepId]
+) -> tuple[DraftBlock, Offer | None]:
+    if "crop" in kept:
+        return DraftBlock(kept=True), None
+    block, offer = await resolve_crop(
+        drafted,
+        crops=CROPS + run.guide.added_crops(),
+        taxonomy=run.services.taxonomy,
+        asked_at=run.guide.clock.now(),
+    )
+    return _checked_crop(block, run.workflow.catalog), offer
+
+
+# --- one draft -------------------------------------------------------------------------------
+
+
+def _call(asked: Asked) -> dict[str, Any]:
+    """The record of one model call: what it cost and how it ended, not the draft itself."""
+    record = asked.model_dump(mode="json", exclude={"tool_input"})
+    return {**record, "superseded": False, "raw": None, "error": None}
+
+
+def _saved_after(events: Sequence[GuideEvent], seq: int) -> bool:
+    return any(event.kind == "saved" and event.seq > seq for event in events)
+
+
+async def _rows(
+    run: "_Guide",
+    session: GuideSession,
+    head: DraftHead,
+    asked: Asked,
+    kept: frozenset[StepId],
+    hypothesis: str,
+) -> Rows:
+    """What one call comes to: only its record when it failed or a save landed while it ran;
+    otherwise the NCBI lookup (if one was made), the record and one event per block."""
+    events = run.guide.events(session.session_id)
+    call = _call(asked)
+    if _saved_after(events, head.based_on):
+        return draft_events(head, {**call, "superseded": True}, {})
+    if not asked.ok:
+        return draft_events(head, call, {})
+    try:
+        blocks, crop = read_draft(
+            asked.tool_input,  # type: ignore[arg-type]  # an ok call always carries an object
+            question=head.question,
+            hypothesis=hypothesis,
+            kept=kept,
+            catalog=run.workflow.catalog,
+            declared_before=run.base(session, events).declared_before,
+        )
+    except ValueError as exc:
+        error = str(exc)[:ERROR_CHARS]
+        failed = {**call, "ok": False, "reason": REASON_INVALID, "raw": asked.tool_input}
+        return draft_events(head, {**failed, "error": error}, {})
+    crop_block, offer = await _crop(run, crop, kept)
+    lookup: Rows = [] if offer is None else [("crop", "offered", offer)]
+    return lookup + draft_events(head, call, {**blocks, "crop": crop_block})
+
+
+def _message(
+    run: "_Guide", session: GuideSession, question: Mapping[str, Any], kept: Mapping[StepId, Any]
+) -> str:
+    return draft_message(
+        question=question["question"],
+        hypothesis=question.get("hypothesis", ""),
+        lang=session.lang,
+        catalog=run.workflow.catalog,
+        crops=CROPS + run.guide.added_crops(),
+        kept=kept,
+    )
+
+
+async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str, Any]:
+    advisor = run.services.advisor
+    if advisor is None:
+        raise Denied("state", NO_MODEL, reason="guide_model_off")
+    events = run.guide.events(session.session_id)
+    chosen = latest_chosen(events)
+    if "question" not in chosen:
+        raise rejected(NO_QUESTION, reason="guide_answer_invalid", params={"step": "question"})
+    question = chosen["question"].answer
+    head = new_head(events, question["question"])
+    kept = kept_steps(events)
+    user = _message(run, session, question, {step: chosen[step].answer for step in kept})
+    asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
+    rows = await _rows(run, session, head, asked, kept, question.get("hypothesis", ""))
+    run.guide.append_many(session.session_id, rows, actor.id)
+    return run.view(session)
+
+
+def add_guide_draft_routes(router: APIRouter, operator: "Dependency", run: "_Guide") -> None:
+    Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
+
+    @router.post("/guide/sessions/{session_id}/draft")
+    async def draft_session(session_id: PathId, actor: Operator):
+        return await _draft(run, run.session(session_id, actor, write=True), actor)

@@ -512,4 +512,5 @@ export default {
   "msg.denial.guide_not_owner": "这份引导是另一位操作员开始的，只有他们能修改。",
   "msg.denial.guide_answer_invalid": "这一步的答案不符合要求。",
   "msg.denial.guide_answer_invalid.action": "按提示改好这一步，再提交。",
+  "msg.denial.guide_model_off": "这个部署没有开启模型，请直接填写各块。",
 };

@@ -512,4 +512,5 @@ export default {
   "msg.denial.guide_not_owner": "Another operator started this guide; only they can change it.",
   "msg.denial.guide_answer_invalid": "This step's answer is not acceptable.",
   "msg.denial.guide_answer_invalid.action": "Fix this step as shown and submit it again.",
+  "msg.denial.guide_model_off": "This deployment has no model; fill in the blocks yourself.",
 };

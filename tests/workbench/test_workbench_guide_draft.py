@@ -1,0 +1,403 @@
+"""Drafting every block from the research question in one model call."""
+
+import copy
+import json
+from collections.abc import Callable
+
+import httpx
+import pytest
+from test_workbench_guide import ANSWERS, GUIDE, choose, detail, new_project, start
+from workbench_support import SECRET, Bench
+
+from growbridge.agents.llm import ModelReply, ToolCall
+from growbridge.archive.models import Budget
+from growbridge.guide.advisor import GuideAdvisor
+from growbridge.guide.draft import latest_chosen
+from growbridge.guide.ncbi import NcbiTaxonomy
+from growbridge.guide.services import GuideServices
+from growbridge.guide.steps import ANSWERED
+from growbridge.sim.fixtures import make_protocol
+from growbridge.sim.llm import ScriptedClient, tool_reply
+from growbridge.workbench import guide_draft
+
+QUESTION = {"question": "Does more light speed up canopy growth?", "hypothesis": ""}
+ROMAINE_NAME = "Lactuca sativa var. longifolia"
+DRAFT = {
+    "hypothesis": "More light, faster canopy growth.",
+    "crop": {"scientific_names": ["Lactuca sativa"], "cultivar": "", "batch": "B1", "reason": "r"},
+    "treatments": {
+        "treatments": [
+            {"id": "control", "name": "Light 40", "description": "", "factors": {"light": 40}},
+            {"id": "high", "name": "Light 70", "description": "", "factors": {"light": 70}},
+        ],
+        "control_treatment_id": "control",
+        "reason": "r",
+    },
+    "measures": {
+        "variables": ["canopy_area_growth"],
+        "primary_endpoint": "canopy_area_growth",
+        "reason": "r",
+    },
+    "analysis": {
+        "method": "paired_block",
+        "target_effect": 0.15,
+        "exclusion_rules": [],
+        "reason": "r",
+    },
+    "scale": {
+        "layout": "series",
+        "blocks": 3,
+        "rounds": None,
+        "unit_count": None,
+        "stages": ["vegetative"],
+        "reason": "r",
+    },
+}
+ROMAINE = {
+    "uid": "1759395",
+    "taxid": 1759395,
+    "status": "active",
+    "rank": "varietas",
+    "scientificname": ROMAINE_NAME,
+    "commonname": "",
+    "division": "eudicots",
+    "genbankdivision": "Plants and Fungi",
+}
+CALL_KEYS = {
+    "ok",
+    "reason",
+    "model",
+    "stop_reason",
+    "input_tokens",
+    "output_tokens",
+    "cost",
+    "ms",
+    "superseded",
+    "raw",
+    "error",
+}
+
+
+def with_crop(*names: str) -> dict:
+    raw = copy.deepcopy(DRAFT)
+    raw["crop"]["scientific_names"] = list(names)
+    return raw
+
+
+class Client(ScriptedClient):
+    """A scripted model that first runs ``before_reply``, as if it happened while it worked."""
+
+    before_reply: Callable[[], None] | None = None
+
+    async def create(self, **kwargs) -> ModelReply:
+        if self.before_reply is not None:
+            self.before_reply()
+        return await super().create(**kwargs)
+
+
+class FakeNcbi:
+    """Finds the romaine record for any name, or raises ``error``; logs every request."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.requests: list[httpx.Request] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        if request.url.path.endswith("/esearch.fcgi"):
+            return httpx.Response(200, json={"esearchresult": {"idlist": ["1759395"]}})
+        return httpx.Response(200, json={"result": {"uids": ["1759395"], "1759395": ROMAINE}})
+
+
+async def no_wait(_seconds: float) -> None:
+    return None
+
+
+@pytest.fixture
+def raw() -> dict:
+    return DRAFT
+
+
+@pytest.fixture
+def scripted(raw) -> Client | None:
+    return Client([tool_reply(ToolCall(id="t1", name="draft", input=raw))])
+
+
+@pytest.fixture
+def ncbi_error() -> Exception | None:
+    return None
+
+
+@pytest.fixture
+def ncbi(ncbi_error) -> FakeNcbi:
+    return FakeNcbi(ncbi_error)
+
+
+@pytest.fixture
+def bench(tmp_path, scripted, ncbi):
+    def services(built: Bench) -> GuideServices:
+        advisor = None if scripted is None else GuideAdvisor(scripted, built.budget)
+        taxonomy = NcbiTaxonomy(transport=httpx.MockTransport(ncbi.handler), sleep=no_wait)
+        return GuideServices(built.guide, advisor=advisor, taxonomy=taxonomy)
+
+    instance = Bench(tmp_path, guide_factory=services)
+    instance.operators.add("alice", SECRET)
+    yield instance
+    instance.db.close()
+
+
+@pytest.fixture
+def pid(bench, operator) -> str:
+    project = new_project(bench, operator)
+    bench.budget.set(project, Budget(max_calls=5, max_cost=1.0))
+    return project
+
+
+@pytest.fixture
+def sid(bench, operator, pid) -> str:
+    return start(bench, operator, pid)
+
+
+def questioned(bench: Bench, client, sid: str) -> None:
+    assert choose(bench, client, sid, "question", QUESTION).status_code == 200
+
+
+def post_draft(bench: Bench, client, sid: str, **kwargs):
+    return bench.post(client, f"{GUIDE}/{sid}/draft", {}, **kwargs)
+
+
+def blocks_of(view: dict) -> dict[str, dict]:
+    return {block["step"]: block for block in view["sheet"]["blocks"]}
+
+
+def call_record(bench: Bench, sid: str) -> dict:
+    return [e.payload["call"] for e in bench.guide.events(sid) if "call" in e.payload][-1]
+
+
+def drafted_steps(bench: Bench, sid: str) -> list[str]:
+    return [e.step for e in bench.guide.events(sid) if "block" in e.payload]
+
+
+def crop_lookups(bench: Bench, sid: str) -> list[dict]:
+    events = bench.guide.events(sid)
+    return [e.payload["lookup"] for e in events if e.kind == "offered" and "lookup" in e.payload]
+
+
+def test_a_draft_fills_every_block_from_one_call(bench, operator, pid, sid, scripted):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    blocks = blocks_of(view)
+    assert all(blocks[s]["origin"] == "draft" for s in ANSWERED)
+    assert blocks["crop"]["answer"]["crop_taxon"] == "NCBITaxon:4236"
+    assert view["sheet"]["draft"]["ok"] is True
+    assert (view["sheet"]["model"], view["sheet"]["lookup"]) == (True, True)
+    assert len(scripted.requests) == 1 and bench.budget.usage(pid).used_calls == 1
+    assert set(call_record(bench, sid)) == CALL_KEYS
+    assert set(latest_chosen(bench.guide.events(sid))) == {"question"}  # the model chose nothing
+
+
+def test_drafting_needs_the_question_first(bench, operator, sid, scripted):
+    before = len(bench.guide.events(sid))
+
+    r = post_draft(bench, operator, sid)
+
+    assert r.status_code == 422 and detail(r)["reason"] == "guide_answer_invalid"
+    assert detail(r)["params"] == {"step": "question"}
+    assert scripted.requests == [] and len(bench.guide.events(sid)) == before
+
+
+@pytest.mark.parametrize("scripted", [None])
+def test_drafting_without_a_model_is_refused(bench, operator, sid):
+    questioned(bench, operator, sid)
+    before = len(bench.guide.events(sid))
+
+    r = post_draft(bench, operator, sid)
+
+    assert r.status_code == 409 and detail(r)["reason"] == "guide_model_off"
+    assert len(bench.guide.events(sid)) == before
+    assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["model"] is False
+
+
+def test_budget_not_set_is_recorded(bench, operator, scripted):
+    sid = start(bench, operator, new_project(bench, operator))
+    questioned(bench, operator, sid)
+
+    r = post_draft(bench, operator, sid)
+
+    draft = r.json()["sheet"]["draft"]
+    assert r.status_code == 200
+    assert draft["ok"] is False and draft["reason"] == "budget_not_set"
+    assert scripted.requests == [] and drafted_steps(bench, sid) == []
+
+
+def test_an_invalid_tool_input_is_recorded_with_its_raw_text(bench, operator, sid, monkeypatch):
+    # read_draft refuses only a draft that is not an object, which the advisor never passes on;
+    # the route must still record such a failure with what the model sent
+    def unreadable(raw, **_kwargs):
+        raise ValueError("x" * 600)
+
+    monkeypatch.setattr(guide_draft, "read_draft", unreadable)
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    call = call_record(bench, sid)
+    assert (call["ok"], call["reason"]) == (False, "guide_model_invalid")
+    assert call["raw"] == DRAFT and call["error"] == "x" * 500
+    assert view["sheet"]["draft"]["reason"] == "guide_model_invalid"
+    assert drafted_steps(bench, sid) == []
+
+
+@pytest.mark.parametrize("raw", [with_crop("lactuca SATIVA")])
+def test_a_crop_in_the_table_is_not_looked_up(bench, operator, sid, ncbi):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    crop = blocks_of(view)["crop"]
+    assert crop["option_ids"] == ["lettuce"]
+    assert crop["answer"] == {
+        "crop": "Lettuce",
+        "crop_taxon": "NCBITaxon:4236",
+        "cultivar": "",
+        "batch": "B1",
+    }
+    assert ncbi.requests == [] and crop_lookups(bench, sid) == []
+
+
+@pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME)])
+def test_a_crop_found_in_ncbi_is_offered_and_drafted(bench, operator, sid, ncbi):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    crop = blocks_of(view)["crop"]
+    assert crop["option_ids"] == ["ncbi-1759395"]
+    assert crop["answer"]["crop_taxon"] == "NCBITaxon:1759395"
+    options = operator.get(f"{GUIDE}/{sid}/steps/crop").json()["options"]
+    assert "ncbi-1759395" in {o["id"] for o in options}
+    (lookup,) = crop_lookups(bench, sid)
+    assert lookup["terms"] == [ROMAINE_NAME] and lookup["hits"][0]["taxid"] == 1759395
+    assert {r.url.params["term"] for r in ncbi.requests if "term" in r.url.params} == {
+        f"{ROMAINE_NAME}[All Names]"
+    }
+
+
+def long_cultivar() -> dict:
+    raw = copy.deepcopy(DRAFT)
+    raw["crop"]["cultivar"] = "c" * 201
+    return raw
+
+
+@pytest.mark.parametrize("raw", [long_cultivar()])
+def test_a_drafted_crop_that_breaks_the_crop_rules_is_dropped(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    crop = blocks_of(view)["crop"]
+    assert crop["answer"] is None and "cultivar" in crop["dropped"]
+    assert blocks_of(view)["measures"]["origin"] == "draft"
+
+
+@pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME)])
+@pytest.mark.parametrize("ncbi_error", [httpx.ConnectError("refused")])
+def test_unreachable_ncbi_leaves_the_crop_unverified(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    blocks = blocks_of(view)
+    assert blocks["crop"]["unverified"] == [ROMAINE_NAME] and blocks["crop"]["answer"] is None
+    assert all(blocks[s]["answer"] is not None for s in ANSWERED if s != "crop")
+    (lookup,) = crop_lookups(bench, sid)
+    assert lookup["error"] == "unavailable" and lookup["terms"] == [ROMAINE_NAME]
+
+
+@pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME)])
+def test_kept_blocks_are_passed_and_not_redrafted(bench, operator, sid, scripted, ncbi):
+    questioned(bench, operator, sid)
+    assert choose(bench, operator, sid, "measures", ANSWERS["measures"]).status_code == 200
+    assert choose(bench, operator, sid, "crop", ANSWERS["crop"], ["lettuce"]).status_code == 200
+
+    view = post_draft(bench, operator, sid).json()
+
+    kept = json.loads(scripted.requests[0]["messages"][0]["content"])["kept"]
+    assert set(kept) == {"crop", "measures"}
+    assert kept["measures"]["primary_endpoint"] == "canopy_area_growth"
+    blocks = blocks_of(view)
+    assert blocks["measures"]["origin"] == blocks["crop"]["origin"] == "chosen"
+    assert blocks["treatments"]["origin"] == "draft"
+    events = bench.guide.events(sid)
+    flags = {e.step: e.payload["block"]["kept"] for e in events if "block" in e.payload}
+    assert flags["measures"] and flags["crop"] and not flags["treatments"]
+    assert ncbi.requests == []  # a kept crop is not looked up
+
+
+def test_a_draft_that_lands_after_a_save_is_superseded(bench, operator, pid, sid, scripted):
+    def save_meanwhile() -> None:
+        protocol = make_protocol(project_id=pid, id="protocol-meanwhile")
+        bench.workflow.save_protocol(protocol, bench.designer)
+        saved = {"protocol_id": protocol.id, "version": 1, "digest": protocol.digest()}
+        bench.guide.append(sid, "review", "saved", {**saved, "edited": None}, "alice")
+
+    scripted.before_reply = save_meanwhile
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert call_record(bench, sid)["superseded"] is True
+    assert drafted_steps(bench, sid) == []
+    assert view["sheet"]["draft"] is None
+    assert len(scripted.requests) == 1
+
+
+def test_review_follows_the_shown_values(bench, operator, sid):
+    questioned(bench, operator, sid)
+    post_draft(bench, operator, sid)
+
+    review = operator.get(f"{GUIDE}/{sid}/review").json()
+
+    assert review["ready"] is True, review
+    protocol = review["protocol"]
+    assert protocol["hypothesis"] == DRAFT["hypothesis"]
+    assert (protocol["crop_taxon"], protocol["batch"]) == ("NCBITaxon:4236", "B1")
+    assert [t["id"] for t in protocol["treatments"]] == ["control", "high"]
+    assert set(latest_chosen(bench.guide.events(sid))) == {"question"}  # nothing was accepted
+
+
+def test_model_identity_cannot_draft(bench, operator, sid, scripted):
+    questioned(bench, operator, sid)
+    before = len(bench.guide.events(sid))
+
+    r = post_draft(bench, bench.lan, sid, headers=bench.model())
+
+    assert r.status_code == 403 and detail(r)["code"] == "model_role"
+    assert detail(r)["reason"] == "model_no_controls"
+    assert scripted.requests == [] and len(bench.guide.events(sid)) == before
+
+
+def test_another_operator_cannot_draft(bench, operator, sid, scripted):
+    questioned(bench, operator, sid)
+    before = len(bench.guide.events(sid))
+
+    r = post_draft(bench, bench.user("bob"), sid)
+
+    assert r.status_code == 409 and detail(r)["reason"] == "guide_not_owner"
+    assert scripted.requests == [] and len(bench.guide.events(sid)) == before
+
+
+def test_the_user_message_has_nothing_of_another_project(bench, operator, sid, scripted):
+    other = new_project(bench, operator)
+    protocol = make_protocol(project_id=other, id="protocol-other", question="OTHER")
+    bench.workflow.save_protocol(protocol, bench.designer)
+    questioned(bench, operator, sid)
+
+    post_draft(bench, operator, sid)
+
+    request = json.dumps(scripted.requests[0], ensure_ascii=False)
+    assert "OTHER" not in request and "protocol-other" not in request

@@ -2558,6 +2558,11 @@
       ],
       "action": true,
       "of": "param"
+    },
+    "guide_model_off": {
+      "params": [],
+      "action": false,
+      "of": "state"
     }
   }
 }
