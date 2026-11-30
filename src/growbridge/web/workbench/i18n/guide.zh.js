@@ -34,6 +34,8 @@ export default {
   "guide.sheet.hypothesis": "假设",
   "guide.sheet.pilot": "标准差未知，按先导实验处理，结论可能是“不确定”。",
   "guide.sheet.save": "保存协议",
+  "guide.sheet.formHeld": "你在完整协议表单里修改时，上面的块变了。完整协议表单里的修改还在，但表单没有跟着变。现在保存，存的是表单里的内容；和块不同的地方会记为修改过。",
+  "guide.sheet.formUpdate": "按现在的块重新填表单（表单里的修改会丢掉）",
   "guide.sheet.fullForm": "查看完整协议表单",
   "guide.sheet.blockedStale": "有块是按旧问题起草的：请重新起草，或者逐块点“改”确认。",
   "guide.sheet.blockedChecks": "上面的检查还没有全部通过，所以还不能保存。",

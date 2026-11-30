@@ -34,6 +34,8 @@ export default {
   "guide.sheet.hypothesis": "Hypothesis",
   "guide.sheet.pilot": "The spread of the primary endpoint is unknown, so this is treated as a pilot experiment; the conclusion may be “uncertain”.",
   "guide.sheet.save": "Save the protocol",
+  "guide.sheet.formHeld": "The blocks changed while you were editing the full protocol form. Your changes in the form are kept, but the form does not show the change. Saving now saves the form as it is; what differs from the blocks is recorded as edited.",
+  "guide.sheet.formUpdate": "Show the form for the blocks as they are now (your changes in the form are lost)",
   "guide.sheet.fullForm": "See the full protocol form",
   "guide.sheet.blockedStale": "Some blocks were drafted for the earlier question: draft again, or confirm each one with “Change”.",
   "guide.sheet.blockedChecks": "The checks above have not all passed yet, so the protocol cannot be saved.",

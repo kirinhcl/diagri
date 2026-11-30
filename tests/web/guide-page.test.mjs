@@ -535,7 +535,7 @@ test("Enter in the lookup field looks the name up and does not save the step", a
 
 test("an empty lookup is not sent, and a refused one is shown beside the box", async () => {
   const refuse = () => {
-    throw new ApiError(422, { detail: { message: "names: too long", reason: "guide_answer_invalid", params: { step: "crop" } } }, "HTTP 422");
+    throw new ApiError(422, "param", "names: too long", [], { reason: "guide_answer_invalid", params: { step: "crop" } });
   };
   const { element, ctx } = await open("crop", { answers: answeringLookup(refuse) });
 
