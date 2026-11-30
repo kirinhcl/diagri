@@ -17,7 +17,7 @@ from pydantic import Field
 
 from growbridge.guide.advisor import REASON_INVALID, Asked
 from growbridge.guide.crops import CROPS, Crop
-from growbridge.guide.draft import latest_chosen
+from growbridge.guide.draft import Chosen, latest_chosen
 from growbridge.guide.draft_prompt import draft_message
 from growbridge.guide.draft_tool import DRAFT_TOOL, DROPPED_CHARS, CropDraft, DraftBlock, read_draft
 from growbridge.guide.ncbi import (
@@ -202,12 +202,19 @@ async def _rows(
     return lookup + draft_events(head, call, {**blocks, "crop": crop_block})
 
 
+def _own_hypothesis(picked: Chosen) -> str:
+    """The hypothesis the researcher wrote. One still as the draft gave it is not theirs, so it is
+    neither sent as filled nor kept: the model drafts it again."""
+    drafted = "hypothesis" in ((picked.suggestion or {}).get("fields") or ())
+    return "" if drafted else picked.answer.get("hypothesis", "")
+
+
 def _message(
-    run: "_Guide", session: GuideSession, question: Mapping[str, Any], kept: Mapping[StepId, Any]
+    run: "_Guide", session: GuideSession, question: str, hypothesis: str, kept: Mapping[StepId, Any]
 ) -> str:
     return draft_message(
-        question=question["question"],
-        hypothesis=question.get("hypothesis", ""),
+        question=question,
+        hypothesis=hypothesis,
         lang=session.lang,
         catalog=run.workflow.catalog,
         crops=CROPS + run.guide.added_crops(),
@@ -223,12 +230,13 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
     chosen = latest_chosen(events)
     if "question" not in chosen:
         raise rejected(NO_QUESTION, reason="guide_answer_invalid", params={"step": "question"})
-    question = chosen["question"].answer
-    head = new_head(events, question["question"])
+    head = new_head(events, chosen["question"].answer["question"])
+    hypothesis = _own_hypothesis(chosen["question"])
     kept = kept_steps(events)
-    user = _message(run, session, question, {step: chosen[step].answer for step in kept})
+    answers = {step: chosen[step].answer for step in kept}
+    user = _message(run, session, head.question, hypothesis, answers)
     asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
-    rows = await _rows(run, session, head, asked, kept, question.get("hypothesis", ""))
+    rows = await _rows(run, session, head, asked, kept, hypothesis)
     run.guide.append_many(session.session_id, rows, actor.id)
     return run.view(session)
 

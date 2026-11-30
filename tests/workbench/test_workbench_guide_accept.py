@@ -17,6 +17,7 @@ from test_workbench_guide_draft import (
     post_draft,
     questioned,
     raw,
+    replies,
     scripted,
     sid,
     with_crop,

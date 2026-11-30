@@ -119,6 +119,18 @@ test("the question is the person's own and only its drafted hypothesis carries t
   assert.match(text(question), /理由/);
 });
 
+test("a chosen question keeps the AI mark on a hypothesis still as drafted, and only then", async () => {
+  const shown = shownOf(DRAFTED, "question");
+  const chosen = { ...shown, origin: "chosen", seq: 20, reason: "" };
+  const marked = await openSheet({ view: withBlock(DRAFTED, "question", chosen) });
+  assert.equal(byClass(block(marked.element, "question"), "pill-source-model").length, 1);
+  const edited = withBlock(DRAFTED, "question", { ...chosen, suggestion: { ...shown.suggestion, fields: [] } });
+  const own = await openSheet({ view: edited });
+  assert.equal(byClass(block(own.element, "question"), "pill-source-model").length, 0);
+  const plain = await openSheet({ view: withBlock(DRAFTED, "question", { ...chosen, suggestion: null }) });
+  assert.equal(byClass(block(plain.element, "question"), "pill-source-model").length, 0);
+});
+
 test("a gap says what the catalog lacks and offers to fill it in", async () => {
   const { element } = await openSheet({ view: DRAFTED });
   const treatments = block(element, "treatments");

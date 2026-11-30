@@ -115,14 +115,24 @@ async def no_wait(_seconds: float) -> None:
     return None
 
 
+def replies_of(*raws: dict) -> list[ModelReply]:
+    """One draft reply per raw input, in order (the client copies the list, so it can be shared)."""
+    return [tool_reply(ToolCall(id=f"t{n}", name="draft", input=r)) for n, r in enumerate(raws, 1)]
+
+
 @pytest.fixture
 def raw() -> dict:
     return DRAFT
 
 
 @pytest.fixture
-def scripted(raw) -> Client | None:
-    return Client([tool_reply(ToolCall(id="t1", name="draft", input=raw))])
+def replies(raw) -> list[ModelReply]:
+    return replies_of(raw)
+
+
+@pytest.fixture
+def scripted(replies) -> Client | None:
+    return Client(replies)
 
 
 @pytest.fixture
@@ -401,3 +411,66 @@ def test_the_user_message_has_nothing_of_another_project(bench, operator, sid, s
 
     request = json.dumps(scripted.requests[0], ensure_ascii=False)
     assert "OTHER" not in request and "protocol-other" not in request
+
+
+# --- where a hypothesis came from --------------------------------------------------------------
+
+SECOND = {**DRAFT, "hypothesis": "A hypothesis drafted for the new question."}
+
+
+def confirm(bench: Bench, client, sid: str, step: str, answer: dict, view: dict, option_ids=()):
+    """Choose ``step`` from its card opened on the drafted block, as the page does."""
+    shown = blocks_of(view)[step]
+    ref = {"draft": shown["suggestion"]["draft"], "seq": shown["suggestion"]["seq"]}
+    body = {"answer": answer, "option_ids": list(option_ids), "suggestion": ref}
+    return bench.post(client, f"{GUIDE}/{sid}/steps/{step}/choose", body)
+
+
+def test_a_confirmed_drafted_hypothesis_stays_marked_as_drafted(bench, operator, sid):
+    questioned(bench, operator, sid)
+    view = post_draft(bench, operator, sid).json()
+    answer = blocks_of(view)["question"]["answer"]
+
+    first = confirm(bench, operator, sid, "question", answer, view).json()
+    again = choose(bench, operator, sid, "question", answer).json()  # a chosen block sends no ref
+
+    for shown in (blocks_of(first)["question"], blocks_of(again)["question"]):
+        assert (shown["origin"], shown["source"]) == ("chosen", "own")
+        assert shown["answer"]["hypothesis"] == DRAFT["hypothesis"]
+        assert shown["suggestion"]["fields"] == ["hypothesis"]
+
+
+@pytest.mark.parametrize("replies", [replies_of(DRAFT, SECOND)])
+def test_a_drafted_hypothesis_is_drafted_again_for_a_changed_question(
+    bench, operator, sid, scripted
+):
+    questioned(bench, operator, sid)
+    view = post_draft(bench, operator, sid).json()
+    changed = {"question": "Does nutrient EC change growth?", "hypothesis": DRAFT["hypothesis"]}
+    assert confirm(bench, operator, sid, "question", changed, view).status_code == 200
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert json.loads(scripted.requests[1]["messages"][0]["content"])["hypothesis"] == ""
+    question = blocks_of(view)["question"]
+    assert question["origin"] == "draft"
+    assert question["answer"] == {
+        "question": changed["question"],
+        "hypothesis": SECOND["hypothesis"],
+    }
+
+
+@pytest.mark.parametrize("replies", [replies_of(DRAFT, SECOND)])
+def test_a_hypothesis_the_researcher_wrote_is_kept_on_a_redraft(bench, operator, sid, scripted):
+    questioned(bench, operator, sid)
+    view = post_draft(bench, operator, sid).json()
+    mine = {"question": QUESTION["question"], "hypothesis": "My own hypothesis."}
+    assert confirm(bench, operator, sid, "question", mine, view).status_code == 200
+
+    view = post_draft(bench, operator, sid).json()
+
+    sent = json.loads(scripted.requests[1]["messages"][0]["content"])
+    assert sent["hypothesis"] == "My own hypothesis."
+    question = blocks_of(view)["question"]
+    assert question["origin"] == "chosen" and question["answer"]["hypothesis"] == mine["hypothesis"]
+    assert "hypothesis" not in question["suggestion"]["fields"]

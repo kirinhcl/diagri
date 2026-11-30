@@ -51,12 +51,13 @@ const sourcePill = (ctx, source) => h("span", { class: ["pill", `pill-source-${s
 const labelled = (cls, label, text, ...more) => h("p", { class: ["guide-block-line", cls] }, h("span", { class: "guide-block-label", text: label }), h("span", { text }), ...more);
 const warning = (text) => h("p", { class: "block-note warn guide-block-note", text });
 
-// The question block also shows the hypothesis; a drafted question block holds the person's question and the
-// draft's hypothesis, so only the hypothesis carries the AI mark.
+// The question block also shows the hypothesis. The question is always the person's; the hypothesis carries the
+// AI mark while the block's suggestion says it is still as drafted, drafted or already confirmed.
 function hypothesisLine(ctx, block) {
   const hypothesis = block.step === "question" && hasAnswer(block) ? block.answer.hypothesis : "";
   if (!hypothesis) return null;
-  return labelled("guide-block-hypothesis", ctx.t("guide.sheet.hypothesis"), hypothesis, block.origin === "draft" ? sourcePill(ctx, "model") : null);
+  const drafted = array(block.suggestion && block.suggestion.fields).includes("hypothesis");
+  return labelled("guide-block-hypothesis", ctx.t("guide.sheet.hypothesis"), hypothesis, drafted ? sourcePill(ctx, "model") : null);
 }
 
 // Only a drafted value has the draft's reason; a chosen one is the person's own.

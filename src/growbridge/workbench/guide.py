@@ -24,7 +24,13 @@ from growbridge.guide.compose import (
     review,
 )
 from growbridge.guide.crops import CROPS
-from growbridge.guide.draft import carried_answers, latest_chosen, lookup_hits, step_states
+from growbridge.guide.draft import (
+    Chosen,
+    carried_answers,
+    latest_chosen,
+    lookup_hits,
+    step_states,
+)
 from growbridge.guide.options import (
     StepOptions,
     crop_label,
@@ -93,6 +99,19 @@ def _refuse_non_finite(step: str, value: dict[str, Any]) -> None:
     spoiled = non_finite_paths(value)
     if spoiled:
         raise _invalid(step, f"numbers must be finite; not at {', '.join(spoiled)}")
+
+
+def _still_drafted(prior: Chosen | None, answer: dict[str, Any]) -> dict[str, Any] | None:
+    """The suggestion of the step's last choice, narrowed to the fields ``answer`` leaves as they
+    were: a drafted value chosen again from its block (which sends no draft) stays the draft's."""
+    if prior is None or not prior.suggestion:
+        return None
+    fields = [
+        field
+        for field in prior.suggestion.get("fields", ())
+        if field in answer and prior.answer.get(field) == answer[field]
+    ]
+    return {**prior.suggestion, "fields": fields} if fields else None
 
 
 class _Guide:
@@ -250,6 +269,10 @@ class _Guide:
             chosen["suggestion"] = {**body.suggestion.model_dump(), "fields": fields}
             if step != "question" and answer == drafted:
                 chosen["source"] = "model"
+        else:
+            carried = _still_drafted(latest_chosen(events).get(step), answer)
+            if carried is not None:
+                chosen["suggestion"] = carried
         if chosen["source"] == "own" and body.option_ids:
             chosen["source"] = "system"
         offer = {"options": [o.model_dump(mode="json") for o in offered.options]}

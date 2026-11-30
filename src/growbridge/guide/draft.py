@@ -29,6 +29,8 @@ class Chosen(Model):
     source: Source
     option_ids: tuple[str, ...]
     seq: int
+    # The draft the answer came from and which of its fields are still as drafted, when any.
+    suggestion: dict[str, Any] | None = None
 
 
 class StepState(Model):
@@ -52,6 +54,7 @@ def latest_chosen(events: Sequence[GuideEvent]) -> dict[StepId, Chosen]:
             source=event.payload["source"],
             option_ids=tuple(event.payload.get("option_ids", ())),
             seq=event.seq,
+            suggestion=event.payload.get("suggestion"),
         )
     return {step: chosen for step, chosen in found.items()}  # type: ignore[misc]
 

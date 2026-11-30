@@ -167,6 +167,8 @@ def shown_blocks(events: Sequence[GuideEvent]) -> tuple[Shown, ...]:
                     "origin": "chosen",
                     "seq": picked.seq,
                     "option_ids": picked.option_ids,
+                    # which fields of the choice are still as drafted, e.g. a confirmed hypothesis
+                    "suggestion": picked.suggestion,
                 }
             )
         if block is not None:
