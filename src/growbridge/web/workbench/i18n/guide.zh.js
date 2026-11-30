@@ -25,7 +25,6 @@ export default {
   "guide.sheet.waiting": "AI 正在起草…",
   "guide.sheet.failed": "AI 这次没能起草：{reason}",
   "guide.sheet.stale": "研究问题改过了，这份草稿是按旧问题起草的",
-  "guide.sheet.superseded": "这份草稿回来时协议已经保存了，所以没有用上",
   "guide.sheet.edit": "改",
   "guide.sheet.fill": "自己填",
   "guide.sheet.gap": "目录里没有“{wanted}”，需要先提议一个新条目",

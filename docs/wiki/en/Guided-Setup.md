@@ -24,7 +24,7 @@ The page opens on the research question. Write it in a sentence or a paragraph, 
 
 The page does not wait for the AI. While it drafts, every block says "The AI is drafting…", and you can still change the question or fill in any block yourself. A block you change while the draft is on its way keeps your value when the draft comes back.
 
-One draft is one model call, counted against the project's call budget. The call is limited to 90 seconds and is not retried; the model and its settings are the `[roles.guide]` entry of the [configuration](Configuration-Reference.md). The AI is given only the question, the hypothesis if you wrote one, the page language, the catalog's factors and variables that are not deprecated, the names and scientific names of the deployment's crop table (not their IDs), the two analysis methods, the two layouts, the default thresholds and the guide's limits, and the blocks you have already chosen. It gets nothing from other projects.
+One draft is one model call, counted against the project's call budget. The call is limited to 90 seconds and is not retried; the model and its settings are the `[roles.guide]` entry of the [configuration](Configuration-Reference.md). The AI is given only the question, the hypothesis if you wrote one, the page language, the catalog's factors and variables that are not deprecated, the names and scientific names of the deployment's crop table (not their IDs), the two analysis methods, the two layouts, the default thresholds and the guide's limits, and the blocks you have already chosen. It gets nothing from other projects, with one exception: the crop table is shared by the whole deployment, so it can include species that were looked up in other projects (only their names and scientific names are given).
 
 If the draft fails, a line at the top says why (the project has no call budget, its calls or its cost are used up, the AI took too long, the call failed, or the AI did not answer in the required form), with a "Draft again" button; the blocks keep what they showed before. "Draft again" is also there after a draft succeeds, if you want a new one.
 
@@ -37,7 +37,8 @@ Below the question, the page shows the six blocks of the protocol, one per row: 
 - **Notes** when something needs you:
   - *The catalog has no "…"; a new entry has to be proposed first.* The AI wanted a factor or variable the [variable catalog](Variable-Catalog.md) does not hold, so the block stays empty. Proposing catalog entries from the guide is a later feature; until it exists, fill the block in yourself with what the catalog has, or add the entry to the catalog as its page describes and draft again.
   - *The AI could not draft this block.* Its answer for the block did not pass the step's own checks, so it was left out. Fill the block in yourself.
-  - *Could not verify the species: …* A drafted crop is checked by its scientific name, first against the deployment's crop table, then against NCBI Taxonomy. When neither knows the name (or NCBI cannot be reached, or the lookup is turned off), the block stays empty and names the names that were tried.
+  - *Could not verify the species: …* A drafted crop is checked by its scientific name, first against the deployment's crop table, then against NCBI Taxonomy. When neither knows the name (or NCBI cannot be reached, or the lookup is turned off), the block stays empty and names the names that were tried. A name NCBI knows as one of the table's species is drafted as that crop of the table.
+  - *The spread of the primary endpoint is unknown, so this is treated as a pilot experiment.* A drafted scale says so: the AI sizes the experiment without knowing the standard deviation, so the conclusion may be "uncertain". If you know it, open the scale and let the editor estimate the number of blocks.
   - *The research question has changed; this draft was made for the earlier one.* After you change the question, every drafted block says so. Draft again, or confirm each block with "Change".
   - *An earlier step changed; please check this one.* A block that depends on one you changed.
 - **"Change"** (or **"Fill in yourself"** for an empty block) opens that block's editor in its place, filled with the value shown. Confirming it saves the block as your choice; "Cancel" closes it and sends nothing.
@@ -89,7 +90,8 @@ Every block carries one of four marks:
 How a drafted value is recorded:
 
 - The save records each drafted block with the source `model` and a reference to the draft it came from. Opening a drafted block and confirming it without changing anything keeps it the AI's; change any field and it becomes your own (or "From the list", if you chose a listed option).
-- The research question is always your own. When the AI drafted only the hypothesis, the question block is recorded as your own, with a note that the hypothesis came from the draft.
+- The research question is always your own. When the AI drafted only the hypothesis, the question block is recorded as your own, with a note that the hypothesis came from the draft. The hypothesis keeps its AI mark until you change it, and "Draft again" drafts it again; a hypothesis you wrote or changed is kept.
+- A block saved from the draft and opened again later (for example after "Change the protocol") stays the AI's when you confirm it unchanged.
 - A drafted species that NCBI found, rather than the crop table, is added to the deployment's crop table when the draft is accepted, with the ID NCBI gave.
 - A draft is only shown. Nothing the AI drafts is recorded as a choice until you press save or confirm the block yourself.
 

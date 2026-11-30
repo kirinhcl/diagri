@@ -111,12 +111,11 @@ function draftLines(ctx, { draft, waiting }) {
   if (waiting) return [waitingNote(ctx)];
   if (!draft) return [];
   if (!draft.ok) return [warning(failureText(ctx, draft.reason)), techDetails(ctx.t, [[ctx.t("tech.code"), draft.reason]])];
-  if (draft.superseded) return [warning(ctx.t("guide.sheet.superseded"))];
   return draft.stale ? [warning(ctx.t("guide.sheet.stale"))] : [];
 }
 
-// The newest draft's state (on its way, failed, made for an older question, overtaken by a save) and, when a
-// model is on and the question is asked, the button that drafts (again).
+// The newest draft's state (on its way, failed, made for an older question) and, when a model is on and the
+// question is asked, the button that drafts (again). A draft overtaken by a save never reaches the page.
 export function draftStatus(ctx, { sheet, waiting, onDraft }) {
   const draft = (sheet && sheet.draft) || null;
   const asked = hasAnswer(array(sheet && sheet.blocks).find((entry) => entry.step === "question") || {});

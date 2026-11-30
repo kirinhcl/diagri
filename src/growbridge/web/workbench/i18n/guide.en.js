@@ -25,7 +25,6 @@ export default {
   "guide.sheet.waiting": "The AI is drafting…",
   "guide.sheet.failed": "The AI could not draft this time: {reason}",
   "guide.sheet.stale": "The research question has changed; this draft was made for the earlier one",
-  "guide.sheet.superseded": "The protocol was saved while this draft was being made, so the draft was not used",
   "guide.sheet.edit": "Change",
   "guide.sheet.fill": "Fill in yourself",
   "guide.sheet.gap": "The catalog has no “{wanted}”; a new entry has to be proposed first",
