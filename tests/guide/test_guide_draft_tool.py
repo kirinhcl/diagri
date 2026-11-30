@@ -90,6 +90,15 @@ def test_a_gap_stays_a_gap(catalog):
     assert blocks["treatments"].answer is None
 
 
+@pytest.mark.parametrize("wanted", ["", "   "])
+def test_a_gap_that_does_not_say_what_is_missing_is_dropped(catalog, wanted):
+    raw = variant(measures={"gap": {"wanted": wanted, "reason": "r"}})
+    blocks, _ = read(raw, catalog)
+    measures = blocks["measures"]
+    assert (measures.answer, measures.gap) == (None, None)
+    assert measures.dropped == "the draft gave a gap without saying what is missing"
+
+
 def test_an_unknown_factor_is_dropped_not_a_gap(catalog):
     raw = copy.deepcopy(FULL)
     raw["treatments"]["treatments"][0]["factors"] = {"nutrient_ec": 2.0}

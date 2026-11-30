@@ -96,19 +96,26 @@ class Client(ScriptedClient):
 
 
 class FakeNcbi:
-    """Finds the romaine record for any name, or raises ``error``; logs every request."""
+    """Finds ``record`` (romaine unless set) for any name, or raises ``error``; logs every
+    request. ``before_reply`` runs once, at the first request, as if it happened meanwhile."""
 
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
+        self.record = ROMAINE
         self.requests: list[httpx.Request] = []
+        self.before_reply: Callable[[], None] | None = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.before_reply is not None:
+            self.before_reply, run = None, self.before_reply
+            run()
         if self.error is not None:
             raise self.error
+        uid = self.record["uid"]
         if request.url.path.endswith("/esearch.fcgi"):
-            return httpx.Response(200, json={"esearchresult": {"idlist": ["1759395"]}})
-        return httpx.Response(200, json={"result": {"uids": ["1759395"], "1759395": ROMAINE}})
+            return httpx.Response(200, json={"esearchresult": {"idlist": [uid]}})
+        return httpx.Response(200, json={"result": {"uids": [uid], uid: self.record}})
 
 
 async def no_wait(_seconds: float) -> None:
@@ -363,14 +370,20 @@ def test_kept_blocks_are_passed_and_not_redrafted(bench, operator, sid, scripted
     assert ncbi.requests == []  # a kept crop is not looked up
 
 
-def test_a_draft_that_lands_after_a_save_is_superseded(bench, operator, pid, sid, scripted):
+def a_save(bench: Bench, pid: str, sid: str) -> Callable[[], None]:
+    """Saves a protocol and records it in the session, as a save made in another tab would."""
+
     def save_meanwhile() -> None:
         protocol = make_protocol(project_id=pid, id="protocol-meanwhile")
         bench.workflow.save_protocol(protocol, bench.designer)
         saved = {"protocol_id": protocol.id, "version": 1, "digest": protocol.digest()}
         bench.guide.append(sid, "review", "saved", {**saved, "edited": None}, "alice")
 
-    scripted.before_reply = save_meanwhile
+    return save_meanwhile
+
+
+def test_a_draft_that_lands_after_a_save_is_superseded(bench, operator, pid, sid, scripted):
+    scripted.before_reply = a_save(bench, pid, sid)
     questioned(bench, operator, sid)
 
     view = post_draft(bench, operator, sid).json()
@@ -562,3 +575,39 @@ def test_a_draft_with_every_block_kept_asks_for_nothing_and_is_no_failure(bench,
 
     assert view["sheet"]["draft"]["ok"] is True
     assert all(blocks_of(view)[s]["origin"] == "chosen" for s in ANSWERED)
+
+
+# --- a save during the species lookup, and a name NCBI knows under the table's id --------------
+
+
+@pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME)])
+def test_a_save_during_the_species_lookup_supersedes_the_draft(bench, operator, pid, sid, ncbi):
+    ncbi.before_reply = a_save(bench, pid, sid)
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert ncbi.requests  # the lookup ran, and the save landed while it did
+    assert call_record(bench, sid)["superseded"] is True
+    assert drafted_steps(bench, sid) == [] and crop_lookups(bench, sid) == []
+    assert view["sheet"]["draft"] is None
+
+
+LETTUCE = {**ROMAINE, "uid": "4236", "taxid": 4236, "rank": "species"}
+LETTUCE["scientificname"] = "Lactuca sativa"
+SYNONYM = "Lactuca scariola var. sativa"
+
+
+@pytest.mark.parametrize("raw", [with_crop(SYNONYM)])
+def test_a_name_ncbi_knows_as_a_table_crop_drafts_the_table_crop(bench, operator, sid, ncbi):
+    ncbi.record = LETTUCE
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    crop = blocks_of(view)["crop"]
+    assert ncbi.requests  # the name is not the table's, so NCBI was asked
+    assert crop["option_ids"] == ["lettuce"]
+    assert (crop["answer"]["crop"], crop["answer"]["crop_taxon"]) == ("Lettuce", "NCBITaxon:4236")
+    assert bench.post(operator, f"{GUIDE}/{sid}/accept", {}).status_code == 200
+    assert bench.guide.added_crops() == ()  # no second lettuce in the crop table

@@ -71,3 +71,7 @@ def test_the_message_is_stable(catalog):
 def test_prompt_asks_for_a_gap_rather_than_a_wrong_entry():
     assert "gap" in SYSTEM_PROMPT
     assert TOOL_NAME in SYSTEM_PROMPT
+    # the spec's own example of an entry that means something different
+    assert "never use `light` for the concentration of a nutrient solution" in SYSTEM_PROMPT
+    # the gap is shown to the researcher, so it is written in the page's language
+    assert "each gap's `wanted`, in the language named by `lang`" in SYSTEM_PROMPT

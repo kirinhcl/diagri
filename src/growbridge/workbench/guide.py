@@ -263,16 +263,7 @@ class _Guide:
         if not all(option_in_answer(step, option, answer) for option in picked):
             raise _invalid(step, "a chosen option is not in the answer")
         chosen = {"answer": answer, "source": "own", "option_ids": list(body.option_ids)}
-        if body.suggestion is not None:
-            drafted = self._drafted(step, body.suggestion, events)
-            fields = sorted(k for k in answer if k != "question" and drafted.get(k) == answer[k])
-            chosen["suggestion"] = {**body.suggestion.model_dump(), "fields": fields}
-            if step != "question" and answer == drafted:
-                chosen["source"] = "model"
-        else:
-            carried = _still_drafted(latest_chosen(events).get(step), answer)
-            if carried is not None:
-                chosen["suggestion"] = carried
+        chosen.update(self._provenance(step, answer, body.suggestion, events))
         if chosen["source"] == "own" and body.option_ids:
             chosen["source"] = "system"
         offer = {"options": [o.model_dump(mode="json") for o in offered.options]}
@@ -282,6 +273,28 @@ class _Guide:
             if step == "crop":
                 self._keep_lookups(body.option_ids, events, actor)
         return self.view(session)
+
+    @staticmethod
+    def _provenance(
+        step: StepId, answer: dict[str, Any], ref: DraftRef | None, events: tuple[GuideEvent, ...]
+    ) -> dict[str, Any]:
+        """Where an answer came from: the draft its card was opened on, or else the step's last
+        choice, naming the fields still as drafted. A drafted value chosen unchanged stays the
+        model's, also when chosen again from its block after an accept (no draft is sent then);
+        the question itself is always the researcher's."""
+        if ref is not None:
+            drafted = _Guide._drafted(step, ref, events)
+            fields = sorted(k for k in answer if k != "question" and drafted.get(k) == answer[k])
+            found: dict[str, Any] = {"suggestion": {**ref.model_dump(), "fields": fields}}
+            unchanged = answer == drafted
+        else:
+            prior = latest_chosen(events).get(step)
+            carried = _still_drafted(prior, answer)
+            found = {} if carried is None else {"suggestion": carried}
+            unchanged = prior is not None and prior.source == "model" and answer == prior.answer
+        if step != "question" and unchanged:
+            found["source"] = "model"
+        return found
 
     @staticmethod
     def _drafted(step: StepId, ref: DraftRef, events: tuple[GuideEvent, ...]) -> dict[str, Any]:

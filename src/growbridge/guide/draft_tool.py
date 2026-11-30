@@ -23,6 +23,7 @@ DROPPED_CHARS = 500
 RAW_CHARS = 4000  # what is kept of the model's own input, for tracing a failure
 LEFT_OUT = "the draft left this block out"
 NO_HYPOTHESIS = "the draft has no hypothesis"
+BLANK_GAP = "the draft gave a gap without saying what is missing"
 
 DRAFTED: tuple[StepId, ...] = ("question", "treatments", "measures", "analysis", "scale")
 
@@ -259,6 +260,9 @@ def _checked(
 
 
 def _gap_block(gap: _Gap) -> DraftBlock:
+    """A gap says what the catalog lacks; one that does not would leave a silently empty block."""
+    if not gap.wanted.strip():
+        return DraftBlock(dropped=BLANK_GAP)
     return DraftBlock(gap=_cut(gap.wanted, GAP_CHARS), reason=_cut(gap.reason, REASON_CHARS))
 
 

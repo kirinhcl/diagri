@@ -24,13 +24,15 @@ SYSTEM_PROMPT = f"""You draft a research protocol for a greenhouse experiment. C
 Rules:
 - For factors and measured variables use only the ids given in the message. If none means what \
 the research needs, give a `gap` for that block saying what is missing. Never fill a block with \
-an entry that means something different.
+an entry that means something different: for example, never use `light` for the concentration \
+of a nutrient solution (EC); give a `gap` for the treatments instead.
 - The primary endpoint must be a manual variable (kind "manual").
 - Name the crop by scientific name only, spelled as NCBI Taxonomy spells it, at most 3 species. \
 Give no identifiers, no random seed and no allocation of units to treatments.
 - Blocks under `kept` were chosen by the researcher. Draft the other blocks around them and do \
 not change them.
-- Give each block one sentence of reason, written in the language named by `lang`.
+- Give each block one sentence of reason. Write each reason, and each gap's `wanted`, in the \
+language named by `lang`.
 """
 
 

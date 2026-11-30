@@ -115,7 +115,8 @@ async def resolve_crop(
 ) -> tuple[DraftBlock, Offer | None]:
     """The crop block for the crop the model named, and the ``offered`` payload to record when
     NCBI was asked (``None`` when it was not). The id comes from ``crops`` first, then from the
-    first hit NCBI returns; names neither knows are left unverified."""
+    first hit NCBI returns (the table's crop when that hit is a taxon of the table); names
+    neither knows are left unverified."""
     if draft is None:
         return DraftBlock(dropped=NO_CROP), None
     names = draft.scientific_names
@@ -133,6 +134,11 @@ async def resolve_crop(
     if not found.hits:
         return unverified, offer
     hit = found.hits[0]
+    # A name the table spells otherwise (a synonym, a variant) is still the table's crop: draft
+    # that, so accepting it adds no second entry for the same taxon.
+    same = next((crop for crop in crops if crop.taxon == hit.curie), None)
+    if same is not None:
+        return _crop_block(draft, same.label_en, same.taxon, same.key), offer
     return _crop_block(draft, crop_label(hit), hit.curie, f"ncbi-{hit.taxid}"), offer
 
 
@@ -224,6 +230,8 @@ async def _rows(
     except ValueError as exc:
         return draft_events(head, _invalid(call, sent, str(exc)), {})
     crop_block, offer = await _crop(run, crop, kept)
+    if _saved_after(run.guide.events(session.session_id), head.based_on):  # during the lookup
+        return draft_events(head, {**call, "superseded": True}, {})
     blocks = {**drafted, "crop": with_raw(crop_block, sent.get("crop"))}
     lookup: Rows = [] if offer is None else [("crop", "offered", offer)]
     if not _drafts_something(blocks):

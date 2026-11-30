@@ -253,6 +253,44 @@ def test_drafted_accepted_and_saved_matches_a_hand_filled_protocol(bench, operat
     assert view["saved"][0]["digest"] == saved.json()["digest"]
 
 
+def accepted_and_saved(bench: Bench, client, sid: str) -> None:
+    drafted(bench, client, sid)
+    accept(bench, client, sid)
+    review = client.get(f"{GUIDE}/{sid}/review").json()
+    assert bench.post(client, "/wb/protocols", {"protocol": review["protocol"]}).status_code == 200
+    body = {"protocol_id": review["protocol_id"], "version": review["version"]}
+    assert bench.post(client, f"{GUIDE}/{sid}/saved", body).status_code == 200
+
+
+def test_confirming_an_accepted_block_unchanged_keeps_it_the_models(bench, operator, sid):
+    accepted_and_saved(bench, operator, sid)
+    before = latest_chosen(bench.guide.events(sid))["measures"]
+
+    # "Change the protocol": a chosen block's card sends no draft; it ticks the variables it shows
+    variables = before.answer["variables"]
+    r = choose(bench, operator, sid, "measures", before.answer, variables)
+
+    after = latest_chosen(bench.guide.events(sid))["measures"]
+    assert r.status_code == 200 and after.seq > before.seq
+    assert after.source == "model" and after.suggestion == before.suggestion
+
+
+def test_changing_an_accepted_block_keeps_only_the_fields_still_as_drafted(bench, operator, sid):
+    accepted_and_saved(bench, operator, sid)
+    before = latest_chosen(bench.guide.events(sid))["analysis"]
+
+    changed = {**before.answer, "target_effect": 0.3}
+    r = choose(bench, operator, sid, "analysis", changed, ["paired_block"])
+
+    after = latest_chosen(bench.guide.events(sid))["analysis"]
+    assert r.status_code == 200 and after.source == "system"
+    fields = after.suggestion["fields"]
+    assert "target_effect" not in fields and "method" in fields
+    assert {k: v for k, v in after.suggestion.items() if k != "fields"} == {
+        k: v for k, v in before.suggestion.items() if k != "fields"
+    }
+
+
 def test_a_name_over_the_length_bound_is_refused_and_not_recorded(bench, operator, sid):
     before = len(bench.guide.events(sid))
 
