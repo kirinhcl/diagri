@@ -63,6 +63,10 @@ function hypothesisLine(ctx, block) {
 // Only a drafted value has the draft's reason; a chosen one is the person's own.
 const reasonLine = (ctx, block) => (block.origin === "draft" && block.reason ? labelled("guide-block-reason", ctx.t("guide.sheet.reason"), block.reason) : null);
 
+// A drafted scale was sized without knowing the endpoint's spread, so the page says it is a pilot (the scale
+// editor's sample-size helper can still estimate the blocks once the spread is known).
+const pilotLine = (ctx, block) => (block.step === "scale" && block.origin === "draft" ? h("p", { class: "block-note guide-block-note guide-block-pilot", text: ctx.t("guide.sheet.pilot") }) : null);
+
 // Why a block is empty and what to look at again. The server's words for a dropped block stay in the details.
 function blockNotes(ctx, block) {
   const { t } = ctx;
@@ -89,7 +93,7 @@ export function blockCard(ctx, { block, onEdit, waiting = false }) {
   const label = ctx.t(has ? "guide.sheet.edit" : "guide.sheet.fill");
   const edit = h("button", { class: ["button", "button-quiet", "guide-block-edit"], attrs: { type: "button", "aria-describedby": id }, text: label, on: { click: () => onEdit(block) } });
   const value = has ? h("p", { class: "guide-block-value" }, block.source ? sourcePill(ctx, block.source) : null, h("span", { text: summaryOf(ctx, block.step, block.answer) })) : null;
-  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), blockNotes(ctx, block), waiting ? waitingNote(ctx) : null);
+  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), pilotLine(ctx, block), blockNotes(ctx, block), waiting ? waitingNote(ctx) : null);
   const attrs = { "data-step": block.step, "aria-labelledby": id, "aria-busy": waiting ? "true" : null };
   return h("section", { class: ["guide-block", waiting ? "guide-block-waiting" : null], attrs }, title, edit, body);
 }

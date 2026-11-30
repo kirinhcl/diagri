@@ -131,6 +131,17 @@ test("a chosen question keeps the AI mark on a hypothesis still as drafted, and 
   assert.equal(byClass(block(plain.element, "question"), "pill-source-model").length, 0);
 });
 
+test("a drafted scale says it is a pilot with an unknown spread, and a chosen one does not", async () => {
+  const { element } = await openSheet({ view: DRAFTED });
+  assert.match(text(block(element, "scale")), /标准差未知，按先导实验处理，结论可能是“不确定”/);
+  const en = await openSheet({ view: DRAFTED, lang: "en" });
+  assert.match(text(block(en.element, "scale")), /treated as a pilot experiment/);
+  const chosen = withBlock(DRAFTED, "scale", { origin: "chosen", source: "own", reason: "", suggestion: null });
+  const own = await openSheet({ view: chosen });
+  assert.doesNotMatch(text(block(own.element, "scale")), /先导/);
+  assert.doesNotMatch(text(block(own.element, "analysis")), /先导/);
+});
+
 test("a gap says what the catalog lacks and offers to fill it in", async () => {
   const { element } = await openSheet({ view: DRAFTED });
   const treatments = block(element, "treatments");

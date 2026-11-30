@@ -33,6 +33,7 @@ export default {
   "guide.sheet.unverified": "没能核实物种：{names}",
   "guide.sheet.reason": "理由",
   "guide.sheet.hypothesis": "假设",
+  "guide.sheet.pilot": "标准差未知，按先导实验处理，结论可能是“不确定”。",
   "guide.sheet.save": "保存协议",
   "guide.sheet.fullForm": "查看完整协议表单",
   "guide.sheet.blockedStale": "有块是按旧问题起草的：请重新起草，或者逐块点“改”确认。",

@@ -33,6 +33,7 @@ export default {
   "guide.sheet.unverified": "Could not verify the species: {names}",
   "guide.sheet.reason": "Why",
   "guide.sheet.hypothesis": "Hypothesis",
+  "guide.sheet.pilot": "The spread of the primary endpoint is unknown, so this is treated as a pilot experiment; the conclusion may be “uncertain”.",
   "guide.sheet.save": "Save the protocol",
   "guide.sheet.fullForm": "See the full protocol form",
   "guide.sheet.blockedStale": "Some blocks were drafted for the earlier question: draft again, or confirm each one with “Change”.",
