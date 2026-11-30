@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 30 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 32 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -48,6 +48,8 @@ There are 30 fields. "Required" means the field has no default. The last column 
 | `report_time` | string | `"08:00"` | 24-hour `HH:MM`, `00:00` to `23:59` | Local time from which the daily report of the day before is produced. A report is produced only while a stage is active. | yes |
 | `report_timezone` | string | `"UTC"` | an IANA time zone name known to the host | Time zone of `report_time` and of the report dates. It is also the zone in which the operator console shows and takes times (served as `timezone` by `GET /wb/me`). An unknown name is refused on load. | yes |
 | `roles` | table of `RoleModel` | `{}` | keys are role names | Model configuration of each model role. While it is empty, `serve` builds no model client and no model role runs. | yes |
+| `ncbi_lookup` | boolean | `true` | `true`, `false` | Lets the setup guide check species names against NCBI Taxonomy. Only a scientific name is sent, never project text. `false` turns the lookup off. | yes |
+| `ncbi_email` | string or unset | unset | an email address | Sent to NCBI as the `email` parameter of a lookup, only when set, so NCBI can reach the operator. Unset, no email leaves the machine. | yes |
 | `backup_dir` | path or unset | unset | any path; `~` is expanded | Directory for the SQLite online backups. While unset there are no backups and the runtime raises a `backup_unconfigured` warning alert at start. | yes |
 | `backup_interval_seconds` | number | `21600` | 60 or more | Seconds between two backups. | yes |
 | `compute_templates_dir` | path or unset | unset | a directory holding `*.json` files; `~` is expanded | One reviewed job template (`JobTemplate`) per JSON file. With `compute_member` and the seven `FIRECREST_*` variables it turns the compute service on. Every file is validated at start; a bad one stops `serve` and the message names the file. | yes |
@@ -77,7 +79,9 @@ There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[ro
 | `input_per_mtok` | number or unset | unset | 0 or more | Price of `model` in USD per million input tokens, used for the cost budget. Set it together with `output_per_mtok`. Required when `model` is not the default model. |
 | `output_per_mtok` | number or unset | unset | 0 or more | Price of `model` in USD per million output tokens. Set it together with `input_per_mtok`. |
 
-Role names that are read are `orchestrator`, `planner`, `researcher` and `auditor` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry replaces that default, so set `max_calls` there if 8 is not what you want (`make_dispatcher` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+The setup guide reads the `[roles.guide]` entry; without it the guide uses effort `low` and `max_tokens` 8192. Each guide model call is limited to 90 seconds and is not retried. The guide is not a role of the dispatcher: it never runs as a task.
+
+Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher` and `auditor` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry replaces that default, so set `max_calls` there if 8 is not what you want (`make_dispatcher` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
 
 ## Job template files
 

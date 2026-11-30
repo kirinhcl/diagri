@@ -155,13 +155,13 @@ async def _serve_auto_research(settings) -> None:
         raise SystemExit(f"growbridge: {error}") from error
     runtime = build_runtime(settings, heartbeats=heartbeats, **compute)
     install_input_guard(runtime)  # a model names inputs: only own-project snapshots may leave
+    client = model_client_or_none(runtime) if settings.roles else None
     try:  # a too-short role token stops the daemon before anything starts
-        router = runtime.workbench(role_tokens_from_env(os.environ))
+        router = runtime.workbench(role_tokens_from_env(os.environ), client=client)
     except ValueError as error:
         raise SystemExit(f"growbridge: {error}") from error
     await runtime.start()
     ticker = asyncio.create_task(_tick_forever(runtime))
-    client = model_client_or_none(runtime) if settings.roles else None
     agents = None if client is None else asyncio.create_task(_agents_forever(runtime, client))
     app = create_app(settings, bridge=runtime.bridge, workbench=router)
     try:

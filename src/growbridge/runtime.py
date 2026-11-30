@@ -41,7 +41,7 @@ from growbridge.config import Settings
 from growbridge.control.ledger import Ledger
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
-from growbridge.guide.services import GuideServices
+from growbridge.guide.services import guide_services
 from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
@@ -285,12 +285,16 @@ class Runtime:
         for db in self.databases:
             db.close()
 
-    def workbench(self, role_tokens: Mapping[str, str] | None = None) -> APIRouter:
+    def workbench(
+        self, role_tokens: Mapping[str, str] | None = None, client: ModelClient | None = None
+    ) -> APIRouter:
         args = (self.workflow, self.control, self.archive, self.operators, self.settings)
         more = (self.book, self.tasks, self.budget, self.runner, self.holdout, self.compute)
         extra = {"conversation": self.conversation, **workbench_access(self.access_parts)}
         extra["notes"] = self.notes
-        extra["guide"] = GuideServices(self.guide) if self.guide else None
+        extra["guide"] = (
+            guide_services(self.guide, self.settings, self.budget, client) if self.guide else None
+        )
         return create_workbench(*args, role_tokens or {}, *more, **extra)
 
     @property
