@@ -1,0 +1,77 @@
+import json
+
+import pytest
+
+from growbridge.guide.crops import CROPS
+from growbridge.guide.draft_prompt import SYSTEM_PROMPT, draft_message
+from growbridge.guide.draft_tool import TOOL_NAME
+from growbridge.vocab import load_catalog, packaged_text
+
+OLD_MANUAL = """
+[[variable]]
+id = "old_leaf_count"
+kind = "manual"
+label_en = "Old leaf count"
+label_zh = "旧叶片数"
+quantity = "count"
+unit = "1"
+method = "counted by hand"
+min = 0
+deprecated = true
+replaced_by = "canopy_area_growth"
+"""
+
+
+@pytest.fixture(scope="module")
+def catalog():
+    return load_catalog(packaged_text())
+
+
+def message(catalog, **kw):
+    args = {
+        "question": "Q?",
+        "hypothesis": "",
+        "lang": "zh",
+        "catalog": catalog,
+        "crops": CROPS,
+        "kept": {},
+    }
+    return draft_message(**{**args, **kw})
+
+
+def test_message_carries_the_catalog_and_crops_without_taxon_ids(catalog):
+    text = message(catalog)
+    body = json.loads(text)
+    assert set(body) == {
+        "question", "hypothesis", "lang", "factors", "measures", "crops",
+        "methods", "layouts", "defaults", "limits", "kept",
+    }  # fmt: skip
+    assert [f["id"] for f in body["factors"]] == ["light"]
+    assert "canopy_area_growth" in [m["id"] for m in body["measures"]]
+    assert "NCBITaxon" not in text
+    assert {"label_en", "label_zh", "scientific_name"} == set(body["crops"][0])
+    assert set(body["limits"]) == {"blocks", "rounds", "units", "treatments", "stages"}
+
+
+def test_deprecated_variables_are_not_offered():
+    catalog = load_catalog(packaged_text() + OLD_MANUAL)
+    body = json.loads(message(catalog))
+    assert "old_leaf_count" not in [m["id"] for m in body["measures"]]
+
+
+def test_kept_answers_are_passed_on(catalog):
+    kept = {"treatments": {"control_treatment_id": "low", "treatments": []}}
+    assert json.loads(message(catalog, kept=kept))["kept"]["treatments"] == kept["treatments"]
+
+
+def test_the_message_is_stable(catalog):
+    assert message(catalog) == message(catalog)
+
+
+def test_prompt_asks_for_a_gap_rather_than_a_wrong_entry():
+    assert "gap" in SYSTEM_PROMPT
+    assert TOOL_NAME in SYSTEM_PROMPT
+    # the spec's own example of an entry that means something different
+    assert "never use `light` for the concentration of a nutrient solution" in SYSTEM_PROMPT
+    # the gap is shown to the researcher, so it is written in the page's language
+    assert "each gap's `wanted`, in the language named by `lang`" in SYSTEM_PROMPT

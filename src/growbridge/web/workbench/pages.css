@@ -513,23 +513,83 @@ code {
 .tasks-rules summary:hover { color: var(--green-dark); }
 .tasks-rules p { margin: 6px 0 0; }
 
-/* guide page: step rail, the open card, the draft so far */
-.guide-layout { display: grid; grid-template-columns: minmax(150px, 200px) minmax(0, 1fr) minmax(180px, 260px); gap: 20px; align-items: start; }
-@media (max-width: 900px) { .guide-layout { grid-template-columns: minmax(0, 1fr); } }
-.guide-rail { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.guide-rail-button { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted-strong); font: inherit; text-align: left; }
-button.guide-rail-button { cursor: pointer; color: var(--ink); }
-button.guide-rail-button:hover { background: var(--pale); }
-.guide-rail-item[aria-current="step"] .guide-rail-button { background: var(--pale); color: var(--green); font-weight: 650; }
-.guide-rail-number { min-width: 1.2em; font-size: 12px; color: var(--muted-strong); }
-.guide-rail-status { display: block; font-size: 12px; color: var(--amber); }
+/* guide page: the one-page draft (the draft's state, one row per block, a step card opened in place) */
+.guide-sheet { display: grid; gap: 16px; max-width: 980px; }
+.guide-sheet-head { display: grid; gap: 10px; }
+.guide-sheet-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.guide-sheet-status:empty, .guide-sheet-foot:empty { display: none; }
+.guide-sheet-status > .block-note { flex: 1 1 320px; }
+.guide-sheet-blocks { border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+.guide-slot + .guide-slot { border-top: 1px solid var(--line); }
+.guide-slot[data-step="question"] { border-radius: var(--radius) var(--radius) 0 0; background: color-mix(in srgb, var(--pale) 40%, var(--paper)); }
+.guide-slot[data-step="question"] + .guide-slot { border-top-color: color-mix(in srgb, var(--green) 25%, var(--line)); }
+.guide-slot > .form-status { margin: 0 22px 16px; }
+.guide-block {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(96px, 150px) minmax(0, 1fr) auto;
+  grid-template-areas: "title body edit";
+  gap: 6px 18px;
+  align-items: start;
+  padding: 16px 22px;
+}
+/* An accent at the row's edge: grown on hover and focus, pulsing amber while the AI drafts. */
+.guide-block::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--green);
+  transform: scaleY(0);
+  transition: transform var(--fast);
+}
+.guide-block:hover::before, .guide-block:focus-within::before { transform: scaleY(1); }
+.guide-block-waiting::before { background: var(--amber); transform: scaleY(1); animation: wb-pulse 1s ease-in-out infinite alternate; }
+.guide-block-title { grid-area: title; margin: 0; padding-top: 3px; font-size: 13px; font-weight: 650; color: var(--muted-strong); }
+.guide-block-body { grid-area: body; display: grid; gap: 6px; min-width: 0; }
+.guide-block-edit { grid-area: edit; min-height: 32px; padding: 4px 14px; }
+.guide-block-value { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.guide-block-line { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; color: var(--muted-strong); overflow-wrap: anywhere; }
+.guide-block-hypothesis { font-size: 14px; color: var(--ink); }
+.guide-block-label { font-weight: 600; color: var(--ink); }
+.guide-block-note { font-size: 13px; }
+.guide-waiting { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--amber); }
+.guide-waiting::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: wb-pulse 1s ease-in-out infinite alternate; }
+.pill-source-model { background: var(--amber-soft); color: var(--amber); }
+.pill-source-own { background: var(--pale); color: var(--green); }
+.guide-editor { display: grid; gap: 8px; justify-items: start; padding: 14px 16px; }
+.guide-editor > .guide-card { width: 100%; border-color: color-mix(in srgb, var(--green) 35%, var(--line)); box-shadow: 0 12px 28px -20px var(--shadow); }
+@media (max-width: 600px) {
+  .guide-block { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title edit" "body body"; padding: 14px 16px; }
+  .guide-editor { padding: 10px; }
+}
 .guide-choices { display: grid; gap: 6px; }
 .guide-choice { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .guide-own[hidden], .guide-choices[hidden] { display: none; }
 .guide-helper { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .guide-review-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; justify-items: start; }
-.guide-draft-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.guide-draft-row { display: grid; gap: 2px; font-size: 14px; overflow-wrap: anywhere; }
+/* The sheet's foot: the review's checks, the one save button with why it cannot be pressed, the full form folded below. */
+.guide-checks { display: grid; gap: 14px; }
+.guide-save-area {
+  display: grid;
+  gap: 12px;
+  padding: 18px 22px;
+  border: 1px solid color-mix(in srgb, var(--green) 30%, var(--line));
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.guide-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.guide-save-why { flex: 1 1 320px; display: grid; gap: 6px; }
+.guide-save-area > .form-status { margin: 0; }
+.guide-full-form > summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 650; color: var(--green); }
+.guide-full-form > summary:hover { color: var(--green-dark); }
+.guide-full-form[open] > summary { margin-bottom: 12px; }
+@media (max-width: 600px) {
+  .guide-save-area { padding: 14px 16px; }
+}
 
 /* Device tests on the Greenhouses page (design 2026-11-27) */
 .device-tests { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }

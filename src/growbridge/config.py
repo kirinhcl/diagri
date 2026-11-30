@@ -110,6 +110,10 @@ class Settings(BaseModel):
     report_time: str = Field(default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     report_timezone: str = "UTC"
     roles: dict[str, RoleModel] = Field(default_factory=dict)
+    # The guide asks NCBI Taxonomy for species by scientific name only; the email is sent only
+    # when set, so NCBI can reach the operator if the deployment misbehaves.
+    ncbi_lookup: bool = True
+    ncbi_email: str | None = Field(default=None, pattern=r"^[^@\s]+@[^@\s]+$")
     model_trace: bool = False  # record every model run as a JSONL trace under data_dir
     backup_dir: Path | None = None  # independent media for the SQLite online backups
     backup_interval_seconds: float = Field(default=6 * 3600, ge=60)

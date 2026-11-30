@@ -2558,6 +2558,21 @@
       ],
       "action": true,
       "of": "param"
+    },
+    "guide_model_off": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
+    "guide_draft_stale": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
+    "guide_lookup_off": {
+      "params": [],
+      "action": false,
+      "of": "state"
     }
   }
 }

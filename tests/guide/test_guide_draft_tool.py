@@ -1,0 +1,212 @@
+import copy
+import json
+
+import pytest
+
+from growbridge.guide.draft_tool import (
+    DRAFT_TOOL,
+    DRAFTED,
+    RAW_CHARS,
+    CropDraft,
+    DraftBlock,
+    bounded_raw,
+    read_draft,
+)
+from growbridge.vocab import load_catalog, packaged_text
+
+FULL = {
+    "hypothesis": "H.",
+    "crop": {"scientific_names": ["Lactuca sativa"], "cultivar": "", "batch": "B1", "reason": "r"},
+    "treatments": {
+        "treatments": [
+            {"id": "low", "name": "Low", "description": "", "factors": {"light": 150}},
+            {"id": "high", "name": "High", "description": "", "factors": {"light": 300}},
+        ],
+        "control_treatment_id": "low",
+        "reason": "r",
+    },
+    "measures": {
+        "variables": ["canopy_area_growth"],
+        "primary_endpoint": "canopy_area_growth",
+        "reason": "r",
+    },
+    "analysis": {
+        "method": "paired_block",
+        "target_effect": 0.5,
+        "exclusion_rules": [],
+        "reason": "r",
+    },
+    "scale": {
+        "layout": "series",
+        "blocks": 6,
+        "rounds": 6,
+        "unit_count": None,
+        "stages": ["vegetative"],
+        "reason": "r",
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def catalog():
+    return load_catalog(packaged_text())
+
+
+def read(raw, catalog, **kw):
+    args = {
+        "question": "Q?",
+        "hypothesis": "",
+        "kept": frozenset(),
+        "catalog": catalog,
+        "declared_before": frozenset(),
+    }
+    return read_draft(raw, **{**args, **kw})
+
+
+def variant(**changes):
+    raw = copy.deepcopy(FULL)
+    for key, value in changes.items():
+        if isinstance(value, dict) and isinstance(raw.get(key), dict):
+            raw[key].update(value)
+        else:
+            raw[key] = value
+    return raw
+
+
+def test_a_full_draft_reads_into_five_blocks_and_a_crop(catalog):
+    blocks, crop = read(FULL, catalog)
+    assert set(blocks) == set(DRAFTED)
+    assert blocks["question"].answer == {"question": "Q?", "hypothesis": "H."}
+    assert blocks["treatments"].answer["control_treatment_id"] == "low"
+    assert blocks["scale"].answer["units"] == ["tent-1"]
+    assert blocks["analysis"].answer["max_missing_fraction"] == 0.2
+    assert crop == CropDraft(scientific_names=("Lactuca sativa",), batch="B1", reason="r")
+
+
+def test_a_gap_stays_a_gap(catalog):
+    raw = variant(treatments={"gap": {"wanted": "营养液 EC", "reason": "r"}})
+    blocks, _ = read(raw, catalog)
+    assert blocks["treatments"].gap == "营养液 EC"
+    assert blocks["treatments"].answer is None
+
+
+@pytest.mark.parametrize("wanted", ["", "   "])
+def test_a_gap_that_does_not_say_what_is_missing_is_dropped(catalog, wanted):
+    raw = variant(measures={"gap": {"wanted": wanted, "reason": "r"}})
+    blocks, _ = read(raw, catalog)
+    measures = blocks["measures"]
+    assert (measures.answer, measures.gap) == (None, None)
+    assert measures.dropped == "the draft gave a gap without saying what is missing"
+
+
+def test_an_unknown_factor_is_dropped_not_a_gap(catalog):
+    raw = copy.deepcopy(FULL)
+    raw["treatments"]["treatments"][0]["factors"] = {"nutrient_ec": 2.0}
+    blocks, _ = read(raw, catalog)
+    assert blocks["treatments"].dropped
+    assert blocks["treatments"].gap is None
+    assert blocks["treatments"].answer is None
+
+
+def test_a_dropped_block_keeps_what_the_model_sent_for_it(catalog):
+    raw = copy.deepcopy(FULL)
+    raw["treatments"]["treatments"][0]["factors"] = {"nutrient_ec": 2.0}
+    blocks, _ = read(raw, catalog)
+    assert blocks["treatments"].dropped and blocks["treatments"].raw == raw["treatments"]
+    assert blocks["measures"].raw is None  # only a dropped block keeps it
+
+
+def test_one_bad_block_leaves_the_others(catalog):
+    raw = variant(scale={"blocks": 10_000})
+    blocks, _ = read(raw, catalog)
+    assert blocks["scale"].dropped
+    for step in ("question", "treatments", "measures", "analysis"):
+        assert blocks[step].answer is not None
+
+
+def test_measured_variables_come_in_catalog_order_once_each(catalog):
+    # the measures card posts its ticked boxes in catalog order; a drafted answer must match it
+    given = ["canopy_area_growth", "air_temperature", "canopy_area_growth"]
+    blocks, _ = read(variant(measures={"variables": given}), catalog)
+    assert blocks["measures"].answer["variables"] == ["air_temperature", "canopy_area_growth"]
+
+
+def test_kept_steps_are_not_read(catalog):
+    blocks, _ = read(FULL, catalog, kept=frozenset({"measures"}))
+    assert blocks["measures"] == DraftBlock(kept=True)
+
+
+def test_a_written_hypothesis_is_kept(catalog):
+    blocks, _ = read(FULL, catalog, hypothesis="mine")
+    assert blocks["question"].kept
+
+
+def test_fields_the_model_must_not_give_are_ignored(catalog):
+    raw = variant(scale={"randomization_seed": 5, "allocations": [{"x": 1}]})
+    raw["crop"]["crop_taxon"] = "NCBITaxon:1"
+    assert read(raw, catalog) == read(FULL, catalog)
+
+
+def test_tents_get_numbered_units(catalog):
+    raw = variant(scale={"layout": "tents", "rounds": 3, "unit_count": 2, "blocks": None})
+    blocks, _ = read(raw, catalog)
+    assert blocks["scale"].answer["units"] == ["tent-1", "tent-2"]
+
+
+def test_texts_are_cut_to_their_limits(catalog):
+    raw = variant(treatments={"gap": {"wanted": "x" * 300, "reason": "r"}})
+    blocks, _ = read(raw, catalog)
+    assert len(blocks["treatments"].gap) == 200
+
+
+def test_raw_input_is_kept_whole_when_short_and_cut_as_json_text_when_long():
+    assert bounded_raw({"a": [1, "二"]}) == {"a": [1, "二"]}
+    long = {"a": "二" * (RAW_CHARS + 1)}
+    cut = bounded_raw(long)
+    assert cut == json.dumps(long, ensure_ascii=False)[:RAW_CHARS] and len(cut) == RAW_CHARS
+
+
+def test_a_draft_that_is_not_an_object_raises(catalog):
+    with pytest.raises(ValueError):
+        read([], catalog)
+
+
+def test_the_tool_is_fixed_and_not_strict():
+    assert json.dumps(DRAFT_TOOL, sort_keys=True) == json.dumps(DRAFT_TOOL, sort_keys=True)
+    assert "strict" not in DRAFT_TOOL
+    text = json.dumps(DRAFT_TOOL)
+    assert "light" not in text and "canopy_area_growth" not in text
+
+
+@pytest.mark.parametrize("absent", [False, True])
+def test_a_left_out_block_is_dropped_with_a_reason(catalog, absent):
+    raw = copy.deepcopy(FULL)
+    if absent:
+        del raw["scale"]
+    else:
+        raw["scale"] = None
+    blocks, _ = read(raw, catalog)
+    assert blocks["scale"] == DraftBlock(dropped="the draft left this block out")
+    for step in ("question", "treatments", "measures", "analysis"):
+        assert blocks[step].answer is not None
+
+
+@pytest.mark.parametrize("hypothesis", [None, 5, "  ", "<absent>"])
+def test_a_missing_hypothesis_is_dropped(catalog, hypothesis):
+    raw = copy.deepcopy(FULL)
+    if hypothesis == "<absent>":
+        del raw["hypothesis"]
+    else:
+        raw["hypothesis"] = hypothesis
+    blocks, _ = read(raw, catalog)
+    sent = None if hypothesis == "<absent>" else hypothesis
+    assert blocks["question"] == DraftBlock(dropped="the draft has no hypothesis", raw=sent)
+    assert read(raw, catalog, hypothesis="mine")[0]["question"] == DraftBlock(kept=True)
+
+
+def test_extra_fields_inside_a_treatment_are_ignored(catalog):
+    raw = copy.deepcopy(FULL)
+    for item in raw["treatments"]["treatments"]:
+        item["notes"] = "n"
+        item["unit"] = "umol"
+    assert read(raw, catalog) == read(FULL, catalog)

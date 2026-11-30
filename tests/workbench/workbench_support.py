@@ -23,6 +23,7 @@ from growbridge.archive.models import (
 )
 from growbridge.archive.store import Archive
 from growbridge.config import Greenhouse, Settings
+from growbridge.guide.services import GuideServices
 from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import DeviceNotes
@@ -137,10 +138,12 @@ class Bench:
         compute_factory=None,
         check_treatments: bool = False,
         multi_user: bool = False,
+        guide_factory=None,
     ):
         self.tmp_path = tmp_path
         self.flags = {"lan_port": lan_port, "compute_factory": compute_factory}
         self.flags |= {"check_treatments": check_treatments, "multi_user": multi_user}
+        self.flags |= {"guide_factory": guide_factory}
         self.clock = FakeClock()
         self.db = Database(tmp_path / "workbench.db")
         self.control = RecordingControl(self.clock)
@@ -221,7 +224,8 @@ class Bench:
             access=self.access,
             locks=self.locks,
             notes=self.notes,
-            guide=self.guide,
+            # a callable taking this bench, for a guide with a model or NCBI
+            guide=GuideServices(self.guide) if guide_factory is None else guide_factory(self),
             tests=self.device_tests if multi_user else None,
         )
         self.app = create_app(self.settings, bridge=object(), workbench=self.router)

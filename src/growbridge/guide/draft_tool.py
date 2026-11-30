@@ -1,0 +1,398 @@
+"""The one ``draft`` tool the guide offers a model, and the reading of what it sends back.
+
+The model proposes a whole setup at once; each step's block is checked on its own by the rules
+the step-by-step route applies (``parse_answer``, ``answer_problems``), so one bad block never
+costs the others. Fields the model must not give (a taxon id, a seed, allocations) are not read.
+Nothing here calls a model, the network or the database."""
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from growbridge.archive.models import Model
+from growbridge.guide.options import DEFAULT_ANALYSIS, DEFAULT_EXPERIMENTAL_UNIT
+from growbridge.guide.steps import MAX_UNITS, StepId, answer_problems, parse_answer
+from growbridge.vocab.catalog import Catalog
+
+TOOL_NAME = "draft"
+GAP_CHARS = 200
+REASON_CHARS = 500
+DROPPED_CHARS = 500
+RAW_CHARS = 4000  # what is kept of the model's own input, for tracing a failure
+LEFT_OUT = "the draft left this block out"
+NO_HYPOTHESIS = "the draft has no hypothesis"
+BLANK_GAP = "the draft gave a gap without saying what is missing"
+
+DRAFTED: tuple[StepId, ...] = ("question", "treatments", "measures", "analysis", "scale")
+
+_NULLABLE_REASON = {"type": "string", "description": "One or two sentences on why."}
+_GAP = {
+    "type": "object",
+    "description": "Use instead of an answer when the catalog cannot express what is wanted.",
+    "properties": {
+        "gap": {
+            "type": "object",
+            "properties": {"wanted": {"type": "string"}, "reason": {"type": "string"}},
+            "required": ["wanted", "reason"],
+        }
+    },
+    "required": ["gap"],
+}
+
+
+def _block(description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "description": description,
+        "anyOf": [
+            {"type": "object", "properties": properties, "required": required},
+            {"type": "null"},
+        ],
+    }
+
+
+def _with_gap(block: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "description": block["description"],
+        "anyOf": [*block["anyOf"][:1], _GAP, {"type": "null"}],
+    }
+
+
+_TREATMENTS = _block(
+    "Two or more treatments, each a combination of catalog factors, and which one is the control.",
+    {
+        "treatments": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "factors": {
+                        "type": "object",
+                        "description": "Catalog factor id (see context) to a number.",
+                        "additionalProperties": {"type": "number"},
+                    },
+                },
+                "required": ["id", "name", "factors"],
+            },
+        },
+        "control_treatment_id": {"type": "string"},
+        "reason": _NULLABLE_REASON,
+    },
+    ["treatments", "control_treatment_id", "reason"],
+)
+_MEASURES = _block(
+    "Variables from the catalog given in the context, and which one is the primary endpoint.",
+    {
+        "variables": {"type": "array", "items": {"type": "string"}},
+        "primary_endpoint": {"type": "string"},
+        "reason": _NULLABLE_REASON,
+    },
+    ["variables", "primary_endpoint", "reason"],
+)
+
+DRAFT_TOOL: dict[str, Any] = {
+    "name": TOOL_NAME,
+    "description": (
+        "Propose a draft of the whole experiment setup for the researcher to review. "
+        "Give every block you can; use null for a block you cannot propose."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "hypothesis": {"type": "string"},
+            "crop": _block(
+                "The crop, by scientific name only.",
+                {
+                    "scientific_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": 3,
+                    },
+                    "cultivar": {"type": "string"},
+                    "batch": {"type": "string"},
+                    "reason": _NULLABLE_REASON,
+                },
+                ["scientific_names"],
+            ),
+            "treatments": _with_gap(_TREATMENTS),
+            "measures": _with_gap(_MEASURES),
+            "analysis": _block(
+                "How the treatments are compared.",
+                {
+                    "method": {"type": "string", "enum": ["paired_block", "two_group"]},
+                    "target_effect": {"type": "number"},
+                    "exclusion_rules": {"type": "array", "items": {"type": "string"}},
+                    "reason": _NULLABLE_REASON,
+                },
+                ["method", "target_effect", "reason"],
+            ),
+            "scale": _block(
+                "The size of the experiment; units are named by the program.",
+                {
+                    "layout": {"type": "string", "enum": ["series", "tents"]},
+                    "blocks": {"type": ["integer", "null"], "minimum": 1},
+                    "rounds": {"type": ["integer", "null"], "minimum": 1},
+                    "unit_count": {
+                        "type": ["integer", "null"],
+                        "minimum": 1,
+                        "maximum": MAX_UNITS,
+                    },
+                    "stages": {"type": "array", "items": {"type": "string"}},
+                    "reason": _NULLABLE_REASON,
+                },
+                ["layout", "stages", "reason"],
+            ),
+        },
+        "required": ["hypothesis"],
+    },
+}
+
+
+class DraftBlock(Model):
+    answer: dict[str, Any] | None = None
+    reason: str = ""
+    gap: str | None = None
+    dropped: str | None = None
+    unverified: tuple[str, ...] = ()
+    kept: bool = False
+    option_ids: tuple[str, ...] = ()
+    raw: Any = None  # a dropped block: what the model sent for it, bounded (``bounded_raw``)
+
+
+class CropDraft(Model):
+    scientific_names: tuple[str, ...]
+    cultivar: str = ""
+    batch: str = ""
+    reason: str = ""
+
+
+class _Raw(BaseModel):
+    """What the model sends; anything it adds beyond these fields is dropped."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+
+class _Gap(_Raw):
+    wanted: str
+    reason: str = ""
+
+
+class _RawCrop(_Raw):
+    scientific_names: tuple[str, ...] = Field(min_length=1, max_length=3)
+    cultivar: str = ""
+    batch: str = ""
+    reason: str = ""
+
+
+class _RawTreatment(_Raw):
+    id: str
+    name: str
+    description: str = ""
+    factors: dict[str, float] = Field(default_factory=dict)
+
+
+class _RawTreatments(_Raw):
+    treatments: tuple[_RawTreatment, ...] = ()
+    control_treatment_id: str = ""
+    reason: str = ""
+    gap: _Gap | None = None
+
+
+class _RawMeasures(_Raw):
+    variables: tuple[str, ...] = ()
+    primary_endpoint: str = ""
+    reason: str = ""
+    gap: _Gap | None = None
+
+
+class _RawAnalysis(_Raw):
+    method: Literal["paired_block", "two_group"]
+    target_effect: float
+    exclusion_rules: tuple[str, ...] = ()
+    reason: str = ""
+
+
+class _RawScale(_Raw):
+    layout: Literal["series", "tents"]
+    blocks: int | None = None
+    rounds: int | None = None
+    unit_count: int | None = None
+    stages: tuple[str, ...] = ()
+    reason: str = ""
+
+
+def _cut(text: str, limit: int) -> str:
+    return text[:limit]
+
+
+def bounded_raw(value: Any) -> Any:
+    """What the model sent, kept to trace a failure: as it came while its JSON text is at most
+    ``RAW_CHARS`` long, else that text cut to ``RAW_CHARS``."""
+    text = json.dumps(value, ensure_ascii=False)
+    return value if len(text) <= RAW_CHARS else text[:RAW_CHARS]
+
+
+def with_raw(block: DraftBlock, raw: Any) -> DraftBlock:
+    """A dropped block with what the model sent for it, bounded, to trace why it was dropped;
+    any other block as it is."""
+    if block.dropped is None or raw is None:
+        return block
+    return block.model_copy(update={"raw": bounded_raw(raw)})
+
+
+def _checked(
+    step: StepId, answer: dict[str, Any], reason: str, catalog: Catalog, declared: frozenset[str]
+) -> DraftBlock:
+    """The answer through the step's own parse and problems; a failure drops only this block."""
+    try:
+        parsed = parse_answer(step, answer)
+        problems = answer_problems(step, parsed, catalog, declared)
+    except ValueError as exc:
+        return DraftBlock(dropped=_cut(str(exc), DROPPED_CHARS))
+    if problems:
+        return DraftBlock(dropped=_cut("; ".join(problems), DROPPED_CHARS))
+    return DraftBlock(answer=parsed.model_dump(mode="json"), reason=_cut(reason, REASON_CHARS))
+
+
+def _gap_block(gap: _Gap) -> DraftBlock:
+    """A gap says what the catalog lacks; one that does not would leave a silently empty block."""
+    if not gap.wanted.strip():
+        return DraftBlock(dropped=BLANK_GAP)
+    return DraftBlock(gap=_cut(gap.wanted, GAP_CHARS), reason=_cut(gap.reason, REASON_CHARS))
+
+
+def _treatments(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+    read = _RawTreatments.model_validate(raw)
+    if read.gap is not None:
+        return _gap_block(read.gap)
+    answer = {
+        "treatments": [t.model_dump() for t in read.treatments],
+        "control_treatment_id": read.control_treatment_id,
+    }
+    return _checked("treatments", answer, read.reason, catalog, declared)
+
+
+def _catalog_order(ids: Sequence[str], catalog: Catalog) -> tuple[str, ...]:
+    """``ids`` once each, in the catalog's order, as the measures card posts its ticked boxes, so
+    a drafted answer confirmed unchanged equals what the card sends. Ids the catalog lacks follow
+    in their own order; the step's checks refuse them."""
+    rank = {variable.id: n for n, variable in enumerate(catalog.variables)}
+    return tuple(sorted(dict.fromkeys(ids), key=lambda i: rank.get(i, len(rank))))
+
+
+def _measures(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+    read = _RawMeasures.model_validate(raw)
+    if read.gap is not None:
+        return _gap_block(read.gap)
+    variables = _catalog_order(read.variables, catalog)
+    answer = {"variables": variables, "primary_endpoint": read.primary_endpoint}
+    return _checked("measures", answer, read.reason, catalog, declared)
+
+
+def _analysis(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+    read = _RawAnalysis.model_validate(raw)
+    answer = {
+        "method": read.method,
+        "target_effect": read.target_effect,
+        "exclusion_rules": read.exclusion_rules,
+        **DEFAULT_ANALYSIS,
+    }
+    return _checked("analysis", answer, read.reason, catalog, declared)
+
+
+def _units(layout: str, unit_count: int | None) -> tuple[str, ...]:
+    if layout == "series":
+        return ("tent-1",)
+    count = 1 if unit_count is None else unit_count
+    if not 1 <= count <= MAX_UNITS:
+        raise ValueError(f"unit_count must be at least 1 and at most {MAX_UNITS}")
+    return tuple(f"tent-{n}" for n in range(1, count + 1))
+
+
+def _scale(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+    read = _RawScale.model_validate(raw)
+    answer = {
+        "layout": read.layout,
+        "units": _units(read.layout, read.unit_count),
+        "blocks": read.blocks,
+        "rounds": read.rounds,
+        "stages": read.stages,
+        "experimental_unit": DEFAULT_EXPERIMENTAL_UNIT,
+    }
+    return _checked("scale", answer, read.reason, catalog, declared)
+
+
+_READERS: Mapping[StepId, Callable[[Any, Catalog, frozenset[str]], DraftBlock]] = {
+    "treatments": _treatments,
+    "measures": _measures,
+    "analysis": _analysis,
+    "scale": _scale,
+}
+
+
+def _read_block(step: StepId, raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+    if raw is None:
+        return DraftBlock(dropped=LEFT_OUT)
+    try:
+        return _READERS[step](raw, catalog, declared)
+    except ValueError as exc:
+        return DraftBlock(dropped=_cut(str(exc), DROPPED_CHARS))
+
+
+def _question(raw: Mapping[str, Any], question: str, hypothesis: str, kept: bool) -> DraftBlock:
+    if kept or hypothesis.strip():
+        return DraftBlock(kept=True)
+    text = raw.get("hypothesis")
+    if not isinstance(text, str) or not text.strip():
+        return DraftBlock(dropped=NO_HYPOTHESIS)
+    answer = {"question": question, "hypothesis": text}
+    try:
+        parsed = parse_answer("question", answer)
+    except ValueError as exc:
+        return DraftBlock(dropped=_cut(str(exc), DROPPED_CHARS))
+    return DraftBlock(answer=parsed.model_dump(mode="json"))
+
+
+def _read_crop(raw: Any) -> CropDraft | None:
+    try:
+        read = _RawCrop.model_validate(raw)
+    except ValueError:
+        return None
+    return CropDraft(
+        scientific_names=read.scientific_names,
+        cultivar=read.cultivar,
+        batch=read.batch,
+        reason=_cut(read.reason, REASON_CHARS),
+    )
+
+
+def read_draft(
+    raw: Mapping[str, Any],
+    *,
+    question: str,
+    hypothesis: str,
+    kept: frozenset[StepId],
+    catalog: Catalog,
+    declared_before: frozenset[str],
+) -> tuple[dict[StepId, DraftBlock], CropDraft | None]:
+    """One checked block per drafted step, and the crop the model proposed (``None`` when it
+    gave none or an unreadable one). A dropped block keeps what the model sent for it.
+    ``ValueError`` when ``raw`` is not an object."""
+    if not isinstance(raw, Mapping):
+        raise ValueError("a draft is an object")
+    blocks: dict[StepId, DraftBlock] = {}
+    for step in DRAFTED:
+        if step == "question":
+            read = _question(raw, question, hypothesis, step in kept)
+            blocks[step] = with_raw(read, raw.get("hypothesis"))
+        elif step in kept:
+            blocks[step] = DraftBlock(kept=True)
+        else:
+            read = _read_block(step, raw.get(step), catalog, declared_before)
+            blocks[step] = with_raw(read, raw.get(step))
+    return blocks, _read_crop(raw.get("crop"))

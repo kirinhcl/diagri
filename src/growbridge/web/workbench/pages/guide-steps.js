@@ -1,6 +1,7 @@
 // The cards of the six answer steps of the guide (question, crop, treatments, measures, analysis, scale).
-// Each card sends exactly what the choose route takes: {answer, option_ids}. Options come from the
-// server's lists; nothing is invented here, and a step reopened shows the answer given before.
+// Each card sends exactly what the choose route takes: {answer, option_ids}, and {suggestion} when it was
+// opened on a drafted value. Options come from the server's lists; nothing is invented here, and a step
+// reopened shows the answer given before.
 import { ApiError } from "../api.js";
 import { textOr } from "../i18n.js";
 import { h } from "../ui/dom.js";
@@ -465,20 +466,23 @@ const LEAD_KEYS = Object.fromEntries(["question", "crop", "treatments", "measure
 const BODIES = { question: questionBody, crop: cropBody, treatments: treatmentsBody, measures: measuresBody, analysis: analysisBody, scale: scaleBody };
 
 // The card of one answer step. `onChosen(view, { stay })` is told the new session view once the answer is
-// saved; `stay` is set when the person has to look at something on this step first.
-export function stepCard(ctx, { session, step, options, onChosen }) {
+// saved; `stay` is set when the person has to look at something on this step first. `suggestion` ({draft,
+// seq}) names the drafted value the card was opened on and goes with the answer, so the server can tell an
+// unchanged draft from the person's own answer; `submitLabel` replaces the button's text.
+export function stepCard(ctx, { session, step, options, onChosen, suggestion = null, submitLabel = null }) {
   const base = `/guide/sessions/${enc(session.session.session_id)}`;
   const box = errorBox();
   const extra = h("div", { class: "guide-extra" });
   const title = ctx.t(`guide.step.${step}`);
   const post = async (answer, optionIds, { keepStep = false } = {}) => {
-    const view = await ctx.api.post(`${base}/steps/${step}/choose`, { answer, option_ids: optionIds }, { action: title });
+    const body = suggestion ? { answer, option_ids: optionIds, suggestion } : { answer, option_ids: optionIds };
+    const view = await ctx.api.post(`${base}/steps/${step}/choose`, body, { action: title });
     if (!keepStep) onChosen(view);
     return view;
   };
   const known = options || {};
   const built = BODIES[step](ctx, { session, options: array(known.options), defaults: known.defaults || {}, post, box, extra, base, done: onChosen });
-  const button = h("button", { class: "button button-primary", attrs: { type: "submit" }, text: ctx.t("guide.save") });
+  const button = h("button", { class: "button button-primary", attrs: { type: "submit" }, text: submitLabel || ctx.t("guide.save") });
   const form = h("form", { class: "form guide-form", attrs: { novalidate: true } }, built.content, box, extra, button);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

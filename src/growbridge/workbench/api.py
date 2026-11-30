@@ -31,7 +31,7 @@ from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
 from growbridge.export.service import ExportService, ExportSources, LazyPseudonym
-from growbridge.guide.store import GuideStore
+from growbridge.guide.services import GuideServices
 from growbridge.jsonsafe import json_safe
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
@@ -245,7 +245,7 @@ class Workbench:
         access: Access | None = None,
         locks: GreenhouseLocks | None = None,
         notes: DeviceNotes | None = None,
-        guide: GuideStore | None = None,
+        guide: GuideServices | None = None,
         tests: DeviceTests | None = None,
     ):
         self.access = access  # multi-user rules; None when multi_user is off
@@ -770,7 +770,7 @@ def create_workbench(
     access: Access | None = None,
     locks: GreenhouseLocks | None = None,
     notes: DeviceNotes | None = None,
-    guide: GuideStore | None = None,
+    guide: GuideServices | None = None,
     tests: DeviceTests | None = None,
 ) -> APIRouter:
     """The ``/wb`` router. ``alerts`` adds the alert list and mark-as-read routes when given;

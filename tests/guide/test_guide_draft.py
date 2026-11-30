@@ -158,3 +158,44 @@ def test_a_carried_version_above_the_caps_is_not_randomized_again(monkeypatch):
     monkeypatch.setattr(draft, "randomize_tents", refuse)
     scale = carried_answers(p)["scale"]
     assert scale["allocations"] == [a.model_dump(mode="json") for a in made]
+
+
+def _event(seq, step, kind, payload):
+    return GuideEvent(
+        session_id="s", seq=seq, step=step, kind=kind, payload=payload, actor="a", at=float(seq)
+    )
+
+
+def _hit(taxid, name):
+    return {"taxid": taxid, "scientific_name": name, "rank": "species"}
+
+
+def test_lookup_hits_come_only_from_lookup_offers():
+    plain = _event(1, "crop", "offered", {"options": []})
+    first = _event(2, "crop", "offered", {"options": [], "lookup": {"hits": [_hit(1, "A a")]}})
+    failed = _event(3, "crop", "offered", {"options": [], "lookup": {"error": "unavailable"}})
+    last = _event(4, "crop", "offered", {"options": [], "lookup": {"hits": [_hit(1, "B b")]}})
+    other_step = _event(5, "scale", "offered", {"lookup": {"hits": [_hit(9, "C c")]}})
+    found = draft.lookup_hits((plain, first, failed, other_step))
+    assert set(found) == {"ncbi-1"} and found["ncbi-1"][0].scientific_name == "A a"
+    hit, at = draft.lookup_hits((plain, first, failed, last))["ncbi-1"]
+    assert hit.scientific_name == "B b" and at == 4.0
+    assert draft.lookup_hits((failed,)) == {}
+
+
+def test_suggestion_expires_when_an_earlier_step_is_chosen_again():
+    ok = {"ok": True, "reason": None, "advice": {"summary": "x"}}
+    picked = {"answer": {}, "source": "own"}
+    suggested = _event(1, "analysis", "suggested", ok)
+    chosen = _event(2, "treatments", "chosen", picked)
+    assert draft.latest_suggestions((suggested, chosen)) == {}
+    reordered = (_event(1, "treatments", "chosen", picked), _event(2, "analysis", "suggested", ok))
+    assert draft.latest_suggestions(reordered) == {"analysis": {"seq": 2, "summary": "x"}}
+    bad = _event(3, "analysis", "suggested", {"ok": False, "reason": "r", "advice": None})
+    assert draft.latest_suggestions((bad,)) == {}
+
+
+def test_model_is_a_source():
+    payload = {"answer": ANSWERS["crop"], "source": "model", "option_ids": []}
+    event = _event(1, "crop", "chosen", payload)
+    assert latest_chosen((event,))["crop"].source == "model"
