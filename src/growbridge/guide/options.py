@@ -48,16 +48,35 @@ def taxon_option(hit: TaxonHit) -> Option:
     )
 
 
-def _crop_options(crops: Sequence[Crop]) -> tuple[Option, ...]:
-    return tuple(
-        Option(
-            id=c.key,
-            value={"crop": c.label_en, "crop_taxon": c.taxon},
-            label_en=c.label_en,
-            label_zh=c.label_zh,
-        )
-        for c in crops
+def crop_option(crop: Crop) -> Option:
+    """The option for a crop of the table."""
+    return Option(
+        id=crop.key,
+        value={"crop": crop.label_en, "crop_taxon": crop.taxon},
+        label_en=crop.label_en,
+        label_zh=crop.label_zh,
     )
+
+
+def crop_of_taxon(taxon: str, crops: Sequence[Crop]) -> Crop | None:
+    """The first crop of ``crops`` that is ``taxon``, whatever name it was found under."""
+    return next((crop for crop in crops if crop.taxon == taxon), None)
+
+
+def hit_options(hits: Sequence[TaxonHit], crops: Sequence[Crop]) -> tuple[Option, ...]:
+    """The options for the taxa NCBI returned, in its order: the table's crop for a taxon the
+    table has (a synonym or another spelling of it), so choosing it adds no second entry for the
+    same taxon; otherwise the taxon itself. Each option once."""
+    found: dict[str, Option] = {}
+    for hit in hits:
+        same = crop_of_taxon(hit.curie, crops)
+        option = taxon_option(hit) if same is None else crop_option(same)
+        found.setdefault(option.id, option)
+    return tuple(found.values())
+
+
+def _crop_options(crops: Sequence[Crop]) -> tuple[Option, ...]:
+    return tuple(crop_option(c) for c in crops)
 
 
 def _variable_options(catalog: Catalog, kinds: tuple[str, ...], shape: str) -> tuple[Option, ...]:

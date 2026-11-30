@@ -11,9 +11,10 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
+from pydantic import Field
 
 from growbridge.archive.models import Model
 
@@ -24,6 +25,9 @@ NCBI_TIMEOUT_SECONDS = 10.0
 NCBI_MIN_INTERVAL = 0.34
 NCBI_RETMAX = 5
 MAX_NAMES = 3
+# A name given to look up, by the researcher or in a draft: never empty, never past the bound, so
+# whatever is recorded of it (an offer's terms, a draft's unverified names) stays bounded.
+ScientificName = Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)]
 NCBI_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 NCBI_TOOL = "growbridge"
 

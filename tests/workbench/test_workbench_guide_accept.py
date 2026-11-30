@@ -7,8 +7,10 @@ import pytest
 from test_workbench_guide import ANSWERS, GUIDE, choose, detail, new_project, start
 from test_workbench_guide_draft import (
     DRAFT,
+    LETTUCE,
     QUESTION,
     ROMAINE_NAME,
+    SYNONYM,
     bench,
     blocks_of,
     ncbi,
@@ -327,3 +329,32 @@ def test_a_draft_whose_checked_value_changed_is_not_accepted(bench, operator, si
 
     assert r.status_code == 422 and detail(r)["reason"] == "guide_answer_invalid"
     assert len(bench.guide.events(sid)) == before
+
+
+# --- a name NCBI knows as a crop of the table, looked up by hand -------------------------------
+
+
+def test_a_looked_up_synonym_of_a_table_crop_offers_the_table_crop(bench, operator, sid, ncbi):
+    ncbi.record = LETTUCE
+
+    body = lookup(bench, operator, sid, SYNONYM).json()
+
+    assert [o["id"] for o in body["options"]] == ["lettuce"]
+    (event,) = [e for e in bench.guide.events(sid) if e.kind == "offered"]
+    assert event.payload["lookup"]["hits"][0]["taxid"] == 4236  # NCBI's answer, as it came
+    assert [o["id"] for o in event.payload["options"]] == ["lettuce"]
+    ids = [o["id"] for o in operator.get(f"{GUIDE}/{sid}/steps/crop").json()["options"]]
+    assert "ncbi-4236" not in ids and ids.count("lettuce") == 1
+
+
+def test_a_looked_up_synonym_picks_the_table_crop_and_adds_no_row(bench, operator, sid, ncbi):
+    ncbi.record = LETTUCE
+    lookup(bench, operator, sid, SYNONYM)
+
+    as_ncbi_named_it = {"crop": "Lactuca sativa", "crop_taxon": "NCBITaxon:4236"}
+    duplicate = choose(bench, operator, sid, "crop", as_ncbi_named_it, ["ncbi-4236"])
+    table = choose(bench, operator, sid, "crop", ANSWERS["crop"], ["lettuce"])
+
+    assert duplicate.status_code == 422 and table.status_code == 200
+    assert latest_chosen(bench.guide.events(sid))["crop"].option_ids == ("lettuce",)
+    assert bench.guide.added_crops() == ()  # no second lettuce in the crop table

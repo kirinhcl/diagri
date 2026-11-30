@@ -611,3 +611,30 @@ def test_a_name_ncbi_knows_as_a_table_crop_drafts_the_table_crop(bench, operator
     assert (crop["answer"]["crop"], crop["answer"]["crop_taxon"]) == ("Lettuce", "NCBITaxon:4236")
     assert bench.post(operator, f"{GUIDE}/{sid}/accept", {}).status_code == 200
     assert bench.guide.added_crops() == ()  # no second lettuce in the crop table
+
+
+# --- a drafted name over the length bound -----------------------------------------------------
+
+OVER_LONG = "Lactuca " + "a" * 93  # 101 characters, one past the bound a lookup by hand has
+
+
+@pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME, OVER_LONG)])
+def test_a_drafted_name_over_the_length_bound_drops_the_crop(bench, operator, sid, ncbi, raw):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    crop = blocks_of(view)["crop"]
+    assert crop["answer"] is None and crop["unverified"] == []
+    assert crop["dropped"] == guide_draft.UNREADABLE_CROP
+    assert ncbi.requests == [] and crop_lookups(bench, sid) == []
+    assert block_events(bench, sid)["crop"]["raw"] == raw["crop"]  # what the model sent is traced
+
+
+@pytest.mark.parametrize("raw", [{**DRAFT, "crop": None}])
+def test_a_draft_without_a_crop_says_so(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert blocks_of(view)["crop"]["dropped"] == guide_draft.NO_CROP

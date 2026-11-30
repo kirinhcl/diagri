@@ -244,9 +244,11 @@ class _Guide:
         found = options_for(step, self.workflow.catalog, session.seed, crops)
         if step != "crop":
             return found
-        known = {o.id for o in found.options}
+        # A taxon the table has is offered once, as the table's crop, under whatever name it
+        # was looked up (a synonym, another spelling).
+        have = {crop.taxon for crop in crops}
         extra = tuple(
-            taxon_option(hit) for key, (hit, _) in lookup_hits(events).items() if key not in known
+            taxon_option(hit) for hit, _ in lookup_hits(events).values() if hit.curie not in have
         )
         return found.model_copy(update={"options": found.options + extra})
 
@@ -314,10 +316,10 @@ class _Guide:
         self, option_ids: tuple[str, ...], events: tuple[GuideEvent, ...], actor: Actor
     ) -> None:
         """A crop chosen from a lookup joins the deployment's crop table, with the day NCBI was
-        asked."""
-        have = {c.key for c in self.guide.added_crops()} | {c.key for c in CROPS}
+        asked. A taxon the table has already is never added again, whatever its option is called."""
+        have = {c.taxon for c in CROPS + self.guide.added_crops()}
         for key, (hit, at) in lookup_hits(events).items():
-            if key in option_ids and key not in have:
+            if key in option_ids and hit.curie not in have:
                 self.guide.add_crop(
                     taxon=hit.curie,
                     scientific_name=hit.scientific_name,

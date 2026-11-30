@@ -12,6 +12,7 @@ from growbridge.guide.draft_tool import (
     bounded_raw,
     read_draft,
 )
+from growbridge.guide.ncbi import MAX_NAME_LENGTH
 from growbridge.vocab import load_catalog, packaged_text
 
 FULL = {
@@ -210,3 +211,30 @@ def test_extra_fields_inside_a_treatment_are_ignored(catalog):
         item["notes"] = "n"
         item["unit"] = "umol"
     assert read(raw, catalog) == read(FULL, catalog)
+
+
+# --- a drafted scientific name is bounded like a name looked up by hand ------------------------
+
+AT_BOUND = "Lactuca " + "a" * (MAX_NAME_LENGTH - len("Lactuca "))
+
+
+def test_the_tool_bounds_each_scientific_name():
+    names = DRAFT_TOOL["input_schema"]["properties"]["crop"]["anyOf"][0]["properties"]
+    assert names["scientific_names"]["items"]["maxLength"] == MAX_NAME_LENGTH
+
+
+@pytest.mark.parametrize("name", [AT_BOUND + "a", ""])
+def test_a_crop_with_a_name_out_of_bounds_is_unreadable(catalog, name):
+    raw = variant(crop={"scientific_names": ["Lactuca sativa", name]})
+    _, crop = read(raw, catalog)
+    assert crop is None
+
+
+def test_a_name_at_the_bound_is_read():
+    assert len(AT_BOUND) == MAX_NAME_LENGTH
+    assert CropDraft(scientific_names=(AT_BOUND,)).scientific_names == (AT_BOUND,)
+
+
+def test_a_crop_draft_refuses_a_name_over_the_bound():
+    with pytest.raises(ValueError):
+        CropDraft(scientific_names=(AT_BOUND + "a",))
