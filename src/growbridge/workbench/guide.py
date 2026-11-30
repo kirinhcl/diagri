@@ -118,6 +118,11 @@ class _Guide:
     def __init__(self, workflow: WorkflowService, services: GuideServices, access: Access | None):
         self.workflow, self.services, self.access = workflow, services, access
         self.guide = services.store
+        # Sessions whose draft call is under way in this process. Kept in memory on purpose: a
+        # restart ends every call, so nothing can be left drafting by one. It holds because the
+        # workbench is served by one process (``growbridge serve`` runs one uvicorn worker); more
+        # workers would each keep their own set and could each make a call for one session.
+        self.drafting: set[str] = set()
 
     # --- who may see and change a session ------------------------------------------------------
 
@@ -191,16 +196,17 @@ class _Guide:
                 for e in events
                 if e.kind == "saved"
             ],
-            "sheet": self._sheet(events),
+            "sheet": self._sheet(session, events),
         }
 
-    def _sheet(self, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
-        """The one-page draft: whether a model and NCBI are on, the latest draft call, and what
-        each block shows."""
+    def _sheet(self, session: GuideSession, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
+        """The one-page draft: whether a model and NCBI are on, whether a draft is being made,
+        the latest draft call, and what each block shows."""
         draft = latest_draft(events)
         return {
             "model": self.services.advisor is not None,
             "lookup": self.services.taxonomy is not None,
+            "drafting": session.session_id in self.drafting,
             "draft": None if draft is None else draft.model_dump(mode="json"),
             "blocks": [shown.model_dump(mode="json") for shown in shown_blocks(events)],
         }
@@ -244,9 +250,11 @@ class _Guide:
         found = options_for(step, self.workflow.catalog, session.seed, crops)
         if step != "crop":
             return found
-        known = {o.id for o in found.options}
+        # A taxon the table has is offered once, as the table's crop, under whatever name it
+        # was looked up (a synonym, another spelling).
+        have = {crop.taxon for crop in crops}
         extra = tuple(
-            taxon_option(hit) for key, (hit, _) in lookup_hits(events).items() if key not in known
+            taxon_option(hit) for hit, _ in lookup_hits(events).values() if hit.curie not in have
         )
         return found.model_copy(update={"options": found.options + extra})
 
@@ -314,10 +322,10 @@ class _Guide:
         self, option_ids: tuple[str, ...], events: tuple[GuideEvent, ...], actor: Actor
     ) -> None:
         """A crop chosen from a lookup joins the deployment's crop table, with the day NCBI was
-        asked."""
-        have = {c.key for c in self.guide.added_crops()} | {c.key for c in CROPS}
+        asked. A taxon the table has already is never added again, whatever its option is called."""
+        have = {c.taxon for c in CROPS + self.guide.added_crops()}
         for key, (hit, at) in lookup_hits(events).items():
-            if key in option_ids and key not in have:
+            if key in option_ids and hit.curie not in have:
                 self.guide.add_crop(
                     taxon=hit.curie,
                     scientific_name=hit.scientific_name,

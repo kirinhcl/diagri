@@ -514,5 +514,6 @@ export default {
   "msg.denial.guide_answer_invalid.action": "按提示改好这一步，再提交。",
   "msg.denial.guide_model_off": "这个部署没有开启模型，请直接填写各块。",
   "msg.denial.guide_draft_stale": "研究问题改过了，这份草稿是按旧问题写的。请重新起草，或者逐块确认。",
+  "msg.denial.guide_draft_running": "AI 正在为这次引导起草，请等它写完，写完会显示在这里。",
   "msg.denial.guide_lookup_off": "这个部署关闭了物种在线查询，请手填编号",
 };

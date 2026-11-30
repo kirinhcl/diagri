@@ -34,10 +34,11 @@ from growbridge.guide.ncbi import (
     DroppedTaxon,
     Lookup,
     NcbiTaxonomy,
+    ScientificName,
     TaxonomyUnavailable,
     is_scientific_name,
 )
-from growbridge.guide.options import crop_label, option_in_answer, taxon_option
+from growbridge.guide.options import crop_label, crop_of_taxon, hit_options, option_in_answer
 from growbridge.guide.sheet import (
     DraftHead,
     Shown,
@@ -58,10 +59,15 @@ if TYPE_CHECKING:
 
 ERROR_CHARS = 500
 NO_CROP = "the draft has no crop"
+UNREADABLE_CROP = (
+    f"the draft's crop could not be read: it needs 1 to {MAX_NAMES} scientific names, "
+    f"each at most {MAX_NAME_LENGTH} characters"
+)
 NOTHING_DRAFTED = "the reply drafted no block: no answer, gap or species name in any of them"
 NO_MODEL = "this deployment has no model for the guide"
 NO_QUESTION = "write the research question first"
 NO_LOOKUP = "this deployment does not look species up"
+RUNNING = "a draft is already being made for this guide; wait for it"
 NOT_OFFERED = "that choice was not offered for this step"
 CHANGED = "the drafted value no longer checks as drafted"
 NOT_IN_ANSWER = "a chosen option is not in the answer"
@@ -87,10 +93,11 @@ def _crop_block(draft: CropDraft, crop: str, taxon: str, option_id: str) -> Draf
     return DraftBlock(answer=answer, reason=draft.reason, option_ids=(option_id,))
 
 
-def _lookup_offer(found: Lookup, asked_at: float) -> Offer:
-    """The crop step's ``offered`` payload for an answered lookup, as ``lookup_hits`` reads it."""
+def _lookup_offer(found: Lookup, asked_at: float, crops: Sequence[Crop]) -> Offer:
+    """The crop step's ``offered`` payload for an answered lookup, as ``lookup_hits`` reads it:
+    the hits as NCBI gave them, offered as options (the table's crop for a taxon it has)."""
     return {
-        "options": [taxon_option(hit).model_dump(mode="json") for hit in found.hits],
+        "options": [o.model_dump(mode="json") for o in hit_options(found.hits, crops)],
         "lookup": {
             "terms": list(found.terms),
             "asked_at": asked_at,
@@ -130,13 +137,13 @@ async def resolve_crop(
         found = await taxonomy.lookup(names)
     except (TaxonomyUnavailable, httpx.HTTPError):
         return unverified, _unreachable_offer(names, asked_at)
-    offer = _lookup_offer(found, asked_at)
+    offer = _lookup_offer(found, asked_at, crops)
     if not found.hits:
         return unverified, offer
     hit = found.hits[0]
     # A name the table spells otherwise (a synonym, a variant) is still the table's crop: draft
     # that, so accepting it adds no second entry for the same taxon.
-    same = next((crop for crop in crops if crop.taxon == hit.curie), None)
+    same = crop_of_taxon(hit.curie, crops)
     if same is not None:
         return _crop_block(draft, same.label_en, same.taxon, same.key), offer
     return _crop_block(draft, crop_label(hit), hit.curie, f"ncbi-{hit.taxid}"), offer
@@ -157,10 +164,14 @@ def _checked_crop(block: DraftBlock, catalog: Catalog) -> DraftBlock:
 
 
 async def _crop(
-    run: "_Guide", drafted: CropDraft | None, kept: frozenset[StepId]
+    run: "_Guide", drafted: CropDraft | None, kept: frozenset[StepId], sent: Any
 ) -> tuple[DraftBlock, Offer | None]:
+    """The crop block; ``sent`` is what the model gave for it, so a crop it gave that could not
+    be read (a name over the bound, say) is told apart from none at all."""
     if "crop" in kept:
         return DraftBlock(kept=True), None
+    if drafted is None and sent is not None:
+        return DraftBlock(dropped=UNREADABLE_CROP), None
     block, offer = await resolve_crop(
         drafted,
         crops=CROPS + run.guide.added_crops(),
@@ -229,7 +240,7 @@ async def _rows(
         )
     except ValueError as exc:
         return draft_events(head, _invalid(call, sent, str(exc)), {})
-    crop_block, offer = await _crop(run, crop, kept)
+    crop_block, offer = await _crop(run, crop, kept, sent.get("crop"))
     if _saved_after(run.guide.events(session.session_id), head.based_on):  # during the lookup
         return draft_events(head, {**call, "superseded": True}, {})
     blocks = {**drafted, "crop": with_raw(crop_block, sent.get("crop"))}
@@ -272,9 +283,17 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
     kept = kept_steps(events)
     answers = {step: chosen[step].answer for step in kept}
     user = _message(run, session, head.question, hypothesis, answers)
-    asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
-    rows = await _rows(run, session, head, asked, kept, hypothesis)
-    run.guide.append_many(session.session_id, rows, actor.id)
+    # One paid call at a time per session, whichever tab asks: nothing above awaits, so the check
+    # and the claim cannot be split by another request.
+    if session.session_id in run.drafting:
+        raise Denied("state", RUNNING, reason="guide_draft_running")
+    run.drafting.add(session.session_id)
+    try:
+        asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
+        rows = await _rows(run, session, head, asked, kept, hypothesis)
+        run.guide.append_many(session.session_id, rows, actor.id)
+    finally:
+        run.drafting.discard(session.session_id)
     return run.view(session)
 
 
@@ -331,9 +350,7 @@ def _accept(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str, Any
 
 
 class LookupIn(Body):
-    names: tuple[Annotated[str, Field(min_length=1, max_length=MAX_NAME_LENGTH)], ...] = Field(
-        min_length=1, max_length=MAX_NAMES
-    )
+    names: tuple[ScientificName, ...] = Field(min_length=1, max_length=MAX_NAMES)
 
 
 async def _lookup(
@@ -352,7 +369,7 @@ async def _lookup(
         refused = [DroppedTaxon(term=n, reason="bad_name") for n in body.names]
         dropped = [d.model_dump(mode="json") for d in refused if not is_scientific_name(d.term)]
     else:
-        offer = _lookup_offer(found, asked_at)
+        offer = _lookup_offer(found, asked_at, CROPS + run.guide.added_crops())
         dropped = offer["lookup"]["dropped"]
     event = run.guide.append(session.session_id, "crop", "offered", offer, actor.id)
     return {"seq": event.seq, "options": offer["options"], "dropped": dropped, "error": error}

@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from growbridge.archive.models import Model
+from growbridge.guide.ncbi import MAX_NAME_LENGTH, MAX_NAMES, ScientificName
 from growbridge.guide.options import DEFAULT_ANALYSIS, DEFAULT_EXPERIMENTAL_UNIT
 from growbridge.guide.steps import MAX_UNITS, StepId, answer_problems, parse_answer
 from growbridge.vocab.catalog import Catalog
@@ -109,9 +110,9 @@ DRAFT_TOOL: dict[str, Any] = {
                 {
                     "scientific_names": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": "string", "minLength": 1, "maxLength": MAX_NAME_LENGTH},
                         "minItems": 1,
-                        "maxItems": 3,
+                        "maxItems": MAX_NAMES,
                     },
                     "cultivar": {"type": "string"},
                     "batch": {"type": "string"},
@@ -165,7 +166,10 @@ class DraftBlock(Model):
 
 
 class CropDraft(Model):
-    scientific_names: tuple[str, ...]
+    """The crop a draft names: each name within the bound a lookup by hand has, since names
+    NCBI cannot confirm are recorded as they are (``DraftBlock.unverified``)."""
+
+    scientific_names: tuple[ScientificName, ...] = Field(min_length=1, max_length=MAX_NAMES)
     cultivar: str = ""
     batch: str = ""
     reason: str = ""
@@ -183,7 +187,7 @@ class _Gap(_Raw):
 
 
 class _RawCrop(_Raw):
-    scientific_names: tuple[str, ...] = Field(min_length=1, max_length=3)
+    scientific_names: tuple[ScientificName, ...] = Field(min_length=1, max_length=MAX_NAMES)
     cultivar: str = ""
     batch: str = ""
     reason: str = ""

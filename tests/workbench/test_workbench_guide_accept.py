@@ -7,8 +7,10 @@ import pytest
 from test_workbench_guide import ANSWERS, GUIDE, choose, detail, new_project, start
 from test_workbench_guide_draft import (
     DRAFT,
+    LETTUCE,
     QUESTION,
     ROMAINE_NAME,
+    SYNONYM,
     bench,
     blocks_of,
     ncbi,
@@ -18,6 +20,7 @@ from test_workbench_guide_draft import (
     questioned,
     raw,
     replies,
+    replies_of,
     scripted,
     sid,
     with_crop,
@@ -327,3 +330,55 @@ def test_a_draft_whose_checked_value_changed_is_not_accepted(bench, operator, si
 
     assert r.status_code == 422 and detail(r)["reason"] == "guide_answer_invalid"
     assert len(bench.guide.events(sid)) == before
+
+
+# --- a name NCBI knows as a crop of the table, looked up by hand -------------------------------
+
+
+def test_a_looked_up_synonym_of_a_table_crop_offers_the_table_crop(bench, operator, sid, ncbi):
+    ncbi.record = LETTUCE
+
+    body = lookup(bench, operator, sid, SYNONYM).json()
+
+    assert [o["id"] for o in body["options"]] == ["lettuce"]
+    (event,) = [e for e in bench.guide.events(sid) if e.kind == "offered"]
+    assert event.payload["lookup"]["hits"][0]["taxid"] == 4236  # NCBI's answer, as it came
+    assert [o["id"] for o in event.payload["options"]] == ["lettuce"]
+    ids = [o["id"] for o in operator.get(f"{GUIDE}/{sid}/steps/crop").json()["options"]]
+    assert "ncbi-4236" not in ids and ids.count("lettuce") == 1
+
+
+def test_a_looked_up_synonym_picks_the_table_crop_and_adds_no_row(bench, operator, sid, ncbi):
+    ncbi.record = LETTUCE
+    lookup(bench, operator, sid, SYNONYM)
+
+    as_ncbi_named_it = {"crop": "Lactuca sativa", "crop_taxon": "NCBITaxon:4236"}
+    duplicate = choose(bench, operator, sid, "crop", as_ncbi_named_it, ["ncbi-4236"])
+    table = choose(bench, operator, sid, "crop", ANSWERS["crop"], ["lettuce"])
+
+    assert duplicate.status_code == 422 and table.status_code == 200
+    assert latest_chosen(bench.guide.events(sid))["crop"].option_ids == ("lettuce",)
+    assert bench.guide.added_crops() == ()  # no second lettuce in the crop table
+
+
+# --- a full form kept while a newer draft landed, then saved as it was ------------------------
+
+NEWER = {**DRAFT, "analysis": {**DRAFT["analysis"], "target_effect": 0.3}}
+
+
+@pytest.mark.parametrize("replies", [replies_of(DRAFT, NEWER)])
+def test_a_form_saved_after_a_newer_draft_names_what_differs_from_the_accepted_blocks(
+    bench, operator, sid
+):
+    drafted(bench, operator, sid)
+    older = operator.get(f"{GUIDE}/{sid}/review").json()  # the form was built from this
+    typed = {**older["protocol"], "question": "A question typed into the form"}
+    assert post_draft(bench, operator, sid).status_code == 200  # a newer draft lands meanwhile
+
+    accept(bench, operator, sid)  # the save accepts the blocks as they now are
+    assert bench.post(operator, "/wb/protocols", {"protocol": typed}).status_code == 200
+    body = {"protocol_id": older["protocol_id"], "version": older["version"]}
+    view = bench.post(operator, f"{GUIDE}/{sid}/saved", body).json()
+
+    assert view["saved"][0]["edited"] == ["analysis.target_effect", "question"]
+    assert latest_chosen(bench.guide.events(sid))["analysis"].answer["target_effect"] == 0.3

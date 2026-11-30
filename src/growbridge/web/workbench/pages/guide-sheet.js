@@ -3,8 +3,10 @@
 // `sheet` (a drafted value, or what the person chose); nothing here decides it, and nothing is written but
 // what the person sends. Without a model the page has no draft button and says nothing about one. The foot
 // holds the review's checks and the one save button, which submits the full protocol form folded below it.
+import { ApiError } from "../api.js";
 import { labelOr, textOr } from "../i18n.js";
 import { h } from "../ui/dom.js";
+import { formChanged } from "../ui/forms.js";
 import { protocolName } from "../ui/names.js";
 import { errorBox, errorParts, showErrors, techDetails } from "../ui/section.js";
 import { reviewParts, savedUnchanged } from "./guide-review.js";
@@ -114,16 +116,28 @@ function draftLines(ctx, { draft, waiting }) {
   return draft.stale ? [warning(ctx.t("guide.sheet.stale"))] : [];
 }
 
-// The newest draft's state (on its way, failed, made for an older question) and, when a model is on and the
-// question is asked, the button that drafts (again). A draft overtaken by a save never reaches the page.
-export function draftStatus(ctx, { sheet, waiting, onDraft }) {
+// The newest draft's state (on its way, failed, made for an older question), a refused request to draft and, when a
+// model is on and the question is asked, the button that drafts (again). A draft overtaken by a save never reaches
+// the page. The lines are told in the sheet's live region, the button sits beside it (so it is not read out).
+function statusParts(ctx, { sheet, waiting, failure, onDraft }) {
   const draft = (sheet && sheet.draft) || null;
   const asked = hasAnswer(array(sheet && sheet.blocks).find((entry) => entry.step === "question") || {});
   const canDraft = Boolean(sheet && sheet.model === true) && asked && !waiting;
   const label = ctx.t(draft ? "guide.sheet.redraft" : "guide.sheet.draft");
   const tone = draft ? "button-quiet" : "button-primary";
   const button = canDraft ? h("button", { class: ["button", tone, "guide-draft-button"], attrs: { type: "button" }, text: label, on: { click: onDraft } }) : null;
-  return h("div", { class: "guide-sheet-status", attrs: { "aria-live": "polite" } }, draftLines(ctx, { draft, waiting }), button);
+  const refused = failure ? h("div", { class: "form-status form-status-error" }, errorParts(ctx, failure)) : null;
+  return { lines: [...draftLines(ctx, { draft, waiting }), refused].filter(Boolean), button };
+}
+
+// A live region made once and kept: only its children change, and only when what they say changes, so a screen
+// reader hears each new state once.
+const lastSaid = new WeakMap();
+function tell(live, nodes) {
+  const said = nodes.map((node) => node.textContent).join("\n");
+  if (lastSaid.get(live) === said) return;
+  lastSaid.set(live, said);
+  live.replaceChildren(...nodes);
 }
 
 // --- the checks and the save -------------------------------------------------------------------------
@@ -174,11 +188,11 @@ function saveRow(ctx, { form, reasons, refusal }) {
   return h("div", { class: "guide-save-row" }, button, why);
 }
 
-// The full protocol form, folded. While the save is held back the fold says why instead, so no form's own submit
-// button can get round the save button.
-function foldFor(ctx, { form, body, reasons }) {
+// The full protocol form, folded (open when the one it replaces was). While the save is held back the fold says why
+// instead, so no form's own submit button can get round the save button.
+function foldFor(ctx, { form, body, reasons, open }) {
   const content = form ? body : reasons.map((text) => h("p", { class: "block-note", text }));
-  const fold = h("details", { class: "guide-full-form" }, h("summary", { text: ctx.t("guide.sheet.fullForm") }), content);
+  const fold = h("details", { class: "guide-full-form", attrs: { open: open || null } }, h("summary", { text: ctx.t("guide.sheet.fullForm") }), content);
   // A field the browser refuses is shown to the person, not left in a closed fold.
   if (form) form.addEventListener("invalid", () => fold.setAttribute("open", ""), true);
   return fold;
@@ -188,8 +202,8 @@ function foldFor(ctx, { form, body, reasons }) {
 // save button and, folded away, the full protocol form the button submits, so the protocol is always built by
 // the form as by hand. The form is made only when nothing holds the save back. Saving first accepts what the
 // blocks show as drafted; a refusal of any part of the save is said beside the button. A failure to note the
-// save replaces the button and the form.
-export async function checksAndSave(ctx, { session, base, project, onSaved, onOpenStep }) {
+// save replaces the button and the form. Gives the foot's element, its form (null when there is none) and fold.
+export async function checksAndSave(ctx, { session, base, project, onSaved, onOpenStep, open = false }) {
   const review = await ctx.api.get(`${base}/review`);
   const held = heldReasons(ctx, session);
   const area = h("div", { class: "guide-save-area" });
@@ -201,24 +215,64 @@ export async function checksAndSave(ctx, { session, base, project, onSaved, onOp
   const parts = reviewParts(ctx, { session, project, review, holder: area, onSaved, onOpenStep, beforeSave, onRefused, offerForm });
   const reasons = parts.ready ? held : [...held, ctx.t("guide.sheet.blockedChecks")];
   const form = reasons.length ? null : formIn(parts.body[0]);
-  area.append(saveRow(ctx, { form, reasons, refusal }), refusal, foldFor(ctx, { form, body: parts.body, reasons }));
-  return h("div", { class: "guide-checks" }, parts.checks, parts.hash, area, parts.box);
+  const fold = foldFor(ctx, { form, body: parts.body, reasons, open });
+  area.append(saveRow(ctx, { form, reasons, refusal }), refusal, fold);
+  return { element: h("div", { class: "guide-checks" }, parts.checks, parts.hash, area, parts.box), form, fold };
 }
 
 // --- the page ----------------------------------------------------------------------------------------
 
 const needsQuestion = (session) => !(array(session.steps).find((entry) => entry.step === "question") || {}).chosen;
 const failureBox = (ctx, error) => h("div", { class: "form-status form-status-error", attrs: { role: "status" } }, errorParts(ctx, error));
+const DRAFT_RUNNING = "guide_draft_running";
 
-function cardFor(ctx, sheet, step) {
-  const waiting = sheet.waiting && step !== "question";
-  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step), waiting });
+// A draft is on its way: this page asked for it, or the server says one is being made (asked before a reload, or
+// from another tab).
+const isWaiting = (sheet) => sheet.waiting || Boolean(sheet.session.sheet && sheet.session.sheet.drafting === true);
+
+// The first element in `root` (depth first) that `match` accepts, skipping what is hidden.
+function firstIn(root, match) {
+  if (!root || (root.hasAttribute && root.hasAttribute("hidden"))) return null;
+  if (match(root)) return root;
+  for (const child of root.children || []) {
+    const found = firstIn(child, match);
+    if (found) return found;
+  }
+  return null;
+}
+const FIELD_TAGS = new Set(["input", "select", "textarea"]);
+const isField = (el) => FIELD_TAGS.has(el.localName) && el.getAttribute("type") !== "hidden" && !el.hasAttribute("disabled");
+const hasClass = (name) => (el) => Boolean(el.classList && el.classList.contains(name));
+
+// The keyboard goes back to the block's own button, drawn again with the block.
+function focusBlock(sheet, step) {
+  const button = firstIn(sheet.slots.get(step), hasClass("guide-block-edit"));
+  if (button) button.focus();
 }
 
+function cardFor(ctx, sheet, step) {
+  const waiting = isWaiting(sheet) && step !== "question";
+  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step, { focus: true }), waiting });
+}
+
+// The step whose block button has the keyboard (an open editor is not drawn again, so it keeps it anyway).
+function focusedBlock(sheet) {
+  const active = document.activeElement;
+  if (!active || !hasClass("guide-block-edit")(active)) return null;
+  for (const [step, slot] of sheet.slots) if (!sheet.editors.has(step) && slot.contains(active)) return step;
+  return null;
+}
+
+// Draws the state, the draft button and every block anew; a block button that had the keyboard gets it back
+// on the block drawn in its place (a draft landing must not drop it).
 function draw(ctx, sheet) {
-  const status = draftStatus(ctx, { sheet: sheet.session.sheet, waiting: sheet.waiting, onDraft: () => startDraft(ctx, sheet) });
-  sheet.head.replaceChildren(...[status, sheet.failure ? failureBox(ctx, sheet.failure) : null].filter(Boolean));
+  const kept = focusedBlock(sheet);
+  const onDraft = () => startDraft(ctx, sheet);
+  const { lines, button } = statusParts(ctx, { sheet: sheet.session.sheet, waiting: isWaiting(sheet), failure: sheet.failure, onDraft });
+  tell(sheet.live, lines);
+  sheet.actions.replaceChildren(...(button ? [button] : []));
   for (const [step, slot] of sheet.slots) slot.replaceChildren(sheet.editors.get(step) || cardFor(ctx, sheet, step));
+  if (kept) focusBlock(sheet, kept);
 }
 
 // The step's card, framed where the block was; a card the person opened can be put away unsent. The first
@@ -236,27 +290,45 @@ function suggestionOf(block) {
 
 // Opens the step in the block's place: its options are read, its card starts from the value on the page.
 // Saving closes it (a card that asks the person to look at something stays open) and the page is drawn
-// from the server's answer; the first question, with a model on, then drafts the rest.
-async function openEditor(ctx, sheet, step) {
+// from the server's answer; the first question, with a model on, then drafts the rest. Opened by the person
+// (`focus`), the card takes the keyboard at its first field; closed or saved, the block's button gets it back.
+async function openEditor(ctx, sheet, step, { focus = false } = {}) {
   const first = step === "question" && needsQuestion(sheet.session);
   const drafts = first && Boolean(sheet.session.sheet && sheet.session.sheet.model);
   const onChosen = (view, { stay = false } = {}) => {
     if (!stay) sheet.editors.delete(step);
-    sheet.onView(view);
+    const drawn = sheet.onView(view);
+    if (!stay) Promise.resolve(drawn).then(() => focusBlock(sheet, step));
     if (drafts && !stay) startDraft(ctx, sheet);
   };
   const close = () => {
     sheet.editors.delete(step);
     draw(ctx, sheet);
+    focusBlock(sheet, step);
   };
   try {
     const options = await ctx.api.get(`${sheet.base}/steps/${step}`);
     const submitLabel = drafts ? ctx.t("guide.sheet.draft") : null;
     const card = stepCard(ctx, { session: withShown(sheet.session), step, options, onChosen, suggestion: suggestionOf(blockOf(sheet.session, step)), submitLabel });
-    sheet.editors.set(step, editorFrame(ctx, card, first ? null : close));
+    const frame = editorFrame(ctx, card, first ? null : close);
+    sheet.editors.set(step, frame);
     draw(ctx, sheet);
+    const field = focus ? firstIn(frame, isField) : null;
+    if (field) field.focus();
   } catch (error) {
     sheet.slots.get(step).replaceChildren(cardFor(ctx, sheet, step), failureBox(ctx, error));
+  }
+}
+
+// The view after a request to draft was refused because a draft is already being made, so that draft's waiting is
+// shown instead of the refusal. Null for any other refusal, or when even the view cannot be read: the refusal is
+// shown then.
+async function viewWhileRunning(ctx, sheet, error) {
+  if (!(error instanceof ApiError) || error.reason !== DRAFT_RUNNING) return null;
+  try {
+    return await ctx.api.get(sheet.base);
+  } catch {
+    return null;
   }
 }
 
@@ -270,27 +342,45 @@ async function startDraft(ctx, sheet) {
   try {
     view = await ctx.api.post(`${sheet.base}/draft`, {}, { action: ctx.t("guide.sheet.draft") });
   } catch (error) {
-    sheet.failure = error;
+    view = await viewWhileRunning(ctx, sheet, error);
+    if (!isView(view)) sheet.failure = error;
   }
   sheet.waiting = false;
   if (isView(view)) sheet.onView(view);
   else draw(ctx, sheet);
 }
 
+// The person typed into the full form and the page has something new to show: the form is kept as they left
+// it, open, and the page says so beside a button that draws the foot again from what the blocks now show.
+function holdFoot(ctx, sheet) {
+  if (sheet.fold) sheet.fold.setAttribute("open", "");
+  tell(sheet.footLive, [warning(ctx.t("guide.sheet.formHeld"))]);
+  const update = h("button", { class: ["button", "button-quiet", "guide-form-update"], attrs: { type: "button" }, text: ctx.t("guide.sheet.formUpdate"), on: { click: () => drawFoot(ctx, sheet, { force: true }) } });
+  sheet.footActions.replaceChildren(update);
+}
+
 // The foot is made again for each view, since the review composes what the blocks now show; there is none
-// before the question. The project is read once. A foot that comes back after a newer one is dropped.
-async function drawFoot(ctx, sheet) {
+// before the question. The project is read once. A foot that comes back after a newer one is dropped. A full
+// form the person changed is not replaced unless they ask (`force`); an open one is made open again.
+async function drawFoot(ctx, sheet, { force = false } = {}) {
   const mine = ++sheet.footDrawn;
-  const put = (...nodes) => {
-    if (mine === sheet.footDrawn) sheet.foot.replaceChildren(...nodes);
+  if (!force && sheet.form && formChanged(sheet.form)) return holdFoot(ctx, sheet);
+  const open = Boolean(sheet.fold && sheet.fold.hasAttribute("open"));
+  const put = (made) => {
+    if (mine !== sheet.footDrawn) return;
+    tell(sheet.footLive, []);
+    sheet.footActions.replaceChildren();
+    sheet.form = (made && made.form) || null;
+    sheet.fold = (made && made.fold) || null;
+    sheet.foot.replaceChildren(...(made ? [made.element] : []));
   };
-  if (needsQuestion(sheet.session)) return put();
+  if (needsQuestion(sheet.session)) return put(null);
   try {
     sheet.project = sheet.project || (await ctx.api.get(`/projects/${enc(sheet.session.session.project_id)}`));
-    const onOpenStep = (step) => openEditor(ctx, sheet, step);
-    put(await checksAndSave(ctx, { session: sheet.session, base: sheet.base, project: sheet.project, onSaved: sheet.onSaved, onOpenStep }));
+    const onOpenStep = (step) => openEditor(ctx, sheet, step, { focus: true });
+    put(await checksAndSave(ctx, { session: sheet.session, base: sheet.base, project: sheet.project, onSaved: sheet.onSaved, onOpenStep, open }));
   } catch (error) {
-    put(failureBox(ctx, error));
+    put({ element: failureBox(ctx, error) });
   }
 }
 
@@ -305,16 +395,23 @@ async function redraw(ctx, sheet, view) {
 
 // The one-page draft. Every view the sheet gets from the server goes to `onView(view)`, which decides what the
 // page shows and calls `redraw(view)` to draw the sheet again (without it the sheet redraws itself). The
-// checks and the save go in the foot below the blocks and tell the page through `onSaved(view)`.
+// checks and the save go in the foot below the blocks and tell the page through `onSaved(view)`. The draft's
+// state and a kept full form are told in two live regions made here, once.
 export async function sheetPage(ctx, { session, base, onView = null, onSaved = null }) {
   const slots = new Map(STEPS.map((step) => [step, h("div", { class: "guide-slot", attrs: { "data-step": step } })]));
-  const head = h("div", { class: "guide-sheet-head" });
+  const live = h("div", { class: "guide-sheet-live", attrs: { "aria-live": "polite" } });
+  const actions = h("div", { class: "guide-sheet-actions" });
+  const head = h("div", { class: "guide-sheet-head" }, h("div", { class: "guide-sheet-status" }, live, actions));
+  const footLive = h("div", { class: "guide-foot-live", attrs: { "aria-live": "polite" } });
+  const footActions = h("div", { class: "guide-foot-actions" });
   const foot = h("div", { class: "guide-sheet-foot" });
-  const sheet = { session, base, slots, head, foot, waiting: false, failure: null, editors: new Map(), project: null, footDrawn: 0 };
+  const parts = { slots, live, actions, foot, footLive, footActions };
+  const sheet = { ...parts, session, base, form: null, fold: null, waiting: false, failure: null, editors: new Map(), project: null, footDrawn: 0 };
   sheet.onView = onView || ((view) => redraw(ctx, sheet, view));
   sheet.onSaved = onSaved || sheet.onView;
   const blocks = h("div", { class: "guide-sheet-blocks" }, [...slots.values()]);
-  const element = h("div", { class: "guide-sheet" }, head, blocks, foot);
+  const footNote = h("div", { class: "guide-foot-note" }, footLive, footActions);
+  const element = h("div", { class: "guide-sheet" }, head, blocks, footNote, foot);
   await redraw(ctx, sheet, session);
   return { element, redraw: (view) => redraw(ctx, sheet, view) };
 }

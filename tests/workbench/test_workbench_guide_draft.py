@@ -611,3 +611,71 @@ def test_a_name_ncbi_knows_as_a_table_crop_drafts_the_table_crop(bench, operator
     assert (crop["answer"]["crop"], crop["answer"]["crop_taxon"]) == ("Lettuce", "NCBITaxon:4236")
     assert bench.post(operator, f"{GUIDE}/{sid}/accept", {}).status_code == 200
     assert bench.guide.added_crops() == ()  # no second lettuce in the crop table
+
+
+# --- a drafted name over the length bound -----------------------------------------------------
+
+OVER_LONG = "Lactuca " + "a" * 93  # 101 characters, one past the bound a lookup by hand has
+
+
+@pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME, OVER_LONG)])
+def test_a_drafted_name_over_the_length_bound_drops_the_crop(bench, operator, sid, ncbi, raw):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    crop = blocks_of(view)["crop"]
+    assert crop["answer"] is None and crop["unverified"] == []
+    assert crop["dropped"] == guide_draft.UNREADABLE_CROP
+    assert ncbi.requests == [] and crop_lookups(bench, sid) == []
+    assert block_events(bench, sid)["crop"]["raw"] == raw["crop"]  # what the model sent is traced
+
+
+@pytest.mark.parametrize("raw", [{**DRAFT, "crop": None}])
+def test_a_draft_without_a_crop_says_so(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert blocks_of(view)["crop"]["dropped"] == guide_draft.NO_CROP
+
+
+# --- a draft in flight ------------------------------------------------------------------------
+
+
+def test_a_draft_in_flight_shows_in_the_view_and_a_second_one_is_refused(
+    bench, operator, sid, scripted
+):
+    seen: dict = {}
+
+    def meanwhile() -> None:  # another tab, or the same page reloaded, while the model works
+        seen["view"] = operator.get(f"{GUIDE}/{sid}").json()
+        seen["again"] = post_draft(bench, operator, sid)
+
+    scripted.before_reply = meanwhile
+    questioned(bench, operator, sid)
+    assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["drafting"] is False
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert seen["view"]["sheet"]["drafting"] is True
+    assert seen["again"].status_code == 409
+    assert detail(seen["again"])["reason"] == "guide_draft_running"
+    assert len(scripted.requests) == 1  # one paid call, not two
+    assert view["sheet"]["drafting"] is False and view["sheet"]["draft"]["ok"] is True
+
+
+def test_a_draft_that_breaks_after_the_call_does_not_leave_the_session_drafting(
+    bench, operator, sid, scripted, monkeypatch
+):
+    async def broken(*_args, **_kwargs):  # the model answered; recording what it drafted broke
+        raise RuntimeError("the store went away")
+
+    questioned(bench, operator, sid)
+    with monkeypatch.context() as patched:
+        patched.setattr(guide_draft, "_rows", broken)
+        with pytest.raises(RuntimeError):
+            post_draft(bench, operator, sid)
+
+    assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["drafting"] is False
+    assert post_draft(bench, operator, sid).status_code == 200

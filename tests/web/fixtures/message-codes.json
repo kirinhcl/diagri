@@ -2569,6 +2569,11 @@
       "action": false,
       "of": "state"
     },
+    "guide_draft_running": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
     "guide_lookup_off": {
       "params": [],
       "action": false,

@@ -12,6 +12,7 @@ import { findingsList } from "./stage-actions.js";
 
 const OTHER = "__other__";
 const NCBI_TAXONOMY = "https://www.ncbi.nlm.nih.gov/taxonomy";
+const LOOKUP_NAME_MAX = 100; // the lookup route's bound on a name (MAX_NAME_LENGTH in guide/ncbi.py)
 const PILOT_BLOCKS = 2;
 const MIN_COUNT = 1;
 const array = (value) => (Array.isArray(value) ? value : []);
@@ -48,17 +49,31 @@ function fieldSet(ctx, specs, values = {}) {
   return { rows: entries.map((item) => item.row), read: (only = entries) => convert(only, zone, ctx.t), entry };
 }
 
-// Radios or check boxes sharing one name; chosen() lists the ticked ids in the order of `items`.
+// Radios or check boxes sharing one name; chosen() lists the ticked ids in the order shown. add(item, before)
+// puts a new choice before the one with id `before` (an id already shown is not added again); pick(id) ticks
+// that choice alone, as the person would.
 function choiceGroup({ name, legend, kind = "radio", items, selected = [], onChange }) {
-  const boxes = items.map((item) => {
+  const boxOf = (item) => {
     const input = h("input", { class: "input-check", attrs: { type: kind, name, value: item.id, checked: selected.includes(item.id) } });
     if (onChange) input.addEventListener("change", onChange);
     const hint = item.hint ? h("span", { class: "field-hint", text: item.hint }) : null;
     return { item, input, label: h("label", { class: "guide-choice" }, input, h("span", { text: item.label }), hint) };
-  });
+  };
+  const boxes = items.map(boxOf);
   const element = h("fieldset", { class: "field-group guide-choices" }, h("legend", { text: legend }), boxes.map((box) => box.label));
   const chosen = () => boxes.filter((box) => box.input.checked).map((box) => box.item.id);
-  return { element, chosen };
+  const add = (item, before = null) => {
+    if (boxes.some((box) => box.item.id === item.id)) return;
+    const box = boxOf(item);
+    const at = boxes.findIndex((entry) => entry.item.id === before);
+    element.insertBefore(box.label, at < 0 ? null : boxes[at].label);
+    boxes.splice(at < 0 ? boxes.length : at, 0, box);
+  };
+  const pick = (id) => {
+    for (const box of boxes) box.input.checked = box.item.id === id;
+    if (onChange) onChange();
+  };
+  return { element, chosen, add, pick };
 }
 
 // A drop-down whose choices change with other answers; the person's pick is kept while it stays offered.
@@ -119,9 +134,74 @@ function cropStart(prev, options) {
   return { selected: [OTHER], name: answer.crop || "", taxon: answer.crop_taxon || "" };
 }
 
-function cropBody(ctx, { session, options, post, box }) {
+// What one lookup came to, in the person's words: the taxa now offered above, the names not looked up or not
+// usable (their reasons in the details), nothing found, or NCBI out of reach.
+function lookupLines(ctx, name, found) {
+  const { t } = ctx;
+  const offered = array(found && found.options);
+  const dropped = array(found && found.dropped);
+  const sep = t("common.listSep");
+  if (found && found.error === "guide_lookup_unavailable") return [h("p", { class: "block-note warn", text: t("guide.crop.lookupUnavailable") })];
+  const lines = [
+    offered.length ? h("p", { class: "block-note", text: t("guide.crop.lookupFound", { names: offered.map((o) => labelOf(ctx, o)).join(sep) }) }) : null,
+    dropped.length ? h("p", { class: "block-note warn", text: t("guide.crop.lookupDropped", { names: dropped.map((d) => d.term).join(sep) }) }) : null,
+    dropped.length ? techDetails(t, dropped.map((d) => [d.term, d.reason])) : null,
+    offered.length || dropped.length ? null : h("p", { class: "block-note warn", text: t("guide.crop.lookupNone", { name }) }),
+  ];
+  return lines.filter(Boolean);
+}
+
+// The species lookup, when the deployment looks species up: one scientific name goes to the lookup route,
+// which records what NCBI answered; the taxa it offers (verified `ncbi-<taxid>` options, or the table's crop
+// for a taxon the table has) join the choices above `before`, and the first is ticked. Nothing is chosen for
+// the step until the card is saved. Enter in the field looks up rather than saving the card.
+function lookupBox(ctx, { base, group, known, before }) {
+  const { t } = ctx;
+  const field = fieldSet(ctx, [{ name: "lookup_name", label: t("guide.crop.lookupLabel"), hint: t("guide.crop.lookupHint") }]);
+  const input = field.entry("lookup_name").input;
+  input.setAttribute("maxlength", String(LOOKUP_NAME_MAX));
+  input.setAttribute("autocomplete", "off");
+  const status = h("div", { class: "guide-lookup-status", attrs: { "aria-live": "polite" } });
+  const refusal = errorBox();
+  const run = async () => {
+    if (button.disabled) return; // one lookup at a time, by click or by Enter
+    refusal.hidden = true;
+    const name = input.value.trim();
+    if (!name) {
+      status.replaceChildren(h("p", { class: "block-note warn", text: t("guide.crop.lookupEmpty") }));
+      return;
+    }
+    button.disabled = true;
+    try {
+      const found = await ctx.api.post(`${base}/lookup`, { names: [name] }, { action: t("guide.crop.lookupButton") });
+      const offered = array(found && found.options);
+      for (const option of offered) {
+        if (!known.some((entry) => entry.id === option.id)) known.push(option);
+        group.add({ id: option.id, label: labelOf(ctx, option) }, before);
+      }
+      if (offered.length) group.pick(offered[0].id);
+      status.replaceChildren(...lookupLines(ctx, name, found));
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      status.replaceChildren();
+      showErrors(refusal, error, ctx);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  const button = h("button", { class: ["button", "guide-lookup-button"], attrs: { type: "button" }, text: t("guide.crop.lookupButton"), on: { click: run } });
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    run();
+  });
+  return h("div", { class: "guide-lookup-box" }, field.rows, button, status, refusal);
+}
+
+function cropBody(ctx, { session, options, post, box, base }) {
   const prev = chosenOf(session, "crop");
   const start = cropStart(prev, options);
+  const known = [...options]; // the listed crops, then what lookups on this card offered
   const items = [...options.map((o) => ({ id: o.id, label: labelOf(ctx, o) })), { id: OTHER, label: ctx.t("guide.crop.other") }];
   const specs = [
     { name: "crop_name", label: ctx.t("guide.crop.name"), required: true },
@@ -133,6 +213,8 @@ function cropBody(ctx, { session, options, post, box }) {
   const sync = () => typed.toggleAttribute("hidden", group.chosen()[0] !== OTHER);
   const group = choiceGroup({ name: "crop", legend: ctx.t("guide.step.crop"), items, selected: start.selected, onChange: sync });
   sync();
+  const looksUp = Boolean(session.sheet && session.sheet.lookup === true);
+  const lookup = looksUp ? lookupBox(ctx, { base, group, known, before: OTHER }) : null;
   // Typed beside the choice and part of the same answer, so they are always on the card.
   const moreSpecs = [
     { name: "cultivar", label: ctx.t("guide.crop.cultivar") },
@@ -144,11 +226,11 @@ function cropBody(ctx, { session, options, post, box }) {
     if (!picked) return refuse(box, ctx.t("guide.crop.choose"));
     const extras = more.read();
     if (!extras) return null;
-    if (picked !== OTHER) return post({ ...options.find((o) => o.id === picked).value, ...extras }, [picked]);
+    if (picked !== OTHER) return post({ ...known.find((o) => o.id === picked).value, ...extras }, [picked]);
     const values = own.read();
     return values ? post({ crop: values.crop_name, crop_taxon: values.crop_taxon, ...extras }, []) : null;
   };
-  return { content: [group.element, typed, ...more.rows], submit };
+  return { content: [group.element, lookup, typed, ...more.rows].filter(Boolean), submit };
 }
 
 // --- treatments --------------------------------------------------------------------------------------

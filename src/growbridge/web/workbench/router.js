@@ -24,6 +24,11 @@ function evidenceParams(query) {
   return Object.fromEntries(EVIDENCE_PARAMS.filter((name) => found.get(name)).map((name) => [name, found.get(name)]));
 }
 
+// The guide shows the sheet of a saved protocol the person asked to change (rather than the round step) while its
+// address says so, so a reload keeps it.
+const GUIDE_CHANGING = "1";
+const guideParams = (page, query) => (page === "guide" && new URLSearchParams(query).get("change") === GUIDE_CHANGING ? { change: GUIDE_CHANGING } : {});
+
 // Every page a signed-in operator can open; the sign-in page is separate.
 export const PAGES = new Set(["inbox", "environment", "projects", "project", "round", "stage", "alerts", "evidence", "compute", "safety", "greenhouses", "admin", "guide"]);
 
@@ -41,7 +46,7 @@ export function parseHash(hash) {
   if (parts.length === 2 && WITH_ID.has(head) && id) {
     const value = decode(id);
     const [page, key] = WITH_ID.get(head);
-    if (value !== null) return { page, params: { [key]: value } };
+    if (value !== null) return { page, params: { [key]: value, ...guideParams(page, query) } };
   }
   return { page: "not_found", params: {} };
 }
@@ -57,6 +62,7 @@ export function hrefFor(page, params = {}) {
   if (page === "alerts" && params.focus) return `#/alerts?focus=${encodeURIComponent(params.focus)}`;
   if (page === "evidence") return evidenceHref(params);
   if (FLAT.includes(page)) return `#/${page}`;
+  if (page === "guide" && params.change) return `#/guide/${encodeURIComponent(params.sessionId)}?change=${GUIDE_CHANGING}`;
   for (const [segment, [name, key]] of WITH_ID) {
     if (name === page) return `#/${segment}/${encodeURIComponent(params[key])}`;
   }
