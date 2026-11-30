@@ -67,6 +67,7 @@ NOTHING_DRAFTED = "the reply drafted no block: no answer, gap or species name in
 NO_MODEL = "this deployment has no model for the guide"
 NO_QUESTION = "write the research question first"
 NO_LOOKUP = "this deployment does not look species up"
+RUNNING = "a draft is already being made for this guide; wait for it"
 NOT_OFFERED = "that choice was not offered for this step"
 CHANGED = "the drafted value no longer checks as drafted"
 NOT_IN_ANSWER = "a chosen option is not in the answer"
@@ -282,9 +283,17 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
     kept = kept_steps(events)
     answers = {step: chosen[step].answer for step in kept}
     user = _message(run, session, head.question, hypothesis, answers)
-    asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
-    rows = await _rows(run, session, head, asked, kept, hypothesis)
-    run.guide.append_many(session.session_id, rows, actor.id)
+    # One paid call at a time per session, whichever tab asks: nothing above awaits, so the check
+    # and the claim cannot be split by another request.
+    if session.session_id in run.drafting:
+        raise Denied("state", RUNNING, reason="guide_draft_running")
+    run.drafting.add(session.session_id)
+    try:
+        asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
+        rows = await _rows(run, session, head, asked, kept, hypothesis)
+        run.guide.append_many(session.session_id, rows, actor.id)
+    finally:
+        run.drafting.discard(session.session_id)
     return run.view(session)
 
 

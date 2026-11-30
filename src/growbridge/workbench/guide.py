@@ -118,6 +118,9 @@ class _Guide:
     def __init__(self, workflow: WorkflowService, services: GuideServices, access: Access | None):
         self.workflow, self.services, self.access = workflow, services, access
         self.guide = services.store
+        # Sessions whose draft call is under way in this process. Kept in memory on purpose: a
+        # restart ends every call, so nothing can be left drafting by one.
+        self.drafting: set[str] = set()
 
     # --- who may see and change a session ------------------------------------------------------
 
@@ -191,16 +194,17 @@ class _Guide:
                 for e in events
                 if e.kind == "saved"
             ],
-            "sheet": self._sheet(events),
+            "sheet": self._sheet(session, events),
         }
 
-    def _sheet(self, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
-        """The one-page draft: whether a model and NCBI are on, the latest draft call, and what
-        each block shows."""
+    def _sheet(self, session: GuideSession, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
+        """The one-page draft: whether a model and NCBI are on, whether a draft is being made,
+        the latest draft call, and what each block shows."""
         draft = latest_draft(events)
         return {
             "model": self.services.advisor is not None,
             "lookup": self.services.taxonomy is not None,
+            "drafting": session.session_id in self.drafting,
             "draft": None if draft is None else draft.model_dump(mode="json"),
             "blocks": [shown.model_dump(mode="json") for shown in shown_blocks(events)],
         }

@@ -514,5 +514,6 @@ export default {
   "msg.denial.guide_answer_invalid.action": "Fix this step as shown and submit it again.",
   "msg.denial.guide_model_off": "This deployment has no model; fill in the blocks yourself.",
   "msg.denial.guide_draft_stale": "The research question changed after this draft. Draft again, or confirm each block.",
+  "msg.denial.guide_draft_running": "The AI is already drafting this guide. Wait for that draft; it shows here when it lands.",
   "msg.denial.guide_lookup_off": "This deployment does not look species up; enter the ID yourself",
 };
