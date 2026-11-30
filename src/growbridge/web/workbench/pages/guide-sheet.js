@@ -1,0 +1,214 @@
+// The guide's one-page draft: the state of the newest draft at the top, then one block per answer step, each
+// changed in place through that step's own card (guide-steps.js). What a block shows comes from the server's
+// `sheet` (a drafted value, or what the person chose); nothing here decides it, and nothing is written but
+// what the person sends. Without a model the page has no draft button and says nothing about one.
+import { labelOr, textOr } from "../i18n.js";
+import { h } from "../ui/dom.js";
+import { errorParts, techDetails } from "../ui/section.js";
+import { stepCard } from "./guide-steps.js";
+
+const STEPS = ["question", "crop", "treatments", "measures", "analysis", "scale"];
+const MODEL_REASON = "guide_model_";
+const array = (value) => (Array.isArray(value) ? value : []);
+const isView = (view) => Boolean(view) && Array.isArray(view.steps);
+let counter = 0;
+
+// --- what a block shows ------------------------------------------------------------------------------
+
+// The answer of a step on one line.
+export function summaryOf(ctx, step, answer) {
+  const { t } = ctx;
+  const a = answer || {};
+  if (step === "question") return a.question || "";
+  if (step === "crop") return [a.crop, a.cultivar, a.crop_taxon].filter(Boolean).join(" · ");
+  if (step === "treatments") return array(a.treatments).map((row) => row.name).join(t("common.listSep"));
+  if (step === "measures") return t("guide.summary.measures", { n: array(a.variables).length });
+  if (step === "analysis") return [textOr(t, "guide.methodName", a.method), a.target_effect].filter((part) => part !== null && part !== undefined).join(" · ");
+  const count = a.layout === "tents" ? ["guide.scale.rounds", a.rounds] : ["guide.scale.blocks", a.blocks];
+  return [textOr(t, "guide.layout", a.layout), `${t(count[0])} ${count[1]}`].filter(Boolean).join(" · ");
+}
+
+const blankBlock = (step) => ({ step, answer: null, source: null, origin: null, option_ids: [], reason: "", gap: null, dropped: null, unverified: [], stale: false, needs_review: false, suggestion: null });
+const blockOf = (session, step) => array(session.sheet && session.sheet.blocks).find((entry) => entry.step === step) || blankBlock(step);
+const hasAnswer = (block) => block.answer !== null && block.answer !== undefined;
+
+// A copy of the session whose steps hold what each block shows (answer and options), so a step card opened
+// on a block starts from the value on the page, drafted or chosen. A step with nothing shown stays as it is.
+export function withShown(session) {
+  const steps = array(session.steps).map((entry) => {
+    const block = blockOf(session, entry.step);
+    if (!hasAnswer(block)) return entry;
+    return { ...entry, chosen: { ...(entry.chosen || { step: entry.step }), answer: block.answer, option_ids: array(block.option_ids) } };
+  });
+  return { ...session, steps };
+}
+
+const sourcePill = (ctx, source) => h("span", { class: ["pill", `pill-source-${source}`], text: labelOr(ctx.t, "guide.source", source) });
+const labelled = (cls, label, text, ...more) => h("p", { class: ["guide-block-line", cls] }, h("span", { class: "guide-block-label", text: label }), h("span", { text }), ...more);
+const warning = (text) => h("p", { class: "block-note warn guide-block-note", text });
+
+// The question block also shows the hypothesis; a drafted question block holds the person's question and the
+// draft's hypothesis, so only the hypothesis carries the AI mark.
+function hypothesisLine(ctx, block) {
+  const hypothesis = block.step === "question" && hasAnswer(block) ? block.answer.hypothesis : "";
+  if (!hypothesis) return null;
+  return labelled("guide-block-hypothesis", ctx.t("guide.sheet.hypothesis"), hypothesis, block.origin === "draft" ? sourcePill(ctx, "model") : null);
+}
+
+// Only a drafted value has the draft's reason; a chosen one is the person's own.
+const reasonLine = (ctx, block) => (block.origin === "draft" && block.reason ? labelled("guide-block-reason", ctx.t("guide.sheet.reason"), block.reason) : null);
+
+// Why a block is empty and what to look at again. The server's words for a dropped block stay in the details.
+function blockNotes(ctx, block) {
+  const { t } = ctx;
+  const unverified = array(block.unverified);
+  const lines = [
+    block.gap ? t("guide.sheet.gap", { wanted: block.gap }) : null,
+    block.dropped ? t("guide.sheet.dropped") : null,
+    unverified.length ? t("guide.sheet.unverified", { names: unverified.join(t("common.listSep")) }) : null,
+    block.stale ? t("guide.sheet.stale") : null,
+    block.needs_review ? t("guide.status.needs_review") : null,
+  ];
+  const details = block.dropped ? techDetails(t, [[t("tech.reason"), block.dropped]]) : null;
+  return [...lines.filter(Boolean).map(warning), details];
+}
+
+const waitingNote = (ctx) => h("p", { class: "guide-waiting", text: ctx.t("guide.sheet.waiting") });
+
+// One block: the step's name, what it shows with where it came from, the draft's reason, the notes, and a
+// button that opens the step in its place ("change" when something is shown, "fill in" when nothing is).
+export function blockCard(ctx, { block, onEdit, waiting = false }) {
+  const id = `guide-block-${++counter}`;
+  const has = hasAnswer(block);
+  const title = h("h2", { class: "guide-block-title", attrs: { id }, text: ctx.t(`guide.step.${block.step}`) });
+  const label = ctx.t(has ? "guide.sheet.edit" : "guide.sheet.fill");
+  const edit = h("button", { class: ["button", "button-quiet", "guide-block-edit"], attrs: { type: "button", "aria-describedby": id }, text: label, on: { click: () => onEdit(block) } });
+  const value = has ? h("p", { class: "guide-block-value" }, block.source ? sourcePill(ctx, block.source) : null, h("span", { text: summaryOf(ctx, block.step, block.answer) })) : null;
+  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), blockNotes(ctx, block), waiting ? waitingNote(ctx) : null);
+  const attrs = { "data-step": block.step, "aria-labelledby": id, "aria-busy": waiting ? "true" : null };
+  return h("section", { class: ["guide-block", waiting ? "guide-block-waiting" : null], attrs }, title, edit, body);
+}
+
+// --- the draft's state -------------------------------------------------------------------------------
+
+// Why a draft failed: a budget refusal in its denial text, the model's own failures in this page's words.
+function failureText(ctx, reason) {
+  const ours = typeof reason === "string" && reason.startsWith(MODEL_REASON);
+  const text = ours ? textOr(ctx.t, "guide.model", reason) : textOr(ctx.t, ["msg", "denial"], reason);
+  return ctx.t("guide.sheet.failed", { reason: text || ctx.t("common.unknown") });
+}
+
+function draftLines(ctx, { draft, waiting }) {
+  if (waiting) return [waitingNote(ctx)];
+  if (!draft) return [];
+  if (!draft.ok) return [warning(failureText(ctx, draft.reason)), techDetails(ctx.t, [[ctx.t("tech.code"), draft.reason]])];
+  if (draft.superseded) return [warning(ctx.t("guide.sheet.superseded"))];
+  return draft.stale ? [warning(ctx.t("guide.sheet.stale"))] : [];
+}
+
+// The newest draft's state (on its way, failed, made for an older question, overtaken by a save) and, when a
+// model is on and the question is asked, the button that drafts (again).
+export function draftStatus(ctx, { sheet, waiting, onDraft }) {
+  const draft = (sheet && sheet.draft) || null;
+  const asked = hasAnswer(array(sheet && sheet.blocks).find((entry) => entry.step === "question") || {});
+  const canDraft = Boolean(sheet && sheet.model === true) && asked && !waiting;
+  const label = ctx.t(draft ? "guide.sheet.redraft" : "guide.sheet.draft");
+  const tone = draft ? "button-quiet" : "button-primary";
+  const button = canDraft ? h("button", { class: ["button", tone, "guide-draft-button"], attrs: { type: "button" }, text: label, on: { click: onDraft } }) : null;
+  return h("div", { class: "guide-sheet-status", attrs: { "aria-live": "polite" } }, draftLines(ctx, { draft, waiting }), button);
+}
+
+// --- the page ----------------------------------------------------------------------------------------
+
+const needsQuestion = (session) => !(array(session.steps).find((entry) => entry.step === "question") || {}).chosen;
+const failureBox = (ctx, error) => h("div", { class: "form-status form-status-error", attrs: { role: "status" } }, errorParts(ctx, error));
+
+function cardFor(ctx, sheet, step) {
+  const waiting = sheet.waiting && step !== "question";
+  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step), waiting });
+}
+
+function draw(ctx, sheet) {
+  const status = draftStatus(ctx, { sheet: sheet.session.sheet, waiting: sheet.waiting, onDraft: () => startDraft(ctx, sheet) });
+  sheet.head.replaceChildren(...[status, sheet.failure ? failureBox(ctx, sheet.failure) : null].filter(Boolean));
+  for (const [step, slot] of sheet.slots) slot.replaceChildren(sheet.editors.get(step) || cardFor(ctx, sheet, step));
+}
+
+// The step's card, framed where the block was; a card the person opened can be put away unsent. The first
+// question cannot: the page has nothing to show before it.
+function editorFrame(ctx, card, onCancel) {
+  const cancel = onCancel ? h("button", { class: ["button", "button-quiet", "guide-editor-cancel"], attrs: { type: "button" }, text: ctx.t("common.cancel"), on: { click: onCancel } }) : null;
+  return h("div", { class: "guide-editor" }, card, cancel);
+}
+
+// A drafted block's card sends the draft it was opened on, so an unchanged draft is recorded as the model's.
+function suggestionOf(block) {
+  const ref = block.origin === "draft" ? block.suggestion : null;
+  return ref ? { draft: ref.draft, seq: ref.seq } : null;
+}
+
+// Opens the step in the block's place: its options are read, its card starts from the value on the page.
+// Saving closes it (a card that asks the person to look at something stays open) and the page is drawn
+// from the server's answer; the first question, with a model on, then drafts the rest.
+async function openEditor(ctx, sheet, step) {
+  const first = step === "question" && needsQuestion(sheet.session);
+  const drafts = first && Boolean(sheet.session.sheet && sheet.session.sheet.model);
+  const onChosen = (view, { stay = false } = {}) => {
+    if (!stay) sheet.editors.delete(step);
+    sheet.onView(view);
+    if (drafts && !stay) startDraft(ctx, sheet);
+  };
+  const close = () => {
+    sheet.editors.delete(step);
+    draw(ctx, sheet);
+  };
+  try {
+    const options = await ctx.api.get(`${sheet.base}/steps/${step}`);
+    const submitLabel = drafts ? ctx.t("guide.sheet.draft") : null;
+    const card = stepCard(ctx, { session: withShown(sheet.session), step, options, onChosen, suggestion: suggestionOf(blockOf(sheet.session, step)), submitLabel });
+    sheet.editors.set(step, editorFrame(ctx, card, first ? null : close));
+    draw(ctx, sheet);
+  } catch (error) {
+    sheet.slots.get(step).replaceChildren(cardFor(ctx, sheet, step), failureBox(ctx, error));
+  }
+}
+
+// Asks the server for a draft. Meanwhile every block but the question says so, and every block can still be
+// opened and changed; the answer's view is drawn when it comes, a refusal is shown at the top.
+async function startDraft(ctx, sheet) {
+  sheet.waiting = true;
+  sheet.failure = null;
+  draw(ctx, sheet);
+  let view = null;
+  try {
+    view = await ctx.api.post(`${sheet.base}/draft`, {}, { action: ctx.t("guide.sheet.draft") });
+  } catch (error) {
+    sheet.failure = error;
+  }
+  sheet.waiting = false;
+  if (isView(view)) sheet.onView(view);
+  else draw(ctx, sheet);
+}
+
+// A new view: every block is drawn again around the cards left open. A session with no question yet opens
+// the question's card at the top.
+async function redraw(ctx, sheet, view) {
+  if (isView(view)) sheet.session = view;
+  draw(ctx, sheet);
+  if (needsQuestion(sheet.session) && !sheet.editors.has("question")) await openEditor(ctx, sheet, "question");
+}
+
+// The one-page draft. Every view the sheet gets from the server goes to `onView(view)`, which decides what the
+// page shows and calls `redraw(view)` to draw the sheet again (without it the sheet redraws itself). The
+// checks and the save go in the foot below the blocks and tell the page through `onSaved(view)`.
+export async function sheetPage(ctx, { session, base, onView = null, onSaved = null }) {
+  const slots = new Map(STEPS.map((step) => [step, h("div", { class: "guide-slot", attrs: { "data-step": step } })]));
+  const head = h("div", { class: "guide-sheet-head" });
+  const foot = h("div", { class: "guide-sheet-foot" });
+  const sheet = { session, base, slots, head, foot, onSaved, waiting: false, failure: null, editors: new Map() };
+  sheet.onView = onView || ((view) => redraw(ctx, sheet, view));
+  const blocks = h("div", { class: "guide-sheet-blocks" }, [...slots.values()]);
+  const element = h("div", { class: "guide-sheet" }, head, blocks, foot);
+  await redraw(ctx, sheet, session);
+  return { element, redraw: (view) => redraw(ctx, sheet, view) };
+}

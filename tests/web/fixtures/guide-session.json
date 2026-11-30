@@ -8,12 +8,123 @@
     "seed": 417978402
   },
   "steps": [
-    { "step": "question", "status": "pending", "chosen": null },
+    {
+      "step": "question",
+      "status": "done",
+      "chosen": { "step": "question", "answer": { "question": "提高营养液 EC，生菜冠层长得更快吗？", "hypothesis": "" }, "source": "own", "option_ids": [], "seq": 7 }
+    },
     { "step": "crop", "status": "pending", "chosen": null },
     { "step": "treatments", "status": "pending", "chosen": null },
     { "step": "measures", "status": "pending", "chosen": null },
     { "step": "analysis", "status": "pending", "chosen": null },
     { "step": "scale", "status": "pending", "chosen": null }
   ],
-  "saved": []
+  "saved": [],
+  "sheet": {
+    "model": true,
+    "lookup": true,
+    "draft": {
+      "draft_id": "d-0a1b2c3d4e5f",
+      "based_on": 7,
+      "question": "提高营养液 EC，生菜冠层长得更快吗？",
+      "seq": 8,
+      "at": 1800000300.0,
+      "ok": true,
+      "reason": null,
+      "superseded": false,
+      "stale": false
+    },
+    "blocks": [
+      {
+        "step": "question",
+        "answer": { "question": "提高营养液 EC，生菜冠层长得更快吗？", "hypothesis": "EC 2.0 比 EC 1.2 冠层面积增长更快" },
+        "source": "own",
+        "origin": "draft",
+        "seq": 9,
+        "option_ids": [],
+        "reason": "问题比较两档 EC，假设直接说出预期的方向。",
+        "gap": null,
+        "dropped": null,
+        "unverified": [],
+        "stale": false,
+        "needs_review": false,
+        "suggestion": { "draft": "d-0a1b2c3d4e5f", "seq": 9, "fields": ["hypothesis"] }
+      },
+      {
+        "step": "crop",
+        "answer": { "crop": "Lactuca sativa var. longifolia", "crop_taxon": "NCBITaxon:1759395", "cultivar": "", "batch": "B1" },
+        "source": "model",
+        "origin": "draft",
+        "seq": 11,
+        "option_ids": ["ncbi-1759395"],
+        "reason": "问题问的是生菜，NCBI 查到的是罗马生菜这个变种。",
+        "gap": null,
+        "dropped": null,
+        "unverified": [],
+        "stale": false,
+        "needs_review": false,
+        "suggestion": { "draft": "d-0a1b2c3d4e5f", "seq": 11, "fields": ["batch", "crop", "crop_taxon", "cultivar"] }
+      },
+      {
+        "step": "treatments",
+        "answer": null,
+        "source": null,
+        "origin": null,
+        "seq": null,
+        "option_ids": [],
+        "reason": "",
+        "gap": "营养液 EC",
+        "dropped": null,
+        "unverified": [],
+        "stale": false,
+        "needs_review": false,
+        "suggestion": null
+      },
+      {
+        "step": "measures",
+        "answer": { "variables": ["canopy_area_growth", "air_temperature"], "primary_endpoint": "canopy_area_growth" },
+        "source": "model",
+        "origin": "draft",
+        "seq": 13,
+        "option_ids": ["canopy_area_growth", "air_temperature"],
+        "reason": "冠层面积增长是手测的主要终点，气温用来看环境是否稳定。",
+        "gap": null,
+        "dropped": null,
+        "unverified": [],
+        "stale": false,
+        "needs_review": false,
+        "suggestion": { "draft": "d-0a1b2c3d4e5f", "seq": 13, "fields": ["primary_endpoint", "variables"] }
+      },
+      {
+        "step": "analysis",
+        "answer": { "method": "paired_block", "target_effect": 0.15, "exclusion_rules": [], "max_missing_fraction": 0.2, "max_deviation_fraction": 0.1 },
+        "source": "model",
+        "origin": "draft",
+        "seq": 14,
+        "option_ids": ["paired_block"],
+        "reason": "两档处理在同一个帐篷里轮流，按区组配对需要的区组最少。",
+        "gap": null,
+        "dropped": null,
+        "unverified": [],
+        "stale": false,
+        "needs_review": false,
+        "suggestion": { "draft": "d-0a1b2c3d4e5f", "seq": 14, "fields": ["exclusion_rules", "max_deviation_fraction", "max_missing_fraction", "method", "target_effect"] }
+      },
+      {
+        "step": "scale",
+        "answer": { "layout": "series", "blocks": 6, "units": ["tent-1"], "stages": ["vegetative"], "experimental_unit": "tent" },
+        "source": "model",
+        "origin": "draft",
+        "seq": 15,
+        "option_ids": ["series"],
+        "reason": "只有一个帐篷，先做 6 个区组的连续轮次。",
+        "gap": null,
+        "dropped": null,
+        "unverified": [],
+        "stale": false,
+        "needs_review": false,
+        "suggestion": { "draft": "d-0a1b2c3d4e5f", "seq": 15, "fields": ["blocks", "experimental_unit", "layout", "stages", "units"] }
+      }
+    ]
+  }
 }
