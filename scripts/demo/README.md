@@ -1,10 +1,12 @@
 # Recording a DiAGRI demo video
 
 These scripts record a complete research round on the development workbench as a narrated
-1080p video: sign-in, a project and protocol, a question to the agents, the planner's run sheet,
-review and approval, a fast-forwarded 21-day stage, the researcher's analysis and the published
-report. They were used for `DiAGRI-full-round-demo-2026-11-17.mp4` (6:27, recorded on
-17 November 2026).
+1080p video: sign-in, a strawberry light study set up through the guided setup (three light
+levels, six rounds in two blocks), its question to the agents, the planner's run sheet, review and
+approval, a fast-forwarded stage, the researcher's analysis and the published report. They were
+used for `DiAGRI-strawberry-light-round-2026-11-30.mp4` (7:03, recorded on 30 November 2026 on a
+remote server with the model roles on the Anthropic API) and, in an earlier form with a lettuce
+protocol entered through the project page, for `DiAGRI-full-round-demo-2026-11-17.mp4`.
 
 Everything runs locally against `scripts/dev_workbench.py` and the simulated AC5. Nothing here
 changes the platform: the launcher only lengthens sign-in sessions for the recording.
@@ -12,19 +14,21 @@ changes the platform: the launcher only lengthens sign-in sessions for the recor
 ## What the viewer should be told
 
 - The tent, the plants and the sensors are simulated. The canopy values are a seeded growth
-  curve from `onsite_helper.py`, not lettuce data.
+  curve from `onsite_helper.py`, not plant data.
 - The manual tasks (watering, photo, canopy measurement) are recorded by `onsite_helper.py`,
   standing in for the person on site: under `--fast-forward` a task is open for about 1.3 real
   seconds, too short to click on camera. Its notes and each measurement's `method` say so, and
-  so does a subtitle in the video.
+  so does a subtitle in the video, which counts the tasks done on time from the stage itself.
 - Segments marked **⏩ TIME-LAPSE** are sped up (the waits for the model roles and the stage).
   Freeze-frame holds are added in the edit where there is text to read.
 
 ## What you need
 
-- The project's `.venv` and the Claude Code CLI signed in (`claude auth status`); the model roles
-  run through it, as in [the example round](../../docs/wiki/en/Example-Full-Round-With-Claude.md).
-  A recording makes about 15 to 20 model calls.
+- The project's `.venv` and a way to run the model roles: the Claude Code CLI signed in
+  (`claude auth status`, then `--claude-code`), as in
+  [the example round](../../docs/wiki/en/Example-Full-Round-With-Claude.md), or the Anthropic API
+  (`ANTHROPIC_API_KEY` in the environment and a `--roles` file, see `dev_workbench.py`). The
+  30 November recording made 37 model calls ($1.82 at the built-in price), the auditor included.
 - Node.js and Playwright with Chromium. The repository has no `package.json`, so install it
   somewhere and point `PW_PATH` at the package:
   `npm install --prefix ~/pw playwright && npx --prefix ~/pw playwright install chromium`,
@@ -34,6 +38,13 @@ changes the platform: the launcher only lengthens sign-in sessions for the recor
   `export FFMPEG=$(~/ffvenv/bin/python -c "import imageio_ffmpeg as f; print(f.get_ffmpeg_exe())")`.
 - Port 8770 free, and `GROWBRIDGE_DEV_SECRET` set (at least 12 characters). Every script reads
   the dev operator's secret from that variable.
+- For a workbench at another address (on another host, behind an SSH tunnel), set `DEMO_BASE`
+  for `demo.cjs` and `discover.cjs` and pass the same address to `onsite_helper.py --base`. The
+  port must be the one the workbench listens on: a write is accepted only when its Origin is one
+  of the workbench's own addresses, port included, so `-L 8770:127.0.0.1:18770` to a workbench on
+  18770 is refused. Start the
+  tunnel with `-o ServerAliveInterval=15`; an SSH master that died mid-recording left the browser
+  waiting until it timed out. `DEMO_KICKER` replaces the intro card's first line.
 
 Output goes to `$DEMO_OUT` (default `<system temp>/diagri-demo`), never into the repository.
 
@@ -60,6 +71,7 @@ workbench afterwards; a rehearsed data directory cannot be rehearsed again.
 unset ANTHROPIC_BASE_URL ANTHROPIC_API_KEY      # Claude Code uses its own sign-in
 DEMO_CLEAN_SEED=1 .venv/bin/python scripts/demo/launch_workbench.py --claude-code \
   --fast-forward --data-dir /tmp/diagri-record --trace
+# or, on the Anthropic API: ANTHROPIC_API_KEY set and --roles roles.toml instead of --claude-code
 # second terminal: the person on site
 .venv/bin/python scripts/demo/onsite_helper.py --log /tmp/diagri-helper.jsonl
 # third terminal: the recording (about 15 minutes)
@@ -113,7 +125,13 @@ The tests are in `tests/test_demo_tools.py`.
   recorder types the secret into it, and the video shows it.
 - Playwright's own video recorder captures CSS pixels and encodes VP8 at about 1 Mbit/s, which
   leaves a 1440×810 page small and blurred inside a 1080p frame; hence `screencast.cjs`.
-- Since the console's third usability batch the protocol is entered through its form (the JSON
-  editor under "Advanced (JSON)" starts empty), so the scene types the question and fills the
-  other fields inside a time-lapse. "Start stage" now asks first; `handleDialogs` confirms that
-  question the same way it answers the re-authentication dialog.
+- "Start stage" asks first; `handleDialogs` confirms that question the same way it answers the
+  re-authentication dialog.
+- Since the guided setup (pull request 35) the study is set up through it, one step per form:
+  the scene saves each step and waits for the next step's heading, and the guide's last step
+  sends the goal. The budget is part of the "New project with the guide" form.
+- On 30 November 2026 the helper sent canopy values in `cm2/day`, two weeks after the catalog had
+  moved to `cm2/d`; the workbench refused every measurement until the helper was patched
+  mid-stage, and 2 of 21 measurements were lost. The helper now reads the unit from the packaged
+  catalog, and a test sends its values through the workbench's own check. The subtitle that said
+  "every planned manual task recorded on time" was covered in the edit; it is now counted.
