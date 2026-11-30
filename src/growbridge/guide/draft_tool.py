@@ -5,6 +5,7 @@ the step-by-step route applies (``parse_answer``, ``answer_problems``), so one b
 costs the others. Fields the model must not give (a taxon id, a seed, allocations) are not read.
 Nothing here calls a model, the network or the database."""
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
@@ -19,6 +20,7 @@ TOOL_NAME = "draft"
 GAP_CHARS = 200
 REASON_CHARS = 500
 DROPPED_CHARS = 500
+RAW_CHARS = 4000  # what is kept of the model's own input, for tracing a failure
 LEFT_OUT = "the draft left this block out"
 NO_HYPOTHESIS = "the draft has no hypothesis"
 
@@ -224,6 +226,13 @@ class _RawScale(_Raw):
 
 def _cut(text: str, limit: int) -> str:
     return text[:limit]
+
+
+def bounded_raw(value: Any) -> Any:
+    """What the model sent, kept to trace a failure: as it came while its JSON text is at most
+    ``RAW_CHARS`` long, else that text cut to ``RAW_CHARS``."""
+    text = json.dumps(value, ensure_ascii=False)
+    return value if len(text) <= RAW_CHARS else text[:RAW_CHARS]
 
 
 def _checked(

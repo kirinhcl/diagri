@@ -87,6 +87,15 @@ async def test_reply_without_the_tool_call_is_invalid_and_charged(budget):
     assert budget.usage("p1").used_calls == 1 and asked.cost > 0
 
 
+async def test_a_reply_cut_at_the_token_limit_is_invalid_and_keeps_its_input(budget):
+    budget.set("p1", Budget(max_calls=5, max_cost=1.0))
+    cut = _draft_reply().model_copy(update={"stop_reason": "max_tokens"})
+    asked = await GuideAdvisor(ScriptedClient([cut]), budget).ask("p1", "{}", DRAFT_TOOL)
+    assert not asked.ok and asked.reason == "guide_model_invalid"
+    assert asked.stop_reason == "max_tokens" and asked.tool_input == {"hypothesis": "H."}
+    assert budget.usage("p1").used_calls == 1 and asked.cost > 0
+
+
 async def test_configured_role_is_used(budget):
     budget.set("p1", Budget(max_calls=5, max_cost=1.0))
     client = ScriptedClient([_draft_reply()])

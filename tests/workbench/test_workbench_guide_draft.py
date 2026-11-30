@@ -498,3 +498,52 @@ def test_drafted_measures_confirmed_unchanged_stay_the_models(bench, operator, s
 
     assert r.status_code == 200
     assert latest_chosen(bench.guide.events(sid))["measures"].source == "model"
+
+
+# --- a reply that drafts nothing ---------------------------------------------------------------
+
+
+def cut_reply(raw: dict) -> ModelReply:
+    """A draft reply the model stopped at its token limit."""
+    return replies_of(raw)[0].model_copy(update={"stop_reason": "max_tokens"})
+
+
+@pytest.mark.parametrize("replies", [replies_of(DRAFT, {"draft": DRAFT})])
+def test_a_reply_that_drafts_nothing_fails_and_the_earlier_draft_stays(bench, operator, sid):
+    questioned(bench, operator, sid)
+    earlier = blocks_of(post_draft(bench, operator, sid).json())
+
+    view = post_draft(bench, operator, sid).json()
+
+    draft = view["sheet"]["draft"]
+    assert (draft["ok"], draft["reason"]) == (False, "guide_model_invalid")
+    call = call_record(bench, sid)
+    assert call["raw"] == {"draft": DRAFT} and call["error"]
+    assert blocks_of(view) == earlier
+    assert all(blocks_of(view)[s]["origin"] == "draft" for s in ANSWERED)
+
+
+@pytest.mark.parametrize("replies", [[cut_reply(DRAFT)]])
+def test_a_reply_cut_at_the_token_limit_is_not_used(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    draft = view["sheet"]["draft"]
+    assert (draft["ok"], draft["reason"]) == (False, "guide_model_invalid")
+    call = call_record(bench, sid)
+    assert call["stop_reason"] == "max_tokens" and call["raw"] == DRAFT
+    assert drafted_steps(bench, sid) == []
+
+
+@pytest.mark.parametrize("raw", [{}])
+def test_a_draft_with_every_block_kept_asks_for_nothing_and_is_no_failure(bench, operator, sid):
+    mine = {**ANSWERS, "question": {**QUESTION, "hypothesis": "Mine."}}
+    for step, answer in mine.items():
+        ids = ["lettuce"] if step == "crop" else []
+        assert choose(bench, operator, sid, step, answer, ids).status_code == 200, step
+
+    view = post_draft(bench, operator, sid).json()
+
+    assert view["sheet"]["draft"]["ok"] is True
+    assert all(blocks_of(view)[s]["origin"] == "chosen" for s in ANSWERED)

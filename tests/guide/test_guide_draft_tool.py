@@ -6,8 +6,10 @@ import pytest
 from growbridge.guide.draft_tool import (
     DRAFT_TOOL,
     DRAFTED,
+    RAW_CHARS,
     CropDraft,
     DraftBlock,
+    bounded_raw,
     read_draft,
 )
 from growbridge.vocab import load_catalog, packaged_text
@@ -138,6 +140,13 @@ def test_texts_are_cut_to_their_limits(catalog):
     raw = variant(treatments={"gap": {"wanted": "x" * 300, "reason": "r"}})
     blocks, _ = read(raw, catalog)
     assert len(blocks["treatments"].gap) == 200
+
+
+def test_raw_input_is_kept_whole_when_short_and_cut_as_json_text_when_long():
+    assert bounded_raw({"a": [1, "二"]}) == {"a": [1, "二"]}
+    long = {"a": "二" * (RAW_CHARS + 1)}
+    cut = bounded_raw(long)
+    assert cut == json.dumps(long, ensure_ascii=False)[:RAW_CHARS] and len(cut) == RAW_CHARS
 
 
 def test_a_draft_that_is_not_an_object_raises(catalog):

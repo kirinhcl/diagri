@@ -19,7 +19,14 @@ from growbridge.guide.advisor import REASON_INVALID, Asked
 from growbridge.guide.crops import CROPS, Crop
 from growbridge.guide.draft import Chosen, latest_chosen
 from growbridge.guide.draft_prompt import draft_message
-from growbridge.guide.draft_tool import DRAFT_TOOL, DROPPED_CHARS, CropDraft, DraftBlock, read_draft
+from growbridge.guide.draft_tool import (
+    DRAFT_TOOL,
+    DROPPED_CHARS,
+    CropDraft,
+    DraftBlock,
+    bounded_raw,
+    read_draft,
+)
 from growbridge.guide.ncbi import (
     MAX_NAME_LENGTH,
     MAX_NAMES,
@@ -50,6 +57,7 @@ if TYPE_CHECKING:
 
 ERROR_CHARS = 500
 NO_CROP = "the draft has no crop"
+NOTHING_DRAFTED = "the reply drafted no block: no answer, gap or species name in any of them"
 NO_MODEL = "this deployment has no model for the guide"
 NO_QUESTION = "write the research question first"
 NO_LOOKUP = "this deployment does not look species up"
@@ -159,9 +167,26 @@ async def _crop(
 
 
 def _call(asked: Asked) -> dict[str, Any]:
-    """The record of one model call: what it cost and how it ended, not the draft itself."""
+    """The record of one model call: what it cost and how it ended, not the draft itself. A
+    failed call that still sent a draft (one cut at the token limit) keeps it, bounded."""
     record = asked.model_dump(mode="json", exclude={"tool_input"})
-    return {**record, "superseded": False, "raw": None, "error": None}
+    failed_with_input = not asked.ok and asked.tool_input is not None
+    raw = bounded_raw(asked.tool_input) if failed_with_input else None
+    return {**record, "superseded": False, "raw": raw, "error": None}
+
+
+def _invalid(call: Mapping[str, Any], raw: Any, error: str) -> dict[str, Any]:
+    """The record of a call whose reply could not be used, with what the model sent."""
+    failed = {"ok": False, "reason": REASON_INVALID, "raw": bounded_raw(raw)}
+    return {**call, **failed, "error": error[:ERROR_CHARS]}
+
+
+def _drafts_something(blocks: Mapping[StepId, DraftBlock]) -> bool:
+    """Whether a block the draft was asked for came back as an answer, a gap or names to verify.
+    A reply with none of these drafted nothing; a draft with every block kept asked for nothing."""
+    asked = [block for block in blocks.values() if not block.kept]
+    found = [b for b in asked if b.answer is not None or b.gap is not None or b.unverified]
+    return not asked or bool(found)
 
 
 def _saved_after(events: Sequence[GuideEvent], seq: int) -> bool:
@@ -176,8 +201,9 @@ async def _rows(
     kept: frozenset[StepId],
     hypothesis: str,
 ) -> Rows:
-    """What one call comes to: only its record when it failed or a save landed while it ran;
-    otherwise the NCBI lookup (if one was made), the record and one event per block."""
+    """What one call comes to: only its record when it failed, drafted nothing or a save landed
+    while it ran; otherwise the NCBI lookup (if one was made), the record and one event per
+    block. A failed record has no blocks, so the page keeps showing the last good draft."""
     events = run.guide.events(session.session_id)
     call = _call(asked)
     if _saved_after(events, head.based_on):
@@ -185,7 +211,7 @@ async def _rows(
     if not asked.ok:
         return draft_events(head, call, {})
     try:
-        blocks, crop = read_draft(
+        drafted, crop = read_draft(
             asked.tool_input,  # type: ignore[arg-type]  # an ok call always carries an object
             question=head.question,
             hypothesis=hypothesis,
@@ -194,12 +220,13 @@ async def _rows(
             declared_before=run.base(session, events).declared_before,
         )
     except ValueError as exc:
-        error = str(exc)[:ERROR_CHARS]
-        failed = {**call, "ok": False, "reason": REASON_INVALID, "raw": asked.tool_input}
-        return draft_events(head, {**failed, "error": error}, {})
+        return draft_events(head, _invalid(call, asked.tool_input, str(exc)), {})
     crop_block, offer = await _crop(run, crop, kept)
+    blocks = {**drafted, "crop": crop_block}
     lookup: Rows = [] if offer is None else [("crop", "offered", offer)]
-    return lookup + draft_events(head, call, {**blocks, "crop": crop_block})
+    if not _drafts_something(blocks):
+        return lookup + draft_events(head, _invalid(call, asked.tool_input, NOTHING_DRAFTED), {})
+    return lookup + draft_events(head, call, blocks)
 
 
 def _own_hypothesis(picked: Chosen) -> str:

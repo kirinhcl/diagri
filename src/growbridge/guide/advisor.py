@@ -25,10 +25,12 @@ GUIDE_ROLE = RoleModel(effort="low", max_tokens=8192)
 REASON_TIMEOUT = "guide_model_timeout"
 REASON_ERROR = "guide_model_error"
 REASON_INVALID = "guide_model_invalid"
+STOP_AT_LIMIT = "max_tokens"
 
 
 class Asked(Model):
-    """What one model call came to; ``tool_input`` is the raw, still unchecked draft."""
+    """What one model call came to; ``tool_input`` is the raw, still unchecked draft (also on a
+    reply cut at the token limit, which is not ok)."""
 
     ok: bool
     reason: str | None = None
@@ -76,11 +78,13 @@ class GuideAdvisor:
         )
         self.budget.charge(project_id, cost)
         drafts = [call for call in reply.tool_calls if call.name == TOOL_NAME]
-        ok = len(drafts) == 1
+        one = len(drafts) == 1
+        # A reply stopped at the token limit may hold a draft cut short: not used, kept to trace.
+        ok = one and reply.stop_reason != STOP_AT_LIMIT
         return Asked(
             ok=ok,
             reason=None if ok else REASON_INVALID,
-            tool_input=dict(drafts[0].input) if ok else None,
+            tool_input=dict(drafts[0].input) if one else None,
             model=self.role.model,
             stop_reason=reply.stop_reason,
             input_tokens=reply.input_tokens,
