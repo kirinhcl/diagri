@@ -57,7 +57,7 @@ export default {
   "guide.crop.lookupHint": "One scientific name, such as Lactuca sativa. What NCBI answers is kept with this guide.",
   "guide.crop.lookupButton": "Look up",
   "guide.crop.lookupEmpty": "Type a scientific name to look up.",
-  "guide.crop.lookupFound": "Found in NCBI and added to the list above: {names}. Save to choose it.",
+  "guide.crop.lookupFound": "Found in NCBI: {names}. Selected in the list above; save this block to choose it.",
   "guide.crop.lookupNone": "NCBI has no species for {name}.",
   "guide.crop.lookupDropped": "Not offered: {names} (not a scientific name, or not a species NCBI can confirm).",
   "guide.crop.lookupUnavailable": "NCBI could not be reached. Try again later, or choose “Not in the list” and enter the species and its ID yourself.",

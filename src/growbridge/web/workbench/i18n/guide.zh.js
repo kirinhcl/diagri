@@ -57,7 +57,7 @@ export default {
   "guide.crop.lookupHint": "填一个学名，例如 Lactuca sativa。NCBI 的回答会记在这次引导里。",
   "guide.crop.lookupButton": "查询",
   "guide.crop.lookupEmpty": "请先填要查的学名。",
-  "guide.crop.lookupFound": "NCBI 查到了，已加到上面的列表里：{names}。保存后才算选定。",
+  "guide.crop.lookupFound": "NCBI 查到了：{names}。已在上面的列表里选中；保存这一块后才算选定。",
   "guide.crop.lookupNone": "NCBI 里没有 {name} 对应的物种。",
   "guide.crop.lookupDropped": "没有列出：{names}（不是学名，或者 NCBI 不能确认是一个物种）。",
   "guide.crop.lookupUnavailable": "连不上 NCBI。请稍后再试，或者选“表里没有”，自己填物种名和编号。",
