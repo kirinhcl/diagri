@@ -57,7 +57,7 @@ The guide composes experiments up to a size: at most 100 blocks in series, 200 r
 
 Below the blocks, the guide composes the protocol from what the blocks show, drafted values included, and lists what stops the save: blocks not answered yet, problems to solve, findings that block the design, and hints. Each block and problem links to the block to change, which opens in its place (blocking findings link to the scale).
 
-The **"Save the protocol"** button cannot be pressed while a check fails, or while any block shows a draft made for an earlier question; it says why beside it. Pressing it does, in order:
+The **"Save the protocol"** button cannot be pressed while a check fails, while any block shows a draft made for an earlier question, or while nothing has changed since the protocol was last saved (saving would only store the same protocol again as a new version); it says why beside it. Pressing it does, in order:
 
 1. **Accept the draft.** Every block still showing a drafted value is recorded as your choice, with the mark "AI draft" (`POST /wb/guide/sessions/{session_id}/accept`). This is all or nothing: if a block shows a stale draft or no longer passes its step's checks, nothing is recorded.
 2. **Save the protocol.** The protocol is built by the full protocol form, exactly as when you fill that form in by hand, and saved through `POST /wb/protocols`, like the project page. The same values give the same protocol digest.
@@ -65,11 +65,11 @@ The **"Save the protocol"** button cannot be pressed while a check fails, or whi
 
 If any part is refused, the reason is shown beside the button and nothing after it is sent. If the protocol is saved but the guide cannot note it, the button is replaced by what was saved and a "Try again" button, so the same protocol is not saved twice.
 
-**The full protocol form** is folded under the button ("See the full protocol form"). It holds the same protocol, for those who want to check every field. Its own save button goes through the same three steps. A field you change there is noted with the save as edited.
+**The full protocol form** is folded under the button ("See the full protocol form"). It holds the same protocol, for those who want to check every field. Its own save button goes through the same three steps. A field you change there is noted with the save as edited. While the save button cannot be pressed, the fold holds only the reason, not the form.
 
 If the last version of the protocol declared an analysis script hash, it is shown above the button with a "keep" box, ticked at first. The hash goes on the new version only if you leave the box ticked and save the same protocol id.
 
-Once the protocol is saved and nothing has been chosen since, the guide opens on the round step. Its **"Change the protocol"** button shows the one-page draft again, for the same guide, so you can change blocks and save the next version; pressing it sends nothing.
+Once the protocol is saved and nothing has been chosen since, the guide opens on the round step. Its **"Change the protocol"** button shows the one-page draft again, for the same guide, so you can change blocks and save the next version; pressing it sends nothing. The save button waits until you change a block or draft again.
 
 ## Round and goal
 

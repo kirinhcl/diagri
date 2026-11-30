@@ -37,6 +37,7 @@ export default {
   "guide.sheet.fullForm": "查看完整协议表单",
   "guide.sheet.blockedStale": "有块是按旧问题起草的：请重新起草，或者逐块点“改”确认。",
   "guide.sheet.blockedChecks": "上面的检查还没有全部通过，所以还不能保存。",
+  "guide.sheet.blockedUnchanged": "已保存为{protocol}，之后没有改动。先改一块，再保存新版本。",
   "guide.model.guide_model_timeout": "AI 太久没有回答。",
   "guide.model.guide_model_error": "调用 AI 时出错了。",
   "guide.model.guide_model_invalid": "AI 没有按要求的格式回答。",

@@ -16,6 +16,14 @@ const array = (value) => (Array.isArray(value) ? value : []);
 const enc = encodeURIComponent;
 const link = (href, text) => h("a", { class: "text-link", attrs: { href }, text });
 
+// The latest save came after every choice, so the protocol saved is what the choices make: there is nothing new to
+// save until something is chosen again.
+export function savedUnchanged(session) {
+  const last = array(session.saved).at(-1);
+  if (!last || !Number.isInteger(last.seq)) return false;
+  return array(session.steps).every((entry) => !entry.chosen || entry.chosen.seq < last.seq);
+}
+
 // When the project already holds a protocol with the review's id, the form saves its next version.
 const saveAsOf = (project, review) => (array(project.protocols).some((row) => row.protocol_id === review.protocol_id) ? review.protocol_id : "");
 
@@ -112,8 +120,9 @@ function saver(ctx, { review, hash, kept, box, record, beforeSave, onRefused }) 
 
 // The review in parts, for this step and for the foot of the one-page draft (guide-sheet.js): what stops a save
 // (`checks`), the carried script hash, the protocol form or why there is none (`body`), and the box for a failure to
-// tell the guide. Such a failure replaces what `holder` holds, so the protocol saved is never offered again.
-export function reviewParts(ctx, { session, project, review, holder, onSaved, onOpenStep = () => {}, beforeSave = null, onRefused = null }) {
+// tell the guide. Such a failure replaces what `holder` holds, so the protocol saved is never offered again. With
+// `offerForm` false a ready review makes no form (`body` is empty): the caller holds the save back.
+export function reviewParts(ctx, { session, project, review, holder, onSaved, onOpenStep = () => {}, beforeSave = null, onRefused = null, offerForm = true }) {
   const base = `/guide/sessions/${enc(session.session.session_id)}`;
   const box = errorBox();
   const record = recorder(ctx, { base, onSaved, box, holder });
@@ -122,6 +131,7 @@ export function reviewParts(ctx, { session, project, review, holder, onSaved, on
   const kept = hashBlock(ctx, hash);
   const checks = [missingSteps(ctx, review, onOpenStep), problemsBlock(ctx, review, onOpenStep), hintsBlock(ctx, review)];
   if (!ready) return { ready, checks, hash: kept.element, body: notReady(ctx, { review, projectId: project.project_id }), box };
+  if (!offerForm) return { ready, checks, hash: kept.element, body: [], box };
   const onSubmit = saver(ctx, { review, hash, kept, box, record, beforeSave, onRefused });
   const saveAs = saveAsOf(project, review);
   saveDraft(`protocol:${project.project_id}-form`, protocolFormDraft(review.protocol, { saveAs }));

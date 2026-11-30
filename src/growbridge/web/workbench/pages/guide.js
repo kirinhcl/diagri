@@ -4,20 +4,12 @@
 import { hrefFor } from "../router.js";
 import { h } from "../ui/dom.js";
 import { pageHead, section } from "../ui/section.js";
-import { roundStep } from "./guide-review.js";
+import { roundStep, savedUnchanged } from "./guide-review.js";
 import { sheetPage } from "./guide-sheet.js";
 
 const array = (value) => (Array.isArray(value) ? value : []);
 const enc = encodeURIComponent;
 const isView = (view) => Boolean(view) && Array.isArray(view.steps);
-
-// The latest save came after every choice, so the protocol saved is what the choices make: there is nothing
-// new to save until something is chosen again.
-export function savedUnchanged(session) {
-  const last = array(session.saved).at(-1);
-  if (!last || !Number.isInteger(last.seq)) return false;
-  return array(session.steps).every((entry) => !entry.chosen || entry.chosen.seq < last.seq);
-}
 
 export async function render(ctx, { sessionId }) {
   const base = `/guide/sessions/${enc(sessionId)}`;

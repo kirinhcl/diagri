@@ -37,6 +37,7 @@ export default {
   "guide.sheet.fullForm": "See the full protocol form",
   "guide.sheet.blockedStale": "Some blocks were drafted for the earlier question: draft again, or confirm each one with “Change”.",
   "guide.sheet.blockedChecks": "The checks above have not all passed yet, so the protocol cannot be saved.",
+  "guide.sheet.blockedUnchanged": "Saved as {protocol}; nothing has changed since. Change a block first to save a new version.",
   "guide.model.guide_model_timeout": "the AI took too long to answer.",
   "guide.model.guide_model_error": "the call to the AI failed.",
   "guide.model.guide_model_invalid": "the AI did not answer in the required form.",

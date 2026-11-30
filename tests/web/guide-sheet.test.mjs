@@ -397,6 +397,7 @@ test("the save button waits for every check", async () => {
   assert.match(text(footOf(element)), /Variable air_temperature is not in the catalog/);
   assert.doesNotMatch(text(foldOf(element)), /air_temperature/, "the problems are listed outside the fold");
   assert.equal(byTag(foldOf(element), "form").length, 0, "no form to save while a check fails");
+  assert.match(text(foldOf(element)), /上面的检查还没有全部通过/, "the fold says why");
   await click(save);
   assert.equal(posts(ctx).length, 0);
 });
@@ -405,11 +406,14 @@ test("a stale draft cannot be saved until it is drafted again or confirmed", asy
   const { element, ctx } = await openSheet({ view: staleView(), answers: { [DRAFT_PATH]: () => DRAFTED } });
   assert.equal(saveButton(element).disabled, true, "the review is ready, but a block is stale");
   assert.match(text(byClass(footOf(element), "guide-save-why")[0]), /有块是按旧问题起草的：请重新起草，或者逐块点“改”确认/);
+  assert.equal(byTag(foldOf(element), "form").length, 0, "no form whose own button would get round the block");
+  assert.match(text(foldOf(element)), /有块是按旧问题起草的/, "the fold says why");
   await click(saveButton(element));
   assert.equal(posts(ctx).length, 0);
   await click(byClass(statusOf(element), "guide-draft-button")[0]);
   assert.equal(saveButton(element).disabled, false, "drafted again for the new question");
   assert.equal(byClass(footOf(element), "guide-save-why").length, 0);
+  assert.equal(byTag(foldOf(element), "form").length, 1, "the form is back");
   const confirmed = withBlock(DRAFTED, "crop", { origin: "chosen", source: "model", stale: false });
   const other = await openSheet({ view: withBlock(confirmed, "measures", { stale: false }) });
   assert.equal(saveButton(other.element).disabled, false, "no block shows a stale draft");
@@ -506,6 +510,35 @@ test("the foot waits for the question", async () => {
   const { element, ctx } = await openSheet({ view: fresh() });
   assert.equal(text(footOf(element)), "");
   assert.ok(!ctx.api.calls.some((call) => call.path.endsWith("/review")), "no review is composed before the question");
+});
+
+// A session saved after its last choice, every block a choice: accept turned the draft into choices before the save.
+function savedChosen(savedSeq) {
+  const steps = DRAFTED.steps.map((entry, i) => ({ step: entry.step, status: "done", chosen: { step: entry.step, answer: {}, source: "model", option_ids: [], seq: 10 + i } }));
+  const blocks = DRAFTED.sheet.blocks.map((entry, i) => ({ ...entry, answer: entry.answer || { treatments: [] }, origin: "chosen", source: "model", seq: 10 + i, gap: null, reason: "", suggestion: null }));
+  return { ...DRAFTED, steps, sheet: { ...DRAFTED.sheet, blocks }, saved: [{ protocol_id: READY.protocol_id, version: 1, digest: "d", edited: [], seq: savedSeq }] };
+}
+const chosenAgain = (view, step, seq) => withBlock({ ...view, steps: view.steps.map((entry) => (entry.step === step ? { ...entry, chosen: { ...entry.chosen, source: "own", seq } } : entry)) }, step, { source: "own", seq });
+
+test("a protocol saved with nothing changed since is not saved again as a new version", async () => {
+  const answers = { ...SAVE_ANSWERS, [`${SESSION_PATH}/steps/analysis/choose`]: () => chosenAgain(savedChosen(40), "analysis", 50) };
+  const { element, ctx } = await openSheet({ view: savedChosen(40), answers, files: { "guide-options-analysis.json": ANALYSIS_OPTIONS } });
+  await click(byClass(element, "guide-change-protocol")[0]);
+  const save = saveButton(element);
+  assert.equal(save.disabled, true);
+  assert.match(text(byClass(footOf(element), "guide-save-why")[0]), /已保存为协议 2，第 1 版，之后没有改动。先改一块，再保存新版本。/);
+  assert.equal(byTag(foldOf(element), "form").length, 0, "no form whose own button would save the same protocol again");
+  assert.match(text(foldOf(element)), /之后没有改动/);
+  await click(save);
+  assert.equal(posts(ctx).length, 0, "nothing is posted");
+  await click(editButton(element, "analysis"));
+  await submit(slotOf(element, "analysis"));
+  assert.deepEqual(pathsOf(ctx), [`${SESSION_PATH}/steps/analysis/choose`]);
+  assert.equal(saveButton(element).disabled, false, "a block changed since the save");
+  assert.equal(byTag(foldOf(element), "form").length, 1);
+  const en = await openSheet({ view: savedChosen(40), lang: "en" });
+  await click(byClass(en.element, "guide-change-protocol")[0]);
+  assert.match(text(footOf(en.element)), /nothing has changed since\. Change a block first to save a new version\./);
 });
 
 test("a saved protocol can be changed: the round step opens the sheet again and sends nothing", async () => {

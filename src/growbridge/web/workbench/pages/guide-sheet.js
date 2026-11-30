@@ -5,8 +5,9 @@
 // holds the review's checks and the one save button, which submits the full protocol form folded below it.
 import { labelOr, textOr } from "../i18n.js";
 import { h } from "../ui/dom.js";
+import { protocolName } from "../ui/names.js";
 import { errorBox, errorParts, showErrors, techDetails } from "../ui/section.js";
-import { reviewParts } from "./guide-review.js";
+import { reviewParts, savedUnchanged } from "./guide-review.js";
 import { stepCard } from "./guide-steps.js";
 
 const STEPS = ["question", "crop", "treatments", "measures", "analysis", "scale"];
@@ -123,11 +124,19 @@ export function draftStatus(ctx, { sheet, waiting, onDraft }) {
 
 // --- the checks and the save -------------------------------------------------------------------------
 
-// Why the save button cannot be pressed. The review composes what the blocks show, stale drafts too, so a
-// block drafted for an older question is read from the blocks, not from the review.
-function blockedReasons(ctx, { session, ready }) {
-  const stale = array(session.sheet && session.sheet.blocks).some((entry) => entry.stale === true);
-  return [stale ? ctx.t("guide.sheet.blockedStale") : null, ready ? null : ctx.t("guide.sheet.blockedChecks")].filter(Boolean);
+// What holds the save back whatever the review says. A block drafted for an older question: the review composes
+// what the blocks show, stale drafts too, so this is read from the blocks. A save after every choice with no draft
+// shown since: saving would only store the same protocol again as a new version (a draft made after the save is
+// not a choice yet, so it counts as a change).
+function heldReasons(ctx, session) {
+  const blocks = array(session.sheet && session.sheet.blocks);
+  const stale = blocks.some((entry) => entry.stale === true);
+  const unchanged = savedUnchanged(session) && !blocks.some((entry) => entry.origin === "draft");
+  const last = array(session.saved).at(-1);
+  return [
+    stale ? ctx.t("guide.sheet.blockedStale") : null,
+    unchanged ? ctx.t("guide.sheet.blockedUnchanged", { protocol: protocolName(ctx.t, last.protocol_id, last.version) }) : null,
+  ].filter(Boolean);
 }
 
 // The protocol form inside what protocolForm returns.
@@ -161,23 +170,34 @@ function saveRow(ctx, { form, reasons, refusal }) {
   return h("div", { class: "guide-save-row" }, button, why);
 }
 
+// The full protocol form, folded. While the save is held back the fold says why instead, so no form's own submit
+// button can get round the save button.
+function foldFor(ctx, { form, body, reasons }) {
+  const content = form ? body : reasons.map((text) => h("p", { class: "block-note", text }));
+  const fold = h("details", { class: "guide-full-form" }, h("summary", { text: ctx.t("guide.sheet.fullForm") }), content);
+  // A field the browser refuses is shown to the person, not left in a closed fold.
+  if (form) form.addEventListener("invalid", () => fold.setAttribute("open", ""), true);
+  return fold;
+}
+
 // The foot of the one-page draft: the review's checks (each linked to its block), the carried script hash, the
 // save button and, folded away, the full protocol form the button submits, so the protocol is always built by
-// the form as by hand. Saving first accepts what the blocks show as drafted; a refusal of any part of the save
-// is said beside the button. A failure to note the save replaces the button and the form.
+// the form as by hand. The form is made only when nothing holds the save back. Saving first accepts what the
+// blocks show as drafted; a refusal of any part of the save is said beside the button. A failure to note the
+// save replaces the button and the form.
 export async function checksAndSave(ctx, { session, base, project, onSaved, onOpenStep }) {
   const review = await ctx.api.get(`${base}/review`);
+  const held = heldReasons(ctx, session);
   const area = h("div", { class: "guide-save-area" });
   const refusal = errorBox();
   refusal.classList.add("guide-save-refusal");
   const beforeSave = () => ctx.api.post(`${base}/accept`, {}, { action: ctx.t("guide.sheet.save") });
   const onRefused = (error) => showErrors(refusal, error, ctx);
-  const parts = reviewParts(ctx, { session, project, review, holder: area, onSaved, onOpenStep, beforeSave, onRefused });
-  const form = parts.ready ? formIn(parts.body[0]) : null;
-  const fold = h("details", { class: "guide-full-form" }, h("summary", { text: ctx.t("guide.sheet.fullForm") }), parts.body);
-  // A field the browser refuses is shown to the person, not left in a closed fold.
-  if (form) form.addEventListener("invalid", () => fold.setAttribute("open", ""), true);
-  area.append(saveRow(ctx, { form, reasons: blockedReasons(ctx, { session, ready: parts.ready }), refusal }), refusal, fold);
+  const offerForm = held.length === 0;
+  const parts = reviewParts(ctx, { session, project, review, holder: area, onSaved, onOpenStep, beforeSave, onRefused, offerForm });
+  const reasons = parts.ready ? held : [...held, ctx.t("guide.sheet.blockedChecks")];
+  const form = reasons.length ? null : formIn(parts.body[0]);
+  area.append(saveRow(ctx, { form, reasons, refusal }), refusal, foldFor(ctx, { form, body: parts.body, reasons }));
   return h("div", { class: "guide-checks" }, parts.checks, parts.hash, area, parts.box);
 }
 
