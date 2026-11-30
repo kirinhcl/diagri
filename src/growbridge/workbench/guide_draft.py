@@ -11,20 +11,28 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends
+from pydantic import Field
 
 from growbridge.guide.advisor import REASON_INVALID, Asked
 from growbridge.guide.crops import CROPS, Crop
 from growbridge.guide.draft import latest_chosen
 from growbridge.guide.draft_prompt import draft_message
 from growbridge.guide.draft_tool import DRAFT_TOOL, DROPPED_CHARS, CropDraft, DraftBlock, read_draft
-from growbridge.guide.ncbi import Lookup, NcbiTaxonomy, TaxonomyUnavailable
-from growbridge.guide.options import crop_label, taxon_option
-from growbridge.guide.sheet import DraftHead, draft_events, kept_steps, new_head
+from growbridge.guide.ncbi import MAX_NAMES, Lookup, NcbiTaxonomy, TaxonomyUnavailable
+from growbridge.guide.options import crop_label, option_in_answer, taxon_option
+from growbridge.guide.sheet import (
+    DraftHead,
+    Shown,
+    draft_events,
+    kept_steps,
+    new_head,
+    shown_blocks,
+)
 from growbridge.guide.steps import StepId, answer_problems, parse_answer
 from growbridge.guide.store import EventKind, GuideEvent, GuideSession
 from growbridge.ports import Actor, Denied
 from growbridge.vocab.catalog import Catalog
-from growbridge.workbench.common import rejected
+from growbridge.workbench.common import Body, rejected
 from growbridge.workbench.rounds import PathId
 
 if TYPE_CHECKING:
@@ -34,6 +42,9 @@ ERROR_CHARS = 500
 NO_CROP = "the draft has no crop"
 NO_MODEL = "this deployment has no model for the guide"
 NO_QUESTION = "write the research question first"
+NO_LOOKUP = "this deployment does not look species up"
+NOT_OFFERED = "that choice was not offered for this step"
+NOT_IN_ANSWER = "a chosen option is not in the answer"
 
 Rows = list[tuple[str, EventKind, dict[str, Any]]]
 Offer = dict[str, Any]
@@ -210,9 +221,91 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
     return run.view(session)
 
 
+# --- accepting the draft ---------------------------------------------------------------------
+
+
+def _refused(step: str, message: str):
+    return rejected(message, reason="guide_answer_invalid", params={"step": step})
+
+
+def _chosen(
+    run: "_Guide",
+    session: GuideSession,
+    block: Shown,
+    events: Sequence[GuideEvent],
+    declared: frozenset[str],
+) -> dict[str, Any]:
+    """The ``chosen`` payload for one drafted block, after the checks ``choose`` makes."""
+    step, answer = block.step, block.answer or {}
+    options = run.offered(session, step, tuple(events)).options
+    if not set(block.option_ids) <= {o.id for o in options}:
+        raise _refused(step, NOT_OFFERED)
+    checked = run._checked(step, answer, declared)
+    picked = [o for o in options if o.id in block.option_ids]
+    if not all(option_in_answer(step, o, checked) for o in picked):
+        raise _refused(step, NOT_IN_ANSWER)
+    return {
+        "answer": checked,
+        "source": block.source,
+        "option_ids": list(block.option_ids),
+        "suggestion": block.suggestion,
+    }
+
+
+def _accept(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str, Any]:
+    """Record every block still shown from the draft as the researcher's choice, or none."""
+    events = run.guide.events(session.session_id)
+    blocks = [b for b in shown_blocks(events) if b.origin == "draft"]
+    if any(b.stale for b in blocks):
+        raise Denied("state", "the draft is for an older question", reason="guide_draft_stale")
+    declared = run.base(session, events).declared_before
+    rows: Rows = [(b.step, "chosen", _chosen(run, session, b, events, declared)) for b in blocks]
+    if rows:
+        crop_ids = tuple(i for b in blocks if b.step == "crop" for i in b.option_ids)
+        with run.guide.db.transaction():
+            run.guide.append_many(session.session_id, rows, actor.id)
+            run._keep_lookups(crop_ids, tuple(events), actor)
+    return run.view(session)
+
+
+# --- the lookup the researcher asks for ------------------------------------------------------
+
+
+class LookupIn(Body):
+    names: tuple[str, ...] = Field(min_length=1, max_length=MAX_NAMES)
+
+
+async def _lookup(
+    run: "_Guide", session: GuideSession, body: LookupIn, actor: Actor
+) -> dict[str, Any]:
+    """Ask NCBI for scientific names and record the answer as an offer of the crop step."""
+    taxonomy = run.services.taxonomy
+    if taxonomy is None:
+        raise Denied("state", NO_LOOKUP, reason="guide_lookup_off")
+    asked_at = run.guide.clock.now()
+    error: str | None = None
+    try:
+        found = await taxonomy.lookup(body.names)
+    except (TaxonomyUnavailable, httpx.HTTPError):
+        offer, error = _unreachable_offer(body.names, asked_at), "guide_lookup_unavailable"
+    else:
+        offer = _lookup_offer(found, asked_at)
+    event = run.guide.append(session.session_id, "crop", "offered", offer, actor.id)
+    dropped = offer["lookup"].get("dropped", [])
+    return {"seq": event.seq, "options": offer["options"], "dropped": dropped, "error": error}
+
+
 def add_guide_draft_routes(router: APIRouter, operator: "Dependency", run: "_Guide") -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
 
     @router.post("/guide/sessions/{session_id}/draft")
     async def draft_session(session_id: PathId, actor: Operator):
         return await _draft(run, run.session(session_id, actor, write=True), actor)
+
+    @router.post("/guide/sessions/{session_id}/accept")
+    async def accept_draft(session_id: PathId, actor: Operator):
+        return _accept(run, run.session(session_id, actor, write=True), actor)
+
+    @router.post("/guide/sessions/{session_id}/lookup")
+    async def look_up(session_id: PathId, body: LookupIn, actor: Operator):
+        return await _lookup(run, run.session(session_id, actor, write=True), body, actor)
