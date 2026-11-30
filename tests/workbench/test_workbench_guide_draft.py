@@ -474,3 +474,27 @@ def test_a_hypothesis_the_researcher_wrote_is_kept_on_a_redraft(bench, operator,
     question = blocks_of(view)["question"]
     assert question["origin"] == "chosen" and question["answer"]["hypothesis"] == mine["hypothesis"]
     assert "hypothesis" not in question["suggestion"]["fields"]
+
+
+# --- measures as the card posts them -----------------------------------------------------------
+
+
+def unordered_measures() -> dict:
+    raw = copy.deepcopy(DRAFT)
+    raw["measures"]["variables"] = ["canopy_area_growth", "air_temperature"]
+    return raw
+
+
+@pytest.mark.parametrize("raw", [unordered_measures()])
+def test_drafted_measures_confirmed_unchanged_stay_the_models(bench, operator, sid):
+    questioned(bench, operator, sid)
+    view = post_draft(bench, operator, sid).json()
+    in_catalog_order = ["air_temperature", "canopy_area_growth"]
+    assert blocks_of(view)["measures"]["answer"]["variables"] == in_catalog_order
+
+    # the card posts the ticked boxes in catalog order
+    answer = {"variables": in_catalog_order, "primary_endpoint": "canopy_area_growth"}
+    r = confirm(bench, operator, sid, "measures", answer, view, in_catalog_order)
+
+    assert r.status_code == 200
+    assert latest_chosen(bench.guide.events(sid))["measures"].source == "model"

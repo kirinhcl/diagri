@@ -5,7 +5,7 @@ the step-by-step route applies (``parse_answer``, ``answer_problems``), so one b
 costs the others. Fields the model must not give (a taxon id, a seed, allocations) are not read.
 Nothing here calls a model, the network or the database."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -255,11 +255,20 @@ def _treatments(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBl
     return _checked("treatments", answer, read.reason, catalog, declared)
 
 
+def _catalog_order(ids: Sequence[str], catalog: Catalog) -> tuple[str, ...]:
+    """``ids`` once each, in the catalog's order, as the measures card posts its ticked boxes, so
+    a drafted answer confirmed unchanged equals what the card sends. Ids the catalog lacks follow
+    in their own order; the step's checks refuse them."""
+    rank = {variable.id: n for n, variable in enumerate(catalog.variables)}
+    return tuple(sorted(dict.fromkeys(ids), key=lambda i: rank.get(i, len(rank))))
+
+
 def _measures(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
     read = _RawMeasures.model_validate(raw)
     if read.gap is not None:
         return _gap_block(read.gap)
-    answer = {"variables": read.variables, "primary_endpoint": read.primary_endpoint}
+    variables = _catalog_order(read.variables, catalog)
+    answer = {"variables": variables, "primary_endpoint": read.primary_endpoint}
     return _checked("measures", answer, read.reason, catalog, declared)
 
 

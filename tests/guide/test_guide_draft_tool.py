@@ -105,6 +105,13 @@ def test_one_bad_block_leaves_the_others(catalog):
         assert blocks[step].answer is not None
 
 
+def test_measured_variables_come_in_catalog_order_once_each(catalog):
+    # the measures card posts its ticked boxes in catalog order; a drafted answer must match it
+    given = ["canopy_area_growth", "air_temperature", "canopy_area_growth"]
+    blocks, _ = read(variant(measures={"variables": given}), catalog)
+    assert blocks["measures"].answer["variables"] == ["air_temperature", "canopy_area_growth"]
+
+
 def test_kept_steps_are_not_read(catalog):
     blocks, _ = read(FULL, catalog, kept=frozenset({"measures"}))
     assert blocks["measures"] == DraftBlock(kept=True)
