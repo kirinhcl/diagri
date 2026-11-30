@@ -450,3 +450,108 @@ test("a carried treatment with two factors keeps the other factor when re-saved"
   await submit(element);
   assert.deepEqual(chooseCalls(ctx, "treatments")[0].body.answer, two);
 });
+
+// --- the species lookup in the crop card ------------------------------------------------------------
+
+const LOOKUP_PATH = `${SESSION_PATH}/lookup`;
+const ROMAINE = option("ncbi-1759395", "Lactuca sativa var. longifolia · 变种", "Lactuca sativa var. longifolia · varietas", {
+  crop: "Lactuca sativa var. longifolia",
+  crop_taxon: "NCBITaxon:1759395",
+});
+const lookupCalls = (ctx) => ctx.api.calls.filter((call) => call.method === "POST" && call.path === LOOKUP_PATH);
+const lookupInput = (root) => named(root, "lookup_name")[0];
+const lookupButton = (root) => byClass(root, "guide-lookup-button")[0];
+const lookupStatus = (root) => byClass(root, "guide-lookup-status")[0];
+const radios = (root) => named(root, "crop").filter((el) => el.getAttribute("type") === "radio");
+const checkedIds = (root) => radios(root).filter((el) => el.checked).map((el) => el.getAttribute("value"));
+async function lookUp(element, name) {
+  change(lookupInput(element), name);
+  lookupButton(element).dispatchEvent(new Event("click"));
+  await flush();
+}
+const answeringLookup = (reply) => ({ [LOOKUP_PATH]: reply, ...answering("crop", session(["question", "crop"])) });
+
+test("the crop card looks a scientific name up and offers the verified taxon to choose", async () => {
+  const { element, ctx } = await open("crop", { answers: answeringLookup(() => ({ seq: 7, options: [ROMAINE], dropped: [], error: null })) });
+
+  await lookUp(element, "  Lactuca sativa var. longifolia ");
+
+  assert.deepEqual(lookupCalls(ctx).map((call) => call.body), [{ names: ["Lactuca sativa var. longifolia"] }]);
+  assert.deepEqual(checkedIds(element), ["ncbi-1759395"]);
+  assert.match(text(lookupStatus(element)), /Lactuca sativa var\. longifolia/);
+  assert.equal(lookupStatus(element).getAttribute("aria-live"), "polite");
+  await submit(element);
+  const [call] = chooseCalls(ctx, "crop");
+  assert.deepEqual(call.body, { answer: ROMAINE.value, option_ids: ["ncbi-1759395"] });
+});
+
+test("a looked-up name the table has under another name selects the table's crop, listed once", async () => {
+  const lettuce = FIXTURES["guide-options-crop.json"].options.find((o) => o.id === "lettuce");
+  const { element } = await open("crop", { answers: answeringLookup(() => ({ seq: 7, options: [lettuce], dropped: [], error: null })) });
+  const before = radios(element).length;
+
+  await lookUp(element, "Lactuca scariola var. sativa");
+
+  assert.equal(radios(element).length, before);
+  assert.deepEqual(checkedIds(element), ["lettuce"]);
+});
+
+test("a lookup that finds nothing, drops a name or cannot reach NCBI says so and offers nothing new", async () => {
+  const replies = [
+    { seq: 7, options: [], dropped: [], error: null },
+    { seq: 8, options: [], dropped: [{ term: "romaine lettuce", reason: "bad_name" }], error: null },
+    { seq: 9, options: [], dropped: [], error: "guide_lookup_unavailable" },
+  ];
+  const { element, ctx } = await open("crop", { lang: "en", answers: answeringLookup(() => replies.shift()) });
+  const before = radios(element).length;
+
+  await lookUp(element, "Lactuca nonexistens");
+  const none = text(lookupStatus(element));
+  await lookUp(element, "romaine lettuce");
+  const dropped = text(lookupStatus(element));
+  await lookUp(element, "Lactuca sativa");
+  const unreachable = text(lookupStatus(element));
+
+  assert.equal(lookupCalls(ctx).length, 3);
+  assert.equal(radios(element).length, before);
+  assert.match(none, /Lactuca nonexistens/);
+  assert.match(dropped, /romaine lettuce/);
+  assert.match(unreachable, /could not be reached/i);
+});
+
+test("Enter in the lookup field looks the name up and does not save the step", async () => {
+  const { element, ctx } = await open("crop", { answers: answeringLookup(() => ({ seq: 7, options: [ROMAINE], dropped: [], error: null })) });
+  change(lookupInput(element), "Lactuca sativa var. longifolia");
+
+  const enter = new Event("keydown", { cancelable: true });
+  enter.key = "Enter";
+  lookupInput(element).dispatchEvent(enter);
+  await flush();
+
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(lookupCalls(ctx).length, 1);
+  assert.equal(chooseCalls(ctx, "crop").length, 0);
+});
+
+test("an empty lookup is not sent, and a refused one is shown beside the box", async () => {
+  const refuse = () => {
+    throw new ApiError(422, { detail: { message: "names: too long", reason: "guide_answer_invalid", params: { step: "crop" } } }, "HTTP 422");
+  };
+  const { element, ctx } = await open("crop", { answers: answeringLookup(refuse) });
+
+  await lookUp(element, "   ");
+  assert.equal(lookupCalls(ctx).length, 0);
+  await lookUp(element, "Lactuca sativa");
+
+  assert.equal(lookupCalls(ctx).length, 1);
+  const box = byClass(element, "guide-lookup-box")[0];
+  assert.ok(byClass(box, "form-status-error").some((el) => !el.hidden), "the refusal is shown in the lookup box");
+});
+
+test("without NCBI on the deployment the crop card has no lookup box, only the link out", async () => {
+  const view = { ...session(["question"]), sheet: { ...BASE.sheet, lookup: false } };
+  const { element } = await open("crop", { view });
+
+  assert.equal(lookupInput(element), undefined);
+  assert.equal(byClass(element, "guide-lookup").length, 1);
+});

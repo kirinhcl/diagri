@@ -570,6 +570,21 @@ code {
 .guide-choice { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .guide-own[hidden], .guide-choices[hidden] { display: none; }
 .guide-helper { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+/* The crop card's NCBI lookup: a name and its button side by side, what NCBI answered below, set apart from the
+   list it adds to by a quiet rule on the left. */
+.guide-lookup-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 10px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--green) 30%, var(--line));
+}
+.guide-lookup-box > .guide-lookup-status, .guide-lookup-box > .form-status { grid-column: 1 / -1; }
+.guide-lookup-status:empty { display: none; }
+@media (max-width: 600px) {
+  .guide-lookup-box { grid-template-columns: minmax(0, 1fr); }
+}
 .guide-review-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; justify-items: start; }
 /* The sheet's foot: the review's checks, the one save button with why it cannot be pressed, the full form folded below. */
 .guide-checks { display: grid; gap: 14px; }
