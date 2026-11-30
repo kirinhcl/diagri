@@ -114,6 +114,7 @@ class Settings(BaseModel):
     # when set, so NCBI can reach the operator if the deployment misbehaves.
     ncbi_lookup: bool = True
     ncbi_email: str | None = Field(default=None, pattern=r"^[^@\s]+@[^@\s]+$")
+    model_trace: bool = False  # record every model run as a JSONL trace under data_dir
     backup_dir: Path | None = None  # independent media for the SQLite online backups
     backup_interval_seconds: float = Field(default=6 * 3600, ge=60)
     # Compute service (CSC Roihu via FirecREST). Both unset: no templates, no compute service.
