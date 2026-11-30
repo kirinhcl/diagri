@@ -33,6 +33,10 @@ export default {
   "guide.sheet.unverified": "没能核实物种：{names}",
   "guide.sheet.reason": "理由",
   "guide.sheet.hypothesis": "假设",
+  "guide.sheet.save": "保存协议",
+  "guide.sheet.fullForm": "查看完整协议表单",
+  "guide.sheet.blockedStale": "有块是按旧问题起草的：请重新起草，或者逐块点“改”确认。",
+  "guide.sheet.blockedChecks": "上面的检查还没有全部通过，所以还不能保存。",
   "guide.model.guide_model_timeout": "AI 太久没有回答。",
   "guide.model.guide_model_error": "调用 AI 时出错了。",
   "guide.model.guide_model_invalid": "AI 没有按要求的格式回答。",
@@ -132,6 +136,7 @@ export default {
   "guide.round.open": "打开轮次",
   "guide.round.skipGoal": "跳过目标，打开轮次",
   "guide.round.skip": "跳过这一步，回到项目",
+  "guide.round.change": "修改协议",
   "guide.round.noSave": "这次引导里还没有保存协议。请回到“复核保存”这一步先保存。",
   "guide.scale.blocking": "这些结果会拦住设计。请改一下规模再保存。",
 };

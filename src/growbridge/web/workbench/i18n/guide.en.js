@@ -33,6 +33,10 @@ export default {
   "guide.sheet.unverified": "Could not verify the species: {names}",
   "guide.sheet.reason": "Why",
   "guide.sheet.hypothesis": "Hypothesis",
+  "guide.sheet.save": "Save the protocol",
+  "guide.sheet.fullForm": "See the full protocol form",
+  "guide.sheet.blockedStale": "Some blocks were drafted for the earlier question: draft again, or confirm each one with “Change”.",
+  "guide.sheet.blockedChecks": "The checks above have not all passed yet, so the protocol cannot be saved.",
   "guide.model.guide_model_timeout": "the AI took too long to answer.",
   "guide.model.guide_model_error": "the call to the AI failed.",
   "guide.model.guide_model_invalid": "the AI did not answer in the required form.",
@@ -133,5 +137,6 @@ export default {
   "guide.round.open": "Open the round",
   "guide.round.skipGoal": "Skip the goal and open the round",
   "guide.round.skip": "Skip this step and go to the project",
+  "guide.round.change": "Change the protocol",
   "guide.round.noSave": "No protocol has been saved in this guide yet. Go back to the review step and save it first.",
 };

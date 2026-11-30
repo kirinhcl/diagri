@@ -571,6 +571,25 @@ code {
 .guide-own[hidden], .guide-choices[hidden] { display: none; }
 .guide-helper { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
 .guide-review-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; justify-items: start; }
+/* The sheet's foot: the review's checks, the one save button with why it cannot be pressed, the full form folded below. */
+.guide-checks { display: grid; gap: 14px; }
+.guide-save-area {
+  display: grid;
+  gap: 12px;
+  padding: 18px 22px;
+  border: 1px solid color-mix(in srgb, var(--green) 30%, var(--line));
+  border-radius: var(--radius);
+  background: var(--paper);
+}
+.guide-save-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.guide-save-why { flex: 1 1 320px; display: grid; gap: 6px; }
+.guide-save-area > .form-status { margin: 0; }
+.guide-full-form > summary { width: fit-content; cursor: pointer; font-size: 13px; font-weight: 650; color: var(--green); }
+.guide-full-form > summary:hover { color: var(--green-dark); }
+.guide-full-form[open] > summary { margin-bottom: 12px; }
+@media (max-width: 600px) {
+  .guide-save-area { padding: 14px 16px; }
+}
 
 /* Device tests on the Greenhouses page (design 2026-11-27) */
 .device-tests { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }

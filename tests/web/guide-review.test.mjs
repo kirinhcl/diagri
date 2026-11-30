@@ -39,14 +39,47 @@ function asFormSends(protocol) {
   return { ...protocol, cultivar: protocol.cultivar ?? "", analysis: plan };
 }
 
-async function open({ review = REVIEW, project = PROJECT, answers = {}, onSaved = () => {}, onOpenStep = () => {}, lang = "en" } = {}) {
+async function open({ review = REVIEW, project = PROJECT, answers = {}, onSaved = () => {}, onOpenStep = () => {}, beforeSave, lang = "en" } = {}) {
   const ctx = testCtx({ lang, fixtures: { "guide-review.json": review }, answers });
   bindFormContext(ctx);
-  const element = await reviewStep(ctx, { session: SESSION, project, onSaved, onOpenStep });
+  const element = await reviewStep(ctx, { session: SESSION, project, onSaved, onOpenStep, ...(beforeSave ? { beforeSave } : {}) });
   return { ctx, element };
 }
 
 const posts = (ctx) => ctx.api.calls.filter((call) => call.method === "POST");
+
+test("beforeSave runs before the protocol is posted", async () => {
+  const answers = { "/protocols": () => ({ protocol_id: REVIEW.protocol.id, version: 1 }), [SAVED_PATH]: () => SESSION };
+  const before = [];
+  let ctxOf = null;
+  const beforeSave = async () => {
+    before.push(posts(ctxOf).length);
+  };
+  const { ctx, element } = await open({ answers, beforeSave });
+  ctxOf = ctx;
+  await submit(element);
+  assert.deepEqual(before, [0], "it ran once, before anything was posted");
+  assert.deepEqual(posts(ctx).map((call) => call.path), ["/protocols", SAVED_PATH]);
+});
+
+test("a beforeSave that fails stops the save", async () => {
+  const beforeSave = async () => {
+    throw new ApiError(409, "state", "the draft is for an older question", [], { reason: "guide_draft_stale" });
+  };
+  const saved = [];
+  const { ctx, element } = await open({ beforeSave, onSaved: () => saved.push(1) });
+  await submit(element);
+  assert.equal(posts(ctx).length, 0, "nothing is posted");
+  assert.equal(saved.length, 0);
+  assert.match(visibleText(element), /The research question changed after this draft/);
+});
+
+test("without beforeSave the form saves as before", async () => {
+  const answers = { "/protocols": () => ({ protocol_id: REVIEW.protocol.id, version: 1 }), [SAVED_PATH]: () => SESSION };
+  const { ctx, element } = await open({ answers });
+  await submit(element);
+  assert.deepEqual(posts(ctx).map((call) => call.path), ["/protocols", SAVED_PATH]);
+});
 
 test("the form draft rebuilds exactly the reviewed protocol", async () => {
   const ctx = testCtx({ lang: "en" });

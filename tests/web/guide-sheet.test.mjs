@@ -12,8 +12,11 @@ import { FIXTURES, renderPage } from "./support/render-page.mjs";
 afterEach(() => clearDrafts());
 
 const DRAFTED = FIXTURES["guide-session.json"];
+const READY = FIXTURES["guide-review.json"];
 const SESSION_PATH = "/guide/sessions/guide-1";
 const DRAFT_PATH = `${SESSION_PATH}/draft`;
+const ACCEPT_PATH = `${SESSION_PATH}/accept`;
+const SAVED_PATH = `${SESSION_PATH}/saved`;
 const DRAFT_ID = DRAFTED.sheet.draft.draft_id;
 const OTHERS = ["crop", "treatments", "measures", "analysis", "scale"];
 
@@ -84,8 +87,9 @@ function asked({ model = true, question = QUESTION } = {}) {
   return withBlock({ ...view, steps }, "question", shown);
 }
 
-async function openSheet({ view = DRAFTED, lang = "zh", answers = {}, files = {} } = {}) {
-  const page = await renderPage("guide", { sessionId: "guide-1" }, { lang, answers, fixtures: { "guide-session.json": view, ...files } });
+async function openSheet({ view = DRAFTED, review = READY, lang = "zh", answers = {}, files = {} } = {}) {
+  const fixtures = { "guide-session.json": view, "guide-review.json": review, ...files };
+  const page = await renderPage("guide", { sessionId: "guide-1" }, { lang, answers, fixtures });
   await flush();
   return page;
 }
@@ -354,4 +358,169 @@ test("a session saved with nothing chosen since shows the round step, not the sh
   const changed = { ...saved, saved: [{ ...saved.saved[0], seq: 5 }] };
   const again = await openSheet({ view: changed });
   assert.equal(byClass(again.element, "guide-block").length, 6, "a choice after the save opens the sheet again");
+});
+
+// --- the checks and the save ---------------------------------------------------------------------------
+
+const savedAt = (seq) => ({ ...DRAFTED, saved: [{ protocol_id: READY.protocol_id, version: 1, digest: "d", edited: [], seq }] });
+const SAVE_ANSWERS = { "/protocols": () => ({ protocol_id: READY.protocol_id, version: 1 }), [SAVED_PATH]: () => savedAt(30) };
+const NOT_READY = { ...READY, ready: false, problems: ["Variable air_temperature is not in the catalog"], problem_steps: ["measures"] };
+const footOf = (root) => byClass(root, "guide-sheet-foot")[0];
+const foldOf = (root) => byClass(root, "guide-full-form")[0];
+const saveButton = (root) => byClass(root, "guide-save")[0];
+const pathsOf = (ctx) => posts(ctx).map((call) => call.path);
+const staleView = () => DRAFTED.sheet.blocks.reduce((view, entry) => (entry.origin === "draft" ? withBlock(view, entry.step, { stale: true }) : view), withDraft(DRAFTED, { stale: true }));
+
+test("saving accepts the draft, saves the protocol and records it, in that order", async () => {
+  const { element, ctx } = await openSheet({ answers: SAVE_ANSWERS });
+  const save = saveButton(element);
+  assert.equal(save.textContent, "保存协议");
+  assert.equal(save.disabled, false);
+  await click(save);
+  assert.deepEqual(
+    posts(ctx).map((call) => `${call.method} ${call.path}`),
+    [`POST ${ACCEPT_PATH}`, "POST /protocols", `POST ${SAVED_PATH}`],
+  );
+  assert.deepEqual(posts(ctx)[0].body, {});
+  assert.equal(posts(ctx)[1].body.protocol.id, READY.protocol.id, "the protocol the form builds from the review");
+  assert.deepEqual(posts(ctx)[2].body, { protocol_id: READY.protocol_id, version: 1 });
+  assert.equal(byClass(element, "guide-make-round").length, 1, "the page moves on to the round step");
+});
+
+test("the save button waits for every check", async () => {
+  const { element, ctx } = await openSheet({ review: NOT_READY });
+  const save = saveButton(element);
+  assert.equal(save.disabled, true);
+  const why = byClass(footOf(element), "guide-save-why")[0];
+  assert.match(text(why), /上面的检查还没有全部通过/);
+  assert.equal(save.getAttribute("aria-describedby"), why.getAttribute("id"));
+  assert.match(text(footOf(element)), /Variable air_temperature is not in the catalog/);
+  assert.doesNotMatch(text(foldOf(element)), /air_temperature/, "the problems are listed outside the fold");
+  assert.equal(byTag(foldOf(element), "form").length, 0, "no form to save while a check fails");
+  await click(save);
+  assert.equal(posts(ctx).length, 0);
+});
+
+test("a stale draft cannot be saved until it is drafted again or confirmed", async () => {
+  const { element, ctx } = await openSheet({ view: staleView(), answers: { [DRAFT_PATH]: () => DRAFTED } });
+  assert.equal(saveButton(element).disabled, true, "the review is ready, but a block is stale");
+  assert.match(text(byClass(footOf(element), "guide-save-why")[0]), /有块是按旧问题起草的：请重新起草，或者逐块点“改”确认/);
+  await click(saveButton(element));
+  assert.equal(posts(ctx).length, 0);
+  await click(byClass(statusOf(element), "guide-draft-button")[0]);
+  assert.equal(saveButton(element).disabled, false, "drafted again for the new question");
+  assert.equal(byClass(footOf(element), "guide-save-why").length, 0);
+  const confirmed = withBlock(DRAFTED, "crop", { origin: "chosen", source: "model", stale: false });
+  const other = await openSheet({ view: withBlock(confirmed, "measures", { stale: false }) });
+  assert.equal(saveButton(other.element).disabled, false, "no block shows a stale draft");
+  const one = await openSheet({ view: withBlock(DRAFTED, "scale", { stale: true }), lang: "en" });
+  assert.equal(saveButton(one.element).disabled, true, "one stale block is enough");
+  assert.match(text(footOf(one.element)), /Some blocks were drafted for the earlier question/);
+});
+
+test("the full protocol form is folded away and saves the same way", async () => {
+  const main = await openSheet({ answers: SAVE_ANSWERS });
+  await click(saveButton(main.element));
+  const { element, ctx } = await openSheet({ answers: SAVE_ANSWERS });
+  const fold = foldOf(element);
+  assert.equal(fold.localName, "details");
+  assert.equal(fold.hasAttribute("open"), false, "folded at first");
+  assert.equal(byTag(fold, "summary")[0].textContent, "查看完整协议表单");
+  assert.equal(byTag(footOf(element), "form").length, 1, "the one form at the foot is the folded one");
+  fold.open = true;
+  await submit(fold);
+  assert.deepEqual(pathsOf(ctx), [ACCEPT_PATH, "/protocols", SAVED_PATH]);
+  assert.deepEqual(posts(ctx)[1].body, posts(main.ctx)[1].body, "the same protocol either way");
+});
+
+test("a refused accept stops the save and says why", async () => {
+  const refuse = () => {
+    throw new ApiError(409, "state", "the draft is for an older question", [], { reason: "guide_draft_stale" });
+  };
+  const { element, ctx } = await openSheet({ answers: { ...SAVE_ANSWERS, [ACCEPT_PATH]: refuse } });
+  await click(saveButton(element));
+  assert.deepEqual(pathsOf(ctx), [ACCEPT_PATH], "nothing is saved after the refusal");
+  const refusal = byClass(footOf(element), "guide-save-refusal")[0];
+  assert.equal(refusal.hidden, false);
+  assert.match(text(refusal), /研究问题改过了，这份草稿是按旧问题写的。请重新起草，或者逐块确认。/);
+  assert.equal(foldOf(element).hasAttribute("open"), false, "said beside the button; the form stays folded");
+  assert.ok(saveButton(element), "the button stays for another try");
+});
+
+test("a protocol the server refuses is said beside the button too", async () => {
+  const refuse = () => {
+    throw new ApiError(422, "param", "refused by the server");
+  };
+  const { element, ctx } = await openSheet({ answers: { ...SAVE_ANSWERS, "/protocols": refuse } });
+  await click(saveButton(element));
+  assert.deepEqual(pathsOf(ctx), [ACCEPT_PATH, "/protocols"]);
+  assert.equal(byClass(footOf(element), "guide-save-refusal")[0].hidden, false);
+});
+
+test("a save the guide could not note replaces the button with what is saved and a retry", async () => {
+  let tries = 0;
+  const saved = () => {
+    tries += 1;
+    if (tries === 1) throw new ApiError(500, null, "down");
+    return savedAt(30);
+  };
+  const { element, ctx } = await openSheet({ answers: { ...SAVE_ANSWERS, [SAVED_PATH]: saved } });
+  await click(saveButton(element));
+  assert.equal(saveButton(element), undefined, "no second save of the same protocol");
+  assert.equal(foldOf(element), undefined);
+  assert.match(text(footOf(element)), /协议已保存为/);
+  await click(byClass(footOf(element), "guide-retry")[0]);
+  assert.deepEqual(pathsOf(ctx), [ACCEPT_PATH, "/protocols", SAVED_PATH, SAVED_PATH]);
+  assert.equal(byClass(element, "guide-make-round").length, 1);
+});
+
+test("a carried script hash is shown outside the fold and kept by the save button", async () => {
+  const hash = "a".repeat(64);
+  const review = { ...READY, protocol: { ...READY.protocol, analysis: { ...READY.protocol.analysis, script_sha256: hash } } };
+  const { element, ctx } = await openSheet({ review, answers: SAVE_ANSWERS });
+  const box = named(footOf(element), "keep_script_hash")[0];
+  assert.equal(box.checked, true);
+  assert.equal(named(foldOf(element), "keep_script_hash").length, 0, "not hidden in the fold");
+  await click(saveButton(element));
+  assert.equal(posts(ctx)[1].body.protocol.analysis.script_sha256, hash);
+});
+
+test("a missing block in the checks opens that block in place", async () => {
+  const review = { ...READY, protocol: null, ready: false, missing: ["crop"] };
+  const { element, ctx } = await openSheet({ review });
+  const link = byClass(footOf(element), "guide-missing-step")[0];
+  assert.equal(link.textContent, "作物");
+  await click(link);
+  assert.equal(byClass(slotOf(element, "crop"), "guide-card").length, 1);
+  assert.equal(posts(ctx).length, 0);
+});
+
+test("a form value the browser refuses unfolds the form so it can be seen", async () => {
+  const { element } = await openSheet();
+  const fold = foldOf(element);
+  byTag(fold, "form")[0].dispatchEvent(new Event("invalid"));
+  assert.equal(fold.hasAttribute("open"), true);
+});
+
+test("the foot waits for the question", async () => {
+  const { element, ctx } = await openSheet({ view: fresh() });
+  assert.equal(text(footOf(element)), "");
+  assert.ok(!ctx.api.calls.some((call) => call.path.endsWith("/review")), "no review is composed before the question");
+});
+
+test("a saved protocol can be changed: the round step opens the sheet again and sends nothing", async () => {
+  const answers = { ...SAVE_ANSWERS, [SAVED_PATH]: () => savedAt(40) };
+  const { element, ctx } = await openSheet({ view: savedAt(30), answers });
+  assert.equal(byClass(element, "guide-block").length, 0);
+  const change = byClass(element, "guide-change-protocol")[0];
+  assert.equal(change.textContent, "修改协议");
+  await click(change);
+  assert.equal(byClass(element, "guide-block").length, 6, "the sheet of the same session");
+  assert.equal(byClass(element, "guide-make-round").length, 0);
+  assert.equal(posts(ctx).length, 0, "nothing is posted");
+  await click(saveButton(element));
+  assert.deepEqual(pathsOf(ctx), [ACCEPT_PATH, "/protocols", SAVED_PATH]);
+  assert.equal(byClass(element, "guide-make-round").length, 1, "the next version saved, the round step again");
+  const en = await openSheet({ view: savedAt(30), lang: "en" });
+  assert.equal(byClass(en.element, "guide-change-protocol")[0].textContent, "Change the protocol");
 });
