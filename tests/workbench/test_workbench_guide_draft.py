@@ -314,6 +314,21 @@ def test_a_drafted_crop_that_breaks_the_crop_rules_is_dropped(bench, operator, s
     assert blocks_of(view)["measures"]["origin"] == "draft"
 
 
+def block_events(bench: Bench, sid: str) -> dict[str, dict]:
+    return {e.step: e.payload["block"] for e in bench.guide.events(sid) if "block" in e.payload}
+
+
+@pytest.mark.parametrize("raw", [long_cultivar()])
+def test_a_dropped_crop_keeps_what_the_model_sent_for_it(bench, operator, sid, raw):
+    questioned(bench, operator, sid)
+
+    post_draft(bench, operator, sid)
+
+    recorded = block_events(bench, sid)
+    assert recorded["crop"]["dropped"] and recorded["crop"]["raw"] == raw["crop"]
+    assert recorded["measures"]["raw"] is None
+
+
 @pytest.mark.parametrize("raw", [with_crop(ROMAINE_NAME)])
 @pytest.mark.parametrize("ncbi_error", [httpx.ConnectError("refused")])
 def test_unreachable_ncbi_leaves_the_crop_unverified(bench, operator, sid):

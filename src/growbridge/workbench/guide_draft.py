@@ -26,6 +26,7 @@ from growbridge.guide.draft_tool import (
     DraftBlock,
     bounded_raw,
     read_draft,
+    with_raw,
 )
 from growbridge.guide.ncbi import (
     MAX_NAME_LENGTH,
@@ -210,9 +211,10 @@ async def _rows(
         return draft_events(head, {**call, "superseded": True}, {})
     if not asked.ok:
         return draft_events(head, call, {})
+    sent = asked.tool_input or {}  # an ok call always carries an object
     try:
         drafted, crop = read_draft(
-            asked.tool_input,  # type: ignore[arg-type]  # an ok call always carries an object
+            sent,
             question=head.question,
             hypothesis=hypothesis,
             kept=kept,
@@ -220,12 +222,12 @@ async def _rows(
             declared_before=run.base(session, events).declared_before,
         )
     except ValueError as exc:
-        return draft_events(head, _invalid(call, asked.tool_input, str(exc)), {})
+        return draft_events(head, _invalid(call, sent, str(exc)), {})
     crop_block, offer = await _crop(run, crop, kept)
-    blocks = {**drafted, "crop": crop_block}
+    blocks = {**drafted, "crop": with_raw(crop_block, sent.get("crop"))}
     lookup: Rows = [] if offer is None else [("crop", "offered", offer)]
     if not _drafts_something(blocks):
-        return lookup + draft_events(head, _invalid(call, asked.tool_input, NOTHING_DRAFTED), {})
+        return lookup + draft_events(head, _invalid(call, sent, NOTHING_DRAFTED), {})
     return lookup + draft_events(head, call, blocks)
 
 

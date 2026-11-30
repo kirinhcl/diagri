@@ -99,6 +99,14 @@ def test_an_unknown_factor_is_dropped_not_a_gap(catalog):
     assert blocks["treatments"].answer is None
 
 
+def test_a_dropped_block_keeps_what_the_model_sent_for_it(catalog):
+    raw = copy.deepcopy(FULL)
+    raw["treatments"]["treatments"][0]["factors"] = {"nutrient_ec": 2.0}
+    blocks, _ = read(raw, catalog)
+    assert blocks["treatments"].dropped and blocks["treatments"].raw == raw["treatments"]
+    assert blocks["measures"].raw is None  # only a dropped block keeps it
+
+
 def test_one_bad_block_leaves_the_others(catalog):
     raw = variant(scale={"blocks": 10_000})
     blocks, _ = read(raw, catalog)
@@ -182,7 +190,8 @@ def test_a_missing_hypothesis_is_dropped(catalog, hypothesis):
     else:
         raw["hypothesis"] = hypothesis
     blocks, _ = read(raw, catalog)
-    assert blocks["question"] == DraftBlock(dropped="the draft has no hypothesis")
+    sent = None if hypothesis == "<absent>" else hypothesis
+    assert blocks["question"] == DraftBlock(dropped="the draft has no hypothesis", raw=sent)
     assert read(raw, catalog, hypothesis="mine")[0]["question"] == DraftBlock(kept=True)
 
 

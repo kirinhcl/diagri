@@ -160,6 +160,7 @@ class DraftBlock(Model):
     unverified: tuple[str, ...] = ()
     kept: bool = False
     option_ids: tuple[str, ...] = ()
+    raw: Any = None  # a dropped block: what the model sent for it, bounded (``bounded_raw``)
 
 
 class CropDraft(Model):
@@ -233,6 +234,14 @@ def bounded_raw(value: Any) -> Any:
     ``RAW_CHARS`` long, else that text cut to ``RAW_CHARS``."""
     text = json.dumps(value, ensure_ascii=False)
     return value if len(text) <= RAW_CHARS else text[:RAW_CHARS]
+
+
+def with_raw(block: DraftBlock, raw: Any) -> DraftBlock:
+    """A dropped block with what the model sent for it, bounded, to trace why it was dropped;
+    any other block as it is."""
+    if block.dropped is None or raw is None:
+        return block
+    return block.model_copy(update={"raw": bounded_raw(raw)})
 
 
 def _checked(
@@ -368,15 +377,18 @@ def read_draft(
     declared_before: frozenset[str],
 ) -> tuple[dict[StepId, DraftBlock], CropDraft | None]:
     """One checked block per drafted step, and the crop the model proposed (``None`` when it
-    gave none or an unreadable one). ``ValueError`` when ``raw`` is not an object."""
+    gave none or an unreadable one). A dropped block keeps what the model sent for it.
+    ``ValueError`` when ``raw`` is not an object."""
     if not isinstance(raw, Mapping):
         raise ValueError("a draft is an object")
     blocks: dict[StepId, DraftBlock] = {}
     for step in DRAFTED:
         if step == "question":
-            blocks[step] = _question(raw, question, hypothesis, step in kept)
+            read = _question(raw, question, hypothesis, step in kept)
+            blocks[step] = with_raw(read, raw.get("hypothesis"))
         elif step in kept:
             blocks[step] = DraftBlock(kept=True)
         else:
-            blocks[step] = _read_block(step, raw.get(step), catalog, declared_before)
+            read = _read_block(step, raw.get(step), catalog, declared_before)
+            blocks[step] = with_raw(read, raw.get(step))
     return blocks, _read_crop(raw.get("crop"))
