@@ -186,6 +186,21 @@ async def test_restore_from_backup_with_differences_stays_in_recovery_check(worl
     assert (await world.svc.try_exit_recovery("stage-1")).state.value == "pending_review"
 
 
+async def test_a_recovery_bump_on_an_outage_pause_with_differences_stays_in_recovery_check(
+    world, control
+):
+    """Only a restart's recovery may leave differences for the resume path: a restore from a
+    backup on a stage an outage paused needs a match like any other."""
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+    control.bump_recovery("restore")
+    await world.svc.on_recovery_bump()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+    control.diffs = ()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "pending_review"
+
+
 async def test_restart_then_restore_with_differences_goes_to_review_never_back_to_running(
     world, control
 ):
