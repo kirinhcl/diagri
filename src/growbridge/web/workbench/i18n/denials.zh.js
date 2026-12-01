@@ -67,7 +67,7 @@ export default {
   "msg.denial.approval_other_target": "这份批准不是给这个阶段、实验或设备的。",
   "msg.denial.approval_other_target.action": "请对当前的运行单重新批准。",
   "msg.denial.capabilities_changed": "批准之后，设备的能力变了。",
-  "msg.denial.capabilities_changed.action": "请重新核对运行单，再批准一次。",
+  "msg.denial.capabilities_changed.action": "要按原运行单继续，在恢复或交还时确认即可；运行单要改就换新版。",
   "msg.denial.approval_recovery_changed": "批准之后，系统经历了恢复，状态变了。",
   "msg.denial.approval_recovery_changed.action": "请先点“记录现场核对”，再重新批准。",
   "msg.denial.safety_conflict": "运行单和安全规则冲突。",
