@@ -168,6 +168,9 @@ class FakeControl:
     async def take_edge_events(self) -> tuple[dict, ...]:
         return ()  # no edge between this control and its device
 
+    def recorded_edge_events(self) -> tuple[dict, ...]:
+        return ()
+
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
 

@@ -152,7 +152,7 @@ CODES: dict[str, dict[str, Code]] = {
         "protection_write": Code(("channel",)),
         "pump_off_interlock": Code(),
         "pump_off_watchdog": Code(),
-        "edge_pump_off": Code(),  # the edge sent its pump-off when its session ended
+        "edge_pump_off": Code(("off_at",)),  # the edge's pump-off when its session ended
         "pump_off_unconfirmed": Code(),  # the pump may still be on; the interlock holds it
         "not_confirmed": Code(("action_state",)),
         "other": Code(),

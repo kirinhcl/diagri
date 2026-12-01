@@ -355,7 +355,7 @@ export default {
   "msg.task_end.pump_off_watchdog": "The pump watchdog switched the pump off, so the irrigation ended early.",
   "msg.task_end.pump_off_watchdog.action": "Find out why the watchdog acted.",
   "msg.task_end.edge_pump_off":
-    "The edge switched the pump off when it lost the server, so the irrigation ended early.",
+    "The edge switched the pump off at {off_at} (edge clock) when it lost the server, so the irrigation ended early.",
   "msg.task_end.edge_pump_off.action": "Check the link to the edge; water by hand if the plants need it.",
   "msg.task_end.pump_off_unconfirmed":
     "The pump was not confirmed off, so it may still be on; the interlock keeps the pump locked.",

@@ -683,7 +683,9 @@
       "action": true
     },
     "edge_pump_off": {
-      "params": [],
+      "params": [
+        "off_at"
+      ],
       "action": true
     },
     "pump_off_unconfirmed": {

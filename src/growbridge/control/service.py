@@ -723,6 +723,9 @@ class ControlService:
     async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
         return await self.guard.take_events()  # each edge report recorded once: pump_guard.py
 
+    def recorded_edge_events(self) -> tuple[dict[str, Any], ...]:
+        return self.guard.recorded()
+
     async def reconcile_unsettled(self) -> tuple[ActionRecord, ...]:
         """Read the device back and settle unknown non-pump actions as applied or not applied."""
         if not self._can_reconcile():

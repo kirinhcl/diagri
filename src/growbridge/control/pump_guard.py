@@ -97,6 +97,10 @@ class PumpGuard:
         log.warning("the edge may still send the pump-off of %s after the pump is off", armed[1])
         self._ledger.event(LEFT_ARMED, {"request_id": armed[1]}, self._clock.now())
 
+    def recorded(self) -> tuple[dict[str, Any], ...]:
+        """Every report ever recorded, oldest first: what a restarted runtime replays."""
+        return tuple(self._ledger.events(EVENT))
+
     async def take_events(self) -> tuple[dict[str, Any], ...]:
         """The edge's new reports, each recorded once before the edge is told to forget them."""
         transport = self._bridge.transport

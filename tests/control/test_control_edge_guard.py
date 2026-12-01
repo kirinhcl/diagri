@@ -372,15 +372,20 @@ class Records:
             self.dbs[0], edge.clock, edge.service, check_treatments=False
         )
         self.archive = Archive(self.dbs[1], tmp_path / "archive", edge.clock)
+        self.runtime = self.restart()
+        self.due = edge.clock.now()
+
+    def restart(self) -> SimpleNamespace:
+        """A new runtime over the same databases and device: whatever it held in memory is gone."""
         self.runtime = SimpleNamespace(
             workflow=self.workflow,
-            control=edge.service,
-            clock=edge.clock,
+            control=self.edge.service,
+            clock=self.edge.clock,
             archive=self.archive,
             _alert=lambda *args, **kwargs: True,
             resolve_alert=lambda *args, **kwargs: True,
         )
-        self.due = edge.clock.now()
+        return self.runtime
 
     @property
     def op(self) -> Actor:
@@ -443,6 +448,17 @@ class Records:
     def interventions(self) -> list[dict]:
         return list(self.workflow.interventions(EXPERIMENT))
 
+    def edge_interventions(self) -> list[dict]:
+        return [row for row in self.interventions() if row["kind"] == "edge_pump_off"]
+
+    def corrections(self) -> list[TaskRecord]:
+        return [r for r in self.task_records() if r.ended_early_code == "edge_pump_off"]
+
+    async def ticks(self, seconds: float, step: float = 10.0) -> None:
+        for _ in range(round(seconds / step)):
+            self.edge.clock.advance(step)
+            await auto_step(self.runtime)
+
     def close(self) -> None:
         for db in self.dbs:
             db.close()
@@ -455,24 +471,35 @@ def records(edge, tmp_path):
     made.close()
 
 
-async def test_edge_cut_off_mid_run_corrects_the_task_record(edge, records):
-    """Review focus 3: the SSH session drops mid-run and is back a few seconds later. The old
-    session's armed pump-off switched the pump off; the server timed on and switched it off once
-    more. The result is a corrected partial task record, and no interlock."""
+async def cut_off_mid_run(edge, records, ahead: float = 0.0, taken_by=None):
+    """A planned run whose SSH session drops 0.4 s in and is back 0.3 s later. The old session's
+    armed pump-off switches the pump off; the server times on and switches it off once more.
+    ``ahead``: how far the edge's clock is ahead of the server's. ``taken_by(edge)`` takes the
+    report while the run is still being timed (default: the runtime's auto step).
+    Returns the run's receipt, the report and when the pump was switched on."""
     right = await records.start()
     run = asyncio.create_task(edge.service.irrigate(records.planned(right), HOLD, planned=True))
     await until(lambda: ("pump", 1) in edge.calls)
     sent_at = edge.service.receipt(records.planned(right).request_id).sent_at
     edge.clock.advance(0.4)
     request_id = edge.session.fire()  # the session drops: the edge switches the pump off
-    fired = {"at": edge.clock.now(), "request_id": request_id, "sent": True, "error": None}
+    fired = {"at": edge.clock.now() + ahead, "request_id": request_id, "sent": True, "error": None}
     edge.clock.advance(0.3)
     await edge.reconnect(fired=[fired])
-    await auto_step(records.runtime)  # the run is still being timed: its record comes later
-
+    if taken_by is None:
+        await auto_step(records.runtime)  # the run is still being timed: its record comes later
+    else:
+        await taken_by(edge)
     action = await run
     assert action.state is ActionState.CONFIRMED and edge.service.interlocked() is False
     assert edge.pump_writes() == [("pump", 1), ("pump", 0)]  # the server's own off, once more
+    return action, fired, sent_at
+
+
+async def test_edge_cut_off_mid_run_corrects_the_task_record(edge, records):
+    """Review focus 3: the SSH session drops mid-run and is back a few seconds later. The result
+    is a corrected partial task record, and no interlock."""
+    action, fired, sent_at = await cut_off_mid_run(edge, records)
     first = records.record_run(action)
     assert first.outcome == "done"
     await auto_step(records.runtime)
@@ -480,14 +507,73 @@ async def test_edge_cut_off_mid_run_corrects_the_task_record(edge, records):
     latest = records.task_records()[-1]
     assert latest.id != first.id and latest.outcome == "partial"
     assert latest.ended_early_code == "edge_pump_off" and latest.ended_early
-    assert latest.irrigation_request_id == request_id and latest.done_at == first.done_at
+    assert latest.ended_early_params == {"off_at": fired["at"]}  # when the edge switched it off
+    assert latest.irrigation_request_id == action.request_id and latest.done_at == first.done_at
     assert latest.ran_seconds == pytest.approx(fired["at"] - sent_at)
-    (intervention,) = [r for r in records.interventions() if r["kind"] == "edge_pump_off"]
+    (intervention,) = records.edge_interventions()
     assert intervention["operator"] is None and intervention["stage_id"] == STAGE
-    assert (intervention["request_id"], intervention["off_at"]) == (request_id, fired["at"])
+    assert (intervention["request_id"], intervention["off_at"]) == (action.request_id, fired["at"])
     assert (intervention["sent"], intervention["error"]) == (True, None)
     await auto_step(records.runtime)  # taken once: nothing more is appended
     assert len(records.task_records()) == 2
+
+
+async def test_a_restart_before_the_report_is_applied_still_applies_it_once(edge, records):
+    """The report was taken (recorded, acknowledged) and the process stopped before the stage and
+    task records followed; the run's record is written more than a minute later."""
+
+    async def taken_by_a_runtime_that_then_stops(edge):
+        assert len(await edge.service.take_edge_events()) == 1
+
+    action, fired, _ = await cut_off_mid_run(
+        edge, records, taken_by=taken_by_a_runtime_that_then_stops
+    )
+    records.restart()
+    await records.ticks(90)
+    records.record_run(action)
+    await records.ticks(20)
+
+    (correction,) = records.corrections()
+    assert correction.ended_early_params == {"off_at": fired["at"]}
+    assert [row["request_id"] for row in records.edge_interventions()] == [action.request_id]
+
+
+async def test_a_record_written_five_minutes_after_the_report_is_corrected_once(edge, records):
+    action, _, _ = await cut_off_mid_run(edge, records)
+    await records.ticks(300)  # the run's record is late (a retry after a lost answer, say)
+    first = records.record_run(action)
+    await records.ticks(30)
+
+    assert [r.id for r in records.task_records()][0] == first.id
+    assert len(records.corrections()) == 1 and len(records.task_records()) == 2
+    assert len(records.edge_interventions()) == 1
+
+
+async def test_a_second_replay_adds_nothing(edge, records):
+    action, _, _ = await cut_off_mid_run(edge, records)
+    records.record_run(action)
+    await records.ticks(10)
+    assert len(records.corrections()) == 1
+
+    records.restart()  # the new runtime replays the recorded report
+    await records.ticks(20)
+    records.restart()
+    await records.ticks(20)
+
+    assert len(records.corrections()) == 1 and len(records.task_records()) == 2
+    assert len(records.edge_interventions()) == 1
+
+
+async def test_the_edge_off_time_is_kept_when_its_clock_cannot_time_the_run(edge, records):
+    action, fired, _ = await cut_off_mid_run(
+        edge, records, ahead=3600.0
+    )  # edge clock an hour ahead
+    first = records.record_run(action)
+    await auto_step(records.runtime)
+
+    (correction,) = records.corrections()
+    assert correction.ran_seconds == first.ran_seconds  # the server's own timing stays
+    assert correction.ended_early_params == {"off_at": fired["at"]}
 
 
 async def test_a_pump_off_sent_after_the_confirmed_off_corrects_nothing(edge, records):
