@@ -79,18 +79,28 @@ systemctl --user disable --now diagri
 
 1. 在树莓派上更新 `~/diagri-edge` 里的代码（用 `scripts/deploy_split.py` 重新安装，或把
    同一版本的源代码放到那里），暂时不动服务器。旧服务器不会发 `arm`、`disarm`
-   和 `ack`，协议 2 的边缘设备只在 `connect` 回复里多带 `protocol` 和 `fired` 两个字段。
-2. 确认边缘设备支持协议 2。边缘设备的 `connect` 回复含 `"protocol": 2` 和 `"fired": [...]`；
-   这个常量定义在 `remote_ble.py` 的 `EDGE_PROTOCOL`。用你自己的登录在树莓派上核对：
+   和 `ack`，协议 2 的边缘设备只在 `connect` 回复里多带 `protocol`、`fired` 和
+   `fired_total` 三个字段，旧服务器忽略它们。
+2. 升级服务器之前，先确认树莓派上装好的是协议 2 的代码（服务器每次连接都在树莓派上新起
+   一个 `python -m growbridge.remote_ble`，所以下一次连接运行的就是装好的这份）。用你自己的
+   登录核对：
 
    ```sh
    ssh <pi-user>@<pi-host> 'grep -n "^EDGE_PROTOCOL" ~/diagri-edge/src/growbridge/remote_ble.py'
    ```
 
-   应看到 `EDGE_PROTOCOL = 2`。服务器侧没有单独记录协议版本的日志行。升级服务器之后，
-   一次水泵运行如果被拒绝并给出 `edge_guard`，先检查边缘设备是否已更新到协议 2，以及到
-   边缘设备的连接。
-3. 再升级服务器，重启服务，核对 `systemctl --user status diagri` 和工作台。
+   应看到 `EDGE_PROTOCOL = 2`。
+3. 再升级服务器，重启服务，核对 `systemctl --user status diagri` 和工作台。然后从服务器的
+   日志确认正在运行的边缘设备讲协议 2。服务器每次连上边缘设备都记一行 INFO：
+
+   ```sh
+   journalctl --user -u diagri --no-pager | grep "Edge connected" | tail -n 3
+   ```
+
+   应看到 `Edge connected: protocol 2, <n> guard event(s) received of <m> logged`。如果看到
+   `Edge connected: protocol 1, no edge pump-off guard`，边缘设备还是旧代码，每次水泵运行都会
+   被拒绝并给出 `edge_guard`：回到第 1 步。一次连接最多报告最早的 200 条关泵事件（回复一行
+   不超过约 32 KiB）；`<m>` 大于 `<n>` 时，剩下的在之后的连接里陆续报告。
 4. 边缘设备的会话结束时（EOF、空闲 15 秒、操作出错、停止、SIGTERM 或 SIGHUP）会先发出
    已存的关泵指令，并把 `{at, request_id, sent, error}` 写入边缘设备数据目录里的
    `edge-guard.jsonl`；下一次连接时报告给服务器，服务器记为控制事件 `edge_pump_off`。

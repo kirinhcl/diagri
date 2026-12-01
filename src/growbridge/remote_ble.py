@@ -29,18 +29,29 @@ EDGE_IDLE_SECONDS = 15.0
 EDGE_SEND_SECONDS = RPC_SECONDS - 2
 EDGE_PROTOCOL = 2  # 2: connect replies carry "protocol" and "fired"; arm, disarm and ack exist
 GUARD_LOG = "edge-guard.jsonl"
+# A connect reply is one line, and the server reads lines of at most 64 KiB: the reply carries
+# only the oldest logged events that fit, and an ack forgets only those, so a long backlog
+# drains over later sessions instead of failing every connect.
+EDGE_FIRED_LIMIT = 200
+EDGE_FIRED_BYTES = 32 * 1024
+EDGE_EVENT_TEXT = 500  # characters kept of one logged text field
 
 log = logging.getLogger(__name__)
 
 
 def edge_features(reply):
-    """Protocol and fired guard events from a connect reply; an old edge sends neither."""
+    """Protocol, fired guard events and how many the edge has logged, from a connect reply.
+
+    An old edge sends none of them; an edge that sends no total reported every logged event."""
     protocol, fired = reply.get("protocol", 1), reply.get("fired", [])
     if type(protocol) is not int or protocol < 1:
         raise ConnectionError(f"Edge reported an invalid protocol: {protocol!r}")
     if not isinstance(fired, list) or not all(isinstance(event, dict) for event in fired):
         raise ConnectionError("Edge reported malformed guard events")
-    return protocol, tuple(fired)
+    total = reply.get("fired_total", len(fired))
+    if type(total) is not int or total < len(fired):
+        raise ConnectionError(f"Edge reported an invalid guard event total: {total!r}")
+    return protocol, tuple(fired), total
 
 
 class SSHTransport:
@@ -100,7 +111,16 @@ class SSHTransport:
         )
         self.reader_task = asyncio.create_task(self._read(callback))
         reply = await self._call("connect", timeout=CONNECT_SECONDS, device=self.settings.device)
-        self.protocol, self.edge_events = edge_features(reply)
+        self.protocol, self.edge_events, logged = edge_features(reply)
+        if self.protocol < EDGE_PROTOCOL:
+            log.info("Edge connected: protocol %d, no edge pump-off guard", self.protocol)
+        else:
+            log.info(
+                "Edge connected: protocol %d, %d guard event(s) received of %d logged",
+                self.protocol,
+                len(self.edge_events),
+                logged,
+            )
         self.connected = True
         self.heartbeat_task = asyncio.create_task(self._heartbeats())
 
@@ -238,7 +258,7 @@ def _logged_event(line):
     except ValueError:
         event = None
     if isinstance(event, dict):
-        return event
+        return {k: v[:EDGE_EVENT_TEXT] if isinstance(v, str) else v for k, v in event.items()}
     return {"at": None, "request_id": None, "sent": None, "error": f"Unreadable: {line[:200]}"}
 
 
@@ -305,8 +325,17 @@ class EdgeGuard:
         if interrupted is not None:
             raise interrupted
 
-    def events(self):
-        return [_logged_event(line) for line in self._lines()]
+    def events(self, limit=EDGE_FIRED_LIMIT, budget=EDGE_FIRED_BYTES):
+        """The oldest logged events that fit one connect reply, and how many are logged."""
+        lines = self._lines()
+        shown, size = [], 0
+        for line in lines[:limit]:
+            event = _logged_event(line)
+            size += len(json.dumps(event))
+            if shown and size > budget:
+                break
+            shown.append(event)
+        return shown, len(lines)
 
     def ack(self, count):
         """Forget the first ``count`` events (those the server recorded), atomically."""
@@ -325,7 +354,8 @@ class EdgeGuard:
         return [line for line in text.splitlines() if line.strip()]
 
     def _append(self, event):
-        self._write(self.path, "a", json.dumps(event) + "\n")
+        # The leading newline ends a line torn by a power loss, so it cannot swallow this one.
+        self._write(self.path, "a", "\n" + json.dumps(event) + "\n")
 
     @staticmethod
     def _write(path, mode, text):
@@ -371,8 +401,13 @@ async def edge_session(
                             ),
                             CONNECT_SECONDS - 5,
                         )
-                        fired = guard.events()
-                        reply = {**reply, "protocol": EDGE_PROTOCOL, "fired": fired}
+                        fired, total = guard.events()
+                        reply = {
+                            **reply,
+                            "protocol": EDGE_PROTOCOL,
+                            "fired": fired,
+                            "fired_total": total,
+                        }
                     elif op == "ping" and transport is not None and transport.connected:
                         pass
                     elif op == "send" and transport is not None and transport.connected:

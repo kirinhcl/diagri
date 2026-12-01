@@ -113,7 +113,8 @@ class OldEdgeProcess(Process):
         self.stdin = RecordingPipe(self.edge_reader, self.ops)
 
     def emit(self, item):
-        old = {key: value for key, value in item.items() if key not in ("protocol", "fired")}
+        new = ("protocol", "fired", "fired_total")
+        old = {key: value for key, value in item.items() if key not in new}
         super().emit(old)
 
 
@@ -128,7 +129,7 @@ def guard_events(root):
     path = root / "edge-guard.jsonl"
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
 def feed(reader, *messages):
@@ -500,3 +501,82 @@ async def test_pump_off_wait_is_still_bounded_after_a_signal(tmp_path, monkeypat
     assert event["sent"] is False
     assert event["error"].startswith("TimeoutError")
     assert radio.closed
+
+
+def queue_guard_events(root, count, *, error="TimeoutError: not sent within 13 s"):
+    """Fill the edge's guard log with ``count`` events, the way EdgeGuard writes them."""
+    events = (
+        {"at": 1_700_000_000.0 + n, "request_id": f"req-{n:05d}", "sent": False, "error": error}
+        for n in range(count)
+    )
+    lines = (json.dumps(event) for event in events)
+    (root / "edge-guard.jsonl").write_text("".join(f"{line}\n" for line in lines))
+
+
+async def drain_guard_log(config, root):
+    """Connect and ack until the edge reports no more events; the request ids seen, in order."""
+    seen = []
+    for _ in range(100):
+        process = Process(root)
+        transport = SSHTransport(config, spawn=spawner(process))
+        await transport.connect(lambda data: None)
+        reported = [event["request_id"] for event in transport.edge_events]
+        await transport.ack_events()
+        await transport.close()
+        if not reported:
+            return seen
+        seen += reported
+    raise AssertionError("the guard log never drained")
+
+
+async def test_a_long_guard_backlog_still_connects_and_drains_over_sessions(config, tmp_path):
+    queue_guard_events(tmp_path, 1200)
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)  # the reply line stays under the 64 KiB limit
+    assert transport.connected
+    assert len(transport.edge_events) == remote_ble.EDGE_FIRED_LIMIT
+    assert transport.edge_events[0]["request_id"] == "req-00000"
+    await transport.ack_events()  # forgets only the events it reported
+    assert len(guard_events(tmp_path)) == 1200 - remote_ble.EDGE_FIRED_LIMIT
+    await transport.close()
+    rest = await drain_guard_log(config, tmp_path)
+    assert rest == [f"req-{n:05d}" for n in range(remote_ble.EDGE_FIRED_LIMIT, 1200)]
+    assert guard_events(tmp_path) == []
+
+
+async def test_long_guard_events_still_fit_one_connect_reply(config, tmp_path):
+    queue_guard_events(tmp_path, 300, error="OSError: " + "x" * 5000)
+    seen = await drain_guard_log(config, tmp_path)
+    assert seen == [f"req-{n:05d}" for n in range(300)]
+
+
+async def test_a_torn_last_line_does_not_swallow_the_next_event(tmp_path):
+    (tmp_path / "edge-guard.jsonl").write_text('{"at": 1700000000.0, "request_id": "req-to')
+    radio = Radio("AA", tmp_path)
+    reader = asyncio.StreamReader()
+    feed(reader, CONNECT, ARM)
+    reader.feed_eof()
+    await edge_session(reader, lambda item: None, lambda *args: radio, tmp_path)
+    text = (tmp_path / "edge-guard.jsonl").read_text()
+    torn, fired = [remote_ble._logged_event(line) for line in text.splitlines() if line.strip()]
+    assert torn["error"].startswith("Unreadable")
+    assert (fired["request_id"], fired["sent"], fired["error"]) == ("req-1", True, None)
+
+
+async def test_connect_logs_the_edge_protocol_and_the_fired_events(config, tmp_path, caplog):
+    queue_guard_events(tmp_path, 3)
+    caplog.set_level("INFO", logger="growbridge.remote_ble")
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    await transport.close()
+    old = OldEdgeProcess(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(old))
+    await transport.connect(lambda data: None)
+    await transport.close()
+    lines = [r.getMessage() for r in caplog.records if r.message.startswith("Edge connected")]
+    assert lines == [
+        "Edge connected: protocol 2, 3 guard event(s) received of 3 logged",
+        "Edge connected: protocol 1, no edge pump-off guard",
+    ]
