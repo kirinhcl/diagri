@@ -272,12 +272,63 @@ class DeviceIO:
         status = await self.bridge.request("getDevSta")
         return copy.deepcopy(block), self.levels_from(status["data"]).get(channel)
 
-    async def write_block(self, channel: Channel, block: dict[str, Any], level: int) -> Outcome:
-        """Write a whole block back unchanged and read it back. Never raises for device or
-        link trouble."""
+    async def read_power_block(self) -> dict[str, Any]:
+        """A copy of the light outlet's configuration block; raises when the device cannot be
+        read or the block is missing."""
+        key = f"O{self.bridge.settings.light_outlet}"
+        outlets = (await self.bridge.configuration()).get("outlet")
+        block = outlets.get(key) if isinstance(outlets, dict) else None
+        if not isinstance(block, dict):
+            raise BridgeError(f"{key} is absent from the live configuration")
+        return copy.deepcopy(block)
+
+    async def write_block(
+        self,
+        channel: Channel,
+        block: dict[str, Any],
+        level: int,
+        power_block: dict[str, Any] | None = None,
+    ) -> Outcome:
+        """Write a whole block back unchanged and read it back; a switched light's outlet block
+        too (last when it is on, first when it is off). Never raises for device or link
+        trouble."""
         section, key = self.key_path(channel)
-        failed = await self._send_field({"keyPath": [section, key], key: copy.deepcopy(block)})
-        return failed or await self.confirm_block(channel, block, level)
+        params = {"keyPath": [section, key], key: copy.deepcopy(block)}
+        if power_block is None:
+            failed = await self._send_field(params)
+            return failed or await self.confirm_block(channel, block, level)
+        outlet = f"O{self.bridge.settings.light_outlet}"
+        power = {"keyPath": ["outlet", outlet], outlet: copy.deepcopy(power_block)}
+        first, second = (params, power) if power_block.get("mOnOff") else (power, params)
+        failed = await self._send_field(first)
+        if failed is None:
+            failed = _after_first_step(await self._send_field(second), channel)
+        return failed or await self._confirm_light_blocks(block, power_block, level)
+
+    async def _confirm_light_blocks(
+        self, block: dict[str, Any], power_block: dict[str, Any], level: int
+    ) -> Outcome:
+        """Both blocks' modes as written; when both are manual, also the light's level."""
+        try:
+            config = await self.bridge.configuration()
+        except (BridgeError, ConnectionError, OSError) as error:
+            return _unavailable(error)
+        dimmer = config.get("device", {}).get(MODULES[Channel.LIGHT])
+        pairs = (
+            (dimmer.get("modeType") if isinstance(dimmer, dict) else None, block.get("modeType")),
+            (_outlet_mode(config, self.bridge.settings.light_outlet), power_block.get("modeType")),
+        )
+        for actual, expected in pairs:
+            if actual != expected:
+                return Outcome(
+                    ActionState.FAILED,
+                    f"read-back mode is {actual}, expected {expected}",
+                    error_code="readback_mode",
+                    error_params={"mode": actual},
+                )
+        if all(expected == 0 for _, expected in pairs):
+            return await self.confirm(Channel.LIGHT, level)
+        return CONFIRMED
 
     async def confirm_block(self, channel: Channel, block: dict[str, Any], level: int) -> Outcome:
         """Confirmed when the read-back mode is the block's; a manual block also by level. The

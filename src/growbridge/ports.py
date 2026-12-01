@@ -107,6 +107,8 @@ class ChannelSnapshot(Model):
     level: int | None  # the instant read-back level
     mode: int | None  # the block's modeType
     block_digest: str  # content digest of channel and block: a restore refuses a changed block
+    # a switched light's outlet block, written back with the light's; in the digest when set
+    power_block: dict[str, Any] | None = None
 
 
 class Capabilities(Model):

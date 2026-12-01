@@ -3,6 +3,7 @@
 import pytest
 
 from growbridge.archive.models import ActionState, Channel, RightKind
+from growbridge.control.service import snapshot_digest
 from growbridge.ports import Denied, RightScope
 
 DEVICE = "SIMULATED"
@@ -105,3 +106,69 @@ async def test_restore_reports_a_mode_the_device_did_not_take(rig):
 
     assert record.state is ActionState.FAILED
     assert record.error_code == "readback_mode"
+
+
+# --- a light whose outlet is switched with it (design 2026-12-01-light-outlet-power) ------------
+
+
+def switched_dark(rig, settings):
+    rig.bridge.settings = settings.model_copy(update={"switch_light_outlet": True})
+    rig.sim.external_change("outlet", "O1", mOnOff=0)
+
+
+async def light_test_and_restore(rig, snapshot):
+    number = grant_test(rig)
+    await rig.service.submit(rig.request(number, Channel.LIGHT, 100))
+    assert rig.sim.config["outlet"]["O1"]["mOnOff"] == 1
+    return await rig.service.restore(restore_request(rig, number, snapshot), snapshot)
+
+
+async def test_a_switched_light_snapshot_keeps_its_outlet_block(rig, settings):
+    switched_dark(rig, settings)
+
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+
+    assert snapshot.power_block == rig.sim.config["outlet"]["O1"]
+    assert snapshot.level == 0  # dimmed, but without mains power
+
+
+async def test_an_unswitched_light_snapshot_has_no_outlet_block(rig):
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+
+    assert snapshot.power_block is None
+    assert snapshot.block_digest == snapshot_digest(Channel.LIGHT, snapshot.block)
+
+
+async def test_restore_turns_the_outlet_back_off_after_a_light_test(rig, settings):
+    switched_dark(rig, settings)
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+
+    record = await light_test_and_restore(rig, snapshot)
+
+    assert record.state is ActionState.CONFIRMED
+    assert rig.sim.config["outlet"]["O1"] == snapshot.power_block
+    assert rig.sim.config["device"]["light"] == snapshot.block
+
+
+async def test_restore_puts_back_an_outlet_in_its_own_program(rig, settings):
+    switched_dark(rig, settings)
+    rig.sim.external_change("outlet", "O1", modeType=1)
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+
+    record = await light_test_and_restore(rig, snapshot)
+
+    assert record.state is ActionState.CONFIRMED
+    assert rig.sim.config["outlet"]["O1"]["modeType"] == 1
+
+
+async def test_restore_refuses_a_tampered_outlet_block(rig, settings):
+    switched_dark(rig, settings)
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+    number = grant_test(rig)
+    forged = snapshot.model_copy(update={"power_block": {**snapshot.power_block, "mOnOff": 1}})
+
+    with pytest.raises(Denied) as refused:
+        await rig.service.restore(restore_request(rig, number, forged), forged)
+
+    assert refused.value.reason == "restore_invalid"
+    assert rig.writes() == []
