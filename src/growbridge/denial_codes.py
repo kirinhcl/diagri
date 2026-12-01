@@ -112,6 +112,7 @@ _register(
 )
 _register("controls_disabled", ("controls_disabled", ()))
 _register("auto_irrigation_disabled", ("auto_irrigation_disabled", ()))
+_register("edge_guard", ("edge_guard_unavailable", ()))
 _register(
     "right_invalid",
     ("right_revoked", ("right_id",)),

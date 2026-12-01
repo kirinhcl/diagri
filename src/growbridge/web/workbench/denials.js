@@ -1,4 +1,4 @@
-// Plain-language messages for every denial code (39 from the wiki, plus four client-side codes).
+// Plain-language messages for every denial code (40 from the wiki, plus four client-side codes).
 // Row: [code, zh text, zh advice, en text, en advice]
 const ROWS = [
   ["host_unregistered", "这台电脑不是该设备登记的写入主机。", "请在登记的主机上操作，或先把这台电脑登记为写入主机。", "This computer is not the registered write host for the device.", "Work from the registered host, or register this computer as the write host first."],
@@ -8,6 +8,7 @@ const ROWS = [
   ["right_held", "设备上已有一个阶段持有写入权。", "先暂停、停止或接管那个阶段，再重试。", "A stage already holds the write right for this device.", "Pause, stop or take over that stage first, then try again."],
   ["scope", "这个请求超出了你的权限或写入权的范围。", "检查设备、通道、阶段或实验是否选对；范围不对的请求不能执行。", "The request is outside what your role or write right covers.", "Check that the device, channel, stage or experiment is the right one."],
   ["pump_on_forbidden", "普通写入不能打开水泵。", "请用实验室内网里的浇水功能。", "An ordinary write cannot switch the pump on.", "Use the irrigation action from the lab network."],
+  ["edge_guard", "边缘设备没能存下保护这次浇水的关泵指令，没有开泵。", "检查到边缘设备的连接，以及它是否已更新，再试一次。", "The edge could not hold the pump-off that guards this run; the pump was not started.", "Check the link to the edge and that it is up to date, then try again."],
   ["interlock", "水泵联锁已启用：还没确认水泵已关。", "请到现场检查水泵并记录现场检查。系统会继续尝试关泵。", "The pump interlock is on: the pump is not confirmed off.", "Check the pump on site and record an on-site check. The system keeps trying to switch it off."],
   ["not_connected", "与设备没有连接，或读不到设备状态。", "等连接恢复后再试一次。", "There is no live connection to the device, or its state could not be read.", "Wait for the connection to come back, then try again."],
   ["stale", "最新数据太旧，不能据此操作。", "等设备传来新数据后再试。", "The latest reading is too old to act on.", "Wait for fresh readings, then try again."],

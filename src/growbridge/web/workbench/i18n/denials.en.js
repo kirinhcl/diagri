@@ -76,6 +76,8 @@ export default {
   "msg.denial.safety_conflict.action": "Change the run sheet so it no longer conflicts with the safety rules, then try again.",
   "msg.denial.pump_unconfirmed": "The pump has not been confirmed off.",
   "msg.denial.pump_unconfirmed.action": "Check the pump on site, then use “Record on-site check” on the stage page.",
+  "msg.denial.edge_guard_unavailable": "The edge could not hold the pump-off that guards this run, so the pump was not started.",
+  "msg.denial.edge_guard_unavailable.action": "Check the link to the edge and that it runs the current version, then try again.",
   "msg.denial.drafter_only": "Run sheets can only be submitted by this role: {role}.",
   "msg.denial.not_this_project": "This object does not belong to the current project.",
   "msg.denial.not_this_project.action": "Go back to the project it belongs to and try again.",

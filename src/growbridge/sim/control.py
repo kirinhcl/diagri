@@ -165,6 +165,9 @@ class FakeControl:
         self.log.append(("pump_off", trigger))
         return True
 
+    async def take_edge_events(self) -> tuple[dict, ...]:
+        return ()  # no edge between this control and its device
+
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
 

@@ -122,6 +122,15 @@ def irrigation_too_soon(cooldown: float, last: float, now: float) -> Denied:
     )
 
 
+def edge_guard_unavailable() -> Denied:
+    """The edge did not take the pump-off that guards the run (design 6.3): the pump stays off."""
+    return Denied(
+        "edge_guard",
+        "the edge could not hold the pump-off that guards this run",
+        reason="edge_guard_unavailable",
+    )
+
+
 def request_id_reused(request_id: str) -> Denied:
     return Denied(
         "request_id_reused",

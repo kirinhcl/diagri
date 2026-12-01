@@ -682,6 +682,10 @@
       "params": [],
       "action": true
     },
+    "edge_pump_off": {
+      "params": [],
+      "action": true
+    },
     "pump_off_unconfirmed": {
       "params": [],
       "action": true
@@ -1318,6 +1322,11 @@
       "params": [],
       "action": true,
       "of": "auto_irrigation_disabled"
+    },
+    "edge_guard_unavailable": {
+      "params": [],
+      "action": true,
+      "of": "edge_guard"
     },
     "right_revoked": {
       "params": [

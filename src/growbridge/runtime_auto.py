@@ -19,6 +19,9 @@ Alerts, scoped to the stage and keyed by its id:
   condition that failed last (``window`` when none failed but the window had not passed yet);
   closed when the stage moves on. The longest wait itself is never named: near its end the
   window cannot complete, and the alert must say what kept the stage paused before that.
+
+The same step also hands the edge's pump-off reports to ``EdgePumpOffs`` (``edge_pump_off.py``),
+which records what they change in the stage records.
 """
 
 import logging
@@ -27,6 +30,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from growbridge.archive.clock import Clock
+from growbridge.edge_pump_off import EdgePumpOffs
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
 from growbridge.executor.outage import ClockTrust
 from growbridge.observer.alerts import AlertHook, Scope
@@ -56,6 +60,7 @@ CONDITIONS = (
     "window",
 )
 _ATTRIBUTE = "_auto_resume"  # the runtime's AutoResume lives on it (runtime.py has no lines left)
+_EDGE = "_edge_pump_offs"  # and so does its EdgePumpOffs
 
 Signature = tuple[str, StageState, float | None] | None
 
@@ -285,14 +290,22 @@ class AutoResume:
 
 
 async def auto_step(runtime: "Runtime") -> None:
-    """The runtime's auto step; its AutoResume is made on the first tick and kept on it."""
+    """The runtime's auto step: AutoResume, then the edge's pump-off reports (``EdgePumpOffs``,
+    which runs even when AutoResume fails). Both are made on the first tick and kept on it."""
     auto = getattr(runtime, _ATTRIBUTE, None)
     if auto is None:
         auto = AutoResume(
             runtime.workflow, runtime.control, runtime.clock, runtime._alert, runtime.resolve_alert
         )
         setattr(runtime, _ATTRIBUTE, auto)
-    await auto.step()
+    edge = getattr(runtime, _EDGE, None)
+    if edge is None:
+        edge = EdgePumpOffs(runtime.workflow, runtime.control, runtime.archive, runtime.clock)
+        setattr(runtime, _EDGE, edge)
+    try:
+        await auto.step()
+    finally:
+        await edge.step()
 
 
 def _due(last: float | None, mono: float) -> bool:

@@ -76,6 +76,8 @@ export default {
   "msg.denial.safety_conflict.action": "请按提示改运行单，让它不与安全规则冲突，再重试。",
   "msg.denial.pump_unconfirmed": "水泵的状态还没有确认关闭。",
   "msg.denial.pump_unconfirmed.action": "请到现场检查水泵，再在阶段页点“记录现场核对”。",
+  "msg.denial.edge_guard_unavailable": "边缘设备没能存下保护这次浇水的关泵指令，所以没有开泵。",
+  "msg.denial.edge_guard_unavailable.action": "请检查到边缘设备的连接，以及它是否已更新到当前版本，再试一次。",
   "msg.denial.drafter_only": "只有{role}角色能提交运行单。",
   "msg.denial.not_this_project": "这个对象不属于当前项目。",
   "msg.denial.not_this_project.action": "请回到它所在的项目再操作。",

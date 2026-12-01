@@ -35,7 +35,7 @@ class Denied(Exception):
 
     Codes used across services: ``host_unregistered``, ``controls_disabled``,
     ``auto_irrigation_disabled``, ``right_invalid``, ``right_held``, ``scope``,
-    ``pump_on_forbidden``, ``interlock``, ``not_connected``,
+    ``pump_on_forbidden``, ``interlock``, ``edge_guard``, ``not_connected``,
     ``stale``, ``request_id_reused``, ``not_operator``, ``model_role``, ``reauth_required``,
     ``entry``, ``approval_invalid``, ``state``, ``safety_conflict``, ``budget``, ``session``,
     ``member``, ``quota``, ``param`` (compute), ``clock_unsynced`` (archive), ``script_hash``,
@@ -364,6 +364,11 @@ class ControlPort(Protocol):
 
     async def pump_off(self, trigger: PumpOffTrigger = "interlock") -> bool:
         """Dedicated interlock path: switch the pump outlet off and read back."""
+        ...
+
+    async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
+        """Pump-offs the edge sent on its own and reported since the last call, each recorded
+        once as a control event ``edge_pump_off`` and returned once."""
         ...
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...
