@@ -63,7 +63,7 @@ Where to look up an identifier: data models are in [`archive/models.py`](../../.
 
 | Term | 中文 | In code | Meaning |
 | --- | --- | --- | --- |
-| operator | 操作员 | `Actor(kind="operator")`, `Operators` | An authenticated person. Only operators approve, take over and irrigate. |
+| operator | 操作员 | `Actor(kind="operator")`, `Operators` | An authenticated person. Only operators approve and take over; an operator irrigates by hand, and the system itself starts only a planned irrigation marked `automatic` while both switches are on. |
 | model role | 模型角色 | `RoleModel`, `ROLES` | An agent backed by a language model. It reads data and hands in drafts, and has no device or stage control tools. |
 | orchestrator | 编排 Agent | role `orchestrator` | Single entry point for the user's goal. Creates research tasks and hands them to the other model roles. |
 | planner | 计划 Agent | role `planner` | Designs the experiment and drafts protocols and run sheets. |

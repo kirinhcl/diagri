@@ -63,7 +63,7 @@
 
 | 术语 | English | 代码中 | 含义 |
 | --- | --- | --- | --- |
-| 操作员 | operator | `Actor(kind="operator")`、`Operators` | 通过认证的人。只有操作员可以审批、接管和灌溉。 |
+| 操作员 | operator | `Actor(kind="operator")`、`Operators` | 通过认证的人。只有操作员可以审批和接管；手动灌溉由操作员做，系统自己只在两道开关都打开时启动标为 `automatic` 的计划内灌溉。 |
 | 模型角色 | model role | `RoleModel`、`ROLES` | 由语言模型驱动的 Agent。它读数据、交草稿，没有任何设备或阶段控制工具。 |
 | 编排 Agent | orchestrator | 角色 `orchestrator` | 用户目标的统一入口。创建研究任务，并交给其他模型角色。 |
 | 计划 Agent | planner | 角色 `planner` | 设计实验，起草研究协议和运行单。 |
