@@ -78,8 +78,9 @@ STEPS = (
     "CREATE TABLE wf_round_choices(id INTEGER PRIMARY KEY AUTOINCREMENT, round_id TEXT NOT NULL,"
     " stage_id TEXT, choice TEXT NOT NULL, actor TEXT NOT NULL, at REAL NOT NULL)",
     "CREATE INDEX wf_round_choices_round ON wf_round_choices(round_id)",
-    # when the service recorded an event; ``at`` is when the reporter saw it
-    "ALTER TABLE wf_events ADD COLUMN recorded_at REAL",
+    # when the service recorded an event; ``wf_events.at`` is when the reporter saw it. A side
+    # table, so wf_events keeps the shape older code inserts into by position.
+    "CREATE TABLE wf_event_arrivals(event_id TEXT PRIMARY KEY, recorded_at REAL NOT NULL)",
 )
 FINISHED_STATES = (StageState.ENDED, StageState.STOPPED)
 
@@ -613,9 +614,11 @@ class WorkflowStore:
         `since`, oldest first. Rows from before arrival was dated count by the reporter's time."""
         wanted = tuple(kinds)
         rows = self.db.query(
-            "SELECT kind FROM wf_events WHERE stage_id = ? AND outcome = 'dropped'"
-            f" AND kind IN ({_marks(len(wanted))}) AND COALESCE(recorded_at, at) >= ?"
-            " ORDER BY COALESCE(recorded_at, at), rowid",
+            "SELECT e.kind FROM wf_events e"
+            " LEFT JOIN wf_event_arrivals a ON a.event_id = e.event_id"
+            " WHERE e.stage_id = ? AND e.outcome = 'dropped'"
+            f" AND e.kind IN ({_marks(len(wanted))}) AND COALESCE(a.recorded_at, e.at) >= ?"
+            " ORDER BY COALESCE(a.recorded_at, e.at), e.rowid",
             (stage_id, *wanted, since),
         )
         return tuple(row["kind"] for row in rows)
@@ -631,11 +634,17 @@ class WorkflowStore:
         recorded_at: float | None = None,
     ) -> None:
         try:
-            self.db.execute(
-                "INSERT INTO wf_events(event_id, stage_id, round_id, kind, at, outcome,"
-                " recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (event_id, stage_id, round_id, kind, at, outcome, recorded_at),
-            )
+            with self.db.transaction():
+                self.db.execute(
+                    "INSERT INTO wf_events(event_id, stage_id, round_id, kind, at, outcome)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (event_id, stage_id, round_id, kind, at, outcome),
+                )
+                if recorded_at is not None:
+                    self.db.execute(
+                        "INSERT INTO wf_event_arrivals(event_id, recorded_at) VALUES (?, ?)",
+                        (event_id, recorded_at),
+                    )
         except sqlite3.IntegrityError as error:
             raise DuplicateEvent(event_id) from error
 

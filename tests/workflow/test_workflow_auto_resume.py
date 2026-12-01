@@ -245,7 +245,10 @@ async def test_late_delivered_pause_event_still_blocks_auto_resume(world):
     assert caught.value.reason == "not_auto_resumable"
 
 
-def test_events_table_gains_recorded_at_and_old_rows_count_by_at(tmp_path):
+MAIN_EVENT_COLUMNS = ["event_id", "stage_id", "round_id", "kind", "at", "outcome"]
+
+
+def test_an_existing_database_gains_the_arrivals_table_and_old_rows_count_by_at(tmp_path):
     from growbridge.archive.db import Database
     from growbridge.workflow.store import STEPS, WorkflowStore
 
@@ -257,8 +260,47 @@ def test_events_table_gains_recorded_at_and_old_rows_count_by_at(tmp_path):
 
     store = WorkflowStore(db)
 
-    columns = {row["name"] for row in db.query("PRAGMA table_info(wf_events)")}
-    assert "recorded_at" in columns
+    tables = {row["name"] for row in db.query("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "wf_event_arrivals" in tables
     assert store.dropped_events_since("s-1", {"alert_pause"}, 40.0) == ("alert_pause",)
     assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == ()
+    store.record_event("ev-new", "s-1", "r-1", "alert_pause", 50.0, "dropped", 90.0)
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == ("alert_pause",)
+    db.close()
+
+
+def test_the_events_table_keeps_its_shape_so_a_code_rollback_still_records_events(tmp_path):
+    from growbridge.archive.db import Database
+    from growbridge.workflow.store import WorkflowStore
+
+    db = Database(tmp_path / "new.db")
+    store = WorkflowStore(db)
+    store.record_event("ev-1", "s-1", "r-1", "alert_pause", 50.0, "dropped", 70.0)
+
+    columns = [row["name"] for row in db.query("PRAGMA table_info(wf_events)")]
+    assert columns == MAIN_EVENT_COLUMNS
+    # the code before this change inserts six values by position
+    db.execute(
+        "INSERT INTO wf_events VALUES ('ev-2', 's-1', 'r-1', 'alert_pause', 80.0, 'dropped')"
+    )
+    arrivals = db.query("SELECT event_id, recorded_at FROM wf_event_arrivals")
+    assert [(row["event_id"], row["recorded_at"]) for row in arrivals] == [("ev-1", 70.0)]
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == (
+        "alert_pause",
+        "alert_pause",
+    )
+    db.close()
+
+
+def test_a_duplicate_event_leaves_no_second_arrival(tmp_path):
+    from growbridge.archive.db import Database
+    from growbridge.workflow.store import DuplicateEvent, WorkflowStore
+
+    db = Database(tmp_path / "dup.db")
+    store = WorkflowStore(db)
+    store.record_event("ev-1", "s-1", "r-1", "alert_pause", 50.0, "dropped", 70.0)
+    with pytest.raises(DuplicateEvent):
+        store.record_event("ev-1", "s-1", "r-1", "alert_pause", 50.0, "dropped", 99.0)
+    arrivals = db.query("SELECT event_id, recorded_at FROM wf_event_arrivals")
+    assert [(row["event_id"], row["recorded_at"]) for row in arrivals] == [("ev-1", 70.0)]
     db.close()

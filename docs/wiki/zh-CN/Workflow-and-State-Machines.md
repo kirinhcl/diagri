@@ -192,7 +192,7 @@ stateDiagram-v2
 
 ## 自动恢复
 
-只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `pump_off_unconfirmed`、`transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_events.recorded_at` 计），同样会阻止自动恢复。
+只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `pump_off_unconfirmed`、`transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_event_arrivals.recorded_at` 计），同样会阻止自动恢复。
 
 对这样的暂停，运行时（[`runtime_auto.py`](../../../src/growbridge/runtime_auto.py) 的 `auto_step`，每次 tick 在恢复核对之后运行）监视下面这些条件：连接有效、读数新鲜、设备状态读得到、没有结果未定的动作、没有联锁、运行单要写设备时设备控制已开、时钟可信，并且暂停还没超过 `max_wait_seconds`。它们必须不间断地满足一个稳定窗口，长度是运行单的 `sampling.interval_seconds`；任何一条不满足，窗口就重新开始。便宜的条件每次 tick 都看，读设备最多每 30 秒一次（`AUTO_CHECK_SECONDS`）。窗口满了之后，`auto_resume_stage` 把续跑的各项检查再做一遍，把与运行单不一致的通道改回去，记录一条没有操作员的 `outage_realign` 干预，并让阶段回到 `running`，历史事件为 `auto_resume`。这一步被拒绝，就算一次条件失败。告警有 `auto_resume_pending`、`auto_resumed` 和 `auto_resume_expired`，见[拒绝码与事件类型](Denial-Codes-and-Events.md#拒绝与自动恢复产生的告警)。
 
