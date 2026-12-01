@@ -80,7 +80,7 @@ The section numbers refer to the [architecture document](../../diagri-agent-arch
 
 - **Context.** A read-back can fail while the connection still looks alive. Treating "could not read" as "nothing differs" would let a stage continue on a state nobody has seen.
 - **Decision.** The executor keeps "no difference" and "unreadable" apart. After an outage, an unreadable state counts as a difference and the stage pauses. During a running stage, an unreadable state is tolerated for `max_gap_seconds`; after that it is reported like stale readings and the stage pauses. A protection level that cannot be read back is sent again, at most every 30 seconds per channel, instead of being assumed in place.
-- **Consequence.** More pauses that need an operator, in exchange for never acting on a guess. The same rule appears elsewhere: no entry when the listener is unknown (record 6), and no ordinary write while an earlier result is unknown (record 3).
+- **Consequence.** More pauses that need an operator, in exchange for never acting on a guess. The same rule appears elsewhere: no entry when the listener is unknown (record 6), and no ordinary write while an earlier result is unknown (record 3). Putting the device back to the run sheet after an outage or restart is now done by the system, but only when the state can be read: an unreadable state still keeps the stage paused or in the recovery check.
 - **Enforced in.** [`executor/engine.py`](../../../src/growbridge/executor/engine.py) (`_differences`, `_state_unreadable`, `_verified`), [tests](../../../tests/executor/test_executor_unreadable.py). Sections 4.4 and 7.7.
 
 ## 12. The pump is started only by an operator on the LAN entry

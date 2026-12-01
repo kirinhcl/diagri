@@ -54,6 +54,7 @@ stateDiagram-v2
     pending_review --> running: started with a valid approval
     running --> paused: operator pauses, or a pause event
     paused --> running: operator resumes, device matches
+    paused --> running: auto_resume, after an outage, stale readings or a restart
     running --> manual: operator takes over
     paused --> manual: operator takes over
     manual --> running: operator hands back
@@ -80,9 +81,10 @@ A restart or a recovery number change also sends `running`, `paused` and `manual
 | `pending_review` → `running` | `start_stage`: valid approval, no safety conflict, no pump interlock, no other live stage on the device | operator or workflow identity |
 | `running` → `paused` | `pause_stage` | operator or observer identity |
 | `running` → `paused` | `DISCONNECT_AFFECTS`, `READINGS_STALE`, `EXTERNAL_CHANGE`, `CLOCK_ANOMALY`, `RESULT_UNKNOWN`, `RULE_PAUSE`, `ALERT_PAUSE` | executor event; `ALERT_PAUSE` comes from the observer |
-| `paused` → `running` | `resume_stage`: valid approval, no interlock, no unsettled action, device matches the run sheet | operator |
+| `paused` → `running` | `resume_stage`: valid approval, device control on when the run sheet writes, no interlock, no unsettled action; the device matches the run sheet, or the pause is one that ends by itself and the differences are put back and recorded (see "Automatic resume") | operator |
+| `paused` → `running` | `auto_resume`: the pause came from an outage, stale readings or a restart, and the conditions held for a stable window | the runtime (`runtime_auto.py`), no operator |
 | `running`, `paused` → `manual` | `takeover` | operator |
-| `manual` → `running` | `handback`; the differences to the run sheet are listed and can be recorded as an intervention | operator |
+| `manual` → `running` | `handback`; refused with `controls_disabled` while device control is off and the run sheet writes (the stage stays `manual`); the differences to the run sheet are listed and can be recorded as an intervention | operator |
 | `running`, `paused`, `manual` → `recovery_check` | `TRANSPORT_UNCONFIRMED`, `PUMP_OFF_UNCONFIRMED`; from `running` also `END_ACTIONS` not confirmed | executor event |
 | every state that is not final → `recovery_check` | process start, recovery number change | runtime |
 | `recovery_check` → `paused`, `manual` or `pending_review` | the exit conditions hold | runtime, every tick for every stage in `recovery_check`; operator with `record_onsite_check` |
@@ -165,6 +167,14 @@ Why the right number and not a timestamp:
 
 Events without a number, such as the observer's `ALERT_PAUSE`, are judged by the state alone: a pause event only ever applies to a `running` stage.
 
+## Automatic resume
+
+Only some pauses end without an operator. `WorkflowService.auto_resume_reason_for` is the one gate for the question, and it answers from the stage history: the latest pause counts when it came from `disconnect_affects` (an outage), from `readings_stale`, or from a restart (`recovery_exit` after a recovery that a restart started, chains of restarts included, when the stage was `running` or `paused` before). A pause by an operator, `external_change`, `clock_anomaly`, `result_unknown`, `rule_pause`, `alert_pause` or `max_wait_expired` does not count, and neither does a recovery that `pump_off_unconfirmed`, `transport_unconfirmed`, unconfirmed `end_actions` or a recovery-number change started. A pause-type event that arrived while the stage was not running and was therefore dropped (dated by its arrival time, `wf_events.recorded_at`) also blocks it.
+
+For such a pause the runtime (`auto_step` in [`runtime_auto.py`](../../../src/growbridge/runtime_auto.py), after the recovery check on every tick) watches these conditions: the link is connected, readings are fresh, the device state is readable, no action is unsettled, no interlock is set, device control is on when the run sheet writes, the clock is trusted, and the pause is still within `max_wait_seconds`. They must hold without a break for a stable window of the run sheet's `sampling.interval_seconds`; any failure starts the window again. The cheap conditions are looked at every tick, the device is read at most every 30 seconds (`AUTO_CHECK_SECONDS`). Then `auto_resume_stage` runs every resume check again, puts back any channel that differs from the run sheet, records an `outage_realign` intervention (with no operator) and moves the stage to `running` with the history event `auto_resume`. A refusal there counts as a failed condition. The alerts are `auto_resume_pending`, `auto_resumed` and `auto_resume_expired`; see [Denial codes and events](Denial-Codes-and-Events.md#alerts-from-refusals-and-automatic-resume).
+
+An operator who resumes such a pause by hand gets the same behaviour: the differences are put back and recorded as the intervention `realigned` with the operator's name. For every other pause a difference still refuses the resume. To keep a stage from resuming by itself, take it over.
+
 ## Recovery check: what it blocks and what it allows
 
 `recovery_check` means: the device state, or the result of a write, is not known. The stage remembers the state it came from (`prior_state`) and loses its stage, manual and care rights.
@@ -179,12 +189,12 @@ Events without a number, such as the observer's `ALERT_PAUSE`, are judged by the
 
 The stage leaves when one of two things is true (`_may_exit`):
 
-- the old write path is confirmed stopped, the interlock is off, no action is unsettled after a read-back, and, if the stage was `running` or `paused`, the device matches the run sheet; or
+- the old write path is confirmed stopped, the interlock is off, no action is unsettled after a read-back, and, if the stage was `running` or `paused`, the device state is readable and either the device matches the run sheet or the recovery was started by a restart (chains of restarts included; for a stage that was `paused`, its pause must also be one that may end by itself). A recovery started by `pump_off_unconfirmed`, `transport_unconfirmed`, unconfirmed `end_actions` or a recovery-number change keeps the stricter rule: the device must match; or
 - an operator recorded an on-site check.
 
 The runtime tries this on every tick for every stage in `recovery_check` (`_follow_up` in [`runtime.py`](../../../src/growbridge/runtime.py)). That includes a stage that was still waiting for review when the process restarted, although it has never started and so is not the active stage.
 
-Where the stage goes depends on where it came from: `running` or `paused` becomes `paused`; `manual` stays `manual` with a new manual right; `pending_review` stays `pending_review`. It never returns straight to `running`, because a person has to confirm the resume. If the recovery number changed in the meantime, the safety configuration must be approved again first, and the stage then goes to `pending_review` for a new approval.
+Where the stage goes depends on where it came from: `running` or `paused` becomes `paused`; `manual` stays `manual` with a new manual right; `pending_review` stays `pending_review`. It never returns straight to `running`: after a restart the stage may then resume by itself (see "Automatic resume"), in every other case a person confirms the resume. A restore from backup still ends in `pending_review`. If the recovery number changed in the meantime, the safety configuration must be approved again first, and the stage then goes to `pending_review` for a new approval.
 
 ## Where the code differs from Appendix B
 

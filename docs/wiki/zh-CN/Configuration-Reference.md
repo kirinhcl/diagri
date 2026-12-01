@@ -26,7 +26,7 @@
 | `token` | 字符串 | 必填 | 至少 24 个字符 | 桥接 HTTP API 的 Bearer 令牌。CLI 和 MCP 服务从这个文件读取它。在 DiAGRI 模式下它只能读、不能写。 | 否 |
 | `data_dir` | 路径 | 必填 | 任意路径；`~` 会展开 | 存放数据库、`daemon.lock` 和 `host_id` 的目录。 | 否 |
 | `port` | 整数 | `8766` | 1024 到 65535 | `127.0.0.1` 上监听的端口。在 DiAGRI 模式下，只有从这个端口进来的请求才可能属于覆盖网络入口。 | 否 |
-| `controls_enabled` | 布尔 | `false` | `true`、`false` | 是否允许写设备。为 `false` 时，桥接 API 返回 409，控制服务以 `controls_disabled` 拒绝。 | 否 |
+| `controls_enabled` | 布尔 | `false` | `true`、`false` | 是否允许写设备。为 `false` 时，桥接 API 返回 409，控制服务以 `controls_disabled` 拒绝。运行单要写设备时，`start_stage`、`resume_stage` 和 `handback` 也以 `controls_disabled` 拒绝（交还会让阶段留在 `manual`），被拒绝的阶段会持续产生严重告警 `write_refused`，本来会自动结束的暂停也保持暂停。 | 否 |
 | `stale_seconds` | 数值 | `20` | 5 到 120 | 最新样本超过多少秒算过期（`health.stale`）。普通写入要求数据新鲜。 | 否 |
 | `max_pump_seconds` | 数值 | `5` | 大于 0，不超过 60 | 水泵单次运行的最长秒数。仅桥接模式下约束 `POST /pump`，DiAGRI 模式下约束 `POST /wb/irrigation`。 | 否 |
 | `pump_cooldown_seconds` | 数值 | `60` | 不小于 0 | 两次开泵之间的最短间隔，单位秒。 | 否 |

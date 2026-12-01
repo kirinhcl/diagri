@@ -26,7 +26,7 @@ There are 37 fields. "Required" means the field has no default. The last column 
 | `token` | string | required | at least 24 characters | Bearer token of the bridge HTTP API. The CLI and the MCP server read it from this file. In DiAGRI mode it can read and cannot write. | no |
 | `data_dir` | path | required | any path; `~` is expanded | Directory for the databases, `daemon.lock` and `host_id`. | no |
 | `port` | integer | `8766` | 1024 to 65535 | Port of the listener on `127.0.0.1`. In DiAGRI mode a request is on the overlay entry only if it arrived on this port. | no |
-| `controls_enabled` | boolean | `false` | `true`, `false` | Allows writes to the device. While `false`, the bridge API answers 409 and the control service refuses with `controls_disabled`. | no |
+| `controls_enabled` | boolean | `false` | `true`, `false` | Allows writes to the device. While `false`, the bridge API answers 409 and the control service refuses with `controls_disabled`. `start_stage`, `resume_stage` and `handback` are refused with `controls_disabled` too when the run sheet needs device writes (a handback leaves the stage in `manual`), a stage that is refused keeps raising the critical alert `write_refused`, and a pause that would end by itself stays paused. | no |
 | `stale_seconds` | number | `20` | 5 to 120 | Age in seconds after which the latest sample counts as stale (`health.stale`). Ordinary writes need fresh data. | no |
 | `max_pump_seconds` | number | `5` | more than 0, at most 60 | Longest pump run in seconds, for `POST /pump` in bridge-only mode and `POST /wb/irrigation` in DiAGRI mode. | no |
 | `pump_cooldown_seconds` | number | `60` | 0 or more | Shortest time in seconds between two pump runs. | no |

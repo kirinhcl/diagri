@@ -39,14 +39,15 @@ Event names are the values of `StageEventKind` in [`ports.py`](../../../src/grow
 
 ## What every pause has in common
 
-When the system pauses a `running` stage, it revokes the stage write right and voids its queued writes. The stage keeps its care write right, so care rules go on, and protection rules go on. Nothing resumes by itself.
+When the system pauses a `running` stage, it revokes the stage write right and voids its queued writes. The stage keeps its care write right, so care rules go on, and protection rules go on. A pause caused by an outage, stale readings or a restart ends by itself once the device has been reachable for a stable window (see "BLE disconnect during a running stage"); every other pause waits for an operator.
 
 To continue, send `POST /wb/stages/STAGE_ID/resume` after a re-authentication. Resume is refused when:
 
 | Code and message | What to do |
 | --- | --- |
 | `state`, `actions with unknown results must be settled first` | See "A write with result unknown". |
-| `state`, `device differs from the run sheet: ...` | Take over and hand back: `POST .../takeover`, then `POST .../handback`. The answer lists the differences and the executor then brings the channels back to the run sheet. See [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md). |
+| `controls_disabled` | Device control is switched off and the run sheet writes. See "Device control switched off". |
+| `state`, `device differs from the run sheet: ...` | Only for a pause that does not end by itself (for example `external_change`, an operator pause or after `max_wait_expired`); after an outage, stale readings or a restart, resume puts the channels back and records the intervention `realigned`. Take over and hand back: `POST .../takeover`, then `POST .../handback`. The answer lists the differences and the executor then brings the channels back to the run sheet. See [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md). |
 | `interlock` | See "Pump-off unconfirmed". |
 | `approval_invalid` | The approval no longer fits, for example because the device capabilities changed. A paused stage cannot be approved again, and switching its run sheet has **no route**. The only request left for the stage is `stop`. Then choose `redo` with `POST /wb/rounds/ROUND_ID/choice` and file a new run sheet, or abort the round; see [Run a research round](Run-a-Research-Round.md). |
 | `not_connected` | The device state cannot be read. Wait for the link. |
@@ -59,7 +60,7 @@ A stage paused longer than the run sheet's `max_wait_seconds` gets the event `ma
 
 **The system has.** Reconnected by itself, without replaying any command. Written nothing for the stage while offline. On the first tick with the link back, checked four things: a level change in the run sheet fell inside the outage (`due_action`), the device differs from what was applied or cannot be read (`device_differs`), a write has an unknown result (`unknown_result`), the outage was longer than the run sheet's `sampling.max_gap_seconds` (`gap_too_long`). Any one of them pauses the stage. None: the gap is recorded and the stage continues.
 
-**You do.** Nothing if the stage is `running`. If it is `paused`, check the device and resume. If the link does not come back, check the AC5 and the distance to it on site. The device is told nothing while the link is down, so it keeps its last settings.
+**You do.** Nothing if the stage is `running`. If it is `paused` with `disconnect_affects`, the system resumes it by itself once the link is connected, readings are fresh, the device state is readable and nothing is unsettled, and this has held for the run sheet's `sampling.interval_seconds` (checks on the device at most every 30 seconds). It puts back any channel that differs from the run sheet and records an `outage_realign` intervention. You see the info alerts `auto_resume_pending` and then `auto_resumed`. To keep the stage paused, take it over. If the longest wait (`max_wait_seconds`) runs out first, the critical alert `auto_resume_expired` names the condition that failed last; check the device and resume by hand. If the link does not come back, check the AC5 and the distance to it on site. The device is told nothing while the link is down, so it keeps its last settings.
 
 ## Readings stale
 
@@ -67,7 +68,7 @@ A stage paused longer than the run sheet's `max_wait_seconds` gets the event `ma
 
 **The system has.** Found no valid reading for longer than the run sheet's `sampling.max_gap_seconds`, and paused the stage.
 
-**You do.** Check that `growbridge status` shows current sensor values, and check the sensor on site. Resume only once readings are fresh: otherwise the stage is paused again on the next tick.
+**You do.** Check that `growbridge status` shows current sensor values, and check the sensor on site. A stage paused for stale readings resumes by itself once the conditions have held for the stable window, as after an outage. If you resume by hand, do it only once readings are fresh: otherwise the stage is paused again on the next tick.
 
 ## Device state unreadable while connected
 
@@ -121,9 +122,17 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You see.** After `serve` starts, every stage that was `pending_review`, `running`, `paused` or `manual` is in `recovery_check`, with `prior_state` set and no write rights.
 
-**The system has.** Revoked every write right. Marked writes that may have been sent as `unknown`, without sending them again, and voided queued ones. Asked the transport to confirm that the old write path is stopped. Set the interlock if a pump action is unsettled. Kept the approvals. On every tick it tries to leave the recovery check, which needs: the old write path confirmed stopped, no interlock, no unknown action left after a read-back and, for a stage that was `running` or `paused`, a device that matches the run sheet. Care rules run again once the old write path is confirmed stopped and no interlock is set, except for a stage that was `manual`.
+**The system has.** Revoked every write right. Marked writes that may have been sent as `unknown`, without sending them again, and voided queued ones. Asked the transport to confirm that the old write path is stopped. Set the interlock if a pump action is unsettled. Kept the approvals. On every tick it tries to leave the recovery check, which needs: the old write path confirmed stopped, no interlock, no unknown action left after a read-back and, for a stage that was `running` or `paused`, a device state that can be read and, when the recovery was started by the restart, no further condition on what it shows (a device that differs is put back when the stage resumes). A recovery started by an unconfirmed pump-off, an unconfirmed transport, unconfirmed end actions or a recovery-number change still needs a device that matches the run sheet. Care rules run again once the old write path is confirmed stopped and no interlock is set, except for a stage that was `manual`.
 
-**You do.** Read the stage. A stage that was `running` or `paused` comes out as `paused`: resume it. One that was `manual` comes out as `manual` with a new manual right. One that was `pending_review` comes out as `pending_review`: approve and start it as usual. If the stage stays in `recovery_check`, one condition fails: go to the device, check it, and send the on-site check. Your session survives a restart.
+**You do.** Read the stage. A stage that was `running` or `paused` comes out as `paused`, and when the restart caused the pause it resumes by itself after the stable window (alerts `auto_resume_pending`, `auto_resumed`). If you want it to stay paused, take it over; otherwise you can resume it yourself. One that was `manual` comes out as `manual` with a new manual right. One that was `pending_review` comes out as `pending_review`: approve and start it as usual. If the stage stays in `recovery_check`, one condition fails: go to the device, check it, and send the on-site check. Your session survives a restart.
+
+## Device control switched off
+
+**You see.** Start, resume and handback are refused with `controls_disabled` when the run sheet writes to the device (a run sheet that only observes still starts). A refused handback leaves the stage in `manual`. A running stage that is refused again and again raises the critical alert `write_refused` (one per stage, channel and reason). After a restart, a stage in `recovery_check` that was `running`, `paused` or `manual` and whose run sheet writes raises `write_refused` at once, with the key `STAGE_ID:startup:controls_disabled`. While control is off, a pause that would end by itself stays paused (the condition `controls` fails).
+
+**The system has.** Written nothing to the device. The other persistent refusals (`storage_guard`, `readback_failing`, `right_invalid`, `scope`, `host_unregistered`) raise the same alert; short ones (a link down, an interlock, stale readings) do not.
+
+**You do.** Set `controls_enabled = true` in the configuration (or start with `--enable-controls`) and restart. The alert for a channel closes when that channel is written again or the stage is no longer running; the startup alert closes at the next start with control on. Then resume or hand back.
 
 ## Restore from backup or a new write host
 
@@ -218,6 +227,10 @@ Settling marks the attempt `failed` and removes its remote directory. A larger l
 | `audit_finding` | The auditor found something a person should act on. Info or warning; it pauses nothing. The message says what. | Read the finding and the auditor's note in the project conversation, then act on the stage yourself if needed. |
 | `audit_schedule` (key `schedule`) | Scheduling the audits raised an error. The other model tasks still ran. | Read the log. Audits resume when scheduling works. |
 | `audit_task` (key `audit:stage`) | An auditor run failed or ended needing attention. Warning, one per stage: later failed audits of the same stage add to its count. It pauses nothing; stage execution is not affected. | Read the log and the task the message names, and check the SDK and credentials. It resolves when an audit of that stage ends `done`, or once the stage is no longer the active one. |
+| `write_refused` (key `STAGE_ID:CHANNEL:CODE`, or `STAGE_ID:startup:controls_disabled`) | Writes to a channel keep being refused for a lasting reason: `controls_disabled`, `storage_guard`, `readback_failing`, `right_invalid`, `scope` or `host_unregistered`. Critical. | See "Device control switched off" for `controls_disabled`; for the others fix the cause named in the message. Resolves when the channel is written again or the stage is no longer running. |
+| `auto_resume_pending` | A pause that ends by itself is waiting for its stable window. Info. | Nothing, or take the stage over to keep it paused. Resolves when the pause ends. |
+| `auto_resumed` | The system resumed the stage and put back the channels the message names. Info. | Check the recorded `outage_realign` intervention if you care what changed. Resolves when the stage stops running. |
+| `auto_resume_expired` | The longest wait ran out before the stage could resume by itself. The message names the condition that failed last (`link`, `readings`, `interlock`, `controls`, `clock`, `state_unreadable`, `unsettled`, `refused` or `window`). Critical. | Fix that condition, check the device and resume by hand. Resolves when the stage moves on. |
 | `stage_waiting` | The system paused a stage or put it into the recovery check. The message names the event and its detail. | Find the event in the sections above. The alert resolves when the stage leaves that state. |
 | `backup`, `backup_unconfigured` | A backup failed, or no `backup_dir` is set. | [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |
 | `notify_unconfigured` | No notification channel is configured. Alerts are recorded but not sent. | [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |

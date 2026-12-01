@@ -13,7 +13,7 @@
 | 拒绝码 | 含义 | 由谁抛出 | 调用方该怎么做 |
 | --- | --- | --- | --- |
 | `host_unregistered` | 本机不是这台设备登记的写入主机，或者已经登记了另一台主机。 | 控制服务（[`control/service.py`](../../../src/growbridge/control/service.py)）；[`runtime.py`](../../../src/growbridge/runtime.py) 的 `register_write_host` | 从已登记的主机上写入。`growbridge host register` 可以登记本机；已经登记了别的主机时会被拒绝。 |
-| `controls_disabled` | 配置文件里 `controls_enabled` 是 `false`。 | 控制服务 | 设置 `controls_enabled = true` 并重启守护进程。 |
+| `controls_disabled` | 配置文件里 `controls_enabled` 是 `false`。运行单要写设备（`needs_device_writes`）时，工作流服务对 `start_stage`、`resume_stage` 和 `handback` 也会抛出它；只观察的运行单仍然可以启动。 | 控制服务；工作流服务 | 设置 `controls_enabled = true` 并重启守护进程。 |
 | `right_invalid` | 写入权不存在、已撤销，或属于更早的恢复编号；人工写入权没有绑定操作员；灌溉请求用的不是人工写入权；或者排队中的动作在发送前被作废。 | 控制服务、[`control/rights.py`](../../../src/growbridge/control/rights.py) | 不要重复同一个请求。通过工作流重新取得写入权（启动、恢复或接管阶段），再发新的请求。 |
 | `right_held` | 这台设备的阶段写入权已被持有，此时又申请阶段写入权或人工写入权。 | 控制服务 | 先把持有写入权的阶段暂停、停止或接管。 |
 | `scope` | 请求超出了写入权或调用方的范围：不是这台设备，通道或档位不在写入权列出的范围里，阶段、实验或操作员对不上，灌溉时间过长或不是"开泵"。对模型工具来说：任务编号不是这次运行所对应的任务，在调度运行之外发起调用，任务、阶段、轮次、实验、数据快照、产物或计算作业属于其他项目或其他角色，实验被两个项目同时占用，或者快照里含有留出数据的结果。对工作流来说：运行单的 `experiment_id` 属于另一个项目。对人工测量来说：`experiment_id` 没有任何阶段拥有（`POST /wb/measurements`）。 | 控制服务、`control/rights.py`、计算服务、工作流服务（`WorkflowService.submit_run_sheet`）、模型工具的处理函数（[`agents/`](../../../src/growbridge/agents)） | 修改请求。原样重发还会被拒绝。 |
@@ -27,7 +27,7 @@
 | `reauth_required` | 这个操作要求最近 300 秒内重新认证过。 | `workflow/permissions.py` | 调用 `POST /wb/reauth`，然后重发请求。 |
 | `entry` | 请求不是从已登记的入口进来的，没有通过 `Origin` 和 `X-GrowBridge-UI` 检查，进来的入口和会话所属的入口不一致，或者该操作只在局域网入口提供。 | `workbench/api.py` | 使用 `lan_hosts` 或 `overlay_hosts` 里的地址和对应的端口，并带上这两个请求头。灌溉要从局域网入口发起。 |
 | `approval_invalid` | 阶段没有有效审批；审批已经对不上（运行单内容或版本、阶段、实验、设备、能力版本或恢复编号变了）；运行单有阻断性问题；或者安全配置没有审批人，或给设备没有的传感器设了冻结读数门槛。 | 工作流服务；控制服务（`approve_safety`） | 解决校验发现的问题，再重新审批这个阶段；安全配置则改正后重新批准。 |
-| `state` | 对象不存在，当前状态不允许这个操作，或者在请求处理期间发生了变化。对证据来说：核实一张不存在的卡。对分析来说：协议版本下已有阶段启动之后还要冻结脚本，没有冻结脚本就要运行，或者运行一份被后来的更正作废的快照。对报告来说：脚本已冻结，而引用的某份快照的运行还没有结束。对留出集来说：项目里已经记录了留出批次的结局，那些数据可能已经被看过。对计算尝试来说：结算一个已经是终态或不存在的尝试（`POST /wb/compute/attempts/{attempt_id}/settle`），重试一个没有失败的尝试，或者下载一个已由操作员了结（包括在下载过程中被了结）的尝试的输出。另外：冻结脚本时已经有快照或测量，或者快照背后的阶段或测量早于冻结。对安全配置来说：版本不高于这台设备以前批准过的最高版本，不论那个版本是否仍然生效（`safety_version_not_above`）。对结果导出来说：这一轮没有冻结的快照（`export_not_ready`），项目里没有任何一轮有冻结的快照（`export_project_not_ready`），数据里会包含留出结果（`export_holdout_conflict`），或者压缩包超过 `export_max_bytes`（`export_too_large`）。 | 工作流服务、[`workflow/store.py`](../../../src/growbridge/workflow/store.py)、[`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)、`workbench/api.py`、[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)、计算服务、留出数据登记、`AlertBook`、模型工具的处理函数、控制服务（`approve_safety`） | 先读取当前状态，例如 `GET /wb/stages/{stage_id}`，再决定怎么做。 |
+| `state` | 对象不存在，当前状态不允许这个操作，或者在请求处理期间发生了变化。对证据来说：核实一张不存在的卡。对分析来说：协议版本下已有阶段启动之后还要冻结脚本，没有冻结脚本就要运行，或者运行一份被后来的更正作废的快照。对报告来说：脚本已冻结，而引用的某份快照的运行还没有结束。对留出集来说：项目里已经记录了留出批次的结局，那些数据可能已经被看过。对计算尝试来说：结算一个已经是终态或不存在的尝试（`POST /wb/compute/attempts/{attempt_id}/settle`），重试一个没有失败的尝试，或者下载一个已由操作员了结（包括在下载过程中被了结）的尝试的输出。另外：冻结脚本时已经有快照或测量，或者快照背后的阶段或测量早于冻结。对安全配置来说：版本不高于这台设备以前批准过的最高版本，不论那个版本是否仍然生效（`safety_version_not_above`）。对结果导出来说：这一轮没有冻结的快照（`export_not_ready`），项目里没有任何一轮有冻结的快照（`export_project_not_ready`），数据里会包含留出结果（`export_holdout_conflict`），或者压缩包超过 `export_max_bytes`（`export_too_large`）。对续跑来说：阶段不是因断网、读数过期或重启而暂停，系统不能自己恢复它（`not_auto_resumable`；只有自动恢复路径会抛出，操作员续跑不需要它）。 | 工作流服务、[`workflow/store.py`](../../../src/growbridge/workflow/store.py)、[`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)、`workbench/api.py`、[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)、计算服务、留出数据登记、`AlertBook`、模型工具的处理函数、控制服务（`approve_safety`） | 先读取当前状态，例如 `GET /wb/stages/{stage_id}`，再决定怎么做。 |
 | `safety_conflict` | 已批准的安全配置里有保护规则要动某个通道，而运行单没有把这个通道设为主机控制。 | 工作流服务，依据 `ControlService.safety_conflicts` | 修改运行单（生成新版本）或安全配置，然后重新审批。 |
 | `budget` | 项目的调用预算或费用预算用完了，或者从未设置；或者任务超过了修订次数上限或委派深度上限。 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py)；`workflow/tasks.py` | 停下来。这个任务需要人来决定。操作员用 `POST /wb/projects/PROJECT_ID/budget` 设置或提高项目的预算；已经进入 `needs_attention` 的任务不会因此恢复。 |
 | `session` | 没有会话，或者会话无效、已过期、早于当前恢复编号；名字或密码不对；或者角色令牌不匹配。 | `workbench/api.py`、[`workbench/auth.py`](../../../src/growbridge/workbench/auth.py) | 用 `POST /wb/login` 重新登录。 |
@@ -98,6 +98,17 @@
 | 停止阶段 | `max_wait_expired`，阶段处于 `paused`，且运行单写的是 `on_expiry = "stop"`。 | 状态变为 `stopped`。轮次随后等待一个选择（`awaiting_choice`）。 |
 
 被采纳的事件会和状态变化在同一个事务里记录为 `applied`。同一个事件 ID 最多推进阶段一次。执行 Agent 生成的 ID 形如 `<kind>:<stage_id>:<key>:<phase start>`，每个 ID 在一个时段里只上报一次；一个时段指阶段、阶段状态和阶段写入权三者的一种组合。
+
+## 拒绝与自动恢复产生的告警
+
+这些是告警，不是拒绝码或阶段事件。原因和处理办法见[故障处理手册](Troubleshooting-Runbook.md)。
+
+| 告警 | 级别 | 什么时候 |
+| --- | --- | --- |
+| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）。 |
+| `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。 |
+| `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；阶段不再是 `running` 时关闭。 |
+| `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。 |
 
 ## 动作状态
 

@@ -39,14 +39,15 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 ## 所有暂停的共同点
 
-系统把一个 `running` 的阶段暂停时，会撤销阶段写入权，并作废它名下排队的写入。阶段保留养护写入权，所以养护规则继续执行，保护规则也继续执行。阶段不会自己恢复。
+系统把一个 `running` 的阶段暂停时，会撤销阶段写入权，并作废它名下排队的写入。阶段保留养护写入权，所以养护规则继续执行，保护规则也继续执行。因断网、读数过期或重启而暂停的阶段，在设备连续可达一个稳定窗口之后会自己恢复（见“阶段执行中 BLE 断连”）；其他暂停都等操作员。
 
 要继续，先重新认证，再发 `POST /wb/stages/STAGE_ID/resume`。下列情况下续跑会被拒绝：
 
 | 拒绝码与提示 | 怎么办 |
 | --- | --- |
 | `state`，`actions with unknown results must be settled first` | 见“写入结果未知”。 |
-| `state`，`device differs from the run sheet: ...` | 先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
+| `controls_disabled` | 设备控制已关闭，而运行单要写设备。见“设备控制关闭”。 |
+| `state`，`device differs from the run sheet: ...` | 只出现在不会自动结束的暂停上（例如 `external_change`、操作员暂停、`max_wait_expired` 之后）；断网、读数过期或重启之后，续跑会把通道改回去，并记录干预 `realigned`。先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
 | `interlock` | 见“关泵未确认”。 |
 | `approval_invalid` | 审批已经对不上了，例如设备能力变了。暂停中的阶段不能重新审批，切换运行单又**无路由**。能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
 | `not_connected` | 读不到设备状态。等连接恢复。 |
@@ -59,7 +60,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 **系统已经做了。** 自己重连，不重放任何指令。离线期间没有为这个阶段写入任何东西。连接恢复后的第一次评估检查四件事：中断期间运行单里有档位变化到期（`due_action`）；设备状态和已写入的不一致，或者读不到（`device_differs`）；有写入结果未知（`unknown_result`）；中断时间超过运行单的 `sampling.max_gap_seconds`（`gap_too_long`）。任何一条成立，阶段就被暂停。都不成立，记下这段缺口，阶段继续。
 
-**你要做的。** 阶段是 `running` 就什么都不用做。是 `paused` 就检查设备，然后续跑。连接一直不恢复，到现场检查 AC5 和主机到它的距离。断连期间设备收不到任何指令，所以保持最后一次的设置。
+**你要做的。** 阶段是 `running` 就什么都不用做。是因 `disconnect_affects` 而 `paused`，系统会自己恢复它：连接有效、读数新鲜、设备状态读得到、没有结果未定的动作，并且这些条件连续满足运行单的 `sampling.interval_seconds`（读设备最多每 30 秒一次）。它会把与运行单不一致的通道改回去，并记录一条 `outage_realign` 干预。你会先后看到信息级告警 `auto_resume_pending` 和 `auto_resumed`。想让阶段保持暂停，就接管它。如果最长等待时间（`max_wait_seconds`）先到了，严重告警 `auto_resume_expired` 会点名最后失败的那个条件：检查设备，然后手动续跑。连接一直不恢复，到现场检查 AC5 和主机到它的距离。断连期间设备收不到任何指令，所以保持最后一次的设置。
 
 ## 读数过期
 
@@ -67,7 +68,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 **系统已经做了。** 发现超过运行单 `sampling.max_gap_seconds` 的时间里没有一条有效读数，于是暂停了阶段。
 
-**你要做的。** 确认 `growbridge status` 显示的是当前的传感器数值，并到现场检查传感器。读数恢复之后再续跑，否则下一次评估阶段又会被暂停。
+**你要做的。** 确认 `growbridge status` 显示的是当前的传感器数值，并到现场检查传感器。因读数过期而暂停的阶段，条件连续满足一个稳定窗口后会像断网之后一样自己恢复。手动续跑的话，要等读数恢复之后，否则下一次评估阶段又会被暂停。
 
 ## 连接正常但读不到设备状态
 
@@ -121,9 +122,17 @@ POST /wb/stages/STAGE_ID/onsite-check
 
 **你会看到。** `serve` 启动后，原来处于 `pending_review`、`running`、`paused` 或 `manual` 的阶段都变成 `recovery_check`，`prior_state` 记着原状态，写入权全部为空。
 
-**系统已经做了。** 撤销所有写入权。把可能已经发出的写入标为 `unknown`，不重发；把还在排队的写入作废。要求传输层确认旧的写入通路已经停止。如果有水泵动作尚未核定，设置联锁。审批保留。之后每次评估都尝试退出待核对，条件是：旧的写入通路已确认停止，没有联锁，回读之后没有剩下结果未知的动作；原来是 `running` 或 `paused` 的阶段，还要求设备状态和运行单一致。旧的写入通路确认停止、并且没有联锁之后，养护规则恢复执行；原来是 `manual` 的阶段除外。
+**系统已经做了。** 撤销所有写入权。把可能已经发出的写入标为 `unknown`，不重发；把还在排队的写入作废。要求传输层确认旧的写入通路已经停止。如果有水泵动作尚未核定，设置联锁。审批保留。之后每次评估都尝试退出待核对，条件是：旧的写入通路已确认停止，没有联锁，回读之后没有剩下结果未知的动作；原来是 `running` 或 `paused` 的阶段，还要求设备状态读得到；暂停由重启引起时，不再要求设备与运行单一致（有差异的话，阶段续跑时会改回去）。由关泵未确认、传输未确认、结束动作未确认或恢复编号变化引起的恢复，仍要求设备与运行单一致。旧的写入通路确认停止、并且没有联锁之后，养护规则恢复执行；原来是 `manual` 的阶段除外。
 
-**你要做的。** 读一下阶段。原来是 `running` 或 `paused` 的阶段退出后是 `paused`：续跑即可。原来是 `manual` 的退出后还是 `manual`，带一个新的人工写入权。原来是 `pending_review` 的退出后还是 `pending_review`：照常审批、启动。如果阶段一直停在 `recovery_check`，说明有一个条件不满足：到设备跟前检查，然后发现场核查请求。重启不会让你的会话失效。
+**你要做的。** 读一下阶段。原来是 `running` 或 `paused` 的阶段退出后是 `paused`；暂停由重启引起时，稳定窗口之后它会自己恢复（告警 `auto_resume_pending`、`auto_resumed`）。想让它保持暂停就接管它，否则也可以自己续跑。原来是 `manual` 的退出后还是 `manual`，带一个新的人工写入权。原来是 `pending_review` 的退出后还是 `pending_review`：照常审批、启动。如果阶段一直停在 `recovery_check`，说明有一个条件不满足：到设备跟前检查，然后发现场核查请求。重启不会让你的会话失效。
+
+## 设备控制关闭
+
+**你会看到。** 运行单要写设备时，启动、续跑和交还以 `controls_disabled` 被拒绝（只观察的运行单仍然可以启动）。被拒绝的交还会让阶段留在 `manual`。执行中的阶段如果一直被拒绝，会出现严重告警 `write_refused`（每个阶段、通道和原因一条）。重启之后，原状态是 `running`、`paused` 或 `manual`、运行单要写设备、正处于 `recovery_check` 的阶段，会立刻出现 `write_refused`，键为 `STAGE_ID:startup:controls_disabled`。设备控制关闭期间，本来会自动结束的暂停保持暂停（条件 `controls` 不满足）。
+
+**系统已经做了。** 没有向设备写任何东西。其他持续性的拒绝（`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）会产生同样的告警；短暂的情况（连接断开、联锁、读数过期）不会。
+
+**你要做的。** 在配置里设置 `controls_enabled = true`（或用 `--enable-controls` 启动），然后重启。某个通道的告警在该通道再次写入成功、或阶段不再是 `running` 时关闭；启动时的那条在下一次控制已开的启动时关闭。然后续跑或交还。
 
 ## 从备份恢复或更换写入主机
 
@@ -218,6 +227,10 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `audit_finding` | 监察 Agent 发现了需要人处理的事。信息或警告级，不会暂停任何东西，消息里写明内容。 | 读这条发现，以及项目对话里监察 Agent 的说明，必要时自己处理阶段。 |
 | `audit_schedule`（键 `schedule`） | 安排监察时出错。其他模型任务照常运行。 | 看日志。调度恢复后监察继续。 |
 | `audit_task`（键 `audit:stage`） | 一次监察运行失败，或者结束时需要处理。警告，每个阶段一条：同一阶段之后再失败的监察只累加次数。不会暂停任何东西，阶段执行不受影响。 | 看日志和消息里点名的任务，检查 SDK 和凭据。该阶段有一次监察以 `done` 结束，或者该阶段不再是当前阶段时，告警解决。 |
+| `write_refused`（键 `STAGE_ID:CHANNEL:CODE`，或 `STAGE_ID:startup:controls_disabled`） | 对某个通道的写入因持续性原因一再被拒绝：`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope` 或 `host_unregistered`。严重。 | `controls_disabled` 见“设备控制关闭”；其他的按消息里点名的原因处理。该通道再次写入成功，或阶段不再是 `running` 时解决。 |
+| `auto_resume_pending` | 一次会自动结束的暂停正在等它的稳定窗口。信息。 | 不用管，或接管阶段让它保持暂停。暂停结束时解决。 |
+| `auto_resumed` | 系统恢复了阶段，并改回了消息里列出的通道。信息。 | 想知道改了什么，就看记录下来的 `outage_realign` 干预。阶段不再是 `running` 时解决。 |
+| `auto_resume_expired` | 最长等待时间先到了，阶段没能自己恢复。消息点名最后失败的条件（`link`、`readings`、`interlock`、`controls`、`clock`、`state_unreadable`、`unsettled`、`refused` 或 `window`）。严重。 | 解决那个条件，检查设备，然后手动续跑。阶段继续往下走时解决。 |
 | `stage_waiting` | 系统暂停了某个阶段，或把它送进了恢复待核对。消息里写明事件和事件携带的内容。 | 按事件名到上面对应的小节处理。阶段离开这个状态时告警自动解除。 |
 | `backup`、`backup_unconfigured` | 备份失败，或者没有配置 `backup_dir`。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `notify_unconfigured` | 没有配置任何通知渠道。告警会记录，但不会发出。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
