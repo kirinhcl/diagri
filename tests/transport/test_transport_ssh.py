@@ -2,18 +2,26 @@
 
 import asyncio
 import json
+import os
+import signal
 
 import pytest
 
+from growbridge import remote_ble
 from growbridge.config import Settings
 from growbridge.remote_ble import SSHTransport, edge_session
-from growbridge.transport import BleakTransport, make_transport
+from growbridge.sim.device import SimulatedTransport
+from growbridge.transport import BleakTransport, NativeTransport, make_transport
+
+PUMP_ON = {"method": "setConfigField", "msgId": "on", "params": {"O4": {"mOnOff": 1}}}
+PUMP_OFF = {"method": "setConfigField", "msgId": "off", "params": {"O4": {"mOnOff": 0}}}
 
 
 class Radio:
     def __init__(self, device, data_dir):
         self.connected = False
         self.closed = False
+        self.halted = False
         self.commands = []
         self.confirm = True
 
@@ -22,9 +30,13 @@ class Radio:
         callback(b"sample-packet")
 
     async def send(self, command):
+        # A real radio cannot write once halted or closed: a late pump-off would fail here.
+        if self.closed or self.halted:
+            raise ConnectionError("radio already stopped")
         self.commands.append(command)
 
     async def halt(self):
+        self.halted = True
         if self.confirm:
             self.connected = False
         return self.confirm
@@ -64,15 +76,13 @@ class Process:
             return self.radio
 
         try:
-            await edge_session(
-                self.edge_reader,
-                lambda item: self.stdout.feed_data(json.dumps(item).encode() + b"\n"),
-                make,
-                self.root,
-            )
+            await edge_session(self.edge_reader, self.emit, make, self.root)
         finally:
             self.returncode = 0
             self.stdout.feed_eof()
+
+    def emit(self, item):
+        self.stdout.feed_data(json.dumps(item).encode() + b"\n")
 
     async def wait(self):
         await self.task
@@ -82,6 +92,52 @@ class Process:
         self.task.cancel()
 
     kill = terminate
+
+
+class RecordingPipe(Pipe):
+    def __init__(self, reader, ops):
+        super().__init__(reader)
+        self.ops = ops
+
+    def write(self, data):
+        self.ops.append(json.loads(data)["op"])
+        super().write(data)
+
+
+class OldEdgeProcess(Process):
+    """An edge from before protocol 2: its replies carry no protocol; it records every op."""
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.ops = []
+        self.stdin = RecordingPipe(self.edge_reader, self.ops)
+
+    def emit(self, item):
+        old = {key: value for key, value in item.items() if key not in ("protocol", "fired")}
+        super().emit(old)
+
+
+def spawner(process):
+    async def spawn(*args, **kwargs):
+        return process
+
+    return spawn
+
+
+def guard_events(root):
+    path = root / "edge-guard.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def feed(reader, *messages):
+    for message in messages:
+        reader.feed_data(json.dumps(message).encode() + b"\n")
+
+
+CONNECT = {"op": "connect", "id": 1, "device": "AA"}
+ARM = {"op": "arm", "id": 2, "command": PUMP_OFF, "request_id": "req-1"}
 
 
 @pytest.fixture
@@ -208,3 +264,157 @@ def test_ssh_backend_and_host_key_enforcement(config):
 def test_remote_python_must_be_absolute(config):
     with pytest.raises(ValueError, match="absolute"):
         Settings(**(config.model_dump() | {"ble_ssh_python": "python3"}))
+
+
+async def test_armed_command_is_sent_when_the_session_ends(config, tmp_path):
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    assert transport.protocol == remote_ble.EDGE_PROTOCOL == 2
+    assert await transport.arm(PUMP_OFF, "req-1") is True
+    await transport.send(PUMP_ON)
+    assert process.radio.commands == [PUMP_ON]  # arming writes nothing to the radio
+    process.stdin.close()  # the server vanishes mid-run
+    await process.wait()
+    # Radio refuses writes after close, so this proves the pump-off went first.
+    assert process.radio.commands == [PUMP_ON, PUMP_OFF]
+    assert process.radio.closed
+    [event] = guard_events(tmp_path)
+    assert event == {"at": event["at"], "request_id": "req-1", "sent": True, "error": None}
+    assert isinstance(event["at"], float)
+    await transport.close()
+
+
+async def test_disarmed_session_sends_nothing_on_end(config, tmp_path):
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    assert await transport.arm(PUMP_OFF, "req-1") is True
+    assert await transport.disarm() is True
+    process.stdin.close()
+    await process.wait()
+    assert process.radio.commands == []
+    assert process.radio.closed
+    assert guard_events(tmp_path) == []
+    await transport.close()
+
+
+async def test_idle_timeout_also_fires_the_armed_command(tmp_path):
+    radio = Radio("AA", tmp_path)
+    reader = asyncio.StreamReader()
+    feed(reader, CONNECT, ARM)  # then silence: no EOF, no heartbeat
+    replies = []
+    await edge_session(reader, replies.append, lambda *args: radio, tmp_path, idle_seconds=0.05)
+    assert [reply["ok"] for reply in replies if "id" in reply] == [True, True]
+    assert radio.commands == [PUMP_OFF]
+    assert radio.closed
+    [event] = guard_events(tmp_path)
+    assert (event["request_id"], event["sent"], event["error"]) == ("req-1", True, None)
+
+
+async def test_fired_events_are_reported_on_next_connect_and_cleared_by_ack(config, tmp_path):
+    first = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(first))
+    await transport.connect(lambda data: None)
+    assert transport.edge_events == ()
+    assert await transport.arm(PUMP_OFF, "req-1") is True
+    first.stdin.close()
+    await first.wait()
+    await transport.close()
+
+    second = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(second))
+    await transport.connect(lambda data: None)
+    [event] = transport.edge_events
+    assert (event["request_id"], event["sent"], event["error"]) == ("req-1", True, None)
+    assert event == guard_events(tmp_path)[0]
+    await transport.ack_events()
+    assert transport.edge_events == ()
+    assert guard_events(tmp_path) == []
+    assert transport.connected
+    await transport.close()
+
+    third = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(third))
+    await transport.connect(lambda data: None)
+    assert transport.edge_events == ()
+    await transport.close()
+
+
+async def test_old_edge_without_protocol_is_never_sent_arm(config, tmp_path):
+    process = OldEdgeProcess(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    assert transport.protocol == 1
+    assert await transport.arm(PUMP_OFF, "req-1") is False
+    assert await transport.disarm() is True  # nothing can be armed on an old edge
+    await transport.ack_events()
+    assert transport.connected
+    await transport.send(PUMP_ON)
+    assert process.radio.commands == [PUMP_ON]
+    assert not {"arm", "disarm", "ack"} & set(process.ops)
+    await transport.close()
+
+
+async def test_local_transports_need_no_guard(config, tmp_path):
+    simulator = SimulatedTransport()
+    for transport in (
+        NativeTransport("AA", tmp_path, run_root=tmp_path),
+        BleakTransport("AA", tmp_path),
+        simulator,
+    ):
+        assert transport.guard_required is False
+        assert await transport.arm(PUMP_OFF, "req-1") is True
+        assert await transport.disarm() is True
+        assert transport.edge_events == ()
+        assert await transport.ack_events() is None
+    assert simulator.commands == []
+    assert SSHTransport(config).guard_required is True
+
+
+async def test_halt_fires_the_armed_command_before_the_radio_stops(config, tmp_path):
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    assert await transport.arm(PUMP_OFF, "req-1") is True
+    assert await transport.halt() is True
+    # Radio refuses writes once halted, so this proves the pump-off went first.
+    assert process.radio.commands == [PUMP_OFF]
+    assert [event["sent"] for event in guard_events(tmp_path)] == [True]
+    await transport.close()
+
+
+async def test_failed_pump_off_is_still_recorded(tmp_path):
+    class DeadRadio(Radio):
+        async def send(self, command):
+            raise ConnectionError("radio lost")
+
+    radio = DeadRadio("AA", tmp_path)
+    reader = asyncio.StreamReader()
+    feed(reader, CONNECT, ARM)
+    reader.feed_eof()
+    await edge_session(reader, lambda item: None, lambda *args: radio, tmp_path)
+    assert radio.closed
+    [event] = guard_events(tmp_path)
+    assert event["sent"] is False
+    assert event["error"] == "ConnectionError: radio lost"
+
+
+async def test_termination_signal_still_fires_the_armed_command(tmp_path):
+    radio = Radio("AA", tmp_path)
+    reader = asyncio.StreamReader()
+    feed(reader, CONNECT, ARM)
+    armed = asyncio.Event()
+
+    def emit(message):
+        if message.get("id") == ARM["id"]:
+            armed.set()
+
+    session = edge_session(reader, emit, lambda *args: radio, tmp_path)
+    running = asyncio.create_task(remote_ble.run_until_signalled(session))
+    await armed.wait()
+    os.kill(os.getpid(), signal.SIGTERM)  # e.g. logind ending the SSH session's processes
+    await running
+    assert radio.commands == [PUMP_OFF]
+    assert radio.closed
+    assert [event["sent"] for event in guard_events(tmp_path)] == [True]

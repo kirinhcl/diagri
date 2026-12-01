@@ -241,6 +241,26 @@ class WriteTransport(Protocol):
         and its BLE session are both confirmed stopped. A timeout is not a confirmation."""
         ...
 
+    guard_required: bool
+    """True when the radio sits behind an edge (SSH): a pump run needs an armed pump-off."""
+
+    edge_events: tuple[dict[str, Any], ...]
+    """Pump-offs the edge sent on its own, reported at connect:
+    ``{"at": wall seconds, "request_id", "sent": bool, "error": str | None}``."""
+
+    async def arm(self, command: dict[str, Any], request_id: str) -> bool:
+        """Hand the edge a complete pump-off to send verbatim if the session ends.
+        False: not stored (old edge, closed link). Local transports return True."""
+        ...
+
+    async def disarm(self) -> bool:
+        """Drop the armed command. False: the edge may still send it."""
+        ...
+
+    async def ack_events(self) -> None:
+        """Let the edge forget ``edge_events`` once they are recorded."""
+        ...
+
 
 class SampleSource(Protocol):
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
