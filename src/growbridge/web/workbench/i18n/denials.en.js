@@ -68,7 +68,7 @@ export default {
   "msg.denial.approval_other_target.action": "Approve the current run sheet again.",
   "msg.denial.capabilities_changed": "The device's capabilities changed after the approval.",
   "msg.denial.capabilities_changed.action":
-    "To continue on the same run sheet, confirm it when you resume or hand back; to change the run sheet, switch to a new version.",
+    "A paused or manually controlled stage: resume or hand it back and confirm the renewal to go on with the same run sheet. If no confirmation is offered, the run sheet has blocking findings or the recovery number changed too: switch to a new run sheet version or stop the stage. A stage waiting for review: review the run sheet again and approve it once more.",
   "msg.denial.approval_recovery_changed": "The system went through a recovery after the approval.",
   "msg.denial.approval_recovery_changed.action": "Use “Record on-site check”, then approve again.",
   "msg.denial.safety_conflict": "The run sheet conflicts with a safety rule.",
