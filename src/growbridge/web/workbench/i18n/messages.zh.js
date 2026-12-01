@@ -55,7 +55,7 @@ export default {
   "msg.alert.stage_waiting": "阶段因为「{event}」自己停下了（{state}）。",
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
   "msg.alert.write_refused": "阶段的写入被拒绝：{refusal}。通道：{channel}。",
-  "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制）；该通道再次写入成功后告警会自动关闭。",
+  "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制并重启服务）；该通道再次写入成功后告警会自动关闭。启动时针对所有通道产生的那条告警，在设备控制打开后的下一次启动时关闭。",
   "msg.alert.auto_resume_pending": "阶段因断网、读数过期或重启而暂停；设备连续可达 {window_seconds} 后会自动恢复。",
   "msg.alert.auto_resume_pending.action": "如果要让它保持暂停，请在阶段页点“人工接管”。",
   "msg.alert.auto_resume_blocked": "阶段因断网、读数过期或重启而暂停；在满足这一条件之前不会自动恢复：{condition}。",

@@ -75,7 +75,7 @@ export default {
     "Open the stage page, deal with the reason shown, then continue the stage.",
   "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
   "msg.alert.write_refused.action":
-    "Remove that reason (for example, switch device control on); the alert closes once that channel is written again.",
+    "Remove that reason (for example, switch device control on and restart the service); the alert closes once that channel is written again. The alert raised at startup for every channel closes at the next start with device control on.",
   "msg.alert.auto_resume_pending":
     "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
   "msg.alert.auto_resume_pending.action":

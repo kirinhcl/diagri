@@ -107,7 +107,7 @@
 
 | 告警 | 级别 | 什么时候 |
 | --- | --- | --- |
-| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
+| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）；设备控制打开后的下一次启动时关闭，它打开期间，执行器对单个通道的 `controls_disabled` 拒绝不再另开告警。读不到阶段的告警保持打开。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
 | `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。运行单需要的本机开关（设备控制、自动浇水）关着时，它的消息码是 `auto_resume_blocked`：写明是哪个开关，而不是承诺会自动恢复，因为开关只有重启才会变。 |
 | `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；产生后立即关闭，通知已经发出：记录是那条历史事件。 |
 | `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。暂停此后等人处理，所以 `stage_waiting` 同时出现。 |
