@@ -59,8 +59,8 @@ CODES: dict[str, dict[str, Code]] = {
         "auto_resume_pending": Code(("stage_id", "reason", "window_seconds")),
         "auto_resumed": Code(("stage_id", "reason", "gap_seconds", "channels")),
         "auto_resume_expired": Code(("stage_id", "condition")),
-        # condition: an auto_irrigation.py CONDITIONS name, the not_run_reason of its task record
-        "auto_irrigation_missed": Code(("stage_id", "task_id", "due_at", "condition")),
+        # not_run_reason: an auto_irrigation.py CONDITIONS name, as its not_run task record has it
+        "auto_irrigation_missed": Code(("stage_id", "task_id", "due_at", "not_run_reason")),
         "task_deadline": Code(("task_id", "project_id", "role")),
         "device_test_restore_failed": Code(("greenhouse_id", "channel", "test_id")),
         "run_health": Code(("failures",)),

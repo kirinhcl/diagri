@@ -62,7 +62,7 @@ export default {
   "msg.alert.auto_resumed.action": "无需处理；阶段历史里列出了改回的内容。",
   "msg.alert.auto_resume_expired": "阶段在最长等待时间内没能自动恢复。最后一次不满足的条件：{condition}。",
   "msg.alert.auto_resume_expired.action": "请打开阶段页，处理这个条件，然后恢复阶段或人工接管。",
-  "msg.alert.auto_irrigation_missed": "一次自动浇水（{due_at} 到期）没能在两小时内执行。{condition}",
+  "msg.alert.auto_irrigation_missed": "一次自动浇水（{due_at} 到期）没能在两小时内执行。{not_run_reason}",
   "msg.alert.auto_irrigation_missed.action": "如果植物需要水，请人工浇水；允许补做时，也可以在阶段的任务列表里启动它。然后处理这个条件。",
   "msg.alert.task_deadline": "有一个研究任务过了截止时间，需要处理。",
   "msg.alert.task_deadline.action": "请打开项目里的这个任务，处理完或者关闭它。",

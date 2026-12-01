@@ -388,7 +388,7 @@ async def test_expiry_raises_auto_resume_expired_with_the_failing_condition(rig)
     assert rig.events_of()[-1] == "max_wait_expired" and rig.state() == "paused"
     (expired,) = [a for a in rig.book.open() if a.code == "auto_resume_expired"]
     assert expired.severity == "critical"
-    assert expired.params == {"stage_id": STAGE, "condition": "link"}
+    assert expired.params == {"stage_id": STAGE, "condition": "link_down"}
     assert "auto_resume_pending" not in rig.open_codes()
 
     rig.control.is_connected = True  # too late: the wait is over, a person decides
@@ -411,7 +411,7 @@ async def test_expiry_that_stops_the_stage_still_names_the_condition(rig):
 
     assert rig.state() == "stopped"
     (expired,) = rig.raised_with("auto_resume_expired")
-    assert expired[3] == {"stage_id": STAGE, "condition": "interlock"}
+    assert expired[3] == {"stage_id": STAGE, "condition": "interlocked"}
 
 
 # --- cost --------------------------------------------------------------------------------------

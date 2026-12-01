@@ -3,8 +3,9 @@
 The runtime calls ``auto_step`` every tick, right after the recovery check. ``AutoResume`` watches
 the active stage while it is paused and ``WorkflowService.auto_resume_reason_for`` (the one gate
 for that question) says the pause may end by itself. Every tick it looks at what costs nothing:
-the link, fresh readings, the pump interlock, the device-control switch, the clock and the
-longest wait. At most every ``AUTO_CHECK_SECONDS`` it asks the workflow again and, while the cheap
+the device-control switch, the link, fresh readings, the pump interlock (``readiness.py``, the
+same conditions automatic irrigation looks at, with the same names), the clock and the longest
+wait. At most every ``AUTO_CHECK_SECONDS`` it asks the workflow again and, while the cheap
 conditions hold, reads the device: its state must be readable and no action may stay unsettled.
 The stable window starts at the first read where everything holds and starts over whenever any
 condition fails; once it has held for the run sheet's ``sampling.interval_seconds`` the stage
@@ -34,11 +35,19 @@ from typing import TYPE_CHECKING, Any
 from growbridge.archive.clock import Clock
 from growbridge.auto_irrigation import AutoIrrigation
 from growbridge.edge_pump_off import EdgePumpOffs
-from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
+from growbridge.executor.freshness import AUTO_CHECK_SECONDS
 from growbridge.executor.outage import ClockTrust
 from growbridge.observer.alerts import AlertHook, Scope
 from growbridge.planning.writes import needs_device_writes
 from growbridge.ports import ControlPort, Denied, StageRuntime
+from growbridge.readiness import (
+    CONTROLS_DISABLED,
+    DEVICE_UNREADABLE,
+    INTERLOCKED,
+    LINK_DOWN,
+    READINGS_STALE,
+    device_unready,
+)
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
 
@@ -51,16 +60,16 @@ PENDING, RESUMED, EXPIRED = "auto_resume_pending", "auto_resumed", "auto_resume_
 EXPIRY_EVENT = "max_wait_expired"
 RESUME_EVENT = "auto_resume"
 DEADLINE = "max_wait"  # resets the window like any condition, but is never the one named
-CONDITIONS = (
-    "link",
-    "readings",
-    "interlock",
-    "controls",
-    "clock",
-    "state_unreadable",
-    "unsettled",
-    "refused",
-    "window",
+CONDITIONS = (  # the condition param of auto_resume_expired (autoResume.condition.<name>)
+    CONTROLS_DISABLED,  # device control is off and the run sheet writes to the device
+    LINK_DOWN,
+    READINGS_STALE,
+    INTERLOCKED,
+    "clock",  # the server clock stepped since the window started
+    DEVICE_UNREADABLE,
+    "unsettled",  # an action on the device is not settled
+    "refused",  # the resume checks refused the resume
+    "window",  # nothing failed, but the stable window had not passed yet
 )
 _ATTRIBUTE = "_auto_resume"  # the runtime's AutoResume lives on it (runtime.py has no lines left)
 _EDGE = "_edge_pump_offs"  # and so does its EdgePumpOffs
@@ -223,7 +232,7 @@ class AutoResume:
         try:
             failed = await self._device_failure(stage)
         except Exception:
-            _fail(watch, "state_unreadable")  # an error is not a pass; the tick reports it
+            _fail(watch, DEVICE_UNREADABLE)  # an error is not a pass; the tick reports it
             raise
         if failed is not None:
             _fail(watch, failed)
@@ -235,15 +244,11 @@ class AutoResume:
 
     def _quick_failure(self, stage: StageRuntime, mono: float, trusted: bool) -> str | None:
         """The first condition that does not hold among those that cost no device read."""
-        sheet, control = stage.run_sheet, self._control
-        if not control.connected():
-            return "link"
-        if not readings_fresh(control.readings(), mono, sheet.sampling.max_gap_seconds):
-            return "readings"
-        if control.interlocked():
-            return "interlock"
-        if needs_device_writes(sheet) and not control.controls_enabled():
-            return "controls"
+        sheet = stage.run_sheet
+        writes = needs_device_writes(sheet)
+        failed = device_unready(self._control, mono, sheet.sampling.max_gap_seconds, writes=writes)
+        if failed is not None:
+            return failed
         if not trusted:
             return "clock"
         paused_at = stage.paused_at
@@ -257,7 +262,7 @@ class AutoResume:
         try:
             await self._control.differences(expected)
         except Denied:
-            return "state_unreadable"
+            return DEVICE_UNREADABLE
         if await self._control.reconcile_unsettled():
             return "unsettled"
         return None

@@ -31,6 +31,7 @@ from growbridge.observer.alerts import AlertBook
 from growbridge.observer.stage_checks import STAGE_KINDS
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, occurrences
 from growbridge.ports import Actor, Denied, StageEvent, StageEventKind
+from growbridge.readiness import CONDITIONS as READINESS
 from growbridge.runtime_auto import CONDITIONS as RESUME_CONDITIONS
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
@@ -373,7 +374,7 @@ async def test_link_down_through_the_window_writes_not_run_and_alerts(rig, monke
     assert (record.outcome, record.not_run_reason) == ("not_run", "link_down")
     assert record.operator == AUTO_OPERATOR and record.done_at is None
     assert record.irrigation_request_id is None
-    params = {"stage_id": STAGE, "task_id": "water", "due_at": DUE, "condition": "link_down"}
+    params = {"stage_id": STAGE, "task_id": "water", "due_at": DUE, "not_run_reason": "link_down"}
     assert rig.missed() == [(MISSED, key_of(), "critical", MISSED, params)]
     (alert,) = rig.open_missed()
     assert alert.scope == ("stage", STAGE)
@@ -425,7 +426,12 @@ async def test_a_stage_the_system_paused_through_the_window_raises_the_missed_al
     assert rig.pump_writes() == []
     (record,) = rig.records()
     assert (record.outcome, record.not_run_reason) == ("not_run", "stage_paused")
-    params = {"stage_id": STAGE, "task_id": "water", "due_at": DUE, "condition": "stage_paused"}
+    params = {
+        "stage_id": STAGE,
+        "task_id": "water",
+        "due_at": DUE,
+        "not_run_reason": "stage_paused",
+    }
     assert rig.missed() == [(MISSED, key_of(), "critical", MISSED, params)]
 
 
@@ -716,5 +722,5 @@ def test_conditions_are_the_not_run_reasons_the_console_knows():
     known = json.loads(KNOWN_CODES.read_text(encoding="utf-8"))
     assert set(CONDITIONS) == set(known["tasks.notRun"])
     assert MISSED in known["alert.kind"]
-    # an alert's condition param is labelled from either list: they must not share a name
-    assert set(CONDITIONS).isdisjoint(RESUME_CONDITIONS)
+    # a condition both watchers look at has one name, whichever alert or record names it
+    assert set(READINESS) <= set(CONDITIONS) & set(RESUME_CONDITIONS)

@@ -197,7 +197,7 @@ test("messageView gives the text, then the details fold", () => {
 });
 
 test("a missed automatic irrigation names the condition its task record names", () => {
-  const params = { stage_id: "stage-1", task_id: "water", due_at: Date.UTC(2027, 0, 15, 6, 0) / 1000, condition: "link_down" };
+  const params = { stage_id: "stage-1", task_id: "water", due_at: Date.UTC(2027, 0, 15, 6, 0) / 1000, not_run_reason: "link_down" };
   for (const [lang, expected] of [["en", /link to the device was down/], ["zh", /与设备的连接断开了/]]) {
     const parts = messageParts(testCtx({ lang, timezone: "Europe/Helsinki" }), "alert", "auto_irrigation_missed", params);
     assert.equal(parts.known, true, lang);
@@ -206,9 +206,13 @@ test("a missed automatic irrigation names the condition its task record names", 
     assert.ok(!parts.text.includes("—") && !parts.text.includes("{"), parts.text);
     assert.ok(parts.action, lang);
   }
-  // an auto-resume expiry still reads its own condition
-  const resume = messageParts(testCtx({ lang: "en" }), "alert", "auto_resume_expired", { stage_id: "s", condition: "link" });
-  assert.ok(!resume.text.includes(testCtx({ lang: "en" }).t("common.unknown")), resume.text);
+  // the same condition in an auto-resume expiry reads as the condition that should have held
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const resume = messageParts(ctx, "alert", "auto_resume_expired", { stage_id: "s", condition: "link_down" });
+    assert.ok(resume.text.includes(ctx.t("autoResume.condition.link_down")), `${lang}: ${resume.text}`);
+    assert.ok(!resume.text.includes(ctx.t("tasks.notRun.link_down")), `${lang}: ${resume.text}`);
+  }
 });
 
 test("a refused write names its reason in the text, without blaming the device", () => {

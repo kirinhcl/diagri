@@ -50,7 +50,7 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.models import TaskRecord
 from growbridge.archive.store import Archive
 from growbridge.config import Settings
-from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
+from growbridge.executor.freshness import AUTO_CHECK_SECONDS
 from growbridge.irrigation_run import (
     PlannedRun,
     add_record,
@@ -62,6 +62,14 @@ from growbridge.observer.alerts import AlertHook, Scope
 from growbridge.planning import manual_tasks
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence
 from growbridge.ports import ControlPort, Denied, StageRuntime
+from growbridge.readiness import (
+    CONTROLS_DISABLED,
+    DEVICE_UNREADABLE,
+    INTERLOCKED,
+    LINK_DOWN,
+    READINGS_STALE,
+    device_unready,
+)
 from growbridge.workflow.auto_resume import paused_by_operator
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
@@ -74,11 +82,12 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
     "auto_irrigation_disabled",  # the local switch for automatic irrigation is off
     "stage_not_running",  # an operator paused the stage or took it over (deliberate)
     "stage_paused",  # the system paused the stage or put it into its recovery check
-    "controls_disabled",  # the local switch for device control is off
-    "link_down",  # the link to the device was down
-    "readings_stale",  # no fresh reading arrived from the device
-    "interlocked",  # the pump interlock was set: an earlier pump-off was not confirmed
-    "device_unreadable",  # the device state could not be read
+    # readiness.py: AutoResume looks at the next five too, and names them the same
+    CONTROLS_DISABLED,  # the local switch for device control is off
+    LINK_DOWN,  # the link to the device was down
+    READINGS_STALE,  # no fresh reading arrived from the device
+    INTERLOCKED,  # the pump interlock was set: an earlier pump-off was not confirmed
+    DEVICE_UNREADABLE,  # the device state could not be read
     "edge_guard_unavailable",  # the edge could not pre-store the pump-off
     "irrigation_running",  # another pump run was still running
     "irrigation_too_soon",  # the pump cooldown after the last run had not passed
@@ -94,13 +103,13 @@ _BY_REASON = {  # a refusal's reason, then its code, names the condition
     "irrigation_running": "irrigation_running",
     "irrigation_too_soon": "irrigation_too_soon",
     "irrigation_attempts_exhausted": "attempts_exhausted",
-    "state_unreadable": "device_unreadable",
+    "state_unreadable": DEVICE_UNREADABLE,
 }
 _BY_CODE = {
-    "controls_disabled": "controls_disabled",
-    "not_connected": "link_down",
-    "stale": "readings_stale",
-    "interlock": "interlocked",
+    "controls_disabled": CONTROLS_DISABLED,
+    "not_connected": LINK_DOWN,
+    "stale": READINGS_STALE,
+    "interlock": INTERLOCKED,
     "edge_guard": "edge_guard_unavailable",
 }
 TIME_FORMAT = "%Y-%m-%d %H:%M"  # the due time in an alert's English text, in the sheet's zone
@@ -273,11 +282,11 @@ class AutoIrrigation:
             await self._control.read_state()
         except Denied as refusal:
             for item in waiting:
-                self._fail(item, "device_unreadable", refusal)
+                self._fail(item, DEVICE_UNREADABLE, refusal)
             return
         except Exception:
             for item in waiting:
-                self._fail(item, "device_unreadable")
+                self._fail(item, DEVICE_UNREADABLE)
             raise  # an error is not a pass; the tick reports it
         if self._stopped:
             return  # the runtime began to stop while the device was read
@@ -294,14 +303,9 @@ class AutoIrrigation:
             return "auto_irrigation_disabled"
         if stage.state is not StageState.RUNNING or stage.right_number is None:
             return "stage_not_running" if self._held_by_a_person(stage) else "stage_paused"
-        if not control.controls_enabled():
-            return "controls_disabled"
-        if not control.connected():
-            return "link_down"
-        if not readings_fresh(control.readings(), mono, stage.run_sheet.sampling.max_gap_seconds):
-            return "readings_stale"
-        if control.interlocked():
-            return "interlocked"
+        failed = device_unready(control, mono, stage.run_sheet.sampling.max_gap_seconds)
+        if failed is not None:
+            return failed
         if control.irrigating():
             return "irrigation_running"  # a person's run: the control service would refuse it
         return None
@@ -413,7 +417,7 @@ class AutoIrrigation:
             "stage_id": stage.stage_id,
             "task_id": item.task_id,
             "due_at": item.due_at,
-            "condition": condition,
+            "not_run_reason": condition,
         }
         log.warning("%s", message)
         if condition in DELIBERATE:

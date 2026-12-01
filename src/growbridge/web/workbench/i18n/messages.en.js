@@ -89,7 +89,7 @@ export default {
   "msg.alert.auto_resume_expired.action":
     "Open the stage page, deal with that condition, then resume the stage or take it over.",
   "msg.alert.auto_irrigation_missed":
-    "An automatic irrigation due at {due_at} did not run within its two-hour window. {condition}",
+    "An automatic irrigation due at {due_at} did not run within its two-hour window. {not_run_reason}",
   "msg.alert.auto_irrigation_missed.action":
     "Water by hand if the plants need it, or start it from the stage's task list if it may still be made up; then deal with the condition.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",
