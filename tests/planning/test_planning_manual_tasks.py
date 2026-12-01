@@ -223,3 +223,55 @@ def test_a_partial_run_says_why_and_is_never_done_in_time():
         record(water, "partial", done_at=water.due_at, ran_seconds=2.0)
     with pytest.raises(ValidationError):  # and only a partial one does
         record(water, ended_early="hand-over")
+
+
+def _not_run(item, recorded_at, **fields):
+    fields.setdefault("not_run_reason", "link_down")
+    return record(
+        item,
+        outcome="not_run",
+        recorded_at=recorded_at,
+        **fields,
+    )
+
+
+def test_not_run_needs_a_reason_and_no_done_at():
+    (item, *_) = mt.occurrences(sheet(), START, START + DAY)
+    good = _not_run(item, item.due_at + 60)
+    assert good.outcome == "not_run" and good.not_run_reason == "link_down"
+    for bad in (
+        {"not_run_reason": None},
+        {"not_run_reason": ""},
+        {"done_at": item.due_at},
+        {"ended_early": "x"},
+    ):
+        with pytest.raises(ValidationError):
+            TaskRecord(
+                **{**good.model_dump(), **bad},
+            )
+    with pytest.raises(ValidationError):  # a reason belongs to not_run only
+        record(item, outcome="done", not_run_reason="link_down")
+    with pytest.raises(ValidationError):
+        record(item, outcome="skipped", not_run_reason="link_down")
+
+
+def test_not_run_counts_as_missed():
+    items = mt.occurrences(sheet(), START, START + DAY)
+    water = next(i for i in items if i.task_id == "water")
+    now = water.due_at + 600
+    records = [_not_run(water, now)]
+    (row,) = [r for r in mt.statuses([water], records, now, START + DAY)]
+    assert row[2] == "not_run"
+    assert mt.missed([water], records, START + DAY, now) == (1, 1, {"irrigation": 1})
+
+
+def test_a_later_human_record_overrides_not_run():
+    items = mt.occurrences(sheet(), START, START + DAY)
+    water = next(i for i in items if i.task_id == "water")
+    now = water.due_at + 900
+    records = [
+        _not_run(water, water.due_at + 60),
+        record(water, outcome="done", done_at=water.due_at + 600, recorded_at=now - 60),
+    ]
+    assert mt.statuses([water], records, now, START + DAY)[0][2] == "done"
+    assert mt.missed([water], records, START + DAY, now) == (0, 1, {})

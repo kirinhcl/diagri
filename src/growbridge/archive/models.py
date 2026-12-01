@@ -396,7 +396,8 @@ class TaskRecord(Model):
     ``due_at`` names the occurrence (UTC); ``done_at`` is when it was done, as the operator
     states it, never later than when it was recorded. A planned irrigation run from the stage
     page records the action request in ``irrigation_request_id`` and the seconds the pump ran;
-    a run cut short or not confirmed is ``partial``, with why in ``ended_early``.
+    a run cut short or not confirmed is ``partial``, with why in ``ended_early``. ``not_run`` is
+    the system saying a run did not happen (``not_run_reason``); ``skipped`` is a person's decision.
     """
 
     id: str
@@ -405,7 +406,7 @@ class TaskRecord(Model):
     task_id: str
     kind: TaskKind
     due_at: float
-    outcome: Literal["done", "skipped", "partial"]
+    outcome: Literal["done", "skipped", "partial", "not_run"]
     done_at: float | None = None
     operator: str
     recorded_at: float
@@ -416,11 +417,17 @@ class TaskRecord(Model):
     # a message code for ended_early (task_end family); old records have none
     ended_early_code: str | None = None
     ended_early_params: dict[str, Any] = Field(default_factory=dict)
+    # ``not_run``: the system did not run it (not a person skipping it), and the condition why
+    not_run_reason: str | None = None
 
     @model_validator(mode="after")
     def _done_has_a_time(self) -> "TaskRecord":
-        if (self.outcome != "skipped") != (self.done_at is not None):
-            raise ValueError("a done or partial task has a done_at time, a skipped one has none")
+        if (self.outcome not in ("skipped", "not_run")) != (self.done_at is not None):
+            raise ValueError(
+                "a done or partial task has a done_at time, a skipped or not-run one has none"
+            )
+        if (self.outcome == "not_run") != bool(self.not_run_reason):
+            raise ValueError("a not-run task names the condition why, and only a not-run one")
         if (self.outcome == "partial") != (self.ended_early is not None):
             raise ValueError("a partial task says why it ended early, and only a partial one")
         require_finite(self, "Task record")

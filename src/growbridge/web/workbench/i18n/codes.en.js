@@ -96,6 +96,7 @@ export default {
   "tasks.status.skipped": "Skipped",
   "tasks.status.missed": "Missed",
   "tasks.status.partial": "Partial",
+  "tasks.status.not_run": "Not run",
   "tasks.status.in_progress": "In progress",
   "tasks.status.remote_queued": "Queued remotely",
   "tasks.status.computing": "Computing",

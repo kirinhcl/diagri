@@ -96,6 +96,7 @@ export default {
   "tasks.status.skipped": "已跳过",
   "tasks.status.missed": "已错过",
   "tasks.status.partial": "部分完成",
+  "tasks.status.not_run": "未执行",
   "tasks.status.in_progress": "进行中",
   "tasks.status.remote_queued": "远程排队中",
   "tasks.status.computing": "计算中",

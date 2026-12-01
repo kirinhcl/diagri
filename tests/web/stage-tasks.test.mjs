@@ -271,3 +271,16 @@ test("the task row shows the reason given", () => {
   assert.ok(visibleText(element).includes("pump <b>broken</b>"), visibleText(element));
   assert.equal(elements(element, "b").length, 0, "escaped as text");
 });
+
+test("a record the system did not run shows 'not run' and why, and no run button", () => {
+  const record = { ...RECORD, outcome: "not_run", done_at: null, operator: "system:auto-irrigation", not_run_reason: "link_down", irrigation_request_id: null };
+  const ctx = { ...testCtx({ lang: "zh", now: NOW }), notify: () => {} };
+  const env = { ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} };
+  const element = tasksView(env, body({ occurrences: [row({ task_id: "irrigate-daily", seconds: 600, status: "not_run", record })] }));
+  const text = visibleText(element);
+  assert.match(text, /未执行/);
+  assert.doesNotMatch(text, /link_down/);
+  assert.match(visibleTextIncludingDetails(element), /link_down/);
+  assert.equal(rowActions(row({ status: "not_run" }), body()).irrigate, false);
+  assertNoLeaks(element);
+});

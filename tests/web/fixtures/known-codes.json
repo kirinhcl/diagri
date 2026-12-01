@@ -53,7 +53,7 @@
   "channel": ["light", "exhaust", "fan", "pump"],
   "metric": ["temp", "humi", "vpd", "co2", "ppfd", "tempSoil"],
   "severity": ["critical", "warning", "info"],
-  "tasks.status": ["upcoming", "open", "done", "late", "skipped", "partial", "missed"],
+  "tasks.status": ["upcoming", "open", "done", "late", "skipped", "partial", "not_run", "missed"],
   "tasks.kind": ["irrigation", "measurement", "photo"],
   "entry": ["lan", "overlay"],
   "evidence.class": ["handbook", "paper", "local"],

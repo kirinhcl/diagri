@@ -186,7 +186,7 @@ def _manual_summary(deps: Deps, stage) -> dict:
         kind = counts.setdefault(item.kind, {})
         kind[state] = kind.get(state, 0) + 1
     missed, judged, _ = manual_tasks.missed(items, records, end, deps.clock.now())
-    # judged: occurrences settled now (done, late, skipped or past their deadline)
+    # judged: occurrences settled now (done, late, skipped, not run or past their deadline)
     return {"planned": len(items), "by_kind": counts, "judged": judged, "not_done_in_time": missed}
 
 

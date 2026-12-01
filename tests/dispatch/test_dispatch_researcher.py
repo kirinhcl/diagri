@@ -1041,3 +1041,36 @@ async def test_the_freeze_tool_holds_the_planned_tasks_and_their_records(env):
     }
     files = env.archive.snapshot(shot["snapshot_id"]).files
     assert {"manual_tasks.jsonl", "task_records.jsonl"} <= set(files)
+
+
+async def test_not_run_appears_in_the_dataset_export(env):
+    """A system "did not run" record reaches the frozen snapshot's task_records.jsonl whole,
+    reads back, and counts as not done for the manual-task check."""
+    from growbridge.archive.models import TaskRecord
+    from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence, missed
+
+    name = "e1"
+    env.stage_for(name)
+    item = Occurrence(task_id="water", kind="irrigation", due_at=START + 1)
+    env.archive.add_task_record(
+        TaskRecord(
+            id="rec-not-run",
+            experiment_id=name,
+            stage_id="stage-1",
+            task_id="water",
+            kind="irrigation",
+            due_at=item.due_at,
+            outcome="not_run",
+            not_run_reason="link_down",
+            operator="system:auto-irrigation",
+            recorded_at=item.due_at + 5,
+        )
+    )
+    env.clock.wall = START + 10 + ON_TIME_SECONDS + 1
+    shot = snapshots.freeze(
+        env.archive, name, env.clock, START, START + 10, 1, 2, schedule=[item]
+    )
+    path = env.archive.root / "snapshots" / shot.id / "task_records.jsonl"
+    rows = [TaskRecord.model_validate_json(x) for x in path.read_text().splitlines()]
+    assert [(r.outcome, r.not_run_reason) for r in rows] == [("not_run", "link_down")]
+    assert missed([item], rows, START + 10, env.clock.wall) == (1, 1, {"irrigation": 1})
