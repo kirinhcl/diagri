@@ -14,7 +14,8 @@ const REASON_CHARS = 200; // the server keeps a note up to this long
 export const AHEAD_SECONDS = 86400; // upcoming occurrences are listed one day ahead
 export const SHOWN_ROWS = 9; // three days of a typical sheet; older occurrences fold away
 const DONE = new Set(["done", "late"]);
-// a planned irrigation runs once per occurrence and never after its deadline (then "missed")
+// a planned irrigation runs once per occurrence and never after its deadline (then "missed"); one
+// the system did not run ("not_run") stays open to a person until its deadline, as on the server
 const RUNNABLE = new Set(["upcoming", "open"]);
 const PILL = { done: "pill-active", late: "pill-waiting", open: "pill-waiting", missed: "pill-onsite", skipped: "pill-onsite", not_run: "pill-onsite", partial: "pill-onsite", upcoming: "" };
 
@@ -30,8 +31,15 @@ export function rowActions(row, body) {
   const due = (body.now || 0) >= row.due_at - (body.early_seconds || 0);
   const started = body.stage_state !== "pending_review";
   const record = due && started;
-  const irrigate = record && row.kind === "irrigation" && Boolean(row.seconds) && body.stage_state === "running" && RUNNABLE.has(row.status);
+  const irrigate = record && row.kind === "irrigation" && Boolean(row.seconds) && body.stage_state === "running" && runnable(row, body);
   return { record, irrigate };
+}
+
+// A not_run row's deadline: the stage end plus the on-time window when it may be made up, else
+// its own window, which has passed by the time the system says it did not run.
+function runnable(row, body) {
+  if (RUNNABLE.has(row.status)) return true;
+  return row.status === "not_run" && typeof row.deadline_at === "number" && (body.now || 0) <= row.deadline_at;
 }
 
 // After a planned run: done, partial (cut short or not confirmed), or nothing recorded (it never

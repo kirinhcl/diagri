@@ -21,7 +21,8 @@ Alerts, scoped to the stage and keyed by its id:
   window cannot complete, and the alert must say what kept the stage paused before that.
 
 The same step also hands the edge's pump-off reports to ``EdgePumpOffs`` (``edge_pump_off.py``),
-which records what they change in the stage records.
+which records what they change in the stage records, and runs the planned irrigations marked
+automatic through ``AutoIrrigation`` (``auto_irrigation.py``).
 """
 
 import logging
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from growbridge.archive.clock import Clock
+from growbridge.auto_irrigation import AutoIrrigation
 from growbridge.edge_pump_off import EdgePumpOffs
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
 from growbridge.executor.outage import ClockTrust
@@ -61,6 +63,7 @@ CONDITIONS = (
 )
 _ATTRIBUTE = "_auto_resume"  # the runtime's AutoResume lives on it (runtime.py has no lines left)
 _EDGE = "_edge_pump_offs"  # and so does its EdgePumpOffs
+_IRRIGATION = "_auto_irrigation"  # and its AutoIrrigation
 
 Signature = tuple[str, StageState, float | None] | None
 
@@ -290,8 +293,10 @@ class AutoResume:
 
 
 async def auto_step(runtime: "Runtime") -> None:
-    """The runtime's auto step: AutoResume, then the edge's pump-off reports (``EdgePumpOffs``,
-    which runs even when AutoResume fails). Both are made on the first tick and kept on it."""
+    """The runtime's auto step: AutoResume, the edge's pump-off reports (``EdgePumpOffs``), then
+    the automatic irrigation (``AutoIrrigation``). Each runs even when an earlier one failed; the
+    first failure is raised for the tick to report, a later one is logged. All three are made on
+    the first tick and kept on the runtime."""
     auto = getattr(runtime, _ATTRIBUTE, None)
     if auto is None:
         auto = AutoResume(
@@ -302,10 +307,32 @@ async def auto_step(runtime: "Runtime") -> None:
     if edge is None:
         edge = EdgePumpOffs(runtime.workflow, runtime.control, runtime.archive, runtime.clock)
         setattr(runtime, _EDGE, edge)
-    try:
-        await auto.step()
-    finally:
-        await edge.step()
+    failure: Exception | None = None
+    for part in (auto.step, edge.step, _irrigation(runtime).step):
+        try:
+            await part()
+        except Exception as error:  # a cancellation is not caught: a stopped runtime stops here
+            if failure is not None:
+                log.exception("a further part of the auto step failed")
+            failure = failure or error
+    if failure is not None:
+        raise failure
+
+
+def _irrigation(runtime: "Runtime") -> AutoIrrigation:
+    irrigation = getattr(runtime, _IRRIGATION, None)
+    if irrigation is None:
+        irrigation = AutoIrrigation(
+            runtime.workflow,
+            runtime.control,
+            runtime.archive,
+            runtime.clock,
+            runtime._alert,
+            runtime.settings,
+            runtime.resolve_alert,
+        )
+        setattr(runtime, _IRRIGATION, irrigation)
+    return irrigation
 
 
 def _due(last: float | None, mono: float) -> bool:

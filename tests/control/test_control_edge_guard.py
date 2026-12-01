@@ -32,13 +32,13 @@ from growbridge.archive.models import (
 from growbridge.archive.store import Archive
 from growbridge.control.priority_gate import NORMAL
 from growbridge.control.service import ControlService
+from growbridge.irrigation_run import planned_request_id, ran
 from growbridge.ports import ActionRequest, Actor, Denied, RightScope
 from growbridge.runtime_auto import auto_step
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
 from growbridge.sim.fixtures import make_protocol, make_run_sheet
-from growbridge.workbench.manual_tasks import _ran, planned_request_id
 from growbridge.workflow.service import WorkflowService
 
 DEVICE = "SIMULATED"
@@ -382,6 +382,7 @@ class Records:
             control=self.edge.service,
             clock=self.edge.clock,
             archive=self.archive,
+            settings=self.edge.bridge.settings,
             _alert=lambda *args, **kwargs: True,
             resolve_alert=lambda *args, **kwargs: True,
         )
@@ -437,7 +438,7 @@ class Records:
             recorded_at=now,
             done_at=min(now, action.sent_at or now),
             irrigation_request_id=action.request_id,
-            **_ran(action),
+            **ran(action),
         )
         self.archive.add_task_record(record)
         return record

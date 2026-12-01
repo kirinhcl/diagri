@@ -161,6 +161,15 @@
       ],
       "action": true
     },
+    "auto_irrigation_missed": {
+      "params": [
+        "stage_id",
+        "task_id",
+        "due_at",
+        "condition"
+      ],
+      "action": true
+    },
     "task_deadline": {
       "params": [
         "task_id",

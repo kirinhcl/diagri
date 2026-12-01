@@ -4,7 +4,7 @@
 // param shows a dash; a key or a code is never printed as text.
 import { METRICS } from "./chart-math.js";
 import { formatDuration, formatNumber, levelText } from "./format.js";
-import { labelOr, textOr } from "./i18n.js";
+import { hasLabel, labelOr, textOr } from "./i18n.js";
 import { unitText } from "./pages/safety-text.js";
 import { h } from "./ui/dom.js";
 import { roleLabel } from "./ui/names.js";
@@ -46,6 +46,13 @@ function sensorValue(ctx, v, params) {
   const metric = METRICS.find((m) => m.key === params?.sensor);
   if (!metric) return String(v);
   return `${formatNumber(v, metric.precision, ctx.lang)} ${metric.unit}`;
+}
+
+// The condition an alert names: an auto-resume condition (auto_resume_expired), or the condition
+// an automatic irrigation's not_run record names (auto_irrigation_missed). The two lists share no
+// name (tests/test_auto_irrigation.py checks it).
+function conditionText(ctx, v) {
+  return hasLabel(ctx.t, "autoResume.condition", v) ? labelOr(ctx.t, "autoResume.condition", v) : labelOr(ctx.t, "tasks.notRun", v);
 }
 
 function problem(ctx, p) {
@@ -97,7 +104,7 @@ const EXACT = {
   task_kind: labelled("tasks.kind"),
   source_kind: labelled("findingSource"),
   step: labelled("tickStep"),
-  condition: labelled("autoResume.condition"),
+  condition: guarded(isText, conditionText),
   signal: labelled("heartbeat"),
   failures: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "probe", x) : DASH)),
   channels: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "channel", x) : DASH)),

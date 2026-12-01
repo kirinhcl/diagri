@@ -155,7 +155,7 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
     # runtime_agents builds these two families from the outcome; a literal scan cannot see them
     for family in ("agent_task", "audit_task"):
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 38
+    assert len(CODES["alert"]) == 39
 
 
 def literal_text(node: ast.expr | None) -> str | None:
@@ -240,8 +240,9 @@ def test_every_receipt_and_task_end_code_is_registered() -> None:
     receipt, task_end = emitted_codes(src / "control")
     manual_receipt, manual_end = emitted_codes(src / "workbench")
     _, edge_end = emitted_codes(src / "edge_pump_off.py")  # the edge's correction of a record
+    _, planned_end = emitted_codes(src / "irrigation_run.py")  # a planned run's record
     receipt |= manual_receipt
-    task_end |= manual_end | edge_end | COMPUTED_TASK_END
+    task_end |= manual_end | edge_end | planned_end | COMPUTED_TASK_END
     assert receipt <= set(CODES["receipt"]), receipt - set(CODES["receipt"])
     assert task_end <= set(CODES["task_end"]), task_end - set(CODES["task_end"])
     # and the registry lists nothing the server never sends

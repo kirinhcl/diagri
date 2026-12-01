@@ -195,3 +195,18 @@ test("messageView gives the text, then the details fold", () => {
   assert.equal(nodes.length, 2);
   assert.match(nodes[1].className ?? nodes[1].getAttribute?.("class"), /tech-details/);
 });
+
+test("a missed automatic irrigation names the condition its task record names", () => {
+  const params = { stage_id: "stage-1", task_id: "water", due_at: Date.UTC(2027, 0, 15, 6, 0) / 1000, condition: "link_down" };
+  for (const [lang, expected] of [["en", /link to the device was down/], ["zh", /与设备的连接断开了/]]) {
+    const parts = messageParts(testCtx({ lang, timezone: "Europe/Helsinki" }), "alert", "auto_irrigation_missed", params);
+    assert.equal(parts.known, true, lang);
+    assert.match(parts.text, expected, `${lang}: ${parts.text}`);
+    assert.match(parts.text, /08:00/, `${lang}: ${parts.text}`);
+    assert.ok(!parts.text.includes("—") && !parts.text.includes("{"), parts.text);
+    assert.ok(parts.action, lang);
+  }
+  // an auto-resume expiry still reads its own condition
+  const resume = messageParts(testCtx({ lang: "en" }), "alert", "auto_resume_expired", { stage_id: "s", condition: "link" });
+  assert.ok(!resume.text.includes(testCtx({ lang: "en" }).t("common.unknown")), resume.text);
+});
