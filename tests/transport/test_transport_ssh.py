@@ -418,3 +418,85 @@ async def test_termination_signal_still_fires_the_armed_command(tmp_path):
     assert radio.commands == [PUMP_OFF]
     assert radio.closed
     assert [event["sent"] for event in guard_events(tmp_path)] == [True]
+
+
+class SlowRadio(Radio):
+    """A pump-off that takes a few GATT writes: signals can land while it is being sent."""
+
+    seconds = 0.3
+
+    def __init__(self, device, data_dir):
+        super().__init__(device, data_dir)
+        self.sending = asyncio.Event()
+
+    async def send(self, command):
+        self.sending.set()
+        await asyncio.sleep(self.seconds)
+        await super().send(command)
+
+
+async def signalled_session(radio, tmp_path, *messages, idle_seconds=remote_ble.EDGE_IDLE_SECONDS):
+    """Start a session under the signal handlers; return it once ``messages`` are answered."""
+    reader = asyncio.StreamReader()
+    feed(reader, *messages)
+    answered = asyncio.Event()
+
+    def emit(message):
+        if message.get("id") == ARM["id"]:
+            answered.set()
+
+    session = edge_session(reader, emit, lambda *args: radio, tmp_path, idle_seconds=idle_seconds)
+    running = asyncio.create_task(remote_ble.run_until_signalled(session))
+    await answered.wait()
+    return running
+
+
+async def test_second_signal_during_the_pump_off_does_not_abort_it(tmp_path):
+    radio = SlowRadio("AA", tmp_path)
+    running = await signalled_session(radio, tmp_path, CONNECT, ARM)
+    os.kill(os.getpid(), signal.SIGTERM)
+    await radio.sending.wait()  # the session is ending and the pump-off is being written
+    await asyncio.sleep(0.05)
+    os.kill(os.getpid(), signal.SIGHUP)
+    await running
+    assert radio.commands == [PUMP_OFF]
+    assert [(event["sent"], event["error"]) for event in guard_events(tmp_path)] == [(True, None)]
+    assert radio.closed
+
+
+async def test_signal_during_the_halt_pump_off_does_not_abort_it(tmp_path):
+    radio = SlowRadio("AA", tmp_path)
+    running = await signalled_session(radio, tmp_path, CONNECT, ARM, {"op": "halt", "id": 3})
+    await radio.sending.wait()  # the halt op is sending the pump-off before it halts
+    os.kill(os.getpid(), signal.SIGTERM)
+    await running
+    assert radio.commands == [PUMP_OFF]
+    assert [(event["sent"], event["error"]) for event in guard_events(tmp_path)] == [(True, None)]
+    assert radio.closed
+
+
+async def test_signal_during_the_idle_pump_off_does_not_abort_it(tmp_path):
+    radio = SlowRadio("AA", tmp_path)
+    running = await signalled_session(radio, tmp_path, CONNECT, ARM, idle_seconds=0.05)
+    await radio.sending.wait()  # the idle timeout ended the session; the pump-off is going out
+    os.kill(os.getpid(), signal.SIGTERM)
+    await running
+    assert radio.commands == [PUMP_OFF]
+    assert [(event["sent"], event["error"]) for event in guard_events(tmp_path)] == [(True, None)]
+    assert radio.closed
+
+
+async def test_pump_off_wait_is_still_bounded_after_a_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(remote_ble, "EDGE_SEND_SECONDS", 0.2)
+    radio = SlowRadio("AA", tmp_path)
+    radio.seconds = 3600  # a write that never completes
+    running = await signalled_session(radio, tmp_path, CONNECT, ARM)
+    os.kill(os.getpid(), signal.SIGTERM)
+    await radio.sending.wait()
+    os.kill(os.getpid(), signal.SIGHUP)
+    await asyncio.wait_for(running, 5)
+    assert radio.commands == []
+    [event] = guard_events(tmp_path)
+    assert event["sent"] is False
+    assert event["error"].startswith("TimeoutError")
+    assert radio.closed

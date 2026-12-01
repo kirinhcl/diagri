@@ -242,6 +242,32 @@ def _logged_event(line):
     return {"at": None, "request_id": None, "sent": None, "error": f"Unreadable: {line[:200]}"}
 
 
+async def _send_through_cancellation(transport, command):
+    """Send ``command`` within EDGE_SEND_SECONDS, even if the caller is cancelled meanwhile.
+
+    Returns the outcome and the cancellation to re-raise once it is logged (or None).
+    ``asyncio.wait`` never cancels the send itself, so only the deadline can stop it.
+    """
+    loop = asyncio.get_running_loop()
+    sending = asyncio.ensure_future(transport.send(command))
+    deadline = loop.time() + EDGE_SEND_SECONDS
+    interrupted = None
+    while not sending.done() and (left := deadline - loop.time()) > 0:
+        try:
+            await asyncio.wait({sending}, timeout=left)
+        except asyncio.CancelledError as cancel:
+            interrupted = cancel  # keep waiting: an aborted pump-off is never retried
+    if not sending.done():
+        sending.cancel()
+        error = f"TimeoutError: not sent within {EDGE_SEND_SECONDS:g} s"
+        return {"sent": False, "error": error}, interrupted
+    if sending.cancelled():
+        return {"sent": False, "error": "Cancelled before the send finished"}, interrupted
+    if (failure := sending.exception()) is not None:
+        return {"sent": False, "error": f"{type(failure).__name__}: {failure}"}, interrupted
+    return {"sent": True, "error": None}, interrupted
+
+
 class EdgeGuard:
     """The pump-off armed for this session, and the log of the ones the edge sent.
 
@@ -262,18 +288,22 @@ class EdgeGuard:
         self.armed = None
 
     async def fire(self, transport):
-        """Send the armed command on the still-open radio, then log the outcome either way."""
+        """Send the armed command on the still-open radio, then log the outcome either way.
+
+        A cancellation (a second signal, say) never aborts the pump-off: it is re-raised
+        only after the send finished or ran out of time and the outcome is logged.
+        """
         if self.armed is None:
             return
         (command, request_id), self.armed = self.armed, None
         outcome = {"sent": False, "error": "Interrupted before the send finished"}
+        interrupted = None
         try:
-            await asyncio.wait_for(transport.send(command), EDGE_SEND_SECONDS)
-            outcome = {"sent": True, "error": None}
-        except Exception as error:
-            outcome = {"sent": False, "error": f"{type(error).__name__}: {error}"}
+            outcome, interrupted = await _send_through_cancellation(transport, command)
         finally:
             self._append({"at": time.time(), "request_id": request_id, **outcome})
+        if interrupted is not None:
+            raise interrupted
 
     def events(self):
         return [_logged_event(line) for line in self._lines()]
