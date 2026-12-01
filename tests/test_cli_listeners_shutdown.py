@@ -160,7 +160,8 @@ def test_a_hook_that_does_not_finish_in_its_budget_gives_way_to_the_bridge_stop(
             await asyncio.Event().wait()
 
     monkeypatch.setattr(runtime_auto, "SHUTDOWN_HOOK_SECONDS", 0.05)
-    hook = runtime_auto.before_bridge_closes(SimpleNamespace(_auto_irrigation=Irrigation()))
+    runtime = SimpleNamespace(_auto_irrigation=Irrigation(), control=Control(irrigating=False))
+    hook = runtime_auto.before_bridge_closes(runtime)
 
     async def bounded() -> None:
         await asyncio.wait_for(hook(), timeout=LIMIT / 4)
@@ -169,6 +170,37 @@ def test_a_hook_that_does_not_finish_in_its_budget_gives_way_to_the_bridge_stop(
         asyncio.run(bounded())
 
     assert "pump may still be on" in caplog.text
+
+
+class Control:
+    def __init__(self, irrigating: bool):
+        self.running = irrigating
+
+    def irrigating(self) -> bool:
+        return self.running
+
+
+def test_the_hook_lets_a_cancelled_run_switch_the_pump_off_before_the_bridge_stops():
+    """uvicorn cancels the requests still open after its drain and does not wait for them: a
+    person's irrigation request is then switching the pump off, over the bridge still open."""
+    order: list[str] = []
+    control = Control(irrigating=True)
+    hook = runtime_auto.before_bridge_closes(SimpleNamespace(control=control))
+
+    async def pump_off_of_the_cancelled_run() -> None:
+        await asyncio.sleep(0.05)
+        order.append("pump off confirmed")
+        control.running = False
+
+    async def stopping() -> None:
+        finishing = asyncio.create_task(pump_off_of_the_cancelled_run())
+        await asyncio.wait_for(hook(), timeout=LIMIT / 4)
+        order.append("hook done: the bridge stops next")
+        await finishing
+
+    asyncio.run(stopping())
+
+    assert order == ["pump off confirmed", "hook done: the bridge stops next"]
 
 
 def stop_timeouts() -> list[int]:

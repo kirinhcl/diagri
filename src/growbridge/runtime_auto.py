@@ -84,6 +84,7 @@ _IRRIGATION = "_auto_irrigation"  # and its AutoIrrigation
 # the shutdown hook's budget: with both listeners' drains (cli.GRACEFUL_SHUTDOWN_SECONDS) it
 # leaves time for the bridge and runtime stops before systemd's TimeoutStopSec (30 s at least)
 SHUTDOWN_HOOK_SECONDS = 12.0
+SETTLE_POLL_SECONDS = 0.05  # how often the hook looks whether a cancelled run has ended
 
 Signature = tuple[str, StageState, float | None] | None
 
@@ -359,7 +360,8 @@ def before_bridge_closes(
 ) -> Callable[[], Awaitable[None]]:
     """``serve``'s shutdown hook for the app's lifespan, which runs it before it stops the bridge
     (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): cancel ``tasks`` (the ticker, so
-    no tick starts another automatic run), then ``stop_auto``. It gets
+    no tick starts another automatic run), then ``stop_auto``, then wait until no pump run is in
+    flight (a person's run the listeners' drain cancelled ends with its pump-off). It gets
     ``SHUTDOWN_HOOK_SECONDS``: a device that does not answer must not hold the stop until systemd
     kills the service, so it then gives way to the bridge stop and says so."""
 
@@ -369,6 +371,10 @@ def before_bridge_closes(
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
         await stop_auto(runtime)
+        # uvicorn cancels the requests still open after its drain and does not wait for them: a
+        # person's irrigation it cancelled is switching the pump off now, over this open bridge
+        while runtime.control.irrigating():
+            await asyncio.sleep(SETTLE_POLL_SECONDS)
 
     async def hook() -> None:
         try:
