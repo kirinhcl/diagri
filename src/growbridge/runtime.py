@@ -73,6 +73,7 @@ from growbridge.runtime_access import (
 )
 from growbridge.runtime_agents import make_dispatcher, role_tools, run_agents
 from growbridge.runtime_alerts import expire_tasks, stage_alerts
+from growbridge.runtime_auto import auto_step
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE
@@ -362,6 +363,7 @@ class Runtime:
             ("archive", self._ingest),
             ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
+            ("auto", lambda: auto_step(self)),
             ("device_tests", device_test_step(self.access_parts)),
             ("observer", self.observer.tick),
             ("outbox", self._deliver),

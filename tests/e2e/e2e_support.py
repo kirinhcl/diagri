@@ -103,22 +103,24 @@ class World:
         owner = {"protocol_id": protocol.id, "protocol_version": protocol.version}
         return self.sheet(project_id, **{"timed_actions": HIGH_LIGHT, **owner, **fields})
 
-    def designed_stage(self, runtime: Runtime) -> tuple[str, str]:
-        """Design the stage and leave it waiting for review; returns (project_id, round_id)."""
+    def designed_stage(self, runtime: Runtime, **fields) -> tuple[str, str]:
+        """Design the stage and leave it waiting for review; returns (project_id, round_id).
+        ``fields`` override the sheet's defaults."""
         flow, operator = runtime.workflow, self.operator
         runtime.control.approve_safety(make_safety(), OPERATOR)
         project = flow.create_project("lettuce light series", operator)
         protocol = make_protocol(project_id=project)
         flow.save_protocol(protocol, operator)
         round_id = flow.create_round(project, protocol.id, operator)
-        sheet = self.sheet(project, protocol_id=protocol.id, protocol_version=protocol.version)
+        owner = {"protocol_id": protocol.id, "protocol_version": protocol.version}
+        sheet = self.sheet(project, **{**owner, **fields})
         findings = flow.submit_run_sheet(round_id, sheet, Actor(kind="model", id="planner"))
         assert not [f for f in findings if f.blocking], findings
         return project, round_id
 
-    async def approved_stage(self, runtime: Runtime) -> tuple[str, str]:
+    async def approved_stage(self, runtime: Runtime, **fields) -> tuple[str, str]:
         """Design, approve and start the stage; returns (project_id, round_id)."""
-        project, round_id = self.designed_stage(runtime)
+        project, round_id = self.designed_stage(runtime, **fields)
         runtime.workflow.approve(STAGE, self.operator)
         await runtime.workflow.start_stage(STAGE, self.operator)
         return project, round_id

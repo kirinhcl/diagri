@@ -28,6 +28,7 @@ from growbridge.archive.models import (
     RunSheet,
     TimedAction,
 )
+from growbridge.executor.freshness import newest_valid, readings_fresh
 from growbridge.executor.outage import ClockTrust, LinkWatch, Outage, outage_reasons
 from growbridge.executor.rules import (
     Decision,
@@ -415,13 +416,10 @@ class ExecutorEngine:
 
     async def _readings_stale(self, tick: _Tick, stage: StageRuntime, mono: float) -> bool:
         """Connected, but no valid reading within the run sheet's gap limit (monotonic)."""
-        fresh = [
-            r.mono for r in self.control.readings() if r.value is not None and r.quality == "ok"
-        ]
-        newest = max(fresh, default=None)
-        limit = stage.run_sheet.sampling.max_gap_seconds
-        if newest is not None and mono - newest <= limit:
+        readings = self.control.readings()
+        if readings_fresh(readings, mono, stage.run_sheet.sampling.max_gap_seconds):
             return False
+        newest = newest_valid(readings)
         key = "none" if newest is None else str(int(newest * 1000))  # one per occurrence
         await self._report(tick, stage, Kind.READINGS_STALE, key)
         return True

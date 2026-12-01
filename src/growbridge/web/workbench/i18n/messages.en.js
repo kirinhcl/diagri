@@ -77,6 +77,18 @@ export default {
     "The device keeps refusing the writes of a running stage. Channel: {channel}.",
   "msg.alert.write_refused.action":
     "Fix the reason shown (for example, enable device controls) and the alert closes after the next successful write.",
+  "msg.alert.auto_resume_pending":
+    "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
+  "msg.alert.auto_resume_pending.action":
+    "To keep it paused, use “Take over by hand” on the stage page.",
+  "msg.alert.auto_resumed":
+    "A stage resumed by itself after the device stayed reachable again. Gap: {gap_seconds}. Channels put back to the run sheet: {channels}.",
+  "msg.alert.auto_resumed.action":
+    "Nothing to do; the stage history lists what was put back.",
+  "msg.alert.auto_resume_expired":
+    "A stage did not resume by itself before its longest wait ran out. Condition that failed last: {condition}.",
+  "msg.alert.auto_resume_expired.action":
+    "Open the stage page, deal with that condition, then resume the stage or take it over.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",
   "msg.alert.task_deadline.action": "Open this task in its project; finish it or close it.",
   "msg.alert.device_test_restore_failed": "A device test could not put the settings back: {channel}.",

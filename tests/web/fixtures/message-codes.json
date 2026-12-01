@@ -137,6 +137,30 @@
       ],
       "action": true
     },
+    "auto_resume_pending": {
+      "params": [
+        "stage_id",
+        "reason",
+        "window_seconds"
+      ],
+      "action": true
+    },
+    "auto_resumed": {
+      "params": [
+        "stage_id",
+        "reason",
+        "gap_seconds",
+        "channels"
+      ],
+      "action": true
+    },
+    "auto_resume_expired": {
+      "params": [
+        "stage_id",
+        "condition"
+      ],
+      "action": true
+    },
     "task_deadline": {
       "params": [
         "task_id",

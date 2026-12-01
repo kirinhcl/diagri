@@ -97,6 +97,7 @@ const EXACT = {
   task_kind: labelled("tasks.kind"),
   source_kind: labelled("findingSource"),
   step: labelled("tickStep"),
+  condition: labelled("autoResume.condition"),
   signal: labelled("heartbeat"),
   failures: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "probe", x) : DASH)),
   channels: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "channel", x) : DASH)),
