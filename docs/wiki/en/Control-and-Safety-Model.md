@@ -140,6 +140,10 @@ It is still bound by the other checks: enabled controls, the registered host, th
 
 A sensor that keeps reporting exactly the same value is not a reading, it is a stuck sensor. The observer records a frozen period and raises an alert, but it pauses a stage only when that stage depends on the sensor: a feedback rule of the run sheet uses it, or a protection rule does (a rule on `vpd` counts as using `temp` and `humi`). A frozen sensor nothing depends on only produces an alert. A protection rule on the sensor raises the alert to critical. Only a `running` stage is paused, once per period and stage, and no second pause once the first has paused the stage: when two periods open in the same check, the second one pauses the stage on a later check, after the operator has resumed it. Periods a protection rule depends on are handled first. Raw samples are never changed; the period is a separate, append-only record.
 
+## Light without PPFD
+
+A light at 10 % or more whose PPFD stays below 5 µmol m⁻² s⁻¹ for 15 minutes is not giving light: the lamp has no power, the dimmer cable is in the wrong port (LIGHT2 instead of LIGHT), or the probe is covered or not under the lamp. The observer raises a critical `light_dark` alert and does not pause the stage. A pause revokes the stage's right, which would stop the run's own lights-off and feedback and still not bring the light back, so the alert asks the operator to look instead. The level is the one the control read-back uses (`outlets.light_level`): 0 while a switched light outlet is off, so a lamp DiAGRI has switched off never counts as dark. Nothing is written to the archive: the alert's params (`since_at`, the highest PPFD, the level and the thresholds) let anyone recompute it from the raw samples.
+
 ## Recovery number
 
 A backup holds rights and approvals that were issued in the past, for a device that may have changed since. `growbridge recovery bump` raises the recovery number, and everything issued under the old number stops working:
