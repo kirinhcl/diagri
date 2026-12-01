@@ -20,7 +20,7 @@
 | `scope` | 请求超出了写入权或调用方的范围：不是这台设备，通道或档位不在写入权列出的范围里，阶段、实验或操作员对不上，灌溉时间过长或不是"开泵"。对模型工具来说：任务编号不是这次运行所对应的任务，在调度运行之外发起调用，任务、阶段、轮次、实验、数据快照、产物或计算作业属于其他项目或其他角色，实验被两个项目同时占用，或者快照里含有留出数据的结果。对工作流来说：运行单的 `experiment_id` 属于另一个项目。对人工测量来说：`experiment_id` 没有任何阶段拥有（`POST /wb/measurements`）。 | 控制服务、`control/rights.py`、计算服务、工作流服务（`WorkflowService.submit_run_sheet`）、模型工具的处理函数（[`agents/`](../../../src/growbridge/agents)） | 修改请求。原样重发还会被拒绝。 |
 | `pump_on_forbidden` | 一次普通写入试图开泵。 | `control/rights.py`；[`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `POST /wb/manual/{channel}` | 在局域网入口上使用 `POST /wb/irrigation`。 |
 | `interlock` | 关泵联锁生效：关泵没有得到确认。普通写入被拒绝，阶段也不能启动或恢复。 | 控制服务；工作流服务（[`workflow/service.py`](../../../src/growbridge/workflow/service.py)） | 到现场检查水泵，然后用 `POST /wb/stages/{stage_id}/onsite-check` 记录现场核对。执行 Agent 会持续尝试关泵。 |
-| `edge_guard` | 服务器经 SSH 边缘设备连到设备，而边缘设备没有存下保护这次水泵运行的关泵指令（旧版边缘设备不支持协议 2、连接已断，或者预存之后、开泵之前会话结束了）。水泵不会打开。预存时被拒，不写意图；开泵前一刻被拒，已写的意图作废。经边缘设备的每次水泵运行都受这道保护，人工和计划浇水都一样。 | 控制服务（[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)） | 检查到边缘设备的连接，以及边缘设备是否运行协议 2，再发新的请求。 |
+| `edge_guard` | （消息码 `edge_guard_unavailable`）服务器经 SSH 边缘设备连到设备，而边缘设备没有存下保护这次水泵运行的关泵指令（旧版边缘设备不支持协议 2、连接已断，或者预存之后、开泵之前会话结束了）。水泵不会打开。预存时被拒，不写意图；开泵前一刻被拒，已写的意图作废。经边缘设备的每次水泵运行都受这道保护，人工和计划浇水都一样。 | 控制服务（[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)） | 检查到边缘设备的连接，以及边缘设备是否运行协议 2，再发新的请求。 |
 | `not_connected` | 没有有效的 BLE 连接，或者读不到设备状态。 | 控制服务 | 等连接恢复后重新发送请求。 |
 | `stale` | 最新样本比 `stale_seconds` 更旧。阶段写入和人工写入都要求数据新鲜。 | 控制服务 | 等到有新样本（`GET /health` 里可以看到 `stale`），再重新发送请求。 |
 | `request_id_reused` | 这个 `request_id` 已经用于另一组参数。 | 控制服务 | 新动作用新的 `request_id`。只有重发完全相同的请求时才复用 ID。 |
@@ -111,6 +111,18 @@
 | `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。 |
 | `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；阶段不再是 `running` 时关闭。 |
 | `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。 |
+| `auto_irrigation_missed` | 严重 | 自动灌溉的准点窗口（到点起两小时内）结束时仍没有运行，而且最后失败的条件不是刻意的状态。系统同时写下一条 `not_run` 作业记录，`not_run_reason` 是那个条件。范围是阶段，每次应执行一条；有人写的记录取代这条 `not_run` 记录，或者该阶段不再是当前阶段时关闭。阶段不在运行、或 `auto_irrigation` 关闭时，只写记录，不发告警。来源：[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)。 |
+
+## 边缘守护事件
+
+服务器经 SSH 边缘设备连到设备时，边缘设备替正在进行的那次运行存着关泵指令，会话与服务器断开时自己发出（[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)、[`edge_pump_off.py`](../../../src/growbridge/edge_pump_off.py)）。它做了什么，在下一次会话连上时报告。
+
+| 记录 | 位置 | 何时 | 随后 |
+| --- | --- | --- | --- |
+| `edge_pump_off` | 控制事件 | 边缘设备报告它发出了关泵指令。`detail` 含 `request_id`、`at`（边缘设备的时钟）、`received_at`（服务器的时钟）、`sent`、`error`。每条报告只记录一次。 | 如果它结束了某个运行中阶段的一次运行：在该阶段记一条系统干预 `edge_pump_off`，并把这次运行的作业记录更正为 `partial`，`ended_early_code` 为 `edge_pump_off`，`ended_early_params.off_at` 为关泵时刻。重启后仍然保留。 |
+| `edge_guard_left_armed` | 控制事件 | 水泵已确认关闭，但守护没能解除（撤销失败），边缘设备仍存着关泵指令。 | 之后边缘设备发出的那次关泵没有结束任何一次运行。 |
+
+结果为 `not_run` 的作业记录由系统写入，从不由人写，`not_run_reason` 说明计划灌溉为什么没有运行。它算作漏做；之后有人写的记录会取代它。
 
 ## 动作状态
 

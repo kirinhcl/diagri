@@ -70,6 +70,36 @@ systemctl --user restart diagri
 systemctl --user disable --now diagri
 ```
 
+## 升级到边缘协议 2（自动灌溉与边缘关泵）
+
+关泵守护需要边缘设备和服务器都升级：服务器按每次水泵运行向边缘设备存一条关泵指令
+（`arm`），边缘设备与服务器的会话结束时自己发出。协议 1 的旧边缘设备不认识这些操作，
+服务器不会向它们发送，每次水泵运行会因此被拒绝（拒绝码 `edge_guard`，消息码
+`edge_guard_unavailable`），不会开泵。所以顺序是：**先升级树莓派，再升级服务器**。
+
+1. 在树莓派上更新 `~/diagri-edge` 里的代码（用 `scripts/deploy_split.py` 重新安装，或把
+   同一版本的源代码放到那里），暂时不动服务器。旧服务器不会发 `arm`、`disarm`
+   和 `ack`，协议 2 的边缘设备只在 `connect` 回复里多带 `protocol` 和 `fired` 两个字段。
+2. 确认边缘设备支持协议 2。边缘设备的 `connect` 回复含 `"protocol": 2` 和 `"fired": [...]`；
+   这个常量定义在 `remote_ble.py` 的 `EDGE_PROTOCOL`。用你自己的登录在树莓派上核对：
+
+   ```sh
+   ssh <pi-user>@<pi-host> 'grep -n "^EDGE_PROTOCOL" ~/diagri-edge/src/growbridge/remote_ble.py'
+   ```
+
+   应看到 `EDGE_PROTOCOL = 2`。服务器侧没有单独记录协议版本的日志行。升级服务器之后，
+   一次水泵运行如果被拒绝并给出 `edge_guard`，先检查边缘设备是否已更新到协议 2，以及到
+   边缘设备的连接。
+3. 再升级服务器，重启服务，核对 `systemctl --user status diagri` 和工作台。
+4. 边缘设备的会话结束时（EOF、空闲 15 秒、操作出错、停止、SIGTERM 或 SIGHUP）会先发出
+   已存的关泵指令，并把 `{at, request_id, sent, error}` 写入边缘设备数据目录里的
+   `edge-guard.jsonl`；下一次连接时报告给服务器，服务器记为控制事件 `edge_pump_off`。
+5. `auto_irrigation` 默认是 `false`，升级不会改变它。水箱加了水、浇水时长确认之后，再在
+   `config.toml` 里改为 `true`（同时需要 `controls_enabled = true`），重启服务。
+
+保证的范围：水泵靠服务器的计时停下，或在边缘设备与服务器的会话丢失时靠边缘设备的关泵停下。
+它不覆盖树莓派到 AC5 的蓝牙中断，也不覆盖树莓派崩溃。
+
 ## 后续启用模型与控制
 
 模型需要单独的 API 凭据或另行接入推理后端。当前部署使用生产 `serve`，不是模拟器；

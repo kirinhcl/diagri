@@ -71,9 +71,11 @@ Sending the same `request_id` with the same body again returns the first record 
 
 ## 4. Irrigate
 
-Irrigation is for operators only and is offered on the LAN entry only. It is the only path that switches the pump on: the executor never does, and `POST /wb/manual/pump` accepts level 0 only.
+Irrigation is for operators only and is offered on the LAN entry only. It is the only path that switches the pump on: the executor never does, and `POST /wb/manual/pump` accepts level 0 only. The system also uses it for a planned irrigation marked `automatic` (see below).
 
 > **Watering the run sheet plans needs no takeover.** When the run sheet has an irrigation task with `seconds`, start it from the stage page's **Manual tasks** (`POST /wb/stages/STAGE_ID/manual-tasks/irrigate`, also LAN only) while the stage keeps running. A takeover is recorded as an intervention and counts as a protocol deviation in the report; the planned run is recorded as the task done (partial when it was cut short or not confirmed). See [Run a research round](Run-a-Research-Round.md#manual-tasks).
+
+> **Automatic irrigation.** A planned irrigation marked `automatic` is started by the system at its time, with the operator `system:auto-irrigation`, when both switches are on: `auto_irrigation = true` in the configuration file and the task's mark. The window is the due time to two hours after. The checks are the same as for your start: stage `running`, the time limit, the cooldown, the interlock. While `auto_irrigation` is off, a run sheet with an automatic task is refused at start, resume and handback (`auto_irrigation_disabled`). If the window ends with no run, the task has a `not_run` record with the reason, and a critical alert `auto_irrigation_missed` is raised unless the stage was not running or the switch was off. You can still make it up from the stage page when the task allows (`make_up_allowed`); your record replaces the `not_run` one. A takeover while an automatic run waits is a deliberate state: it only gets the record. Behind an SSH edge, every pump run, yours or the system's, is stored on the edge as a pump-off before the pump goes on; if the edge cannot take it, the request is refused with `edge_guard`. If the edge then loses the server, it switches the pump off and the run is recorded as partial with `edge_pump_off`. It cannot do so for a Bluetooth drop between the Pi and the AC5, or a Pi crash: go to the pump if the link was lost during a run.
 
 ```http
 POST /wb/irrigation

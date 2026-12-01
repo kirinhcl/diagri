@@ -357,9 +357,10 @@ TaskKind = Literal["irrigation", "measurement", "photo"]
 class ManualTask(Model):
     """A task someone on site does each day at ``at`` (project-local time).
 
-    An irrigation with ``seconds`` is a planned pump run: it is still started by a person on
-    the LAN entry (no automatic path starts the pump), from the stage page, without taking the
-    stage over. Without ``seconds`` it is watering by hand.
+    An irrigation with ``seconds`` is a planned pump run: a person on the LAN entry starts it
+    from the stage page without taking the stage over, or, when ``automatic`` is set and the
+    local ``auto_irrigation`` switch is on, the host starts it at its time. Without ``seconds``
+    it is watering by hand.
     """
 
     id: str

@@ -1,7 +1,9 @@
 """Unexpected-pump watchdog: a pump found on while DiAGRI is not irrigating is switched off.
 
 Nobody switches the pump on by hand during an experiment and the pump is never left to the AC5
-timer, so any pump-on that DiAGRI did not start is unexpected. The watchdog only reads the pump
+timer. DiAGRI itself starts the pump only through the guarded irrigation path (an operator's
+run, or the automatic irrigation of a planned task when both switches are on), so any pump-on
+that DiAGRI did not start is unexpected. The watchdog only reads the pump
 read-back and acts through the dedicated ``pump_off`` path; it has no way to switch the pump on.
 """
 
