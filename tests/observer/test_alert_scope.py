@@ -94,6 +94,7 @@ def test_other_unscoped_kinds_stay_unscoped(book):
 def test_device_kinds_cover_every_device_producer():
     assert DEVICE_KINDS == {
         "frozen_reading",
+        "light_dark",
         "data_gap",
         "threshold",
         "pump_unreadable",

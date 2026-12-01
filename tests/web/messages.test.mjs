@@ -195,3 +195,18 @@ test("messageView gives the text, then the details fold", () => {
   assert.equal(nodes.length, 2);
   assert.match(nodes[1].className ?? nodes[1].getAttribute?.("class"), /tech-details/);
 });
+
+test("the light_dark alert reads as a percentage, a labelled PPFD and a time", () => {
+  const epoch = Date.UTC(2026, 11, 1, 10, 0) / 1000;
+  const params = {
+    sensor: "ppfd", value: 0, level: 50, channel: "light", since_at: epoch,
+    outlet: null, min_level: 10, floor: 5, duration_seconds: 900,
+  };
+  const at = (lang) => testCtx({ lang, timezone: "UTC", now: epoch });
+  const english = messageParts(at("en"), "alert", "light_dark", params);
+  const chinese = messageParts(at("zh"), "alert", "light_dark", params);
+  assert.match(english.text, /^The light is at 50 %\. Light intensity has read at most 0 µmol\/m²\/s since .*10:00\.$/);
+  assert.match(english.action, /LIGHT2/);
+  assert.match(chinese.text, /^灯在50 %，但光照强度自.*10:00以来最高只有0 µmol\/m²\/s。$/);
+  assert.match(chinese.action, /LIGHT2/);
+});

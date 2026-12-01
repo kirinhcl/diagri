@@ -14,6 +14,11 @@ export default {
   "msg.alert.frozen_reading": "{sensor} has reported the same reading, {value}, without change.",
   "msg.alert.frozen_reading.action":
     "Check whether the sensor is stuck or has come loose; if it is a protection sensor, the stage may be paused.",
+  "msg.alert.light_dark": "The light is at {level}. {sensor} has read at most {value} since {since_at}.",
+  "msg.alert.light_dark.action":
+    "Check that the lamp has power (its plug and the outlet it is on), that the dimmer cable is in the controller's LIGHT port, not LIGHT2, and that the PPFD probe's cover is off and the probe sits under the lamp.",
+  "msg.alert.light_watch": "The light check could not run.",
+  "msg.alert.light_watch.action": "Ask an administrator to look at the server log.",
   "msg.alert.task_missed": "{task_kind} task: it was due at {due_at} and has no record.",
   "msg.alert.task_missed.action": "Record the task as done or skipped.",
   "msg.alert.measurement_missing":

@@ -222,6 +222,8 @@ export default {
   "alert.kind.external_monitor": "External heartbeat not delivered",
   "alert.kind.frozen_reading": "Frozen reading",
   "alert.kind.frozen_watch": "Frozen-reading check failure",
+  "alert.kind.light_dark": "Light on, no PPFD",
+  "alert.kind.light_watch": "Light check failure",
   "alert.kind.intervention_mirror": "Intervention not archived",
   "alert.kind.measurement_missing": "Missing measurement",
   "alert.kind.measurement_outside_window": "Measurement outside the data window",
