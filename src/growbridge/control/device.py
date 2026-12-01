@@ -8,11 +8,12 @@ instant state (``getDevSta``) and the channel mode (``getConfigFile``).
 import asyncio
 import copy
 import math
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
 from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel
-from growbridge.outlets import light_powered, outlet_on
+from growbridge.outlets import light_powered, outlet_on, outlet_state
 from growbridge.ports import Capabilities, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
 
@@ -196,14 +197,48 @@ class DeviceIO:
         return {"keyPath": ["device", module], module: block}
 
     async def write(self, channel: Channel, level: int) -> Outcome:
-        """Send one write and read it back. Never raises for device or link trouble."""
+        """Send one write (two for a switched light) and read it back. Never raises for device
+        or link trouble."""
         try:
             config = await self.bridge.configuration()
             params = self.params(config, channel, level)
+            power = self._power_params(config, channel, level)
         except (BridgeError, ConnectionError, KeyError, TypeError) as error:
             return Outcome(ActionState.FAILED, f"{NOT_SENT}: {error}", error_code="not_sent")
+        if power is not None:
+            return await self._write_switched_light(params, power, level)
         failed = await self._send_field(params)
         return failed or await self.confirm(channel, level)
+
+    def _power_params(
+        self, config: dict[str, Any], channel: Channel, level: int
+    ) -> dict[str, Any] | None:
+        """The light outlet's write for ``level`` when it is switched with the light."""
+        outlet = self.light_power_outlet()
+        if channel is not Channel.LIGHT or outlet is None:
+            return None
+        return dict(self.bridge.outlet_params(config, outlet, level > 0))
+
+    async def _write_switched_light(
+        self, dimmer: dict[str, Any], power: dict[str, Any], level: int
+    ) -> Outcome:
+        """Dim first and power last when lighting; cut power first when going dark, so a failed
+        second step leaves the lamp dark. Each step is read back before the next is sent."""
+        outlet = self.light_power_outlet()
+        dims = (dimmer, lambda data: _module_level(data, MODULES[Channel.LIGHT]) == level)
+        powers = (power, lambda data: outlet_state(data, outlet) == (level > 0))
+        first, second = (dims, powers) if level > 0 else (powers, dims)
+        failed = await self._step(*first, level)
+        if failed is None:
+            failed = _after_first_step(await self._step(*second, level), Channel.LIGHT)
+        return failed or await self.confirm(Channel.LIGHT, level)
+
+    async def _step(
+        self, params: dict[str, Any], shows: Callable[[dict[str, Any]], bool], level: int
+    ) -> Outcome | None:
+        """One write of a switched light, read back; the failed outcome, or None."""
+        failed = await self._send_field(params)
+        return failed or await self._await_status(shows, Channel.LIGHT, level)
 
     async def _send_field(self, params: dict[str, Any]) -> Outcome | None:
         """Send one ``setConfigField``; the failed outcome, or None once the device answered."""
@@ -267,28 +302,36 @@ class DeviceIO:
             )
         return CONFIRMED
 
-    async def confirm(self, channel: Channel, level: int) -> Outcome:
+    async def _await_status(
+        self, shows: Callable[[dict[str, Any]], bool], channel: Channel, level: int
+    ) -> Outcome | None:
+        """Poll the instant state until ``shows`` holds; the failed outcome, or None."""
         try:
             for attempt in range(READBACK_POLLS):
                 status = await self.bridge.request("getDevSta")
-                if self.levels_from(status["data"]).get(channel) == level:
-                    break
+                if shows(status["data"]):
+                    return None
                 if attempt + 1 < READBACK_POLLS:
                     await asyncio.sleep(self.bridge.readback_interval)
-            else:
-                return Outcome(
-                    ActionState.FAILED,
-                    f"read-back level differs from {level}",
-                    error_code="readback_level",
-                    error_params={"channel": channel.value, "expected": level},
-                )
+        except (BridgeError, ConnectionError, OSError) as error:
+            return _unavailable(error)
+        return Outcome(
+            ActionState.FAILED,
+            f"read-back level differs from {level}",
+            error_code="readback_level",
+            error_params={"channel": channel.value, "expected": level},
+        )
+
+    async def confirm(self, channel: Channel, level: int) -> Outcome:
+        failed = await self._await_status(
+            lambda data: self.levels_from(data).get(channel) == level, channel, level
+        )
+        if failed is not None:
+            return failed
+        try:
             mode = self.modes_from(await self.bridge.configuration()).get(channel)
         except (BridgeError, ConnectionError, OSError) as error:
-            return Outcome(
-                ActionState.UNKNOWN,
-                f"read-back unavailable: {error}",
-                error_code="readback_unavailable",
-            )
+            return _unavailable(error)
         if mode != 0:
             return Outcome(
                 ActionState.FAILED,
@@ -297,6 +340,24 @@ class DeviceIO:
                 error_params={"mode": mode},
             )
         return CONFIRMED
+
+
+def _unavailable(error: Exception) -> Outcome:
+    return Outcome(
+        ActionState.UNKNOWN, f"read-back unavailable: {error}", error_code="readback_unavailable"
+    )
+
+
+def _after_first_step(outcome: Outcome | None, channel: Channel) -> Outcome | None:
+    """A second write's failure once the first took effect: it never "changed nothing"."""
+    if outcome is None or outcome.error_code not in CODES_THAT_CHANGED_NOTHING:
+        return outcome
+    return Outcome(
+        ActionState.FAILED,
+        f"partial write: {outcome.error}",
+        error_code="partial_write",
+        error_params={"channel": channel.value},
+    )
 
 
 def _module_level(data: dict[str, Any], module: str) -> int | None:

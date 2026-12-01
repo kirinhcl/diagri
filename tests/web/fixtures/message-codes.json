@@ -570,6 +570,12 @@
       ],
       "action": true
     },
+    "partial_write": {
+      "params": [
+        "channel"
+      ],
+      "action": true
+    },
     "void_recovery_changed": {
       "params": [],
       "action": true
