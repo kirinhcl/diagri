@@ -137,3 +137,38 @@ async def test_controls_disabled_light_on_raises_write_refused_once(world, clock
     assert refused[0].scope == ("stage", STAGE) and refused[0].count > 100
     assert refused[0].code == "write_refused"
     assert sum("write_refused" in text or "refused" in text for text in channel.sent) == 1
+
+
+def startup_alerts(runtime):
+    return [a for a in runtime.book.open() if a.key.endswith(":startup:controls_disabled")]
+
+
+async def test_restart_with_controls_disabled_alerts_before_any_action_is_due(world):
+    first = await running_stage(world, channels={})
+    await first.stop()
+
+    world.settings.controls_enabled = False  # the restarted device is read-only
+    second = await world.boot(channels={})
+    await world.beat(second, 1)
+
+    (alert,) = startup_alerts(second)
+    assert alert.kind == "write_refused" and alert.scope == ("stage", STAGE)
+    assert alert.params["channel"] == "*" and alert.params["code"] == "controls_disabled"
+    for _ in range(5):  # the executor's own refusal pass must not close it
+        await world.beat(second, 1)
+    assert len(startup_alerts(second)) == 1
+
+
+async def test_restart_with_controls_enabled_closes_the_startup_alert(world):
+    first = await running_stage(world, channels={})
+    await first.stop()
+    world.settings.controls_enabled = False
+    second = await world.boot(channels={})
+    assert len(startup_alerts(second)) == 1
+    await second.stop()
+
+    world.settings.controls_enabled = True
+    third = await world.boot(channels={})
+    await world.beat(third, 1)
+
+    assert startup_alerts(third) == []

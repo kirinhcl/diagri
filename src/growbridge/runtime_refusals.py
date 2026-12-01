@@ -11,7 +11,9 @@ is attempted at all.
 import logging
 from typing import Any
 
+from growbridge.archive.models import Channel
 from growbridge.executor.engine import TickReport, WriteRefusal
+from growbridge.planning.writes import needs_device_writes
 from growbridge.workflow.states import StageState
 
 log = logging.getLogger(__name__)
@@ -27,6 +29,10 @@ PERSISTENT_CODES = frozenset(
     }
 )
 ALERT_KIND = "write_refused"
+STARTUP_CHANNEL = "*"
+STARTUP_SUFFIX = ":startup:controls_disabled"
+_CHANNELS = frozenset(channel.value for channel in Channel)
+_RESTART_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
 
 
 async def execute_step(runtime: Any) -> TickReport:
@@ -85,5 +91,38 @@ def _close(runtime: Any, report: TickReport, raised: set[str]) -> None:
         if alert.kind != ALERT_KIND or alert.scope is None or alert.key in raised:
             continue
         stage_id, channel, _code = alert.key.rsplit(":", 2)
+        if channel not in _CHANNELS:  # the startup alert belongs to check_on_start alone
+            continue
         if (stage_id, channel) in written or not _running(runtime, stage_id):
             runtime.resolve_alert(ALERT_KIND, alert.key, alert.scope)
+
+
+def check_on_start(runtime: Any) -> None:
+    """After a restart: a stage that needs device writes cannot get them while controls are off.
+
+    Say so at once instead of when its first action falls due. The alert is opened and closed
+    only here, because the executor does not run a stage in recovery check.
+    """
+    enabled = runtime.control.controls_enabled()
+    for stage_id in runtime.workflow.recovering_stages():
+        stage = runtime.workflow.stage(stage_id)
+        if stage.prior_state not in _RESTART_STATES or not needs_device_writes(stage.run_sheet):
+            continue
+        key, scope = f"{stage_id}{STARTUP_SUFFIX}", ("stage", stage_id)
+        if enabled:
+            runtime.resolve_alert(ALERT_KIND, key, scope)
+            continue
+        message = (
+            f"Stage {stage_id}: device control is disabled, so its writes will be refused "
+            f"(controls_disabled)"
+        )
+        params = {
+            "stage_id": stage_id,
+            "channel": STARTUP_CHANNEL,
+            "code": "controls_disabled",
+            "cause": "startup",
+        }
+        log.warning("%s", message)
+        runtime.alert(
+            ALERT_KIND, key, message, "critical", scope, code="write_refused", params=params
+        )

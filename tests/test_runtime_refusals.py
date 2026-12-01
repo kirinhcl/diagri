@@ -126,3 +126,13 @@ def test_the_paused_stage_alert_closes_when_the_refusals_stop(runtime):
     refusal_alerts(runtime, TickReport(at=0.0))
 
     assert runtime.open() == []
+
+
+def test_a_tick_leaves_an_open_startup_alert_alone(tmp_path):
+    runtime = FakeRuntime(tmp_path, state=StageState.RECOVERY_CHECK)
+    key = f"{STAGE}:startup:controls_disabled"
+    runtime.alert(ALERT_KIND, key, "startup", "critical", ("stage", STAGE))
+
+    refusal_alerts(runtime, TickReport(at=0.0))
+
+    assert [a.key for a in runtime.open()] == [key]
