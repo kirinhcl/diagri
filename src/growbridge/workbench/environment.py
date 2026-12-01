@@ -17,6 +17,7 @@ from growbridge.archive.models import Channel, Ownership
 from growbridge.archive.readings import bucketed_samples
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook
+from growbridge.outlets import light_powered
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.planned import planned_series
 from growbridge.workflow.access import Access
@@ -39,8 +40,11 @@ def _number(value: Any) -> float | None:
     return None
 
 
-def _channels(data: dict, outlets: dict[Channel, int]) -> dict[str, dict]:
-    """Each channel's recorded level and on/off state; None where the sample does not say."""
+def _channels(
+    data: dict, outlets: dict[Channel, int], light_outlet: int | None = None
+) -> dict[str, dict]:
+    """Each channel's recorded level and on/off state; None where the sample does not say. A
+    light whose switched outlet ``light_outlet`` is off reads off."""
     found = {}
     for channel in Channel:
         if channel in MODULES:
@@ -51,11 +55,19 @@ def _channels(data: dict, outlets: dict[Channel, int]) -> dict[str, dict]:
             outlet = (data.get("outlet") or {}).get(f"O{outlets.get(channel)}")
             on = _number(outlet.get("on")) if isinstance(outlet, dict) else None
             level = on
+        if channel is Channel.LIGHT:
+            powered = light_powered(data, light_outlet)
+            if powered is None:
+                level = on = None
+            elif not powered:
+                level, on = 0.0, 0.0
         found[channel.value] = {"level": level, "on": None if on is None else bool(on)}
     return found
 
 
-def latest_reading(archive: Archive, outlets: dict[Channel, int], now: float) -> dict | None:
+def latest_reading(
+    archive: Archive, outlets: dict[Channel, int], now: float, light_outlet: int | None = None
+) -> dict | None:
     row = archive.db.one(_NEWEST)
     if row is None:
         return None
@@ -69,7 +81,7 @@ def latest_reading(archive: Archive, outlets: dict[Channel, int], now: float) ->
         "clock_synced": bool(body.get("clock_synced", True)),
         "experiment_id": body.get("experiment_id"),
         "sensors": {k: v for k, v in sensors.items() if _number(v) is not None},
-        "channels": _channels(data, outlets),
+        "channels": _channels(data, outlets, light_outlet),
     }
 
 
@@ -197,7 +209,9 @@ def add_environment_routes(
             "now": now,
             "device_id": device_id,
             "clock_synced": clock.synced,
-            "latest": view.reading(latest_reading(archive, caps.outlets, now), since),
+            "latest": view.reading(
+                latest_reading(archive, caps.outlets, now, caps.light_power_outlet), since
+            ),
             "stage": view.stage(active_stage(workflow, now, window)),
             "sensors": caps.sensors,
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
