@@ -78,6 +78,8 @@ STEPS = (
     "CREATE TABLE wf_round_choices(id INTEGER PRIMARY KEY AUTOINCREMENT, round_id TEXT NOT NULL,"
     " stage_id TEXT, choice TEXT NOT NULL, actor TEXT NOT NULL, at REAL NOT NULL)",
     "CREATE INDEX wf_round_choices_round ON wf_round_choices(round_id)",
+    # when the service recorded an event; ``at`` is when the reporter saw it
+    "ALTER TABLE wf_events ADD COLUMN recorded_at REAL",
 )
 FINISHED_STATES = (StageState.ENDED, StageState.STOPPED)
 
@@ -607,14 +609,16 @@ class WorkflowStore:
     def dropped_events_since(
         self, stage_id: str, kinds: Collection[str], since: float
     ) -> tuple[str, ...]:
-        """Kinds of this stage's dropped events in `kinds` at or after `since`, oldest first."""
+        """Kinds of this stage's dropped events in `kinds` that reached the service at or after
+        `since`, oldest first. Rows from before arrival was dated count by the reporter's time."""
+        wanted = tuple(kinds)
         rows = self.db.query(
-            "SELECT kind FROM wf_events WHERE stage_id = ? AND outcome = 'dropped' AND at >= ?"
-            " ORDER BY at, rowid",
-            (stage_id, since),
+            "SELECT kind FROM wf_events WHERE stage_id = ? AND outcome = 'dropped'"
+            f" AND kind IN ({_marks(len(wanted))}) AND COALESCE(recorded_at, at) >= ?"
+            " ORDER BY COALESCE(recorded_at, at), rowid",
+            (stage_id, *wanted, since),
         )
-        wanted = set(kinds)
-        return tuple(row["kind"] for row in rows if row["kind"] in wanted)
+        return tuple(row["kind"] for row in rows)
 
     def record_event(
         self,
@@ -624,11 +628,13 @@ class WorkflowStore:
         kind: str,
         at: float,
         outcome: str,
+        recorded_at: float | None = None,
     ) -> None:
         try:
             self.db.execute(
-                "INSERT INTO wf_events VALUES (?, ?, ?, ?, ?, ?)",
-                (event_id, stage_id, round_id, kind, at, outcome),
+                "INSERT INTO wf_events(event_id, stage_id, round_id, kind, at, outcome,"
+                " recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (event_id, stage_id, round_id, kind, at, outcome, recorded_at),
             )
         except sqlite3.IntegrityError as error:
             raise DuplicateEvent(event_id) from error
@@ -748,7 +754,7 @@ class WorkflowStore:
         try:
             with self.db.transaction():
                 outcome = "applied" if applies else "dropped"
-                self.record_event(event_id, None, round_id, kind, now, outcome)
+                self.record_event(event_id, None, round_id, kind, now, outcome, now)
                 if applies:
                     return self.update_round(round_id, state=target, **changes).state
         except DuplicateEvent:

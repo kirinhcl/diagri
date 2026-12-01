@@ -230,3 +230,35 @@ async def test_events_dropped_before_the_stage_left_running_do_not_count(world):
     assert world.state() == "paused"
     runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
     assert runtime.state.value == "running"
+
+
+async def test_late_delivered_pause_event_still_blocks_auto_resume(world):
+    await world.running()
+    seen_at = world.clock.now()
+    world.clock.advance(120)
+    await world.report(StageEventKind.DISCONNECT_AFFECTS)
+    world.clock.advance(60)
+    # the alert was observed before the pause but reached the service only now
+    await world.report(StageEventKind.ALERT_PAUSE, at=seen_at)
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "not_auto_resumable"
+
+
+def test_events_table_gains_recorded_at_and_old_rows_count_by_at(tmp_path):
+    from growbridge.archive.db import Database
+    from growbridge.workflow.store import STEPS, WorkflowStore
+
+    db = Database(tmp_path / "old.db")
+    db.migrate("workflow", STEPS[:-1])  # made before events were dated on arrival
+    db.execute(
+        "INSERT INTO wf_events VALUES ('ev-old', 's-1', 'r-1', 'alert_pause', 50.0, 'dropped')"
+    )
+
+    store = WorkflowStore(db)
+
+    columns = {row["name"] for row in db.query("PRAGMA table_info(wf_events)")}
+    assert "recorded_at" in columns
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 40.0) == ("alert_pause",)
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == ()
+    db.close()

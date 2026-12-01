@@ -733,7 +733,7 @@ class WorkflowService(StageRecovery):
     def _drop(self, event: StageEvent, stage: StageRow) -> None:
         args = (event.event_id, stage.stage_id, stage.round_id, event.kind.value, event.at)
         try:
-            self.store.record_event(*args, "dropped")
+            self.store.record_event(*args, "dropped", self.clock.now())
         except DuplicateEvent:
             return
 
@@ -928,7 +928,7 @@ class WorkflowService(StageRecovery):
         with self.db.transaction():
             if event is not None:
                 args = (event.event_id, fresh.stage_id, fresh.round_id, event.kind.value, event.at)
-                self.store.record_event(*args, "applied")
+                self.store.record_event(*args, "applied", self.clock.now())
             updated = self.store.update_stage(fresh, **changes)
             # What the reporter saw (differences, reasons, request ids) is the only record of
             # why the stage changed. It never replaces what this service decided, except that
