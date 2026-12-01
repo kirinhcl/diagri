@@ -220,6 +220,7 @@ async def _run(
         model_client_or_none,
     )
     from growbridge.runtime import build_runtime
+    from growbridge.runtime_auto import stop_auto
     from growbridge.sim.device import SimulatedTransport
 
     fresh = is_fresh(settings.data_dir)  # decided before build_runtime creates the databases
@@ -263,6 +264,7 @@ async def _run(
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
+            await stop_auto(runtime)  # an automatic run's pump-off before the bridge closes
     finally:
         await runtime.stop()
 

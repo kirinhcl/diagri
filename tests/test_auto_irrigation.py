@@ -43,6 +43,7 @@ ZONE = ZoneInfo(TIMEZONE)
 STARTED = datetime(2027, 1, 15, 7, 0, tzinfo=ZONE).timestamp()
 DUE = datetime(2027, 1, 15, 8, 0, tzinfo=ZONE).timestamp()
 PUMP_SECONDS = 0.05  # the pump is held on the event loop's own clock: keep the tests short
+STEP_LIMIT = 2.0  # a step returns well within this (real seconds), whatever the pump does
 KNOWN_CODES = Path(__file__).resolve().parent / "web" / "fixtures" / "known-codes.json"
 
 
@@ -142,17 +143,42 @@ class Rig:
         await self.bridge.request("getDevSta")
 
     async def at(self, moment: float) -> None:
-        """Time jumps to ``moment``, a status arrives, the auto irrigation steps once."""
+        """Time jumps to ``moment``, a status arrives, the auto irrigation steps once and the
+        run it started (if any) ends."""
         self.clock.advance(moment - self.clock.now())
         await self.refresh()
         await self.auto.step()
+        await self.idle()
 
     async def tick(self, seconds: float = 1.0, step: float = 1.0) -> None:
-        """``seconds`` of runtime ticks: time passes, a status arrives, the step runs."""
+        """``seconds`` of runtime ticks: time passes, a status arrives, the step runs, and the
+        run it started (if any) ends before the next tick."""
         for _ in range(max(1, round(seconds / step))):
             self.clock.advance(step)
             await self.refresh()
             await self.auto.step()
+            await self.idle()
+
+    async def step_once(self) -> None:
+        """One step, which must return while a run it started still holds the pump."""
+        await asyncio.wait_for(self.auto.step(), STEP_LIMIT)
+
+    async def idle(self) -> None:
+        """Wait (real time) until no automatic run is in flight."""
+        await until(lambda: not self.auto.running())
+
+    def hold_pump(self) -> asyncio.Event:
+        """The pump stays on until the returned event is set; the control service's own hold
+        follows. A cancellation (a stopping runtime) lands here, mid-run."""
+        release = asyncio.Event()
+        hold = self.control._hold
+
+        async def held(cycle, seconds):
+            await release.wait()
+            return await hold(cycle, seconds)
+
+        self.control._hold = held
+        return release
 
     def pump_writes(self) -> list[int]:
         writes = [c for c in self.sim.commands if c["method"] == "setConfigField"]
@@ -229,6 +255,50 @@ async def test_due_automatic_irrigation_runs_once(rig):
     assert len(rig.records()) == 1 and rig.missed() == []
 
 
+async def test_a_tick_returns_while_the_pump_runs_and_a_later_tick_records_the_run_once(rig):
+    await rig.running(automatic())
+    release = rig.hold_pump()
+    await rig.at(DUE - 1)
+    rig.clock.advance(1)
+    await rig.refresh()
+
+    await rig.step_once()  # starts the run and returns: the tick goes on
+
+    await until(lambda: rig.pump_writes() == [1] and rig.control.irrigating())
+    for _ in range(3):  # the runtime keeps ticking while the pump runs
+        rig.clock.advance(AUTO_CHECK_SECONDS)
+        await rig.refresh()
+        await rig.step_once()
+    assert rig.auto.running() and rig.records() == [] and rig.pump_writes() == [1]
+    release.set()
+    await rig.idle()
+    for _ in range(5):
+        rig.clock.advance(AUTO_CHECK_SECONDS)
+        await rig.refresh()
+        await rig.step_once()
+    (record,) = rig.records()
+    assert (record.outcome, record.operator) == ("done", AUTO_OPERATOR)
+    assert rig.pump_writes() == [1, 0] and rig.missed() == []
+
+
+async def test_only_one_automatic_run_is_in_flight_at_a_time(rig):
+    await rig.running(automatic("water-a"), automatic("water-b"))
+    release = rig.hold_pump()
+    await rig.at(DUE - 1)
+    for _ in range(4):  # checks come due while the first run holds the pump
+        rig.clock.advance(AUTO_CHECK_SECONDS)
+        await rig.refresh()
+        await rig.step_once()
+        await asyncio.sleep(0.05)
+    assert rig.pump_writes() == [1]  # the second never started beside the first
+
+    release.set()
+    await rig.tick(2 * AUTO_CHECK_SECONDS, step=AUTO_CHECK_SECONDS)
+
+    assert rig.pump_writes() == [1, 0, 1, 0]
+    assert sorted(r.task_id for r in rig.records()) == ["water-a", "water-b"]
+
+
 async def test_manual_irrigation_task_is_not_run_automatically(rig):
     await rig.running(ManualTask(id="water", kind="irrigation", at="08:00", seconds=PUMP_SECONDS))
     await rig.at(DUE)
@@ -240,10 +310,13 @@ async def test_manual_irrigation_task_is_not_run_automatically(rig):
 
 
 @pytest.mark.parametrize(
-    ("switch", "condition"),
-    [("auto_irrigation", "auto_irrigation_disabled"), ("controls_enabled", "controls_disabled")],
+    ("switch", "condition", "alerts"),
+    [
+        ("auto_irrigation", "auto_irrigation_disabled", 0),  # a deliberate state: no alert
+        ("controls_enabled", "controls_disabled", 1),
+    ],
 )
-async def test_switch_off_never_runs(rig, switch, condition):
+async def test_switch_off_never_runs(rig, switch, condition, alerts):
     await rig.running(automatic())
     if switch == "auto_irrigation":
         rig.use_settings(auto_irrigation=False)
@@ -256,6 +329,7 @@ async def test_switch_off_never_runs(rig, switch, condition):
     assert rig.pump_writes() == []
     (record,) = rig.records()
     assert (record.outcome, record.not_run_reason) == ("not_run", condition)
+    assert len(rig.missed()) == alerts
 
 
 async def test_an_occurrence_a_person_recorded_is_left_alone(rig):
@@ -317,7 +391,8 @@ async def test_a_stage_paused_through_the_window_says_so(rig):
 
     assert rig.pump_writes() == []
     (record,) = rig.records()
-    assert record.not_run_reason == "stage_not_running"
+    assert record.not_run_reason == "stage_not_running"  # recorded, for the data
+    assert rig.missed() == [] and rig.open_missed() == []  # a person paused it: no alert
 
 
 async def test_an_unreadable_device_is_read_every_auto_check_seconds(rig, monkeypatch):
@@ -363,14 +438,19 @@ async def test_second_due_irrigation_runs_after_cooldown(build):
 
 async def test_restart_mid_run_does_not_water_twice(rig):
     await rig.running(automatic(seconds=5))
+    rig.hold_pump()  # never released: the runtime stops while the pump runs
     await rig.at(DUE - 1)
     rig.clock.advance(1)
     await rig.refresh()
-    step = asyncio.create_task(rig.auto.step())
-    await until(lambda: rig.pump_writes() == [1])
-    step.cancel()  # the runtime stops mid-run: its tick is cancelled
-    await asyncio.gather(step, return_exceptions=True)
-    assert rig.pump_writes() == [1, 0] and rig.records() == []  # off ran; no record yet
+    await rig.step_once()
+    await until(lambda: rig.pump_writes() == [1] and rig.control.irrigating())
+
+    await asyncio.wait_for(rig.auto.stop(), STEP_LIMIT)  # what the stop hook does
+
+    assert rig.pump_writes() == [1, 0] and not rig.control.irrigating()  # off ran
+    assert rig.records() == [] and not rig.auto.running()  # no record yet
+    await rig.tick()  # a stopped AutoIrrigation starts nothing
+    assert rig.pump_writes() == [1, 0]
 
     await rig.restart()
     await rig.tick()
@@ -393,7 +473,7 @@ async def test_a_run_whose_record_was_lost_is_recorded_after_its_window(rig, mon
     monkeypatch.setattr(rig.archive, "add_task_record", lost)
     await rig.at(DUE - 1)
     with pytest.raises(RuntimeError):
-        await rig.tick()  # the pump ran; its record was not written
+        await rig.tick(2)  # the pump ran; its record was not written, and the tick hears of it
     monkeypatch.setattr(rig.archive, "add_task_record", real)
     assert rig.pump_writes() == [1, 0] and rig.records() == []
 
@@ -411,14 +491,15 @@ async def test_a_run_whose_record_was_lost_is_recorded_after_its_window(rig, mon
 
 
 async def test_watchdog_stays_quiet_during_an_automatic_run(rig):
-    await rig.running(automatic(seconds=0.5))
+    await rig.running(automatic())
     watchdog = PumpWatchdog(rig.control, rig.workflow, rig.clock)
     watchdog.alert = rig.alert
     watchdog.resolve = lambda kind, key: True
+    release = rig.hold_pump()
     await rig.at(DUE - 1)
     rig.clock.advance(1)
     await rig.refresh()
-    step = asyncio.create_task(rig.auto.step())
+    await rig.step_once()
     await until(lambda: rig.pump_writes() == [1] and rig.control.irrigating())
     rig.clock.advance(0.1)
     await rig.refresh()  # a status newer than the pump-on: the pump reads on
@@ -427,7 +508,8 @@ async def test_watchdog_stays_quiet_during_an_automatic_run(rig):
     await watchdog.step(rig.workflow.active_stage())
 
     assert rig.pump_writes() == [1] and rig.raised == []  # not an unexpected pump-on
-    await step
+    release.set()
+    await rig.idle()
     rig.clock.advance(1)
     await rig.refresh()
     await watchdog.step(rig.workflow.active_stage())

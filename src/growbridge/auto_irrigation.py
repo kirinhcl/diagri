@@ -10,19 +10,26 @@ it (``make_up_allowed`` does not extend it):
 - While its window is open, every tick looks at what costs nothing: the local switch
   (``settings.auto_irrigation``), the stage running, device control on, the link, fresh readings,
   no pump interlock. While they hold, at most every ``AUTO_CHECK_SECONDS`` it reads the device
-  state and then runs each open occurrence, oldest first, through ``run_planned_irrigation``, so
-  every check of a person's "start watering" applies in the control service: the pump time
-  limit, the cooldown, the interlock, the edge guard. The run is awaited in the tick (it lasts at
-  most ``max_pump_seconds``): a stopped runtime cancels it, the control service still switches
-  the pump off, and the pump watchdog sees ``irrigating()`` all along.
+  state and then starts one open occurrence (the one tried least recently, then the oldest)
+  through ``run_planned_irrigation``, so every check of a person's "start watering" applies in
+  the control service: the pump time limit, the cooldown, the interlock, the edge guard.
+- The run goes on beside the tick, as a task: the tick returns at once and the runtime keeps
+  ticking (the executor, its protection rules and the pump watchdog, which sees ``irrigating()``
+  all along; the heartbeat and run health). One automatic run is in flight at a time; while it
+  is, a step only looks whether it has ended, and takes its result on the tick after it has.
+  ``stop`` (called through ``runtime_auto.stop_auto`` before the runtime stops) cancels a run in
+  flight and waits for it, so the control service switches the pump off over the bridge that is
+  still open.
 - What does not hold is the occurrence's condition that failed last (``CONDITIONS``). A refused
   run is tried again at the next check; a cooldown refusal (another run still running, or too
   soon after the last) is only a wait.
 - When the window has passed without a run, the system writes a ``not_run`` task record naming
-  that condition, then raises ``auto_irrigation_missed`` (critical, scoped to the stage, keyed by
-  the occurrence). Both happen once: the record makes the occurrence handled, across restarts
-  too. The alert closes when a later record replaces the ``not_run`` one (a person made the
-  watering up), and the observer closes it once the stage is no longer the active one.
+  that condition. Unless that condition is a deliberate state (``DELIBERATE``: the stage paused,
+  taken over or in its recovery check, or automatic irrigation switched off), it then raises
+  ``auto_irrigation_missed`` (critical, scoped to the stage, keyed by the occurrence). Both happen
+  once: the record makes the occurrence handled, across restarts too. The alert closes when a
+  later record replaces the ``not_run`` one (a person made the watering up), and the observer
+  closes it once the stage is no longer the active one.
 - An attempt that may have reached the device is the occurrence's run, and is recorded (done or
   partial) whenever it is found, after the window too: its request ids are derived from the
   occurrence, so a restart never waters twice and never says that a run that happened did not.
@@ -31,6 +38,7 @@ An occurrence whose window passed while this process did not follow it (the serv
 running) gets no system record: it stays "missed", like any task nobody recorded.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -42,7 +50,13 @@ from growbridge.archive.models import TaskRecord
 from growbridge.archive.store import Archive
 from growbridge.config import Settings
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
-from growbridge.irrigation_run import add_record, earlier_run, record_run, run_planned_irrigation
+from growbridge.irrigation_run import (
+    PlannedRun,
+    add_record,
+    earlier_run,
+    record_run,
+    run_planned_irrigation,
+)
 from growbridge.observer.alerts import AlertHook, Scope
 from growbridge.planning import manual_tasks
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence
@@ -70,6 +84,8 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
     "run_refused",  # another refusal of the run (its code and text are in the log)
     "run_failed",  # the run raised an error (in the log, and in the tick's alert)
 )
+# states a person or the configuration chose: the not_run record says so, but no alert is raised
+DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled"})
 _BY_REASON = {  # a refusal's reason, then its code, names the condition
     "irrigation_running": "irrigation_running",
     "irrigation_too_soon": "irrigation_too_soon",
@@ -93,6 +109,7 @@ class _Open:
     """An occurrence whose on-time window this process has seen open."""
 
     failing: str | None = None  # the condition that failed last; None while none has
+    tried: float = float("-inf")  # a run of it was last started here (monotonic)
 
 
 class AutoIrrigation:
@@ -120,8 +137,36 @@ class AutoIrrigation:
         self._alerted: set[Key] = set()  # its auto_irrigation_missed alert is open
         self._checked: float | None = None  # the device was last read here (monotonic)
         self._reviewed: float | None = None  # open alerts were last compared with the records
+        self._run: tuple[asyncio.Task[PlannedRun], Occurrence] | None = None  # in flight
+        self._stopped = False
+
+    def running(self) -> bool:
+        """An automatic run is in flight: started and not ended (its result is taken by the next
+        step after it ends)."""
+        return self._run is not None and not self._run[0].done()
+
+    async def stop(self) -> None:
+        """Start no run from now on, and end the one in flight while the bridge is still open:
+        cancelled, its pump cycle still switches the pump off (the control service's ``finally``).
+        A cancellation that cut that pump-off short leaves the interlock set: the pump-off is
+        sent once more through the dedicated path."""
+        self._stopped = True
+        if self._run is None:
+            return
+        task, item = self._run
+        self._run = None
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        log.info("automatic irrigation %s due %s: stopped with the runtime", *_key(item))
+        if self._control.interlocked():
+            try:
+                await self._control.pump_off("interlock")
+            except Exception:
+                log.exception("the pump-off after a stopped automatic run failed")
 
     async def step(self) -> None:
+        if self._stopped or not self._collect():
+            return  # one automatic run at a time: while it is in flight, nothing else starts
         stage = self._workflow.active_stage()
         if stage is None or stage.started_at is None or stage.window_end() is None:
             return
@@ -138,7 +183,7 @@ class AutoIrrigation:
             self._close_made_up(stage, latest)
         waiting = []
         for item in due:
-            key = manual_tasks.key(item.task_id, item.due_at)
+            key = _key(item)
             if key in latest:  # ran, recorded by a person, or already said not run
                 self._handled.add(key)
                 self._open.pop(key, None)
@@ -160,7 +205,9 @@ class AutoIrrigation:
         self._alerted = {
             key
             for key, record in self._latest(stage).items()
-            if record.outcome == "not_run" and record.operator == AUTO_OPERATOR
+            if record.outcome == "not_run"
+            and record.operator == AUTO_OPERATOR
+            and record.not_run_reason not in DELIBERATE
         }
 
     def _due(self, stage: StageRuntime, now: float) -> list[Occurrence]:
@@ -174,7 +221,7 @@ class AutoIrrigation:
             if item.automatic
             and item.seconds is not None
             and item.due_at <= now
-            and manual_tasks.key(item.task_id, item.due_at) not in done
+            and _key(item) not in done
         ]
 
     def _latest(self, stage: StageRuntime) -> dict[Key, TaskRecord]:
@@ -204,8 +251,11 @@ class AutoIrrigation:
             for item in waiting:
                 self._fail(item, "device_unreadable")
             raise  # an error is not a pass; the tick reports it
+        first = min(waiting, key=lambda item: (self._open[_key(item)].tried, item.due_at))
+        self._start(stage, first, mono)
         for item in waiting:
-            await self._run(stage, item)
+            if item is not first:  # they wait for the next check after this run
+                self._fail(item, "irrigation_running")
 
     def _quick_failure(self, stage: StageRuntime, mono: float) -> str | None:
         """The first condition that does not hold among those that cost no device read."""
@@ -224,34 +274,49 @@ class AutoIrrigation:
             return "interlocked"
         return None
 
-    async def _run(self, stage: StageRuntime, item: Occurrence) -> None:
-        key = manual_tasks.key(item.task_id, item.due_at)
-        log.info("automatic irrigation %s due %s: starting the pump", item.task_id, item.due_at)
-        try:
-            run = await run_planned_irrigation(
-                self._control,
-                self._archive,
-                stage,
-                item,
-                AUTO_OPERATOR,
-                self._clock,
-                trigger=f"automatic irrigation {item.task_id}",
-            )
-        except Denied as refusal:
-            self._fail(item, _condition(refusal), refusal)
-            return
-        except Exception:
+    def _start(self, stage: StageRuntime, item: Occurrence, mono: float) -> None:
+        self._open[_key(item)].tried = mono
+        log.info("automatic irrigation %s due %s: starting the pump", *_key(item))
+        run = run_planned_irrigation(
+            self._control,
+            self._archive,
+            stage,
+            item,
+            AUTO_OPERATOR,
+            self._clock,
+            trigger=f"automatic irrigation {item.task_id}",
+        )
+        self._run = (asyncio.create_task(run, name=f"automatic irrigation {item.task_id}"), item)
+
+    def _collect(self) -> bool:
+        """Take the result of the run in flight once it has ended (its record, written when the
+        run ended, makes the occurrence handled): True when no run is in flight any more."""
+        if self._run is None:
+            return True
+        task, item = self._run
+        if not task.done():
+            return False
+        self._run = None
+        key = _key(item)
+        if task.cancelled():
             self._fail(item, "run_failed")
-            raise
-        if run.record is None:
+            return True
+        error = task.exception()
+        if isinstance(error, Denied):
+            self._fail(item, _condition(error), error)
+        elif error is not None:
+            self._fail(item, "run_failed")
+            raise error  # the tick reports it; the next check finds the run by its receipt
+        elif task.result().record is None:
             self._fail(item, "not_sent")
-            return
-        self._handled.add(key)
-        self._open.pop(key, None)
-        log.info("automatic irrigation %s due %s: %s", *key, run.record.outcome)
+        else:
+            self._handled.add(key)
+            self._open.pop(key, None)
+            log.info("automatic irrigation %s due %s: %s", *key, task.result().record.outcome)
+        return True
 
     def _fail(self, item: Occurrence, condition: str, refusal: Denied | None = None) -> None:
-        watch = self._open.setdefault(manual_tasks.key(item.task_id, item.due_at), _Open())
+        watch = self._open.setdefault(_key(item), _Open())
         if watch.failing != condition:
             detail = "" if refusal is None else f" ({refusal.code}/{refusal.reason}: {refusal})"
             log.warning(
@@ -312,6 +377,8 @@ class AutoIrrigation:
             "condition": condition,
         }
         log.warning("%s", message)
+        if condition in DELIBERATE:
+            return  # a person paused or took over the stage, or switched automatic irrigation off
         scope = _scope(stage.stage_id)
         alert_key = _alert_key(stage.stage_id, key)
         if self._alert(MISSED, alert_key, message, "critical", scope, code=MISSED, params=params):
@@ -326,6 +393,10 @@ class AutoIrrigation:
                 continue
             self._resolve(MISSED, _alert_key(stage.stage_id, key), _scope(stage.stage_id))
             self._alerted.discard(key)
+
+
+def _key(item: Occurrence) -> Key:
+    return manual_tasks.key(item.task_id, item.due_at)
 
 
 def _condition(refusal: Denied) -> str:

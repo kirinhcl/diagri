@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from growbridge.archive.models import Channel, RuleAction, RunSheet, SamplingPlan, TimedAction
 from growbridge.ports import Actor
 from growbridge.runtime import Runtime, build_runtime
+from growbridge.runtime_auto import stop_auto
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
 from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_run_sheet, make_safety
@@ -79,7 +80,10 @@ class World:
         await runtime.tick()
 
     async def shutdown(self) -> None:
+        """As ``serve`` stops: an automatic run in flight ends first, then the runtime."""
         for runtime in reversed(self.runtimes):
+            if not runtime.stopped:
+                await stop_auto(runtime)
             await runtime.stop()
 
     def sheet(self, project_id: str, **fields) -> RunSheet:

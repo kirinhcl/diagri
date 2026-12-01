@@ -319,6 +319,15 @@ async def auto_step(runtime: "Runtime") -> None:
         raise failure
 
 
+async def stop_auto(runtime: "Runtime") -> None:
+    """Before the runtime stops (``serve`` calls it once the ticker is cancelled): end the
+    automatic irrigation in flight while the bridge is still open, so its pump-off reaches the
+    device. A transport that owns its radio has no edge guard to switch the pump off later."""
+    irrigation = getattr(runtime, _IRRIGATION, None)
+    if irrigation is not None:
+        await irrigation.stop()
+
+
 def _irrigation(runtime: "Runtime") -> AutoIrrigation:
     irrigation = getattr(runtime, _IRRIGATION, None)
     if irrigation is None:

@@ -143,6 +143,7 @@ async def _serve_listeners(app, settings) -> None:
 async def _serve_auto_research(settings) -> None:
     from .api import create_app
     from .runtime import build_runtime
+    from .runtime_auto import stop_auto
     from .runtime_compute import ComputeConfigError, compute_options, install_input_guard
     from .runtime_heartbeat import heartbeats_from_env
 
@@ -172,6 +173,7 @@ async def _serve_auto_research(settings) -> None:
         for background_task in background:
             background_task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
+        await stop_auto(runtime)  # an automatic run's pump-off goes out before the bridge closes
         await runtime.stop()
 
 

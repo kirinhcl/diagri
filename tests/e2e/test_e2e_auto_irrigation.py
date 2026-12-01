@@ -1,9 +1,14 @@
 """08:00 with both switches on: the run sheet's automatic irrigation waters for 30 s by itself.
 
 The real runtime ticks once a beat. The control service holds the pump on the event loop's own
-clock, so ``quick_pump`` shortens that hold a thousandfold; the run still asks for 30 s and the
-record says the pump ran 30 s.
+clock, so ``quick_pump`` shortens that hold a thousandfold (the run still asks for 30 s and the
+record says the pump ran 30 s), and can keep the pump on until the test lets it go. The run goes
+on beside the tick: the runtime keeps ticking while the pump runs, and the stop hook
+(``runtime_auto.stop_auto``, which ``serve`` calls before stopping the runtime) ends a run in
+flight while the bridge is still open, so the pump is switched off.
 """
+
+import asyncio
 
 import pytest
 from e2e_support import STAGE, local
@@ -11,9 +16,11 @@ from e2e_support import STAGE, local
 from growbridge.archive.models import ManualTask
 from growbridge.config import Settings
 from growbridge.irrigation_run import planned_request_id
+from growbridge.runtime_auto import stop_auto
 
 EXPERIMENT = f"experiment-{STAGE}"
 WATER = ManualTask(id="water-0800", kind="irrigation", at="08:00", seconds=30, automatic=True)
+BEAT_LIMIT = 5.0  # real seconds: a beat returns well within this, whatever the pump does
 
 
 @pytest.fixture
@@ -29,10 +36,12 @@ def settings(tmp_path):
     )
 
 
-def quick_pump(runtime, monkeypatch) -> None:
+def quick_pump(runtime, monkeypatch, release: asyncio.Event | None = None) -> None:
     hold = runtime.control._hold
 
     async def quick(cycle, seconds):
+        if release is not None:
+            await release.wait()
         held = await hold(cycle, seconds / 1000)
         return {**held, "ran_seconds": seconds} if held["ended_early"] is None else held
 
@@ -44,17 +53,37 @@ def pump_writes(world) -> list[int]:
     return [c["params"]["O4"]["mOnOff"] for c in writes if "O4" in c["params"]]
 
 
-async def test_automatic_irrigation_at_0800(world, clock, monkeypatch):
+async def until(condition, limit: float = BEAT_LIMIT) -> None:
+    for _ in range(round(limit / 0.005)):
+        if condition():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("condition not reached")
+
+
+async def beat(world, runtime, seconds: float = 60) -> None:
+    await asyncio.wait_for(world.beat(runtime, seconds), BEAT_LIMIT)
+
+
+async def at_0759(world, clock, monkeypatch, release=None):
     clock.wall = local("07:00")
     runtime = await world.boot(channels={})
-    quick_pump(runtime, monkeypatch)
+    quick_pump(runtime, monkeypatch, release)
     await world.approved_stage(runtime, duration_seconds=2 * 86400, manual_tasks=(WATER,))
     for _ in range(59):
-        await world.beat(runtime, 60)
+        await beat(world, runtime)
     assert clock.now() == local("07:59") and pump_writes(world) == []
+    return runtime
 
-    await world.beat(runtime, 60)
 
+async def test_automatic_irrigation_at_0800(world, clock, monkeypatch):
+    runtime = await at_0759(world, clock, monkeypatch)
+
+    await beat(world, runtime)
+    await until(lambda: pump_writes(world) == [1, 0])
+
+    for _ in range(30):
+        await beat(world, runtime)
     assert pump_writes(world) == [1, 0]
     (record,) = runtime.archive.task_records(EXPERIMENT)
     assert (record.task_id, record.due_at) == ("water-0800", local("08:00"))
@@ -62,9 +91,40 @@ async def test_automatic_irrigation_at_0800(world, clock, monkeypatch):
     assert record.operator == "system:auto-irrigation"
     first = planned_request_id(STAGE, "water-0800", local("08:00"), 1)
     assert record.irrigation_request_id == first
-    for _ in range(30):
-        await world.beat(runtime, 60)
-    assert pump_writes(world) == [1, 0]
     assert runtime.workflow.stage(STAGE).state.value == "running"
     kinds = {alert.kind for alert in runtime.book.open()}
-    assert not kinds & {"pump_unexpected", "auto_irrigation_missed", "tick_step"}, kinds
+    assert not kinds & {"pump_unexpected", "auto_irrigation_missed", "tick_step", "run_health"}
+
+
+async def test_the_runtime_keeps_ticking_while_the_pump_runs(world, clock, monkeypatch):
+    release = asyncio.Event()
+    runtime = await at_0759(world, clock, monkeypatch, release)
+    await beat(world, runtime)
+    await until(lambda: runtime.control.irrigating() and pump_writes(world) == [1])
+
+    for _ in range(3):  # three minutes of beats while the pump is held on
+        await beat(world, runtime)
+        assert runtime.executor.heartbeat() == clock.monotonic()  # the executor stepped
+
+    assert runtime.control.irrigating() and runtime.archive.task_records(EXPERIMENT) == ()
+    release.set()
+    await until(lambda: pump_writes(world) == [1, 0] and not runtime.control.irrigating())
+    for _ in range(3):
+        await beat(world, runtime)
+    (record,) = runtime.archive.task_records(EXPERIMENT)
+    assert record.outcome == "done"
+    assert not {a.kind for a in runtime.book.open()} & {"run_health", "tick_step"}
+
+
+async def test_a_stop_mid_run_switches_the_pump_off_before_the_bridge_closes(
+    world, clock, monkeypatch
+):
+    runtime = await at_0759(world, clock, monkeypatch, asyncio.Event())  # never released
+    await beat(world, runtime)
+    await until(lambda: runtime.control.irrigating() and pump_writes(world) == [1])
+
+    await asyncio.wait_for(stop_auto(runtime), BEAT_LIMIT)  # serve, before runtime.stop()
+
+    assert pump_writes(world) == [1, 0] and not runtime.control.irrigating()
+    assert not runtime.control.interlocked()  # the pump-off was confirmed
+    await runtime.stop()
