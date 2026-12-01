@@ -176,6 +176,37 @@ async def test_restore_from_backup_still_goes_to_review(world, control):
     assert (await world.svc.try_exit_recovery("stage-1")).state.value == "pending_review"
 
 
+async def test_restore_from_backup_with_differences_stays_in_recovery_check(world, control):
+    await world.running()
+    control.bump_recovery("restore")
+    await world.svc.on_recovery_bump()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+    control.diffs = ()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "pending_review"
+
+
+async def test_restart_then_restore_with_differences_goes_to_review_never_back_to_running(
+    world, control
+):
+    await world.running()
+    await world.svc.on_restart()
+    control.bump_recovery("restore")
+    await world.svc.on_recovery_bump()
+    control.diffs = (lost_difference(),)
+    runtime = await world.svc.try_exit_recovery("stage-1")
+    assert runtime.state.value == "pending_review"  # a new number always needs a new approval
+
+
+async def test_paused_by_an_expired_outage_leaves_despite_differences(world, control):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+    await world.report(Kind.MAX_WAIT_EXPIRED)
+    await world.svc.on_restart()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+
 async def test_stage_recovery_check_exit_when_the_conditions_become_true(world, control):
     await restarted(world, "running")
     control.stopped = False

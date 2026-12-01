@@ -30,7 +30,7 @@ class StageRecovery:
     clock: Clock
     access: Access | None
     idle_care: IdleCare | None
-    auto_resume_reason_for: Callable[[str], str | None]
+    pause_cause_for: Callable[[str], str | None]
 
     async def on_restart(self) -> None:
         """Process start: every live stage needs checking and every old write right is void."""
@@ -116,10 +116,7 @@ class StageRecovery:
             return False
         if stage.prior_state is S.RUNNING:
             return True
-        return (
-            stage.prior_state is S.PAUSED
-            and self.auto_resume_reason_for(stage.stage_id) is not None
-        )
+        return stage.prior_state is S.PAUSED and self.pause_cause_for(stage.stage_id) is not None
 
     def _exit_plan(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}

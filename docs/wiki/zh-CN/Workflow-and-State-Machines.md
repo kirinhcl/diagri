@@ -196,7 +196,7 @@ stateDiagram-v2
 
 对这样的暂停，运行时（[`runtime_auto.py`](../../../src/growbridge/runtime_auto.py) 的 `auto_step`，每次 tick 在恢复核对之后运行）监视下面这些条件：连接有效、读数新鲜、设备状态读得到、没有结果未定的动作、没有联锁、运行单要写设备时设备控制已开、时钟可信，并且暂停还没超过 `max_wait_seconds`。它们必须不间断地满足一个稳定窗口，长度是运行单的 `sampling.interval_seconds`；任何一条不满足，窗口就重新开始。便宜的条件每次 tick 都看，读设备最多每 30 秒一次（`AUTO_CHECK_SECONDS`）。窗口满了之后，`auto_resume_stage` 把续跑的各项检查再做一遍，把与运行单不一致的通道改回去，记录一条没有操作员的 `outage_realign` 干预，并让阶段回到 `running`，历史事件为 `auto_resume`。这一步被拒绝，就算一次条件失败。告警有 `auto_resume_pending`、`auto_resumed` 和 `auto_resume_expired`，见[拒绝码与事件类型](Denial-Codes-and-Events.md#拒绝与自动恢复产生的告警)。
 
-操作员手动续跑这样的暂停，行为相同：差异被改回，并以操作员的名字记为干预 `realigned`。其他任何暂停遇到差异仍然拒绝续跑。要让阶段不自己恢复，就接管它。
+操作员手动续跑这样的暂停，行为相同：差异被改回，并以操作员的名字记为干预 `realigned`。暂停到了 `max_wait_expired` 之后也是这样：到期结束的是自动恢复，不改变暂停的起因是断网（`WorkflowService.pause_cause_for` 跳过到期那一行；重启后的恢复待核对同样这样读取起因，有差异也照样退出）。其他任何暂停遇到差异仍然拒绝续跑。要让阶段不自己恢复，就接管它。
 
 ## 恢复待核对：阻止什么，允许什么
 

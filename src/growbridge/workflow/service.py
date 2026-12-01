@@ -39,7 +39,7 @@ from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.curie import taxon_problems
 from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
-from growbridge.workflow.auto_resume import auto_resume_reason, pause_gap_seconds
+from growbridge.workflow.auto_resume import auto_resume_reason, pause_cause, pause_gap_seconds
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
@@ -475,8 +475,18 @@ class WorkflowService(StageRecovery):
     def auto_resume_reason_for(self, stage_id: str) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
         since the stage stopped running (it arrived while the stage could not act on it)."""
+        return self._outage_reason(stage_id, auto_resume_reason)
+
+    def pause_cause_for(self, stage_id: str) -> str | None:
+        """The outage that caused the latest pause, also once it reached its longest wait; the
+        operator's resume and a restart's recovery may then put back what it changed."""
+        return self._outage_reason(stage_id, pause_cause)
+
+    def _outage_reason(
+        self, stage_id: str, read: Callable[[Sequence[dict]], str | None]
+    ) -> str | None:
         history = self.store.history(stage_id)
-        reason = auto_resume_reason(history)
+        reason = read(history)
         if reason is None:
             return None
         left = next((r["at"] for r in reversed(history) if r["from"] == "running"), None)
@@ -522,7 +532,7 @@ class WorkflowService(StageRecovery):
         await self._check_returnable(stage, sheet)
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
         if auto_reason is None:
-            auto_reason = self.auto_resume_reason_for(stage.stage_id)
+            auto_reason = self.pause_cause_for(stage.stage_id)
         if diffs and auto_reason is None:
             raise denials.device_differs_from_run_sheet(stage.stage_id, diffs)
         listed = [diff.model_dump(mode="json") for diff in diffs]

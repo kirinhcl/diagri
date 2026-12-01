@@ -47,7 +47,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 | --- | --- |
 | `state`，`actions with unknown results must be settled first` | 见“写入结果未知”。 |
 | `controls_disabled` | 设备控制已关闭，而运行单要写设备。见“设备控制关闭”。 |
-| `state`，`device differs from the run sheet: ...` | 只出现在不会自动结束的暂停上（例如 `external_change`、操作员暂停、`max_wait_expired` 之后）；断网、读数过期或重启之后，续跑会把通道改回去，并记录干预 `realigned`。先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
+| `state`，`device differs from the run sheet: ...` | 只出现在不是断网、读数过期或重启引起的暂停上（例如 `external_change`、操作员暂停）；断网、读数过期或重启之后，续跑会把通道改回去，并记录干预 `realigned`，暂停到了 `max_wait_expired` 之后也一样。先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
 | `interlock` | 见“关泵未确认”。 |
 | `approval_invalid` | 审批已经对不上了，例如设备能力变了。暂停中的阶段不能重新审批，切换运行单又**无路由**。能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
 | `not_connected` | 读不到设备状态。等连接恢复。 |

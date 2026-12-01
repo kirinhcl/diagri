@@ -2,7 +2,7 @@ import pytest
 
 from growbridge.archive.models import Channel
 from growbridge.ports import Denied, Difference, StageEventKind
-from growbridge.workflow.auto_resume import AUTO_EVENTS, auto_resume_reason
+from growbridge.workflow.auto_resume import AUTO_EVENTS, auto_resume_reason, pause_cause
 
 DIFF = Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0)
 
@@ -110,6 +110,51 @@ def test_reason_none_after_max_wait_expired():
 
 def test_reason_none_without_a_pause():
     assert auto_resume_reason([START]) is None
+
+
+EXPIRED = [
+    START,
+    row("disconnect_affects", "running", "paused"),
+    row("max_wait_expired", "paused", "paused"),
+]
+EXPIRED_THEN_RESTART = [
+    *EXPIRED,
+    row("restart", "paused", "recovery_check"),
+    row("recovery_exit", "recovery_check", "paused"),
+]
+
+
+def test_the_cause_of_an_expired_outage_pause_is_still_the_outage():
+    assert pause_cause(EXPIRED) == "disconnect_affects"
+    assert pause_cause(EXPIRED_THEN_RESTART) == "disconnect_affects"
+
+
+def test_automatic_resume_stays_off_after_expiry_also_across_a_restart():
+    assert auto_resume_reason(EXPIRED) is None
+    assert auto_resume_reason(EXPIRED_THEN_RESTART) is None
+
+
+def test_the_cause_lookup_agrees_with_the_strict_reason_without_an_expiry():
+    cases = [
+        [START, row("disconnect_affects", "running", "paused")],
+        [START, row("pause", "running", "paused")],
+        [START, row("external_change", "running", "paused")],
+        [
+            START,
+            row("external_change", "running", "paused"),
+            row("max_wait_expired", "paused", "paused"),
+        ],
+        [
+            START,
+            row("restart", "running", "recovery_check"),
+            row("recovery_exit", "recovery_check", "paused"),
+        ],
+        [START],
+    ]
+    for rows in cases:
+        if rows[-1]["event"] != "max_wait_expired":
+            assert pause_cause(rows) == auto_resume_reason(rows)
+    assert pause_cause(cases[3]) is None
 
 
 async def outage_pause(world, **detail):
@@ -230,6 +275,53 @@ async def test_events_dropped_before_the_stage_left_running_do_not_count(world):
     assert world.state() == "paused"
     runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
     assert runtime.state.value == "running"
+
+
+async def expired_outage_pause(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.MAX_WAIT_EXPIRED)
+    assert world.state() == "paused"
+    assert world.svc.history("stage-1")[-1]["event"] == "max_wait_expired"
+
+
+async def test_operator_resume_after_an_expired_outage_pause_realigns(world):
+    await expired_outage_pause(world)
+    world.control.diffs = (DIFF,)
+    runtime = await world.svc.resume_stage("stage-1", world.op)
+    assert runtime.state.value == "running"
+    realigned = [
+        r for r in world.svc.interventions("experiment-stage-1") if r["kind"] == "realigned"
+    ]
+    assert len(realigned) == 1 and realigned[0]["operator"] == "op-1"
+
+
+async def test_automatic_resume_stays_refused_after_expiry(world):
+    await expired_outage_pause(world)
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "not_auto_resumable"
+
+
+async def test_after_expiry_and_a_restart_recovery_exits_but_automatic_resume_stays_off(world):
+    await expired_outage_pause(world)
+    await world.svc.on_restart()
+    world.control.diffs = (DIFF,)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+    with pytest.raises(Denied):
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    runtime = await world.svc.resume_stage("stage-1", world.op)  # the operator may realign
+    assert runtime.state.value == "running"
+
+
+async def test_operator_resume_after_expiry_still_refuses_after_a_dropped_pause_event(world):
+    await expired_outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)  # dropped: the stage is paused
+    world.control.diffs = (DIFF,)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "device_differs_from_run_sheet"
 
 
 async def test_late_delivered_pause_event_still_blocks_auto_resume(world):

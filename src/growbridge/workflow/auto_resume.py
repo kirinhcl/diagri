@@ -16,11 +16,30 @@ def auto_resume_reason(history: Sequence[Row]) -> str | None:
 
     `history` is store.history rows in time order. The latest row entering paused decides;
     a restart that put a running stage into recovery counts as a reason, and one that put a
-    paused stage into recovery defers to the pause before it."""
+    paused stage into recovery defers to the pause before it. A pause that reached its longest
+    wait (``max_wait_expired``) stays with a person, also across a later restart."""
+    return _outage_reason(history, past_expiry=False)
+
+
+def pause_cause(history: Sequence[Row]) -> str | None:
+    """The outage, stale readings or restart that caused the latest pause, or None.
+
+    Like ``auto_resume_reason``, but a pause that reached its longest wait still has its
+    cause: an operator resuming it may put back what the outage changed, and a restart's
+    recovery may leave such differences for that resume."""
+    return _outage_reason(history, past_expiry=True)
+
+
+def _outage_reason(history: Sequence[Row], *, past_expiry: bool) -> str | None:
     rows = list(history)
     while True:
         entering = next(
-            (i for i in range(len(rows) - 1, -1, -1) if rows[i]["to"] == "paused"), None
+            (
+                i
+                for i in range(len(rows) - 1, -1, -1)
+                if rows[i]["to"] == "paused" and not (past_expiry and rows[i]["from"] == "paused")
+            ),
+            None,
         )
         if entering is None:
             return None
