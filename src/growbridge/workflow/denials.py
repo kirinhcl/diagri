@@ -252,6 +252,14 @@ def safety_conflict(stage_id: str, conflicts: Sequence[str]) -> Denied:
     )
 
 
+def controls_disabled() -> Denied:
+    return Denied(
+        "controls_disabled",
+        "device control is switched off in the local configuration",
+        reason="controls_disabled",
+    )
+
+
 def pump_unconfirmed(device_id: str) -> Denied:
     return Denied(
         "interlock",

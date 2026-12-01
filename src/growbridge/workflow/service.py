@@ -22,6 +22,7 @@ from growbridge.archive.models import (
 )
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import safety_contradictions
+from growbridge.planning.writes import needs_device_writes
 from growbridge.ports import (
     Actor,
     ControlPort,
@@ -408,7 +409,12 @@ class WorkflowService(StageRecovery):
         with self.idle_care.held_back() if self.idle_care else nullcontext():
             return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
 
+    def _check_controls(self, sheet: RunSheet) -> None:
+        if needs_device_writes(sheet) and not self.control.controls_enabled():
+            raise denials.controls_disabled()
+
     def _check_startable(self, stage: StageRow, sheet: RunSheet) -> None:
+        self._check_controls(sheet)
         busy = self.device_tests and self.device_tests.open_test(stage.device_id)
         if busy:
             raise device_test_denials.unsettled(busy.greenhouse_id, busy.test_id)
@@ -426,6 +432,7 @@ class WorkflowService(StageRecovery):
         """What a stage needs before it returns to running (resume_stage, handback): a valid
         approval, a clear pump interlock and no unsettled actions, checked in that order."""
         self._check_approval(stage, sheet)
+        self._check_controls(sheet)
         if self.control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
         if unsettled := await self.control.reconcile_unsettled():

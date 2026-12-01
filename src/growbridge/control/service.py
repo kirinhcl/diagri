@@ -343,6 +343,9 @@ class ControlService:
     def interlocked(self) -> bool:
         return self.ledger.flag(FLAG_INTERLOCK)
 
+    def controls_enabled(self) -> bool:
+        return self.bridge.settings.controls_enabled
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]:
         return tuple(self.ledger.unsettled())
 
