@@ -117,6 +117,7 @@ def test_observer_and_watchdog_alerts_name_registered_codes() -> None:
         "data_gap",
         "threshold",
         "frozen_watch",
+        "light_watch",
         "stage_checks",
         "frozen_reading",
         "light_dark",

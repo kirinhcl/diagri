@@ -1,10 +1,16 @@
+from types import SimpleNamespace
+
 import pytest
+from conftest import DAY_START
 
 from growbridge.archive.models import Condition
+from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook, AlertRule
+from growbridge.observer.light_watch import CHECK_SECONDS, LightWatch
 from growbridge.observer.outbox import Outbox
-from growbridge.observer.service import Observer
+from growbridge.observer.service import Observer, build_observer
 from growbridge.ports import Reading, StageEventKind, StageRuntime
+from growbridge.sim.device import SimulatedTransport
 from growbridge.sim.fixtures import make_run_sheet
 from growbridge.workflow.states import StageState
 
@@ -318,3 +324,67 @@ async def test_stage_checks_alert_carries_no_params(rig):
     alert = {(a.kind, a.key): a for a in rig.book.open()}[("stage_checks", "check")]
     assert (alert.code, alert.params) == ("stage_checks", {})
     assert alert.message == "The stage checks are failing"
+
+
+async def test_a_failing_light_watch_raises_a_critical_alert_without_params(rig):
+    rig.observer.light = FakeFrozen(RuntimeError("secret detail"))
+    await rig.observer.tick()
+    alert = {(a.kind, a.key): a for a in rig.book.open()}[("light_watch", "check")]
+    assert (alert.severity, alert.code, alert.params) == ("critical", "light_watch", {})
+
+
+async def test_the_light_check_alert_resolves_only_after_a_completed_check(rig):
+    rig.observer.light = FakeFrozen(RuntimeError("boom"), False, True)
+    await rig.observer.tick()
+    assert ("light_watch", "check") in {(a.kind, a.key) for a in rig.book.open()}
+    await rig.observer.tick()  # gated: no check ran, so the alert stays
+    assert ("light_watch", "check") in {(a.kind, a.key) for a in rig.book.open()}
+    await rig.observer.tick()  # a check completed
+    assert ("light_watch", "check") not in {(a.kind, a.key) for a in rig.book.open()}
+
+
+def light_dark(book):
+    return [a for a in book.open() if (a.kind, a.key) == ("light_dark", "light")]
+
+
+async def test_the_observer_alerts_when_the_simulated_ac5_lights_without_ppfd(
+    rig, db, clock, tmp_path, make_sample
+):
+    transport = SimulatedTransport()
+    transport.external_change("device", "light", mOnOff=1, mLevel=50)
+    transport.set_sensor("ppfd", 0)
+    archive = Archive(db, tmp_path / "archive", clock)
+    for minute in range(16):
+        archive.append_sample(make_sample(minute * 60.0, transport.status()))
+    clock.wall = DAY_START + 15 * 60
+    rig.observer.light = LightWatch(archive, rig.book, lambda: None, clock)
+
+    await rig.observer.tick()
+
+    [alert] = light_dark(rig.book)
+    assert (alert.params["level"], alert.params["value"]) == (50, 0)
+    assert rig.outbox.status(alert.event_id, "telegram") == "pending"
+
+    transport.set_sensor("ppfd", 272)
+    archive.append_sample(make_sample(16 * 60.0, transport.status()))
+    clock.wall = DAY_START + 16 * 60
+    clock.advance(CHECK_SECONDS)
+    await rig.observer.tick()
+
+    assert light_dark(rig.book) == []
+
+
+def test_build_observer_gives_the_light_watch_the_switched_outlet(db, clock, tmp_path):
+    control = SimpleNamespace(
+        readings=lambda: (),
+        safety=lambda: None,
+        device=SimpleNamespace(light_power_outlet=lambda: 1),
+    )
+    book = AlertBook(db, clock)
+    outbox = Outbox(db, clock, base_seconds=10, cap_seconds=40)
+    archive = Archive(db, tmp_path / "archive", clock)
+
+    observer = build_observer(FakeStages(), control, archive, book, outbox, clock, ("telegram",))
+
+    assert isinstance(observer.light, LightWatch)
+    assert observer.light.outlet() == 1
