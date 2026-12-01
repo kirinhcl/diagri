@@ -12,13 +12,17 @@ pump:
   record with its ``irrigation_request_id``: ``ended_early_code="edge_pump_off"`` with the edge's
   off time as ``off_at``, the same ``done_at`` (when the run started), and ``ran_seconds`` from the
   run's start to the edge's ``at`` when the edge's clock makes that plausible (not negative, and
-  not after the server received the report); otherwise the earlier ``ran_seconds`` stays.
+  not after the server received the report); otherwise the earlier ``ran_seconds`` stays. No
+  correction is made when that plausible clock puts the pump-off more than
+  ``CLOCK_SLACK_SECONDS`` after the server confirmed the run's pump-off (the receipt's
+  ``confirmed_at``): it ended no part of the run.
 
 Whoever started the run writes its record once the run ends, possibly much later (a retry after a
 lost answer returns the earlier run and records it then). So a correction waits for that record
 as long as the run's stage is live: every tick while a run is in flight, else every
-``RECHECK_SECONDS``. Both writes are idempotent: a stage already holding the intervention, or a
-run whose latest record is already the correction, is left as it is. The waiting list lives in
+``RECHECK_SECONDS`` (and so is a correction whose write failed). Both writes are idempotent:
+a stage already holding the intervention, or a run whose latest record is already the
+correction, is left as it is. The waiting list lives in
 memory, so on its first step after a start ``EdgePumpOffs`` replays every recorded report whose
 run's stage is still live; nothing a restart interrupted is lost, and nothing is written twice.
 
@@ -33,7 +37,7 @@ from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import ActionRecord, Channel, RightKind, TaskRecord
+from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind, TaskRecord
 from growbridge.archive.store import Archive
 from growbridge.control.device import changed_nothing
 from growbridge.ports import ControlPort, StageRuntime
@@ -46,6 +50,7 @@ KIND = "edge_pump_off"  # the intervention kind (and, written out, a corrected r
 OPERATOR = "system:edge-pump-off"  # who appends a corrected record
 ENDED = "the edge switched the pump off when its session with the server ended"
 RECHECK_SECONDS = 10.0  # how often a late run record is looked for, once no run is in flight
+CLOCK_SLACK_SECONDS = 2.0  # how far the edge's clock may differ from the server's
 
 
 @dataclass(frozen=True)
@@ -68,8 +73,9 @@ class EdgePumpOffs:
 
     async def step(self) -> None:
         if not self._replayed:  # the reports an earlier process took but may not have applied
+            recorded = self._control.recorded_edge_events()  # a failed read is tried next step
             self._replayed = True
-            for event in self._control.recorded_edge_events():
+            for event in recorded:
                 self._apply(event, replay=True)
         for event in await self._control.take_edge_events():  # each comes once: never skip one
             self._apply(event)
@@ -136,19 +142,21 @@ class EdgePumpOffs:
             if mono < item.check_at:
                 still.append(item)
                 continue
+            failed = False
             try:
                 if self._correct(item):
                     continue
-            except Exception:
+            except Exception:  # tried again, like a record not written yet
                 log.exception("could not correct the task record of %s", item.run.request_id)
-                continue
+                failed = True
             if self._live_stage(item.run) is None:
                 log.warning(
                     "the edge pump-off of %s reached no task record: its stage is over",
                     item.run.request_id,
                 )
                 continue
-            later = 0.0 if self._control.irrigating() else RECHECK_SECONDS
+            soon = self._control.irrigating() and not failed
+            later = 0.0 if soon else RECHECK_SECONDS
             still.append(replace(item, check_at=mono + later))
         self._waiting = tuple(still)
 
@@ -164,6 +172,10 @@ class EdgePumpOffs:
         latest, ran = mine[-1], _edge_ran(item.event, run)
         if latest.ended_early_code == "edge_pump_off":
             return True  # corrected before a restart
+        if _after_confirmed_off(item.event, self._control.receipt(run.request_id) or run):
+            message = "the edge pump-off of %s came after the run was confirmed off: no correction"
+            log.info(message, run.request_id)
+            return True
         update = {
             "id": new_id("taskrec"),
             "outcome": "partial",
@@ -186,3 +198,12 @@ def _edge_ran(event: dict[str, Any], run: ActionRecord) -> float | None:
         return None
     ran = at - sent_at
     return ran if 0 <= ran <= event["received_at"] - sent_at else None
+
+
+def _after_confirmed_off(event: dict[str, Any], run: ActionRecord) -> bool:
+    """The edge's plausible clock puts its pump-off clearly after the server confirmed the run's
+    pump-off (a confirmed run's ``confirmed_at`` comes once its pump-off is confirmed)."""
+    at, confirmed = event.get("at"), run.confirmed_at
+    if at is None or confirmed is None or run.state is not ActionState.CONFIRMED:
+        return False
+    return confirmed + CLOCK_SLACK_SECONDS < at <= event["received_at"]

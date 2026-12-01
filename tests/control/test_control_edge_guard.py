@@ -594,6 +594,67 @@ async def test_a_pump_off_sent_after_the_confirmed_off_corrects_nothing(edge, re
     assert not [r for r in records.interventions() if r["kind"] == "edge_pump_off"]
 
 
+async def test_a_correction_whose_write_failed_is_tried_again(edge, records, monkeypatch):
+    action, _, _ = await cut_off_mid_run(edge, records)
+    records.record_run(action)
+    add, failed = records.archive.add_task_record, []
+
+    def failing_once(record):
+        if not failed:
+            failed.append(record)
+            raise OSError("disk full")
+        return add(record)
+
+    monkeypatch.setattr(records.archive, "add_task_record", failing_once)
+    await auto_step(records.runtime)
+    assert failed and records.corrections() == []
+
+    await records.ticks(20)
+
+    assert len(records.corrections()) == 1
+
+
+async def test_a_replay_whose_ledger_read_failed_is_tried_again(edge, records, monkeypatch):
+    async def taken_by_a_runtime_that_then_stops(edge):
+        assert len(await edge.service.take_edge_events()) == 1
+
+    action, _, _ = await cut_off_mid_run(edge, records, taken_by=taken_by_a_runtime_that_then_stops)
+    records.record_run(action)
+    records.restart()
+    read, calls = edge.service.recorded_edge_events, []
+
+    def unreadable_once():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the control ledger is locked")
+        return read()
+
+    monkeypatch.setattr(edge.service, "recorded_edge_events", unreadable_once)
+    with pytest.raises(RuntimeError):
+        await auto_step(records.runtime)
+
+    await records.ticks(20)
+
+    assert len(calls) == 2 and len(records.corrections()) == 1
+
+
+async def test_an_edge_pump_off_clearly_after_the_confirmed_off_corrects_nothing(edge, records):
+    """The guard's drop looked done to the server, yet the edge sent its pump-off when the
+    session ended, 30 s after the run was confirmed off: the run was a full one."""
+    right = await records.start()
+    action = await edge.service.irrigate(records.planned(right), PUMP_SECONDS, planned=True)
+    records.record_run(action)
+    edge.clock.advance(30)
+    fired = {"at": edge.clock.now(), "request_id": action.request_id, "sent": True, "error": None}
+    await edge.reconnect(fired=[fired])
+
+    await auto_step(records.runtime)
+    await records.ticks(20)
+
+    assert action.state is ActionState.CONFIRMED and fired["at"] > action.confirmed_at + 2
+    assert [r.outcome for r in records.task_records()] == ["done"]
+
+
 async def test_reports_with_no_run_behind_them_stay_control_events(edge, records, caplog):
     right = await records.start()
     edge.session.arm_result = False
