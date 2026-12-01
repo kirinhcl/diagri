@@ -135,6 +135,35 @@ async def test_a_run_older_than_the_window_is_dated_from_the_lookback(rig):
     assert "for 119 min" in alert.message
 
 
+async def test_a_lit_minute_between_checks_closes_the_alert(rig):
+    rig.feed(16)
+    await rig.check()
+    [opened] = rig.alerts()
+    rig.feed(1, ppfd=272)  # minute 16: the light worked
+    rig.feed(4)  # dark again before the next check
+    await rig.check()
+    assert rig.alerts() == []
+
+    rig.feed(12)  # dark from minute 17 to 32: a new run of 15 minutes
+
+    await rig.check()
+    [alert] = rig.alerts()
+    assert alert.event_id != opened.event_id
+    assert alert.params["since_at"] == DAY_START + 17 * MIN
+
+
+async def test_a_lit_sample_during_a_stall_closes_the_alert(rig):
+    rig.feed(16)
+    await rig.check()
+    rig.feed(1, ppfd=272)
+    rig.feed(59)  # no check for an hour: the lit minute is outside the last 30 minutes
+
+    await rig.check()
+
+    [alert] = rig.alerts()
+    assert alert.params["since_at"] == DAY_START + 17 * MIN
+
+
 async def test_a_dark_alert_keeps_the_highest_ppfd_and_the_latest_level(rig):
     rig.feed(16)
     await rig.check()
