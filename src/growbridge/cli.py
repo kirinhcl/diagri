@@ -18,6 +18,9 @@ from .trace_cli import add_trace_parser, run_trace
 ROLE_TOKEN_PREFIX = "GROWBRIDGE_ROLE_TOKEN_"
 TICK_SECONDS = 1.0
 AGENT_SECONDS = 30.0
+# at a stop each listener's requests get this long to finish, then they are cancelled: with
+# runtime_auto.SHUTDOWN_HOOK_SECONDS it stays below the services' TimeoutStopSec
+GRACEFUL_SHUTDOWN_SECONDS = 5
 log = logging.getLogger(__name__)
 
 
@@ -117,27 +120,45 @@ async def _agents_forever(runtime, client) -> None:
 async def _serve_listeners(app, settings) -> None:
     """The loopback listener (behind the overlay proxy), plus the on-site listener when both
     ``lan_bind`` and ``lan_port`` are set. The entry of a request follows the listener that
-    accepted it, so both serve the same app in this one event loop."""
+    accepted it, so both serve the same app in this one event loop.
+
+    The loopback listener owns the signals and the lifespan. On a stop (SIGTERM, SIGINT) the
+    on-site listener drains first, then the loopback one, each for at most
+    ``GRACEFUL_SHUTDOWN_SECONDS``; only then does the lifespan shutdown run the shutdown hook and
+    stop the bridge, so no request still runs on a stopped bridge. (uvicorn raises the signal
+    again when the loopback listener returns, so nothing after it runs on a signalled stop.)"""
     import uvicorn
 
-    main = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=settings.port, log_level="info")
-    )
-    if not (settings.lan_bind and settings.lan_port):
-        await main.serve()
-        return
-    lan = uvicorn.Server(
-        uvicorn.Config(
-            app, host=settings.lan_bind, port=settings.lan_port, log_level="info", lifespan="off"
+    def config(host: str, port: int, **extra) -> "uvicorn.Config":
+        return uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
+            **extra,
         )
-    )
+
+    if not (settings.lan_bind and settings.lan_port):
+        await uvicorn.Server(config("127.0.0.1", settings.port)).serve()
+        return
+    lan = uvicorn.Server(config(settings.lan_bind, settings.lan_port, lifespan="off"))
     lan.capture_signals = contextlib.nullcontext  # the main server owns the signals
     lan_task = asyncio.create_task(lan.serve())
-    try:
-        await main.serve()
-    finally:
+
+    async def drain_on_site() -> None:
         lan.should_exit = True
         await asyncio.gather(lan_task, return_exceptions=True)
+
+    class DrainsOnSiteFirst(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            await drain_on_site()
+            await super().shutdown(sockets)
+
+    try:
+        await DrainsOnSiteFirst(config("127.0.0.1", settings.port)).serve()
+    finally:
+        await drain_on_site()  # when the loopback listener ended without its shutdown
 
 
 async def _serve_auto_research(settings) -> None:

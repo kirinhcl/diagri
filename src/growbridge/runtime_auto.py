@@ -65,6 +65,9 @@ CONDITIONS = (
 _ATTRIBUTE = "_auto_resume"  # the runtime's AutoResume lives on it (runtime.py has no lines left)
 _EDGE = "_edge_pump_offs"  # and so does its EdgePumpOffs
 _IRRIGATION = "_auto_irrigation"  # and its AutoIrrigation
+# the shutdown hook's budget: with both listeners' drains (cli.GRACEFUL_SHUTDOWN_SECONDS) it
+# leaves time for the bridge and runtime stops before systemd's TimeoutStopSec (30 s at least)
+SHUTDOWN_HOOK_SECONDS = 12.0
 
 Signature = tuple[str, StageState, float | None] | None
 
@@ -334,14 +337,26 @@ def before_bridge_closes(
 ) -> Callable[[], Awaitable[None]]:
     """``serve``'s shutdown hook for the app's lifespan, which runs it before it stops the bridge
     (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): cancel ``tasks`` (the ticker, so
-    no tick starts another automatic run), then ``stop_auto``."""
+    no tick starts another automatic run), then ``stop_auto``. It gets
+    ``SHUTDOWN_HOOK_SECONDS``: a device that does not answer must not hold the stop until systemd
+    kills the service, so it then gives way to the bridge stop and says so."""
 
-    async def hook() -> None:
+    async def close() -> None:
         running = [task for task in tasks if task is not None]
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
         await stop_auto(runtime)
+
+    async def hook() -> None:
+        try:
+            await asyncio.wait_for(close(), SHUTDOWN_HOOK_SECONDS)
+        except TimeoutError:
+            message = "the shutdown hook did not end within %s s; the bridge stops now: an "
+            log.error(
+                message + "automatic irrigation in flight, its pump may still be on",
+                SHUTDOWN_HOOK_SECONDS,
+            )
 
     return hook
 
