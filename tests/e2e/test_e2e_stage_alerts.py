@@ -175,7 +175,7 @@ async def test_restart_with_controls_disabled_alerts_before_any_action_is_due(wo
 
     (alert,) = startup_alerts(second)
     assert alert.kind == "write_refused" and alert.scope == ("stage", STAGE)
-    assert alert.params["channel"] == "*" and alert.params["code"] == "controls_disabled"
+    assert alert.params["channel"] == "*" and alert.params["refusal"] == "controls_disabled"
     for _ in range(5):  # the executor's own refusal pass must not close it
         await world.beat(second, 1)
     assert len(startup_alerts(second)) == 1

@@ -58,7 +58,8 @@ def test_repeated_refusals_open_one_alert(runtime):
     assert alert.scope == ("stage", STAGE)
     assert alert.count == 60
     assert alert.code == "write_refused"
-    assert set(alert.params) == {"stage_id", "channel", "code", "cause"}
+    assert set(alert.params) == {"stage_id", "channel", "refusal", "cause"}
+    assert alert.params["refusal"] == "controls_disabled"
 
 
 def test_a_write_on_the_channel_closes_the_alert(runtime):
@@ -136,3 +137,12 @@ def test_a_tick_leaves_an_open_startup_alert_alone(tmp_path):
     refusal_alerts(runtime, TickReport(at=0.0))
 
     assert [a.key for a in runtime.open()] == [key]
+
+
+def test_every_lasting_refusal_has_console_text():
+    import json
+    from pathlib import Path
+
+    known = Path(__file__).resolve().parent / "web" / "fixtures" / "known-codes.json"
+    reasons = set(json.loads(known.read_text(encoding="utf-8"))["writeRefused.reason"])
+    assert reasons == PERSISTENT_CODES

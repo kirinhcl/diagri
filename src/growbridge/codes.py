@@ -55,7 +55,7 @@ CODES: dict[str, dict[str, Code]] = {
         # intervention_kind is a name for the technical details, not a placeholder
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
-        "write_refused": Code(("stage_id", "channel", "code", "cause")),
+        "write_refused": Code(("stage_id", "channel", "refusal", "cause")),
         "auto_resume_pending": Code(("stage_id", "reason", "window_seconds")),
         "auto_resumed": Code(("stage_id", "reason", "gap_seconds", "channels")),
         "auto_resume_expired": Code(("stage_id", "condition")),

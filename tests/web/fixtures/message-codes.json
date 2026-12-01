@@ -132,7 +132,7 @@
       "params": [
         "stage_id",
         "channel",
-        "code",
+        "refusal",
         "cause"
       ],
       "action": true

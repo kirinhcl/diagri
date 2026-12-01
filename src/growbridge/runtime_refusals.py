@@ -29,7 +29,7 @@ PERSISTENT_CODES = frozenset(
     }
 )
 ALERT_KIND = "write_refused"
-STARTUP_CHANNEL = "*"
+STARTUP_CHANNEL = "*"  # every channel: the console words it as such
 STARTUP_SUFFIX = ":startup:controls_disabled"
 _CHANNELS = frozenset(channel.value for channel in Channel)
 _RESTART_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
@@ -69,7 +69,7 @@ def _raise(runtime: Any, refusal: WriteRefusal) -> None:
     params = {
         "stage_id": refusal.stage_id,
         "channel": channel,
-        "code": refusal.code,
+        "refusal": refusal.code,
         "cause": refusal.cause,
     }
     if first:
@@ -119,7 +119,7 @@ def check_on_start(runtime: Any) -> None:
         params = {
             "stage_id": stage_id,
             "channel": STARTUP_CHANNEL,
-            "code": "controls_disabled",
+            "refusal": "controls_disabled",
             "cause": "startup",
         }
         log.warning("%s", message)

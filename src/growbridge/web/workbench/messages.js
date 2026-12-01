@@ -48,6 +48,10 @@ function sensorValue(ctx, v, params) {
   return `${formatNumber(v, metric.precision, ctx.lang)} ${metric.unit}`;
 }
 
+// A write_refused alert raised at startup names every channel as "*".
+const ALL_CHANNELS = "*";
+const channelText = guarded(isText, (ctx, v) => (v === ALL_CHANNELS ? ctx.t("writeRefused.allChannels") : labelOr(ctx.t, "channel", v)));
+
 // The condition an alert names: an auto-resume condition (auto_resume_expired), or the condition
 // an automatic irrigation's not_run record names (auto_irrigation_missed). The two lists share no
 // name (tests/test_auto_irrigation.py checks it).
@@ -76,7 +80,7 @@ function replacementStep(ctx, v) {
 const EXACT = {
   at_local: guarded(isText, (ctx, v) => v),
   sensor: labelled("metric"),
-  channel: labelled("channel"),
+  channel: channelText,
   value: sensorValue,
   op: labelled("safety.op"),
   state: labelled("state"),
@@ -105,6 +109,7 @@ const EXACT = {
   source_kind: labelled("findingSource"),
   step: labelled("tickStep"),
   condition: guarded(isText, conditionText),
+  refusal: labelled("writeRefused.reason"),
   signal: labelled("heartbeat"),
   failures: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "probe", x) : DASH)),
   channels: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "channel", x) : DASH)),

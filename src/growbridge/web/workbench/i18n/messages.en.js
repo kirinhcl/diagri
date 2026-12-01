@@ -73,10 +73,9 @@ export default {
   "msg.alert.stage_waiting": "A stage stopped by itself. Cause: {event}. State now: {state}.",
   "msg.alert.stage_waiting.action":
     "Open the stage page, deal with the reason shown, then continue the stage.",
-  "msg.alert.write_refused":
-    "The device keeps refusing the writes of a running stage. Channel: {channel}.",
+  "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
   "msg.alert.write_refused.action":
-    "Fix the reason shown (for example, enable device controls) and the alert closes after the next successful write.",
+    "Remove that reason (for example, switch device control on); the alert closes once that channel is written again.",
   "msg.alert.auto_resume_pending":
     "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
   "msg.alert.auto_resume_pending.action":

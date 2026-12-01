@@ -210,3 +210,35 @@ test("a missed automatic irrigation names the condition its task record names", 
   const resume = messageParts(testCtx({ lang: "en" }), "alert", "auto_resume_expired", { stage_id: "s", condition: "link" });
   assert.ok(!resume.text.includes(testCtx({ lang: "en" }).t("common.unknown")), resume.text);
 });
+
+test("a refused write names its reason in the text, without blaming the device", () => {
+  const known = JSON.parse(readFileSync(new URL("./fixtures/known-codes.json", import.meta.url), "utf8"));
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const texts = new Set();
+    for (const refusal of known["writeRefused.reason"]) {
+      const params = { stage_id: "stage-1", channel: "light", refusal, cause: "schedule" };
+      const parts = messageParts(ctx, "alert", "write_refused", params);
+      assert.equal(parts.known, true, lang);
+      assert.ok(parts.text.includes(ctx.t(`writeRefused.reason.${refusal}`)), `${lang}: ${parts.text}`);
+      assert.ok(parts.text.includes(ctx.t("channel.light")), `${lang}: ${parts.text}`);
+      assert.ok(!parts.text.includes(refusal) && !parts.text.includes("—") && !parts.text.includes("{"), parts.text);
+      assert.ok(!parts.text.includes(ctx.t("common.unknown")), parts.text);
+      assert.ok(parts.action, lang);
+      texts.add(parts.text);
+    }
+    assert.equal(texts.size, known["writeRefused.reason"].length, `${lang}: each reason reads differently`);
+  }
+  const en = messageParts(testCtx({ lang: "en" }), "alert", "write_refused", { stage_id: "s", channel: "fan", refusal: "scope", cause: "x" });
+  assert.ok(!/device keeps|running stage/i.test(en.text), en.text);
+});
+
+test("the startup write_refused alert names every channel, not a star", () => {
+  const params = { stage_id: "stage-1", channel: "*", refusal: "controls_disabled", cause: "startup" };
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const parts = messageParts(ctx, "alert", "write_refused", params);
+    assert.ok(parts.text.includes(ctx.t("writeRefused.allChannels")), `${lang}: ${parts.text}`);
+    assert.ok(!parts.text.includes("*") && !parts.text.includes(ctx.t("common.unknown")), parts.text);
+  }
+});
