@@ -44,7 +44,7 @@
 - **前置条件：拆分部署的代码还不在 main 上。** `src/growbridge/remote_ble.py`、`scripts/bootstrap_split.py`、`scripts/deploy_split.py`、`config.py` 与 `transport.py` 的相应改动、`tests/test_split_deployment.py`、`tests/transport/test_transport_ssh.py` 只存在于 `diagri_main` 工作区（未提交），但服务器在运行它们（`~/diagri-server/DEPLOYED_FROM.txt` 记为 overlay）。第 3 块要改 `remote_ble.py`。研究者决定：**实施计划的第一步，就是在单独的工作树里把这些代码整理成一个 PR 合进 main**，本分支再 rebase 上去。注意：overlay 里的文档行已经对不上 main 的 Configuration-Reference，`config.py` 的改动要带偏移量应用。第 1、2 块不依赖它。
 - **重启也是一条恢复路径。** 服务每次重启（包括每次部署、每次改配置），`workflow/recovery.py` 都会把 running、paused、manual 的阶段放进 `recovery_check`。`_may_exit` 对之前在运行或暂停的阶段，要求设备与 `expected_levels` 一致，否则要等现场检查；`_exit_plan` 之后只会回到 `paused`（事件 `recovery_exit`），不会直接回到 `running`。第 1 块"修好配置重启后自动对齐"的前提，要靠第 5 节扩展到重启才成立。
 - 现有设计决定：3（先存意图再发送；有结果未知的写入时不做普通写入）、5（数据缺口打断连续性）、11（读不到设备状态就停，不靠猜）、12（水泵只由现场操作员启动，第 3 块要修订它）。
-- 执行器每 30 秒评估一次（`executor_evaluation`）。告警簿按 kind + key 去重，只在 `count == 1` 时发通知。
+- 运行时每秒一拍（`cli.py` 的 `TICK_SECONDS = 1.0`），执行器每拍都完整评估一次，被拒的写入因此每秒重试；`executor_evaluation: 30.0` 只是健康探针的新鲜度上限。告警簿按 kind + key 去重，只在 `count == 1` 时发通知。
 - Pi 端（`remote_ble.edge_session`）只是无线中继，不做决定：SSH 断开（EOF）或 15 秒收不到消息就关闭无线，**但不关泵**。
 - Pi 是 Raspberry Pi OS trixie、Python 3.13；服务器是 Python 3.12。两边都要部署。
 - 生产运行单：`sampling.max_gap_seconds = 900`、`sampling.interval_seconds = 300`、`max_wait_seconds = 3600`、`on_expiry = "stay_paused"`。
