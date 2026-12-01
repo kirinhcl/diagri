@@ -228,7 +228,7 @@ stateDiagram-v2
 - `switch_run_sheet` 对 `paused` 的阶段也可用。审阅期间「旧版本继续运行」这个选项并不存在。
 - `revoke_approval` 只适用于 `pending_review` 的阶段。已经启动的阶段要用 `stop_stage` 停止。
 - 退出 `recovery_check` 还要求关泵联锁已经解除。
-- 超过最长等待时间只改变状态，它本身不产生告警。如果它让阶段停止，暂停时的 `stage_waiting` 告警会被解除，因为阶段已经不在暂停状态。
+- 超过最长等待时间会改变状态。如果它让阶段停止，暂停时的 `stage_waiting` 告警会被解除，因为阶段已经不在暂停状态。如果阶段继续暂停，针对到期这一条记录产生 `stage_waiting`；本来可以自己结束的暂停，还会有 `auto_resume_expired` 点名最后失败的条件。
 - 研究任务里，远程作业的那一圈和用户的处置都是允许的转换，但没有调用方。
 
 ## 另见

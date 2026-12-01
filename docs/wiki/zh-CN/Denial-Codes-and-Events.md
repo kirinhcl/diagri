@@ -108,9 +108,9 @@
 | 告警 | 级别 | 什么时候 |
 | --- | --- | --- |
 | `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）。 |
-| `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。 |
+| `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。 |
 | `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；阶段不再是 `running` 时关闭。 |
-| `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。 |
+| `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。暂停此后等人处理，所以 `stage_waiting` 同时出现。 |
 | `auto_irrigation_missed` | 严重 | 自动灌溉的准点窗口（到点起两小时内）结束时仍没有运行，而且最后失败的条件不是刻意的状态。系统同时写下一条 `not_run` 作业记录，`not_run_reason` 是那个条件。范围是阶段，每次应执行一条；有人写的记录取代这条 `not_run` 记录，或者该阶段不再是当前阶段时关闭。阶段不在运行、或 `auto_irrigation` 关闭时，只写记录，不发告警。来源：[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)。 |
 
 ## 边缘守护事件

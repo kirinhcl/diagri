@@ -205,7 +205,7 @@ The state tables in Appendix B of the [architecture document](../../diagri-agent
 - `switch_run_sheet` also works on a `paused` stage. There is no option to keep the old version running during the review.
 - `revoke_approval` only applies to a stage in `pending_review`. A started stage is stopped with `stop_stage`.
 - Leaving `recovery_check` also requires the pump interlock to be off.
-- Longest-wait expiry changes the state but raises no alert of its own. When it stops the stage, the `stage_waiting` alert of the pause is resolved, because the stage is no longer paused.
+- Longest-wait expiry changes the state. When it stops the stage, the `stage_waiting` alert of the pause is resolved, because the stage is no longer paused. When the stage stays paused, `stage_waiting` opens for the expiry entry; for a pause that could have ended by itself, `auto_resume_expired` also names the condition that failed last.
 - For research tasks, the remote-job cycle and the user's resolutions are allowed transitions without a caller.
 
 ## See also

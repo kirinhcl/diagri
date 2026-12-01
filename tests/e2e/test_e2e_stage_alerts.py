@@ -95,10 +95,32 @@ async def test_stage_held_in_recovery_check_after_a_restart_raises_a_critical_al
     assert "recovery_check" in alert.message and "restart" in alert.message
 
 
-async def test_stage_paused_after_the_recovery_check_keeps_an_alert_until_it_is_resumed(world):
+async def test_stage_paused_after_a_restart_says_it_resumes_by_itself_not_to_continue_it(world):
     first = await running_stage(world, channels={})
     await first.stop()
 
+    second = await world.boot(channels={})
+    await world.beat(second, 1)
+
+    assert second.workflow.stage(STAGE).state is StageState.PAUSED
+    assert stage_alerts(second) == []  # auto_resume_pending stands in for it
+    assert [a.code for a in second.book.open() if a.code == "auto_resume_pending"] == [
+        "auto_resume_pending"
+    ]
+
+    await second.workflow.resume_stage(STAGE, world.operator)
+    await world.beat(second, 1)
+    assert stage_alerts(second) == []
+    assert "auto_resume_pending" not in {a.code for a in second.book.open()}
+
+
+async def test_stage_paused_by_a_panel_change_before_a_restart_keeps_its_alert(world):
+    first = await running_stage(world, channels={})
+    world.sim.external_change("device", "light", mLevel=5)
+    await world.beat(first, 1)
+    await first.stop()
+
+    world.sim.external_change("device", "light", mLevel=ROUND_LIGHT[1])  # set back meanwhile
     second = await world.boot(channels={})
     await world.beat(second, 1)
 

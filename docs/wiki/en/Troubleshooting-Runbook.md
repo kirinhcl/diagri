@@ -19,7 +19,7 @@ This page is for an operator whose stage has stopped doing what the run sheet sa
 
 How to send workbench requests is in [Run a research round](Run-a-Research-Round.md).
 
-**The reason for a pause is in an alert.** A stage that is paused or put into the recovery check by the system raises the alert `stage_waiting`, and the alert is sent on the configured channels. Its message names the stage, the state, the event and what the event carried, for example:
+**The reason for a pause is in an alert.** A stage that is paused or put into the recovery check by the system raises the alert `stage_waiting`, and the alert is sent on the configured channels. A pause that ends by itself (an outage, stale readings or a restart) raises `auto_resume_pending` instead, and `stage_waiting` only once it reached its longest wait. Its message names the stage, the state, the event and what the event carried, for example:
 
 ```text
 Stage STAGE_ID is paused after external_change: {"differences": [{"actual": 5, "channel": "light", "expected": 60, "field": "level"}]}
@@ -72,7 +72,7 @@ A stage paused longer than the run sheet's `max_wait_seconds` gets the event `ma
 
 ## Device state unreadable while connected
 
-**You see.** The stage is `paused` with the event `readings_stale`. The `stage_waiting` alert and the `wf_history` row carry `"reason": "state_unreadable"`; in `wf_events` the event id contains `state-unreadable`.
+**You see.** The stage is `paused` with the event `readings_stale`, and the alert `auto_resume_pending` (the pause may end by itself; `stage_waiting` only after its longest wait). The `wf_history` row carries `"reason": "state_unreadable"`; in `wf_events` the event id contains `state-unreadable`.
 
 **The system has.** Kept the link and fresh readings, but failed to read the device state (levels and modes) back. A failure shorter than `sampling.max_gap_seconds` is tolerated and the schedule continues; any successful read restarts the count. Once the failure outlasted the limit, the executor reported it and the stage was paused. A protection level that cannot be read back is sent again, at most every 30 seconds. After an outage, an unreadable state counts as a difference and gives `disconnect_affects` instead.
 
@@ -231,7 +231,7 @@ Settling marks the attempt `failed` and removes its remote directory. A larger l
 | `auto_resume_pending` | A pause that ends by itself is waiting for its stable window. Info. | Nothing, or take the stage over to keep it paused. Resolves when the pause ends. |
 | `auto_resumed` | The system resumed the stage and put back the channels the message names. Info. | Check the recorded `outage_realign` intervention if you care what changed. Resolves when the stage stops running. |
 | `auto_resume_expired` | The longest wait ran out before the stage could resume by itself. The message names the condition that failed last (`link`, `readings`, `interlock`, `controls`, `clock`, `state_unreadable`, `unsettled`, `refused` or `window`). Critical. | Fix that condition, check the device and resume by hand. Resolves when the stage moves on. |
-| `stage_waiting` | The system paused a stage or put it into the recovery check. The message names the event and its detail. | Find the event in the sections above. The alert resolves when the stage leaves that state. |
+| `stage_waiting` | The system paused a stage or put it into the recovery check, and the stage waits for a person (a pause that ends by itself raises `auto_resume_pending` instead, until its longest wait ran out). The message names the event and its detail. | Find the event in the sections above. The alert resolves when the stage leaves that state. |
 | `backup`, `backup_unconfigured` | A backup failed, or no `backup_dir` is set. | [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |
 | `notify_unconfigured` | No notification channel is configured. Alerts are recorded but not sent. | [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |
 | `monitor_unconfigured` | Neither heartbeat URL is set, so nobody is told if the host or the run stops. | Set `GROWBRIDGE_HEARTBEAT_HOST_URL` and `GROWBRIDGE_HEARTBEAT_RUN_URL`; see [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |

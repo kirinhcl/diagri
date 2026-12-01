@@ -19,7 +19,7 @@
 
 怎么给工作台发请求，见[运行一轮研究](Run-a-Research-Round.md)。
 
-**暂停的原因写在告警里。** 阶段被系统暂停或被系统送进恢复待核对时，会产生告警 `stage_waiting`，并通过已配置的渠道发出。告警消息写明阶段、状态、事件以及事件携带的内容，例如：
+**暂停的原因写在告警里。** 阶段被系统暂停或被系统送进恢复待核对时，会产生告警 `stage_waiting`，并通过已配置的渠道发出。会自己结束的暂停（断网、读数过期或重启）改为产生 `auto_resume_pending`，到了最长等待时间才产生 `stage_waiting`。告警消息写明阶段、状态、事件以及事件携带的内容，例如：
 
 ```text
 Stage STAGE_ID is paused after external_change: {"differences": [{"actual": 5, "channel": "light", "expected": 60, "field": "level"}]}
@@ -72,7 +72,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 ## 连接正常但读不到设备状态
 
-**你会看到。** 阶段是 `paused`，事件为 `readings_stale`。`stage_waiting` 告警和 `wf_history` 的记录里带有 `"reason": "state_unreadable"`；在 `wf_events` 里，它的事件 ID 包含 `state-unreadable`。
+**你会看到。** 阶段是 `paused`，事件为 `readings_stale`，告警是 `auto_resume_pending`（这个暂停可能自己结束；到了最长等待时间才有 `stage_waiting`）。`wf_history` 的记录里带有 `"reason": "state_unreadable"`；在 `wf_events` 里，它的事件 ID 包含 `state-unreadable`。
 
 **系统已经做了。** 连接和读数都正常，但回读设备状态（档位和模式）失败。失败时间短于 `sampling.max_gap_seconds` 时予以容忍，日程照常执行；只要有一次读取成功，计时就重新开始。失败超过这个上限后，执行 Agent 上报事件，阶段被暂停。保护规则要写的档位如果回读不到，会重发，最多每 30 秒一次。断连恢复后读不到状态，按“有差异”处理，上报的是 `disconnect_affects`。
 
@@ -231,7 +231,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `auto_resume_pending` | 一次会自动结束的暂停正在等它的稳定窗口。信息。 | 不用管，或接管阶段让它保持暂停。暂停结束时解决。 |
 | `auto_resumed` | 系统恢复了阶段，并改回了消息里列出的通道。信息。 | 想知道改了什么，就看记录下来的 `outage_realign` 干预。阶段不再是 `running` 时解决。 |
 | `auto_resume_expired` | 最长等待时间先到了，阶段没能自己恢复。消息点名最后失败的条件（`link`、`readings`、`interlock`、`controls`、`clock`、`state_unreadable`、`unsettled`、`refused` 或 `window`）。严重。 | 解决那个条件，检查设备，然后手动续跑。阶段继续往下走时解决。 |
-| `stage_waiting` | 系统暂停了某个阶段，或把它送进了恢复待核对。消息里写明事件和事件携带的内容。 | 按事件名到上面对应的小节处理。阶段离开这个状态时告警自动解除。 |
+| `stage_waiting` | 系统暂停了某个阶段，或把它送进了恢复待核对，阶段在等人处理（会自己结束的暂停改为产生 `auto_resume_pending`，直到最长等待时间用完）。消息里写明事件和事件携带的内容。 | 按事件名到上面对应的小节处理。阶段离开这个状态时告警自动解除。 |
 | `backup`、`backup_unconfigured` | 备份失败，或者没有配置 `backup_dir`。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `notify_unconfigured` | 没有配置任何通知渠道。告警会记录，但不会发出。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `monitor_unconfigured` | 两个心跳 URL 都没有设，主机或运行停了也没有人会被通知。 | 设置 `GROWBRIDGE_HEARTBEAT_HOST_URL` 和 `GROWBRIDGE_HEARTBEAT_RUN_URL`；见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |

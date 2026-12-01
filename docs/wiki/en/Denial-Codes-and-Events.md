@@ -108,9 +108,9 @@ These are alerts, not denials or stage events. Their causes and fixes are in the
 | Alert | Severity | When |
 | --- | --- | --- |
 | `write_refused` | critical | The executor keeps being refused a write for a lasting reason (`controls_disabled`, `storage_guard`, `readback_failing`, `right_invalid`, `scope`, `host_unregistered`): one alert per stage, channel and reason, closed when that channel is written or the stage leaves `running`, never in the tick it was refused. A link down, an interlock or stale readings raise none. At startup a stage in `recovery_check` that was `running`, `paused` or `manual` and needs device writes raises it at once while control is off (key `STAGE_ID:startup:controls_disabled`). |
-| `auto_resume_pending` | info | A pause that may end by itself has started; closed when it ends. |
+| `auto_resume_pending` | info | A pause that may end by itself has started; closed when it ends. It stands in for `stage_waiting`, which is not raised for that pause until it reached its longest wait. |
 | `auto_resumed` | info | The system resumed the stage (history event `auto_resume`); closed when the stage stops running. |
-| `auto_resume_expired` | critical | `max_wait_seconds` ran out first; the message names the last failing condition. |
+| `auto_resume_expired` | critical | `max_wait_seconds` ran out first; the message names the last failing condition. The pause now waits for a person, so `stage_waiting` opens beside it. |
 | `auto_irrigation_missed` | critical | An automatic irrigation's on-time window (due time to two hours after) ended without a run, and the condition that failed last was not a deliberate one. The system has also written a `not_run` task record with that condition (`not_run_reason`). Scoped to the stage, one per occurrence; closed when a person's record replaces the `not_run` one, or when the stage is no longer the active one. A stage that was not running, or `auto_irrigation` off, gets the record only, no alert. Source: [`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py). |
 
 ## Edge guard events

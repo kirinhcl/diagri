@@ -53,6 +53,15 @@ def light(world) -> int:
     return world.sim.config["device"]["light"]["mLevel"]
 
 
+def opened(runtime, since: float) -> list[tuple[str, str]]:
+    """Every alert opened at or after ``since`` (one row per opening), oldest first."""
+    rows = runtime.book.db.query(
+        "SELECT kind, severity FROM observer_alerts WHERE first_at >= ? ORDER BY first_at, rowid",
+        (since,),
+    )
+    return [(row["kind"], row["severity"]) for row in rows]
+
+
 async def test_outage_then_flap_then_auto_resume(world, clock, monkeypatch):
     clock.wall = local("02:50")  # the light is due on at 06:00, in the middle of the outage
     runtime = await world.boot(channels={})
@@ -60,6 +69,7 @@ async def test_outage_then_flap_then_auto_resume(world, clock, monkeypatch):
     await world.approved_stage(runtime, **SHEET)
     await world.beat(runtime, 30)
     assert state(runtime) is StageState.RUNNING and light(world) == 0
+    since = clock.now()
 
     await offline(world, runtime, link, 205 * 60, step=300)
     await online(world, runtime, 120)  # back for two minutes: the outage pauses the stage
@@ -82,6 +92,13 @@ async def test_outage_then_flap_then_auto_resume(world, clock, monkeypatch):
     assert light(world) == 70  # the executor put the light back to the run sheet
     codes = {a.code for a in runtime.book.open()}
     assert "auto_resumed" in codes and "auto_resume_pending" not in codes
+    # one notice that it resumes by itself, none telling a person to continue it
+    assert opened(runtime, since) == [
+        ("run_health", "critical"),  # the outage itself: no data
+        ("auto_resume_pending", "info"),
+        ("run_health", "critical"),  # the flap
+        ("auto_resumed", "info"),
+    ]
 
 
 async def test_restart_then_auto_resume(world):
@@ -91,6 +108,7 @@ async def test_restart_then_auto_resume(world):
     assert state(first) is StageState.RUNNING
     await first.stop()
 
+    since = world.clock.now()
     second = await world.boot(channels={})
     await world.beat(second, 1)  # recovery check, then paused until the window has passed
     assert state(second) is StageState.PAUSED
@@ -102,3 +120,31 @@ async def test_restart_then_auto_resume(world):
     assert state(second) is StageState.RUNNING
     assert events(second)[-1] == "auto_resume"
     assert second.workflow.history(STAGE)[-1]["detail"]["reason"] == "restart"
+
+    assert opened(second, since) == [("auto_resume_pending", "info"), ("auto_resumed", "info")]
+
+
+async def test_expiry_hands_the_pause_to_a_person(world, clock, monkeypatch):
+    runtime = await world.boot(channels={})
+    link = Link(runtime, monkeypatch)
+    await world.approved_stage(runtime, **SHEET)
+    await world.beat(runtime, 30)
+    since = clock.now()
+    await offline(world, runtime, link, 30 * 60, step=300)
+    await online(world, runtime, 60)  # the outage pauses the stage
+    assert state(runtime) is StageState.PAUSED
+    await offline(world, runtime, link, 3700, step=300)  # down again past the longest wait
+    await online(world, runtime, 600)
+
+    assert state(runtime) is StageState.PAUSED
+    assert events(runtime)[-1] == "max_wait_expired"
+    assert opened(runtime, since) == [
+        ("run_health", "critical"),  # the outage itself: no data
+        ("auto_resume_pending", "info"),
+        ("run_health", "critical"),  # down again
+        ("stage_waiting", "warning"),  # the pause now waits for a person...
+        ("auto_resume_expired", "critical"),  # ...and this says which condition failed last
+    ]
+    about_the_pause = {"stage_waiting", "auto_resume_pending", "auto_resume_expired"}
+    still_open = {a.kind for a in runtime.book.open()} & about_the_pause
+    assert still_open == {"auto_resume_expired", "stage_waiting"}
