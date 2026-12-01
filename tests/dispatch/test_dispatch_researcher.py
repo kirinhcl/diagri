@@ -1067,9 +1067,7 @@ async def test_not_run_appears_in_the_dataset_export(env):
         )
     )
     env.clock.wall = START + 10 + ON_TIME_SECONDS + 1
-    shot = snapshots.freeze(
-        env.archive, name, env.clock, START, START + 10, 1, 2, schedule=[item]
-    )
+    shot = snapshots.freeze(env.archive, name, env.clock, START, START + 10, 1, 2, schedule=[item])
     path = env.archive.root / "snapshots" / shot.id / "task_records.jsonl"
     rows = [TaskRecord.model_validate_json(x) for x in path.read_text().splitlines()]
     assert [(r.outcome, r.not_run_reason) for r in rows] == [("not_run", "link_down")]
