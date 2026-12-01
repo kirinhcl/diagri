@@ -119,6 +119,7 @@ def test_observer_and_watchdog_alerts_name_registered_codes() -> None:
         "frozen_watch",
         "stage_checks",
         "frozen_reading",
+        "light_dark",
         "task_missed",
         "measurement_missing",
         "measurement_outside_window",
