@@ -33,8 +33,9 @@ from growbridge.workflow.states import StageState
 class Denied(Exception):
     """A request was refused by a permission or control check.
 
-    Codes used across services: ``host_unregistered``, ``controls_disabled``, ``right_invalid``,
-    ``right_held``, ``scope``, ``pump_on_forbidden``, ``interlock``, ``not_connected``,
+    Codes used across services: ``host_unregistered``, ``controls_disabled``,
+    ``auto_irrigation_disabled``, ``right_invalid``, ``right_held``, ``scope``,
+    ``pump_on_forbidden``, ``interlock``, ``not_connected``,
     ``stale``, ``request_id_reused``, ``not_operator``, ``model_role``, ``reauth_required``,
     ``entry``, ``approval_invalid``, ``state``, ``safety_conflict``, ``budget``, ``session``,
     ``member``, ``quota``, ``param`` (compute), ``clock_unsynced`` (archive), ``script_hash``,
@@ -282,6 +283,10 @@ class ControlPort(Protocol):
 
     def controls_enabled(self) -> bool:
         """False when the local configuration switches device control off."""
+        ...
+
+    def auto_irrigation_enabled(self) -> bool:
+        """False when the local configuration does not allow automatic planned irrigation."""
         ...
 
     def irrigating(self) -> bool: ...

@@ -203,6 +203,10 @@ export default {
     "Someone must be on site every day at {at_local} to start a {seconds} watering run.",
   "msg.finding.manual_task.irrigation.action":
     "Make sure someone is there at that time to start it from the stage page.",
+  "msg.finding.manual_task.automatic_irrigation":
+    "The host starts a {seconds} watering run by itself every day at {at_local}, if automatic irrigation is on in the local configuration.",
+  "msg.finding.manual_task.automatic_irrigation.action":
+    "Check that automatic irrigation is turned on locally and that the run is safe to start without anyone present.",
   "msg.finding.no_evidence":
     "{source_kind} {source} has no evidence card or user input behind it.",
   "msg.finding.no_evidence.action":

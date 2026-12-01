@@ -95,6 +95,7 @@ CODES: dict[str, dict[str, Code]] = {
         "missing_tolerance": Code(("channel",)),
         "manual_task": Code(("task_kind", "task_id", "at_local")),
         "manual_task.irrigation": Code(("task_id", "at_local", "seconds")),
+        "manual_task.automatic_irrigation": Code(("task_id", "at_local", "seconds")),
         "no_evidence": Code(("source_kind", "source")),
         "unverified_source": Code(("source_kind", "source", "card_id")),
         "uncalibrated": Code(("source_kind", "source", "card_id")),

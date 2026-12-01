@@ -165,6 +165,46 @@ def test_a_task_without_a_pump_time_dumps_as_before_so_old_digests_hold():
     assert ManualTask.model_validate(plain.model_dump()) == plain
 
 
+def test_automatic_only_on_planned_irrigation():
+    for kind in ("measurement", "photo"):
+        with pytest.raises(ValidationError):
+            ManualTask(id="m", kind=kind, at="10:00", automatic=True)
+    with pytest.raises(ValidationError):
+        ManualTask(id="w", kind="irrigation", at="09:00", automatic=True)  # no seconds
+    assert ManualTask(id="w", kind="irrigation", at="09:00", seconds=5, automatic=True).automatic
+
+
+def test_sheet_digest_unchanged_without_automatic():
+    task = ManualTask(id="w", kind="irrigation", at="09:00", seconds=5)
+
+    assert task.automatic is False
+    assert "automatic" not in task.model_dump(mode="json")
+    assert "automatic" in task.model_copy(update={"automatic": True}).model_dump(mode="json")
+    assert sheet().digest() == sheet().digest()
+    assert "automatic" not in str(sheet().model_dump(mode="json"))
+
+
+def test_occurrence_carries_automatic():
+    tasks = (
+        ManualTask(id="water", kind="irrigation", at="09:00", seconds=5, automatic=True),
+        ManualTask(id="by-hand", kind="irrigation", at="10:00", seconds=5),
+    )
+    found = mt.occurrences(
+        make_run_sheet(timezone="Europe/Helsinki", manual_tasks=tasks), START, START + DAY
+    )
+
+    assert {item.task_id: item.automatic for item in found} == {"water": True, "by-hand": False}
+
+
+def test_has_automatic_irrigation_reads_the_sheet():
+    from growbridge.planning.writes import has_automatic_irrigation
+
+    auto = ManualTask(id="w", kind="irrigation", at="09:00", seconds=5, automatic=True)
+
+    assert has_automatic_irrigation(make_run_sheet(manual_tasks=(auto,)))
+    assert not has_automatic_irrigation(sheet())
+
+
 def test_a_task_record_needs_a_time_only_when_done():
     (water, _) = mt.occurrences(sheet(), START, START + DAY)
     with pytest.raises(ValidationError):

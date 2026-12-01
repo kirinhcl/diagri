@@ -126,6 +126,8 @@ export default {
   "msg.denial.not_write_host.action": "Open the console on the write host, or register this computer as the host first.",
   "msg.denial.controls_disabled": "Device control is switched off in the local configuration.",
   "msg.denial.controls_disabled.action": "Turn controls on in the local configuration, restart the service, then try again.",
+  "msg.denial.auto_irrigation_disabled": "Automatic irrigation is switched off in the local configuration.",
+  "msg.denial.auto_irrigation_disabled.action": "Turn on automatic irrigation in the local configuration, restart the service, then try again.",
   "msg.denial.right_revoked": "The write right behind this command has been withdrawn.",
   "msg.denial.right_revoked.action": "Start the stage again or ask for a new write right, then send the command again.",
   "msg.denial.right_from_old_recovery": "The write right behind this command was granted before the latest recovery and no longer counts.",

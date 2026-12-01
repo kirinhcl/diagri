@@ -88,6 +88,7 @@ class Settings(BaseModel):
     data_dir: Path
     port: int = Field(default=8766, ge=1024, le=65535)
     controls_enabled: bool = False
+    auto_irrigation: bool = False
     stale_seconds: float = Field(default=20, ge=5, le=120)
     max_pump_seconds: float = Field(default=5, gt=0, le=60)
     pump_cooldown_seconds: float = Field(default=60, ge=0)
@@ -211,6 +212,7 @@ def initialize(path: Path, device: str, enable_controls: bool = False) -> None:
         f"token = {json.dumps(secrets.token_urlsafe(32))}\n"
         f"data_dir = {json.dumps(str(data))}\n"
         f"controls_enabled = {str(enable_controls).lower()}\n"
+        "auto_irrigation = false\n"
         "port = 8766\nmax_pump_seconds = 5\npump_cooldown_seconds = 60\n"
         "light_outlet = 1\nexhaust_outlet = 2\nfan_outlet = 3\npump_outlet = 4\n"
     )

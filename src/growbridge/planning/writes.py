@@ -28,3 +28,8 @@ def needs_device_writes(sheet: RunSheet) -> bool:
             continue
         return True
     return any(task.seconds is not None for task in sheet.manual_tasks)
+
+
+def has_automatic_irrigation(sheet: RunSheet) -> bool:
+    """True when a planned irrigation on the sheet is to be started by the host itself."""
+    return any(task.automatic for task in sheet.manual_tasks)

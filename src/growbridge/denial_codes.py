@@ -111,6 +111,7 @@ _register(
     ("not_write_host", ("device_id",)),
 )
 _register("controls_disabled", ("controls_disabled", ()))
+_register("auto_irrigation_disabled", ("auto_irrigation_disabled", ()))
 _register(
     "right_invalid",
     ("right_revoked", ("right_id",)),

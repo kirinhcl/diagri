@@ -8,12 +8,13 @@
 
 ## 拒绝码
 
-一次拒绝就是 [`ports.py`](../../../src/growbridge/ports.py) 里的异常 `Denied(code, message)`。`Denied` 的文档字符串列了 38 个拒绝码，代码里抛出的也正好是这 38 个。工作台把拒绝转成 HTTP 响应：`state`、`lock_taken` 和 `greenhouse_busy` 是 409，`session` 是 401，`locked` 是 429，其余都是 403，见 [HTTP、工作台与 MCP 接口](API-Reference.md#工作台路由)。
+一次拒绝就是 [`ports.py`](../../../src/growbridge/ports.py) 里的异常 `Denied(code, message)`。`Denied` 的文档字符串列了 39 个拒绝码，代码里抛出的也正好是这 39 个。工作台把拒绝转成 HTTP 响应：`state`、`lock_taken` 和 `greenhouse_busy` 是 409，`session` 是 401，`locked` 是 429，其余都是 403，见 [HTTP、工作台与 MCP 接口](API-Reference.md#工作台路由)。
 
 | 拒绝码 | 含义 | 由谁抛出 | 调用方该怎么做 |
 | --- | --- | --- | --- |
 | `host_unregistered` | 本机不是这台设备登记的写入主机，或者已经登记了另一台主机。 | 控制服务（[`control/service.py`](../../../src/growbridge/control/service.py)）；[`runtime.py`](../../../src/growbridge/runtime.py) 的 `register_write_host` | 从已登记的主机上写入。`growbridge host register` 可以登记本机；已经登记了别的主机时会被拒绝。 |
 | `controls_disabled` | 配置文件里 `controls_enabled` 是 `false`。运行单要写设备（`needs_device_writes`）时，工作流服务对 `start_stage`、`resume_stage` 和 `handback` 也会抛出它；只观察的运行单仍然可以启动。 | 控制服务；工作流服务 | 设置 `controls_enabled = true` 并重启守护进程。 |
+| `auto_irrigation_disabled` | 运行单里有标为 `automatic` 的浇水任务，但配置文件里 `auto_irrigation` 是 `false`。工作流服务对 `start_stage`、`resume_stage` 和 `handback` 抛出它。 | 工作流服务 | 设置 `auto_irrigation = true`（同时 `controls_enabled = true`）并重启守护进程，或去掉任务上的自动标记。 |
 | `right_invalid` | 写入权不存在、已撤销，或属于更早的恢复编号；人工写入权没有绑定操作员；灌溉请求用的不是人工写入权；或者排队中的动作在发送前被作废。 | 控制服务、[`control/rights.py`](../../../src/growbridge/control/rights.py) | 不要重复同一个请求。通过工作流重新取得写入权（启动、恢复或接管阶段），再发新的请求。 |
 | `right_held` | 这台设备的阶段写入权已被持有，此时又申请阶段写入权或人工写入权。 | 控制服务 | 先把持有写入权的阶段暂停、停止或接管。 |
 | `scope` | 请求超出了写入权或调用方的范围：不是这台设备，通道或档位不在写入权列出的范围里，阶段、实验或操作员对不上，灌溉时间过长或不是"开泵"。对模型工具来说：任务编号不是这次运行所对应的任务，在调度运行之外发起调用，任务、阶段、轮次、实验、数据快照、产物或计算作业属于其他项目或其他角色，实验被两个项目同时占用，或者快照里含有留出数据的结果。对工作流来说：运行单的 `experiment_id` 属于另一个项目。对人工测量来说：`experiment_id` 没有任何阶段拥有（`POST /wb/measurements`）。 | 控制服务、`control/rights.py`、计算服务、工作流服务（`WorkflowService.submit_run_sheet`）、模型工具的处理函数（[`agents/`](../../../src/growbridge/agents)） | 修改请求。原样重发还会被拒绝。 |
@@ -58,7 +59,7 @@
 | 谁收到这次拒绝 | 它看到什么 |
 | --- | --- |
 | 工作台的 HTTP 客户端 | 上面说的状态码，以及响应体 `{"detail": {"code": "<code>", "message": "<text>"}}`。 |
-| 操作员控制台（`/workbench`） | 38 个拒绝码各有一条中文或英文的白话提示，并说明下一步该做什么。控制台自己还有三个服务器不会发出的码：`validation`（表单没通过自己的检查，或服务器返回 `422`）、`network`（连不上服务器）和 `reauth_failed`（重新认证对话框里的口令不对）。见 [`web/workbench/`](../../../src/growbridge/web/workbench) 里的 `denials.js`。 |
+| 操作员控制台（`/workbench`） | 39 个拒绝码各有一条中文或英文的白话提示，并说明下一步该做什么。控制台自己还有三个服务器不会发出的码：`validation`（表单没通过自己的检查，或服务器返回 `422`）、`network`（连不上服务器）和 `reauth_failed`（重新认证对话框里的口令不对）。见 [`web/workbench/`](../../../src/growbridge/web/workbench) 里的 `denials.js`。 |
 | 模型角色（在工具调用里） | 一条错误的工具结果 `Error: denied (<code>): <message>`，最多 500 个字符。 |
 | 调度器（工具调用之外，例如 `budget`） | 任务转为 `needs_attention`，原因是 `<code>: <message>`。 |
 | 执行 Agent | 这一拍跳过这次写入，并把 `<request_id>: <code>` 记入 `TickReport.denied`。之后的 tick 会再试。 |

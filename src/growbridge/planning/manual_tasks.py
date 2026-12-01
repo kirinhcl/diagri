@@ -28,6 +28,7 @@ class Occurrence(Model):
     due_at: float  # UTC
     make_up_allowed: bool = False
     seconds: float | None = None
+    automatic: bool = False
 
 
 def occurrences(sheet: RunSheet, start: float, end: float) -> tuple[Occurrence, ...]:
@@ -49,6 +50,7 @@ def occurrences(sheet: RunSheet, start: float, end: float) -> tuple[Occurrence, 
                         due_at=due,
                         make_up_allowed=task.make_up_allowed,
                         seconds=task.seconds,
+                        automatic=task.automatic,
                     )
                 )
         day += timedelta(days=1)

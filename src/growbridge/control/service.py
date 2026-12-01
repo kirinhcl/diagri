@@ -346,6 +346,9 @@ class ControlService:
     def controls_enabled(self) -> bool:
         return self.bridge.settings.controls_enabled
 
+    def auto_irrigation_enabled(self) -> bool:
+        return self.bridge.settings.auto_irrigation
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]:
         return tuple(self.ledger.unsettled())
 

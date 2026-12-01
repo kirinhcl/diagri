@@ -4,7 +4,7 @@ builds its text from; the coarse code and the English message stay as they were.
 import pytest
 from test_workflow_reconcile import unknown_action
 
-from growbridge.archive.models import Channel
+from growbridge.archive.models import Channel, ManualTask
 from growbridge.ports import Denied, Difference, Finding
 from growbridge.workflow.states import StageState
 from growbridge.workflow.store import Plan
@@ -375,6 +375,29 @@ async def test_start_refused_when_controls_disabled(world, control):
     exc = await refused(world.svc.start_stage("stage-1", world.op), "controls_disabled")
     assert exc.reason == "controls_disabled" and exc.params == {}
     assert world.state() == before
+
+
+def auto_water_sheet() -> dict:
+    task = ManualTask(id="water", kind="irrigation", at="09:00", seconds=5, automatic=True)
+    return {"manual_tasks": (task,)}
+
+
+async def test_start_refused_when_auto_irrigation_disabled(world, control):
+    await world.approved(**auto_water_sheet())
+    before = world.state()
+    control.controls = True
+    control.auto_irrigation = False
+    exc = await refused(world.svc.start_stage("stage-1", world.op), "auto_irrigation_disabled")
+    assert exc.reason == "auto_irrigation_disabled" and exc.params == {}
+    assert world.state() == before
+
+
+async def test_start_allowed_with_both_switches(world, control):
+    await world.approved(**auto_water_sheet())
+    control.controls = True
+    control.auto_irrigation = True
+    await world.svc.start_stage("stage-1", world.op)
+    assert world.state() == "running"
 
 
 async def test_observe_only_sheet_starts_with_controls_disabled(world, control):

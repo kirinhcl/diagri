@@ -22,7 +22,7 @@ from growbridge.archive.models import (
 )
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import safety_contradictions
-from growbridge.planning.writes import needs_device_writes
+from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
 from growbridge.ports import (
     Actor,
     ControlPort,
@@ -414,6 +414,8 @@ class WorkflowService(StageRecovery):
     def _check_controls(self, sheet: RunSheet) -> None:
         if needs_device_writes(sheet) and not self.control.controls_enabled():
             raise denials.controls_disabled()
+        if has_automatic_irrigation(sheet) and not self.control.auto_irrigation_enabled():
+            raise denials.auto_irrigation_disabled()
 
     def _check_startable(self, stage: StageRow, sheet: RunSheet) -> None:
         self._check_controls(sheet)

@@ -45,6 +45,7 @@ class FakeControl:
         self.conflicts: tuple[str, ...] = ()
         self.is_connected = True
         self.controls: bool = True  # controls_enabled(): the local configuration's switch
+        self.auto_irrigation: bool = False  # auto_irrigation_enabled(): the second switch
         self.safety_config: SafetyConfig | None = make_safety(approved_by="op-1", approved_at=1.0)
         self.highest_version: int | None = self.safety_config.version  # settable, like the rest
         self.levels: dict[Channel, int] = {}
@@ -187,6 +188,9 @@ class FakeControl:
 
     def controls_enabled(self) -> bool:
         return self.controls
+
+    def auto_irrigation_enabled(self) -> bool:
+        return self.auto_irrigation
 
     async def onsite_check(self, operator: str, note: str) -> None:
         self.unsettled = ()

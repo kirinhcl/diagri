@@ -367,20 +367,26 @@ class ManualTask(Model):
     at: str = Field(pattern=TIME_OF_DAY)
     make_up_allowed: bool = False
     seconds: float | None = Field(default=None, gt=0, le=MAX_PLANNED_IRRIGATION_SECONDS)
+    automatic: bool = False  # the host starts this planned pump run itself (needs the local switch)
 
     @model_validator(mode="after")
     def _pump_run_is_irrigation(self) -> "ManualTask":
         if self.seconds is not None and self.kind != "irrigation":
             raise ValueError("only an irrigation task has a pump run time (seconds)")
+        if self.automatic and (self.kind != "irrigation" or self.seconds is None):
+            raise ValueError("only a planned irrigation (with seconds) can be automatic")
         return self
 
     @model_serializer(mode="wrap")
     def _without_unset_seconds(self, handler):
         # A task without a pump run dumps as it did before the field existed, so the digest
-        # of a run sheet approved earlier stays the same.
+        # of a run sheet approved earlier stays the same; so does a task that is not automatic.
         data = handler(self)
-        if isinstance(data, dict) and data.get("seconds") is None:
-            data.pop("seconds", None)
+        if isinstance(data, dict):
+            if data.get("seconds") is None:
+                data.pop("seconds", None)
+            if not data.get("automatic"):
+                data.pop("automatic", None)
         return data
 
 

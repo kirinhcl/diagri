@@ -391,6 +391,14 @@
       ],
       "action": true
     },
+    "manual_task.automatic_irrigation": {
+      "params": [
+        "task_id",
+        "at_local",
+        "seconds"
+      ],
+      "action": true
+    },
     "no_evidence": {
       "params": [
         "source_kind",
@@ -1305,6 +1313,11 @@
       "params": [],
       "action": true,
       "of": "controls_disabled"
+    },
+    "auto_irrigation_disabled": {
+      "params": [],
+      "action": true,
+      "of": "auto_irrigation_disabled"
     },
     "right_revoked": {
       "params": [

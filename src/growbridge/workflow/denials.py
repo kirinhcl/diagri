@@ -260,6 +260,14 @@ def controls_disabled() -> Denied:
     )
 
 
+def auto_irrigation_disabled() -> Denied:
+    return Denied(
+        "auto_irrigation_disabled",
+        "automatic irrigation is switched off in the local configuration",
+        reason="auto_irrigation_disabled",
+    )
+
+
 def pump_unconfirmed(device_id: str) -> Denied:
     return Denied(
         "interlock",

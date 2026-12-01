@@ -126,6 +126,8 @@ export default {
   "msg.denial.not_write_host.action": "请在写入主机上操作，或先把这台电脑登记为写入主机。",
   "msg.denial.controls_disabled": "本机配置里关闭了设备控制。",
   "msg.denial.controls_disabled.action": "请在本机配置里打开设备控制，重启服务后再试。",
+  "msg.denial.auto_irrigation_disabled": "本机配置里关闭了自动浇水。",
+  "msg.denial.auto_irrigation_disabled.action": "请在本机配置里打开自动浇水，重启服务后再试。",
   "msg.denial.right_revoked": "这条指令用的写入权已经被收回。",
   "msg.denial.right_revoked.action": "请重新开始阶段或申请新的写入权，再发送指令。",
   "msg.denial.right_from_old_recovery": "这条指令用的写入权是上一次恢复之前授予的，已经不再有效。",

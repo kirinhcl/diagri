@@ -166,6 +166,10 @@ export default {
     "每天{at_local}要有人到场，启动一次{seconds}的浇水。",
   "msg.finding.manual_task.irrigation.action":
     "确保那个时间有人在场，在阶段页启动它。",
+  "msg.finding.manual_task.automatic_irrigation":
+    "每天{at_local}由主机自己启动一次{seconds}的浇水（本机配置里要打开自动浇水）。",
+  "msg.finding.manual_task.automatic_irrigation.action":
+    "确认本机已打开自动浇水，并确认无人在场时启动这次浇水是安全的。",
   "msg.finding.no_evidence":
     "{source_kind}{source}没有证据卡，也没有用户输入作依据。",
   "msg.finding.no_evidence.action":

@@ -1,8 +1,9 @@
-// Plain-language messages for every denial code (38 from the wiki, plus four client-side codes).
+// Plain-language messages for every denial code (39 from the wiki, plus four client-side codes).
 // Row: [code, zh text, zh advice, en text, en advice]
 const ROWS = [
   ["host_unregistered", "这台电脑不是该设备登记的写入主机。", "请在登记的主机上操作，或先把这台电脑登记为写入主机。", "This computer is not the registered write host for the device.", "Work from the registered host, or register this computer as the write host first."],
   ["controls_disabled", "配置里关闭了控制功能。", "请联系管理员在配置中打开控制并重启服务。", "Controls are turned off in the configuration.", "Ask an administrator to turn controls on and restart the service."],
+  ["auto_irrigation_disabled", "配置里关闭了自动浇水。", "请联系管理员在配置中打开自动浇水并重启服务。", "Automatic irrigation is turned off in the configuration.", "Ask an administrator to turn it on and restart the service."],
   ["right_invalid", "写入权已失效、被收回，或不适用于这个操作。", "不要重复提交。请通过流程重新获得写入权。", "The write right is invalid, was revoked, or does not fit this action.", "Do not repeat the request. Get a new write right through the workflow."],
   ["right_held", "设备上已有一个阶段持有写入权。", "先暂停、停止或接管那个阶段，再重试。", "A stage already holds the write right for this device.", "Pause, stop or take over that stage first, then try again."],
   ["scope", "这个请求超出了你的权限或写入权的范围。", "检查设备、通道、阶段或实验是否选对；范围不对的请求不能执行。", "The request is outside what your role or write right covers.", "Check that the device, channel, stage or experiment is the right one."],
