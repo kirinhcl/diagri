@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
 from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel
-from growbridge.outlets import outlet_on
+from growbridge.outlets import light_powered, outlet_on
 from growbridge.ports import Capabilities, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
 
@@ -140,9 +140,16 @@ class DeviceIO:
     def levels_from(self, data: dict[str, Any]) -> dict[Channel, int]:
         levels: dict[Channel, int] = {}
         for channel, module in MODULES.items():
-            block = data.get(module)
-            if isinstance(block, dict):
-                levels[channel] = int(block.get("level", 0)) if block.get("on") else 0
+            level = _module_level(data, module)
+            if level is not None:
+                levels[channel] = level
+        power = self.light_power_outlet()
+        if power is not None and Channel.LIGHT in levels:
+            powered = light_powered(data, power)
+            if powered is None:  # an unreadable outlet never reads as a confirmed level
+                del levels[Channel.LIGHT]
+            elif not powered:  # a dimmed lamp without mains power gives no light
+                levels[Channel.LIGHT] = 0
         pump = self.pump_on(data)
         if pump is not None:  # a malformed outlet never reads as a confirmed level
             levels[Channel.PUMP] = int(pump)
@@ -154,9 +161,16 @@ class DeviceIO:
             block = config.get("device", {}).get(module)
             if isinstance(block, dict) and "modeType" in block:
                 modes[channel] = int(block["modeType"])
-        outlet = config.get("outlet", {}).get(self._pump_key())
-        if isinstance(outlet, dict) and "modeType" in outlet:
-            modes[Channel.PUMP] = int(outlet["modeType"])
+        pump = _outlet_mode(config, self.bridge.settings.pump_outlet)
+        if pump is not None:
+            modes[Channel.PUMP] = pump
+        power = self.light_power_outlet()
+        if power is not None and Channel.LIGHT in modes:
+            outlet = _outlet_mode(config, power)
+            if outlet is None:  # the light is manual only when its outlet says so too
+                del modes[Channel.LIGHT]
+            elif modes[Channel.LIGHT] == 0:
+                modes[Channel.LIGHT] = outlet
         return modes
 
     async def read_state(self, at: float) -> DeviceState:
@@ -283,3 +297,21 @@ class DeviceIO:
                 error_params={"mode": mode},
             )
         return CONFIRMED
+
+
+def _module_level(data: dict[str, Any], module: str) -> int | None:
+    """A device module's instant level from a status (0 while it is off); ``None`` when the
+    status has no block for it."""
+    block = data.get(module)
+    if not isinstance(block, dict):
+        return None
+    return int(block.get("level", 0)) if block.get("on") else 0
+
+
+def _outlet_mode(config: dict[str, Any], number: int) -> int | None:
+    """Outlet ``O<number>``'s ``modeType`` from a configuration; ``None`` when it is missing."""
+    outlets = config.get("outlet")
+    block = outlets.get(f"O{number}") if isinstance(outlets, dict) else None
+    if isinstance(block, dict) and "modeType" in block:
+        return int(block["modeType"])
+    return None
