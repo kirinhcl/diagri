@@ -80,6 +80,19 @@ def test_a_switched_light_without_power_reads_off(bench, operator, monkeypatch):
     assert lit == {"level": 70.0, "on": True}
 
 
+def test_the_levels_chart_draws_an_unpowered_light_as_off(bench, operator, monkeypatch):
+    update = {"outlets": {Channel.PUMP: 4}, "light_power_outlet": 1}
+    caps = bench.control.capabilities().model_copy(update=update)
+    monkeypatch.setattr(bench.control, "capabilities", lambda: caps)
+    reading(bench, "dark", 3500.0, light=70, outlet={"O1": {"on": 0}, "O4": {"on": 1}})
+    bench.clock.wall = 4000.0
+
+    samples = operator.get("/wb/environment?window=3600").json()["readings"]["samples"]
+
+    assert [s["data"]["light"] for s in samples] == [{"level": 0, "on": 0}]
+    assert samples[0]["data"]["blower"] == {"level": 25, "on": 1}
+
+
 def test_trends_cover_samples_in_and_outside_stages_within_the_window(bench, operator):
     reading(bench, "too-old", 100.0, experiment=None)
     reading(bench, "between-stages", 3000.0, experiment=None)

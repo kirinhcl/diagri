@@ -308,7 +308,9 @@ class DeviceIO:
     async def _confirm_light_blocks(
         self, block: dict[str, Any], power_block: dict[str, Any], level: int
     ) -> Outcome:
-        """Both blocks' modes as written; when both are manual, also the light's level."""
+        """Both blocks' modes as written; each manual block also by its own state (the dimmer's
+        level, the outlet's on/off); when both are manual, also the light's level."""
+        outlet = self.bridge.settings.light_outlet
         try:
             config = await self.bridge.configuration()
         except (BridgeError, ConnectionError, OSError) as error:
@@ -316,7 +318,7 @@ class DeviceIO:
         dimmer = config.get("device", {}).get(MODULES[Channel.LIGHT])
         pairs = (
             (dimmer.get("modeType") if isinstance(dimmer, dict) else None, block.get("modeType")),
-            (_outlet_mode(config, self.bridge.settings.light_outlet), power_block.get("modeType")),
+            (_outlet_mode(config, outlet), power_block.get("modeType")),
         )
         for actual, expected in pairs:
             if actual != expected:
@@ -326,6 +328,11 @@ class DeviceIO:
                     error_code="readback_mode",
                     error_params={"mode": actual},
                 )
+        failed = await self._await_status(
+            lambda data: _manual_blocks_show(data, block, power_block, outlet), Channel.LIGHT, level
+        )
+        if failed is not None:
+            return failed
         if all(expected == 0 for _, expected in pairs):
             return await self.confirm(Channel.LIGHT, level)
         return CONFIRMED
@@ -409,6 +416,20 @@ def _after_first_step(outcome: Outcome | None, channel: Channel) -> Outcome | No
         error_code="partial_write",
         error_params={"channel": channel.value},
     )
+
+
+def _manual_blocks_show(
+    data: dict[str, Any], block: dict[str, Any], power_block: dict[str, Any], outlet: int
+) -> bool:
+    """Whether each manual block of a switched light shows its own setting in a status; a
+    block the AC5's own program runs may show anything."""
+    if block.get("modeType") == 0:
+        wanted = int(block.get("mLevel", 0)) if block.get("mOnOff") else 0
+        if _module_level(data, MODULES[Channel.LIGHT]) != wanted:
+            return False
+    if power_block.get("modeType") == 0:
+        return outlet_state(data, outlet) == bool(power_block.get("mOnOff"))
+    return True
 
 
 def _module_level(data: dict[str, Any], module: str) -> int | None:

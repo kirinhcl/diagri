@@ -161,6 +161,35 @@ async def test_restore_puts_back_an_outlet_in_its_own_program(rig, settings):
     assert rig.sim.config["outlet"]["O1"]["modeType"] == 1
 
 
+async def test_restore_checks_a_manual_dimmer_beside_an_outlet_in_its_own_program(rig, settings):
+    switched_dark(rig, settings)
+    rig.sim.external_change("outlet", "O1", modeType=1)
+    rig.sim.external_change("device", "light", mLevel=40)
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+    number = grant_test(rig)
+    await rig.service.submit(rig.request(number, Channel.LIGHT, 100))
+    rig.sim.ignore_keys = {"light"}  # the dimmer's restore is answered but not applied
+
+    record = await rig.service.restore(restore_request(rig, number, snapshot), snapshot)
+
+    assert rig.sim.config["device"]["light"]["mLevel"] == 100
+    assert record.state is ActionState.FAILED and record.error_code == "readback_level"
+
+
+async def test_restore_checks_a_manual_outlet_beside_a_dimmer_in_its_own_program(rig, settings):
+    switched_dark(rig, settings)
+    rig.sim.external_change("device", "light", modeType=2)
+    snapshot = await rig.service.snapshot(Channel.LIGHT)
+    number = grant_test(rig)
+    await rig.service.submit(rig.request(number, Channel.LIGHT, 100))
+    rig.sim.ignore_keys = {"O1"}  # the outlet's restore is answered but not applied
+
+    record = await rig.service.restore(restore_request(rig, number, snapshot), snapshot)
+
+    assert rig.sim.config["outlet"]["O1"]["mOnOff"] == 1
+    assert record.state is ActionState.FAILED and record.error_code == "readback_level"
+
+
 async def test_restore_refuses_a_tampered_outlet_block(rig, settings):
     switched_dark(rig, settings)
     snapshot = await rig.service.snapshot(Channel.LIGHT)

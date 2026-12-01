@@ -38,3 +38,15 @@ def light_powered(data: Mapping[str, Any], outlet: int | None) -> bool | None:
     if outlet is None:
         return True
     return outlet_state(data, outlet)
+
+
+def with_powered_light(data: Mapping[str, Any], outlet: int | None) -> dict[str, Any]:
+    """A copy of a sample's data whose ``light`` block shows the light it gave: off while its
+    switched outlet is off, unknown (``None``) when the sample does not say. The raw sample is
+    never changed; an unswitched or powered light is copied as it is."""
+    powered = light_powered(data, outlet)
+    block = data.get("light")
+    if powered is True or not isinstance(block, dict):
+        return dict(data)
+    shown = {"on": 0, "level": 0} if powered is False else {"on": None, "level": None}
+    return {**data, "light": {**block, **shown}}

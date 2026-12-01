@@ -17,7 +17,7 @@ from growbridge.archive.models import Channel, Ownership
 from growbridge.archive.readings import bucketed_samples
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook
-from growbridge.outlets import light_powered
+from growbridge.outlets import with_powered_light
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.planned import planned_series
 from growbridge.workflow.access import Access
@@ -45,24 +45,31 @@ def _channels(
 ) -> dict[str, dict]:
     """Each channel's recorded level and on/off state; None where the sample does not say. A
     light whose switched outlet ``light_outlet`` is off reads off."""
+    shown = with_powered_light(data, light_outlet)
     found = {}
     for channel in Channel:
         if channel in MODULES:
-            block = data.get(MODULES[channel])
+            block = shown.get(MODULES[channel])
             block = block if isinstance(block, dict) else {}
             level, on = _number(block.get("level")), _number(block.get("on"))
         else:  # the pump is an outlet: only on or off
-            outlet = (data.get("outlet") or {}).get(f"O{outlets.get(channel)}")
+            outlet = (shown.get("outlet") or {}).get(f"O{outlets.get(channel)}")
             on = _number(outlet.get("on")) if isinstance(outlet, dict) else None
             level = on
-        if channel is Channel.LIGHT:
-            powered = light_powered(data, light_outlet)
-            if powered is None:
-                level = on = None
-            elif not powered:
-                level, on = 0.0, 0.0
         found[channel.value] = {"level": level, "on": None if on is None else bool(on)}
     return found
+
+
+def powered_readings(readings: dict, light_outlet: int | None) -> dict:
+    """Bucketed readings for the level charts, each sample's light as it was given (off while
+    its switched outlet is off); unchanged when the light's outlet is not switched."""
+    if light_outlet is None:
+        return readings
+    samples = [
+        {**sample, "data": with_powered_light(sample["data"], light_outlet)}
+        for sample in readings["samples"]
+    ]
+    return {**readings, "samples": samples}
 
 
 def latest_reading(
@@ -216,5 +223,7 @@ def add_environment_routes(
             "sensors": caps.sensors,
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
             "alerts": severities,
-            "readings": bucketed_samples(archive.db, None, since, now, points),
+            "readings": powered_readings(
+                bucketed_samples(archive.db, None, since, now, points), caps.light_power_outlet
+            ),
         }

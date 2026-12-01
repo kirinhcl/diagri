@@ -32,7 +32,7 @@ There are 34 fields. "Required" means the field has no default. The last column 
 | `pump_cooldown_seconds` | number | `60` | 0 or more | Shortest time in seconds between two pump runs. | no |
 | `pump_outlet` | integer | `4` | 1 to 5 | Outlet the pump is plugged into. | no |
 | `light_outlet` | integer | `1` | 1 to 5 | Outlet of the light. | no |
-| `switch_light_outlet` | boolean | `false` | `true` or `false` | The light's mains plug is in `light_outlet`, and DiAGRI switches that outlet with the light: on when the light is set above 0, off at 0. Readings count the light as 0 while that outlet is off. Turning it on changes the device capabilities, so a running stage needs approving again. Leave it off unless the light's plug is in that outlet and nothing else is. | no |
+| `switch_light_outlet` | boolean | `false` | `true` or `false` | The light's mains plug is in `light_outlet`, and DiAGRI switches that outlet with the light: on when the light is set above 0, off at 0. Readings count the light as 0 while that outlet is off. Turning it on or off changes the device capabilities, so a stage approved before can no longer be resumed or handed back (`capabilities_changed`): stop it and start a new one, or keep it under manual control. Leave it off unless the light's plug is in that outlet and nothing else is. | no |
 | `exhaust_outlet` | integer | `2` | 1 to 5 | Outlet of the exhaust fan. | no |
 | `fan_outlet` | integer | `3` | 1 to 5 | Outlet of the circulation fan. | no |
 | `retention_days` | integer | `30` | 1 to 365 | Days of samples the daemon's sample store keeps. In DiAGRI mode only samples already copied to the project archive are deleted. | no |
