@@ -73,6 +73,10 @@ export default {
   "msg.alert.stage_waiting": "A stage stopped by itself. Cause: {event}. State now: {state}.",
   "msg.alert.stage_waiting.action":
     "Open the stage page, deal with the reason shown, then continue the stage.",
+  "msg.alert.write_refused":
+    "The device keeps refusing the writes of a running stage. Channel: {channel}.",
+  "msg.alert.write_refused.action":
+    "Fix the reason shown (for example, enable device controls) and the alert closes after the next successful write.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",
   "msg.alert.task_deadline.action": "Open this task in its project; finish it or close it.",
   "msg.alert.device_test_restore_failed": "A device test could not put the settings back: {channel}.",

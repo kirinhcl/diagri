@@ -1,6 +1,6 @@
 """A stage that stops by itself tells the operator why: an alert, and a notification."""
 
-from e2e_support import ROUND_LIGHT, STAGE, RecordingChannel
+from e2e_support import ROUND_LIGHT, STAGE, RecordingChannel, local
 
 from growbridge.workflow.states import StageState
 
@@ -120,3 +120,20 @@ async def test_runtime_alert_passes_code_and_params_through(world):
     found = {a.kind: (a.code, a.params) for a in runtime.book.open()}
     assert found["probe"] == ("probe_code", {"n": 1})
     assert found["probe2"] == ("c2", {"n": 2})
+
+
+async def test_controls_disabled_light_on_raises_write_refused_once(world, clock):
+    channel = RecordingChannel()
+    clock.wall = local("05:58")
+    runtime = await running_stage(world, channels={"telegram": channel})
+    runtime.bridge.settings.controls_enabled = False  # the device is switched to read-only
+
+    await world.beat(runtime, 120)  # past the 06:00 light-on
+    for _ in range(120):
+        await world.beat(runtime, 1)
+
+    refused = [a for a in runtime.book.open() if a.kind == "write_refused"]
+    assert len(refused) == 1
+    assert refused[0].scope == ("stage", STAGE) and refused[0].count > 100
+    assert refused[0].code == "write_refused"
+    assert sum("write_refused" in text or "refused" in text for text in channel.sent) == 1

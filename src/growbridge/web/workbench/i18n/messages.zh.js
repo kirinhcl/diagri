@@ -54,6 +54,8 @@ export default {
     "请告诉管理员；如果服务器日志显示这次干预丢失了，请重新录入。",
   "msg.alert.stage_waiting": "阶段因为「{event}」自己停下了（{state}）。",
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
+  "msg.alert.write_refused": "运行中的阶段对「{channel}」的写入一直被设备拒绝。",
+  "msg.alert.write_refused.action": "请先排除所示原因（例如打开设备控制），下一次写入成功后告警会自动关闭。",
   "msg.alert.task_deadline": "有一个研究任务过了截止时间，需要处理。",
   "msg.alert.task_deadline.action": "请打开项目里的这个任务，处理完或者关闭它。",
   "msg.alert.device_test_restore_failed": "设备测试没能恢复原来的设置：{channel}。",

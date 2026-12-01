@@ -1,0 +1,104 @@
+"""Persistently refused writes raise one alert per stage, channel and reason."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from growbridge.archive.db import Database
+from growbridge.archive.models import Channel
+from growbridge.executor.engine import TickReport, WriteRefusal
+from growbridge.observer.alerts import AlertBook
+from growbridge.runtime_refusals import ALERT_KIND, PERSISTENT_CODES, execute_step, refusal_alerts
+from growbridge.sim.clock import FakeClock
+from growbridge.workflow.states import StageState
+
+STAGE = "stage-1"
+
+
+class FakeRuntime:
+    def __init__(self, tmp_path, state=StageState.RUNNING):
+        self.book = AlertBook(Database(tmp_path / "alerts.sqlite3"), FakeClock(now=1000.0), "dev")
+        self.state = state
+        self.workflow = SimpleNamespace(stage=lambda _id: SimpleNamespace(state=self.state))
+        self.report = TickReport(at=0.0)
+        self.executor = SimpleNamespace(tick=self._tick)
+
+    async def _tick(self):
+        return self.report
+
+    def alert(self, kind, key, message, severity="critical", scope=None, *, code=None, params=None):
+        self.book.raise_alert(kind, key, severity, message, scope, code=code, params=params)
+
+    def resolve_alert(self, kind, key, scope=None):
+        return self.book.resolve(kind, key, scope)
+
+    def open(self):
+        return [a for a in self.book.open() if a.kind == ALERT_KIND]
+
+
+def refused(code="controls_disabled", channel=Channel.LIGHT):
+    return TickReport(
+        at=0.0,
+        refusals=(WriteRefusal(stage_id=STAGE, channel=channel, code=code, cause="start"),),
+    )
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    return FakeRuntime(tmp_path)
+
+
+def test_repeated_refusals_open_one_alert(runtime):
+    for _ in range(60):
+        refusal_alerts(runtime, refused())
+
+    (alert,) = runtime.open()
+    assert alert.scope == ("stage", STAGE)
+    assert alert.count == 60
+    assert alert.code == "write_refused"
+    assert set(alert.params) == {"stage_id", "channel", "code", "cause"}
+
+
+def test_a_write_on_the_channel_closes_the_alert(runtime):
+    refusal_alerts(runtime, refused())
+    refusal_alerts(runtime, TickReport(at=0.0, written=((STAGE, Channel.EXHAUST),)))
+    assert len(runtime.open()) == 1  # another channel does not close it
+
+    refusal_alerts(runtime, TickReport(at=0.0, written=((STAGE, Channel.LIGHT),)))
+
+    assert runtime.open() == []
+
+
+def test_alert_stays_open_while_nothing_is_attempted(runtime):
+    refusal_alerts(runtime, refused())
+
+    refusal_alerts(runtime, TickReport(at=0.0))  # an outage: no refusal, no write
+
+    assert len(runtime.open()) == 1
+
+
+def test_alert_closes_when_the_stage_leaves_running(runtime):
+    refusal_alerts(runtime, refused())
+    runtime.state = StageState.PAUSED
+
+    refusal_alerts(runtime, TickReport(at=0.0))
+
+    assert runtime.open() == []
+
+
+@pytest.mark.parametrize("code", ["not_connected", "interlock", "stale"])
+def test_transient_codes_raise_no_alert(runtime, code):
+    assert code not in PERSISTENT_CODES
+
+    refusal_alerts(runtime, refused(code))
+
+    assert runtime.open() == []
+
+
+async def test_execute_step_ticks_the_executor_and_raises_the_alert(runtime):
+    runtime.report = refused()
+
+    report = await execute_step(runtime)
+
+    assert report is runtime.report
+    assert len(runtime.open()) == 1

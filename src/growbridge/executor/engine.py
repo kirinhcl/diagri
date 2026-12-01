@@ -62,12 +62,23 @@ SKIPPED_FOR_CARE = (StageState.RUNNING, StageState.MANUAL)
 TRANSPORT_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
 
 
+class WriteRefusal(Model):
+    """One write the executor wanted to make and did not get through."""
+
+    stage_id: str | None
+    channel: Channel
+    code: str
+    cause: str
+
+
 class TickReport(Model):
     at: float
     writes: tuple[str, ...] = ()  # request ids of writes sent in this tick
     reported: tuple[Kind, ...] = ()  # stage events handed to the workflow service
     denied: tuple[str, ...] = ()  # writes that were refused or held back, with the reason
     gap_seconds: float | None = None  # a link outage that ended in this tick
+    refusals: tuple[WriteRefusal, ...] = ()  # structured form of the refused writes
+    written: tuple[tuple[str | None, Channel], ...] = ()  # stage and channel written this tick
 
 
 class _Tick:
@@ -75,6 +86,8 @@ class _Tick:
         self.writes: list[str] = []
         self.reported: list[Kind] = []
         self.denied: list[str] = []
+        self.refusals: list[WriteRefusal] = []
+        self.written: list[tuple[str | None, Channel]] = []
         self.gap: float | None = None
 
 
@@ -161,6 +174,8 @@ class ExecutorEngine:
                 reported=tuple(tick.reported),
                 denied=tuple(tick.denied),
                 gap_seconds=tick.gap,
+                refusals=tuple(tick.refusals),
+                written=tuple(tick.written),
             )
 
     async def _tick(self, tick: _Tick) -> None:
@@ -604,11 +619,13 @@ class ExecutorEngine:
             return None
         if self._allow is not None and not self._allow(kind):
             tick.denied.append(f"{cause}: storage guard blocks {kind}")
+            self._refused(tick, stage, action, "storage_guard", cause)
             return None
         if kind != "protection" and self._failed.get(action.channel, 0) >= MAX_FAILED_WRITES:
             tick.denied.append(
                 f"{cause}: readback keeps failing; left alone until the phase changes"
             )
+            self._refused(tick, stage, action, "readback_failing", cause)
             return None
         owner = "device" if stage is None else f"{stage.stage_id}.v{stage.run_sheet.version}"
         base = f"{owner}:{cause}:{action.channel.value}:{action.level}:{slot}"
@@ -627,10 +644,22 @@ class ExecutorEngine:
             record = await self.control.submit(request)
         except Denied as error:
             tick.denied.append(f"{request_id}: {error.code}")
+            self._refused(tick, stage, action, error.code, cause)
             return None
         tick.writes.append(request_id)  # the id was unused, so this call created the receipt
         await self._note_outcome(tick, stage, action, record)
+        if record.state not in RETRYABLE:
+            tick.written.append((None if stage is None else stage.stage_id, action.channel))
         return record
+
+    @staticmethod
+    def _refused(
+        tick: _Tick, stage: StageRuntime | None, action: RuleAction, code: str, cause: str
+    ) -> None:
+        stage_id = None if stage is None else stage.stage_id
+        tick.refusals.append(
+            WriteRefusal(stage_id=stage_id, channel=action.channel, code=code, cause=cause)
+        )
 
     async def _note_outcome(
         self, tick: _Tick, stage: StageRuntime | None, action: RuleAction, record: ActionRecord

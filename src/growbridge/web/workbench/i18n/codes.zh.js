@@ -236,6 +236,7 @@ export default {
   "alert.kind.source_rewound": "数据源回退",
   "alert.kind.stage_checks": "阶段检查故障",
   "alert.kind.stage_waiting": "阶段等待处理",
+  "alert.kind.write_refused": "设备写入被拒绝",
   "alert.kind.task_deadline": "研究任务逾期",
   "alert.kind.device_test_restore_failed": "设备测试未还原",
   "alert.kind.task_missed": "错过的人工任务",

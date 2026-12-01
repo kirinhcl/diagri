@@ -55,6 +55,7 @@ CODES: dict[str, dict[str, Code]] = {
         # intervention_kind is a name for the technical details, not a placeholder
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
+        "write_refused": Code(("stage_id", "channel", "code", "cause")),
         "task_deadline": Code(("task_id", "project_id", "role")),
         "device_test_restore_failed": Code(("greenhouse_id", "channel", "test_id")),
         "run_health": Code(("failures",)),

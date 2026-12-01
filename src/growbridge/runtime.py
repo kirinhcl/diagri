@@ -77,6 +77,7 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE
 from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_refusals import execute_step
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
@@ -358,7 +359,7 @@ class Runtime:
     async def tick(self) -> None:
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", self._ingest),
-            ("executor", self.executor.tick),
+            ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
             ("device_tests", device_test_step(self.access_parts)),
             ("observer", self.observer.tick),
