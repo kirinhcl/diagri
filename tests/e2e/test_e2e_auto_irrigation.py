@@ -18,6 +18,7 @@ from growbridge.api import create_app
 from growbridge.archive.models import ManualTask
 from growbridge.config import Settings
 from growbridge.irrigation_run import planned_request_id
+from growbridge.ports import StageEvent, StageEventKind
 from growbridge.runtime_auto import before_bridge_closes, stop_auto
 
 EXPERIMENT = f"experiment-{STAGE}"
@@ -157,3 +158,31 @@ async def test_the_app_shutdown_ends_an_automatic_run_before_the_bridge_stops(
     assert ticker.cancelled()  # no tick starts another automatic run
     assert seen == {"pump": [1, 0], "irrigating": False}  # off went out before the bridge stopped
     assert not runtime.control.interlocked()
+
+
+@pytest.mark.parametrize("kind", ["external_change", "readings_stale"])
+async def test_a_watering_missed_while_the_system_paused_the_stage_raises_an_alert(
+    world, clock, monkeypatch, kind
+):
+    clock.wall = local("07:00")
+    runtime = await world.boot(channels={})
+    quick_pump(runtime, monkeypatch)
+    await world.approved_stage(runtime, duration_seconds=2 * 86400, manual_tasks=(WATER,))
+    await beat(world, runtime)
+    event = StageEvent(
+        event_id=f"e2e-{kind}", kind=StageEventKind(kind), stage_id=STAGE, at=clock.now(), detail={}
+    )
+    await runtime.workflow.report(event)
+    if kind == "readings_stale":  # keep the automatic resume from ending this pause
+        monkeypatch.setattr(runtime.control, "readings", lambda: ())
+    opened = set()
+    for _ in range(200):  # past 10:00, the end of the 08:00 watering's on-time window
+        await beat(world, runtime)
+        opened |= {(a.kind, a.severity) for a in runtime.book.open()}
+
+    assert runtime.workflow.stage(STAGE).state.value == "paused"
+    assert pump_writes(world) == []
+    (record,) = runtime.archive.task_records(EXPERIMENT)
+    assert (record.outcome, record.not_run_reason) == ("not_run", "stage_paused")
+    assert ("auto_irrigation_missed", "critical") in opened
+    assert "task_missed" not in {k for k, _ in opened}  # one alert for one missed watering

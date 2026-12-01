@@ -28,7 +28,7 @@ from growbridge.irrigation_run import planned_request_id, run_planned_irrigation
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.stage_checks import STAGE_KINDS
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, occurrences
-from growbridge.ports import Actor, Denied
+from growbridge.ports import Actor, Denied, StageEvent, StageEventKind
 from growbridge.runtime_auto import CONDITIONS as RESUME_CONDITIONS
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
@@ -393,6 +393,89 @@ async def test_a_stage_paused_through_the_window_says_so(rig):
     (record,) = rig.records()
     assert record.not_run_reason == "stage_not_running"  # recorded, for the data
     assert rig.missed() == [] and rig.open_missed() == []  # a person paused it: no alert
+
+
+async def system_pause(rig, kind: StageEventKind) -> None:
+    event = StageEvent(
+        event_id=new_id("event"), kind=kind, stage_id=STAGE, at=rig.clock.now(), detail={}
+    )
+    await rig.workflow.report(event)
+    assert rig.workflow.stage(STAGE).state.value == "paused"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        StageEventKind.EXTERNAL_CHANGE,
+        StageEventKind.READINGS_STALE,
+        StageEventKind.DISCONNECT_AFFECTS,
+        StageEventKind.CLOCK_ANOMALY,
+        StageEventKind.ALERT_PAUSE,
+    ],
+)
+async def test_a_stage_the_system_paused_through_the_window_raises_the_missed_alert(rig, kind):
+    await rig.running(automatic())
+    await system_pause(rig, kind)
+    await rig.at(DUE)
+
+    await rig.tick(ON_TIME_SECONDS + 60, step=60)
+
+    assert rig.pump_writes() == []
+    (record,) = rig.records()
+    assert (record.outcome, record.not_run_reason) == ("not_run", "stage_paused")
+    params = {"stage_id": STAGE, "task_id": "water", "due_at": DUE, "condition": "stage_paused"}
+    assert rig.missed() == [(MISSED, key_of(), "critical", MISSED, params)]
+
+
+async def test_a_stage_in_its_recovery_check_through_the_window_raises_the_missed_alert(rig):
+    await rig.running(automatic())
+    await rig.workflow.on_restart()  # nothing here tries to leave the check
+    assert rig.workflow.stage(STAGE).state.value == "recovery_check"
+    await rig.at(DUE)
+
+    await rig.tick(ON_TIME_SECONDS + 60, step=60)
+
+    (record,) = rig.records()
+    assert record.not_run_reason == "stage_paused"
+    assert len(rig.open_missed()) == 1
+
+
+async def test_an_operator_pause_that_reached_its_longest_wait_is_still_deliberate(rig):
+    await rig.running(automatic())
+    await rig.workflow.pause_stage(STAGE, rig.op, "checking the roots")
+    await system_pause_expiry(rig)
+    await rig.at(DUE)
+
+    await rig.tick(ON_TIME_SECONDS + 60, step=60)
+
+    (record,) = rig.records()
+    assert record.not_run_reason == "stage_not_running"
+    assert rig.missed() == []
+
+
+async def system_pause_expiry(rig) -> None:
+    event = StageEvent(
+        event_id=new_id("event"),
+        kind=StageEventKind.MAX_WAIT_EXPIRED,
+        stage_id=STAGE,
+        at=rig.clock.now(),
+        detail={},
+    )
+    await rig.workflow.report(event)
+    assert rig.workflow.history(STAGE)[-1]["event"] == "max_wait_expired"
+
+
+async def test_a_stage_taken_over_through_the_window_raises_no_alert(rig):
+    await rig.running(automatic())
+    await rig.workflow.takeover(STAGE, rig.op)
+    await rig.at(DUE)
+
+    await rig.tick(ON_TIME_SECONDS + 60, step=60)
+
+    assert rig.pump_writes() == []
+    (record,) = rig.records()
+    assert record.not_run_reason == "stage_not_running"  # recorded, for the data
+    assert rig.missed() == [] and rig.open_missed() == []  # a person took it over: no alert
 
 
 async def test_an_unreadable_device_is_read_every_auto_check_seconds(rig, monkeypatch):

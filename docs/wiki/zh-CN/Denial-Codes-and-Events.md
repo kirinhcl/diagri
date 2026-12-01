@@ -111,7 +111,7 @@
 | `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。 |
 | `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；阶段不再是 `running` 时关闭。 |
 | `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。暂停此后等人处理，所以 `stage_waiting` 同时出现。 |
-| `auto_irrigation_missed` | 严重 | 自动灌溉的准点窗口（到点起两小时内）结束时仍没有运行，而且最后失败的条件不是刻意的状态。系统同时写下一条 `not_run` 作业记录，`not_run_reason` 是那个条件。范围是阶段，每次应执行一条；有人写的记录取代这条 `not_run` 记录，或者该阶段不再是当前阶段时关闭。阶段不在运行、或 `auto_irrigation` 关闭时，只写记录，不发告警。来源：[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)。 |
+| `auto_irrigation_missed` | 严重 | 自动灌溉的准点窗口（到点起两小时内）结束时仍没有运行，而且最后失败的条件不是刻意的状态。系统同时写下一条 `not_run` 作业记录，`not_run_reason` 是那个条件。范围是阶段，每次应执行一条；有人写的记录取代这条 `not_run` 记录，或者该阶段不再是当前阶段时关闭。操作员暂停或接管了阶段（`stage_not_running`），或 `auto_irrigation` 关闭时，只写记录，不发告警；阶段被系统暂停或送进恢复待核对（`stage_paused`）时发出告警。来源：[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)。 |
 
 ## 边缘守护事件
 

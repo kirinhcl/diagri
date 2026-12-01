@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 AUTO_EVENTS = frozenset({"disconnect_affects", "readings_stale"})
+OPERATOR_PAUSE = "pause"  # the history event of a pause that an operator asked for
 
 Row = Mapping[str, Any]
 
@@ -30,7 +31,22 @@ def pause_cause(history: Sequence[Row]) -> str | None:
     return _outage_reason(history, past_expiry=True)
 
 
+def paused_by_operator(history: Sequence[Row]) -> bool:
+    """The latest pause is one an operator asked for (history event ``pause``), also once it
+    reached its longest wait and across a restart that found the stage paused."""
+    return _pause_origin(history, past_expiry=True) == OPERATOR_PAUSE
+
+
 def _outage_reason(history: Sequence[Row], *, past_expiry: bool) -> str | None:
+    origin = _pause_origin(history, past_expiry=past_expiry)
+    return origin if origin in AUTO_EVENTS or origin == "restart" else None
+
+
+def _pause_origin(history: Sequence[Row], *, past_expiry: bool) -> str | None:
+    """The event that caused the latest pause: ``restart`` for a restart that found the stage
+    running, ``recovery_check`` for a recovery another event started, None without a pause.
+    A restart that found the stage paused defers to the pause before it; ``past_expiry``
+    also skips the paused-to-paused rows a pause that reached its longest wait leaves."""
     rows = list(history)
     while True:
         entering = next(
@@ -43,19 +59,17 @@ def _outage_reason(history: Sequence[Row], *, past_expiry: bool) -> str | None:
         )
         if entering is None:
             return None
-        event = rows[entering]["event"]
-        if event in AUTO_EVENTS:
-            return str(event)
+        event = str(rows[entering]["event"])
         if event != "recovery_exit":
-            return None
+            return event
         restart = _recovery_entry(rows, entering)
         if restart is None or rows[restart]["event"] != "restart":
-            return None
+            return "recovery_check"
         origin = rows[restart]["from"]
         if origin == "running":
             return "restart"
         if origin != "paused":
-            return None
+            return "recovery_check"
         rows = rows[:restart]
 
 

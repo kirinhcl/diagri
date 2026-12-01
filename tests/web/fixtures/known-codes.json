@@ -56,7 +56,7 @@
   "tasks.status": ["upcoming", "open", "done", "late", "skipped", "partial", "not_run", "missed"],
   "tasks.kind": ["irrigation", "measurement", "photo"],
   "tasks.notRun": [
-    "auto_irrigation_disabled", "stage_not_running", "controls_disabled", "link_down", "readings_stale",
+    "auto_irrigation_disabled", "stage_not_running", "stage_paused", "controls_disabled", "link_down", "readings_stale",
     "interlocked", "device_unreadable", "edge_guard_unavailable", "irrigation_running", "irrigation_too_soon",
     "not_sent", "attempts_exhausted", "run_refused", "run_failed"
   ],

@@ -11,10 +11,10 @@ console can word them.
 from typing import Any
 
 from growbridge.runtime_waiting import waiting_message, waiting_params
+from growbridge.workflow.auto_resume import OPERATOR_PAUSE
 from growbridge.workflow.states import StageState
 
 STAGE_ALERT = "stage_waiting"
-OPERATOR_PAUSE = "pause"  # the history event of a pause that an operator asked for
 
 
 def stage_alerts(runtime: Any) -> None:

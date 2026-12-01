@@ -24,8 +24,8 @@ it (``make_up_allowed`` does not extend it):
   run is tried again at the next check; a cooldown refusal (another run still running, or too
   soon after the last) is only a wait.
 - When the window has passed without a run, the system writes a ``not_run`` task record naming
-  that condition. Unless that condition is a deliberate state (``DELIBERATE``: the stage paused,
-  taken over or in its recovery check, or automatic irrigation switched off), it then raises
+  that condition. Unless that condition is a deliberate state (``DELIBERATE``: an operator paused
+  the stage or took it over, or automatic irrigation is switched off), it then raises
   ``auto_irrigation_missed`` (critical, scoped to the stage, keyed by the occurrence). Both happen
   once: the record makes the occurrence handled, across restarts too. The alert closes when a
   later record replaces the ``not_run`` one (a person made the watering up), and the observer
@@ -61,6 +61,7 @@ from growbridge.observer.alerts import AlertHook, Scope
 from growbridge.planning import manual_tasks
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence
 from growbridge.ports import ControlPort, Denied, StageRuntime
+from growbridge.workflow.auto_resume import paused_by_operator
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
 
@@ -70,7 +71,8 @@ AUTO_OPERATOR = "system:auto-irrigation"  # the operator of its runs and its tas
 MISSED = "auto_irrigation_missed"
 CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
     "auto_irrigation_disabled",  # the local switch for automatic irrigation is off
-    "stage_not_running",  # the stage was paused, taken over or in its recovery check
+    "stage_not_running",  # an operator paused the stage or took it over (deliberate)
+    "stage_paused",  # the system paused the stage or put it into its recovery check
     "controls_disabled",  # the local switch for device control is off
     "link_down",  # the link to the device was down
     "readings_stale",  # no fresh reading arrived from the device
@@ -278,7 +280,7 @@ class AutoIrrigation:
         if not self._settings.auto_irrigation:
             return "auto_irrigation_disabled"
         if stage.state is not StageState.RUNNING or stage.right_number is None:
-            return "stage_not_running"
+            return "stage_not_running" if self._held_by_a_person(stage) else "stage_paused"
         if not control.controls_enabled():
             return "controls_disabled"
         if not control.connected():
@@ -288,6 +290,13 @@ class AutoIrrigation:
         if control.interlocked():
             return "interlocked"
         return None
+
+    def _held_by_a_person(self, stage: StageRuntime) -> bool:
+        """Taken over, or paused by an operator: a person chose that no watering runs now."""
+        if stage.state is StageState.MANUAL:
+            return True
+        paused = stage.state is StageState.PAUSED
+        return paused and paused_by_operator(self._workflow.history(stage.stage_id))
 
     def _start(self, stage: StageRuntime, item: Occurrence, mono: float) -> None:
         self._open[_key(item)].tried = mono
@@ -393,7 +402,7 @@ class AutoIrrigation:
         }
         log.warning("%s", message)
         if condition in DELIBERATE:
-            return  # a person paused or took over the stage, or switched automatic irrigation off
+            return  # an operator paused or took over the stage, or automatic irrigation is off
         scope = _scope(stage.stage_id)
         alert_key = _alert_key(stage.stage_id, key)
         if self._alert(MISSED, alert_key, message, "critical", scope, code=MISSED, params=params):
