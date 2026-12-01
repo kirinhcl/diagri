@@ -8,13 +8,14 @@ an unknown result and the device matches the run sheet, or once an operator chec
 and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant`` and ``_runtime`` helpers.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import RightKind, RunSheet
 from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
 from growbridge.workflow.access import Access, guard_stage
-from growbridge.workflow.auto_resume import auto_resume_reason
+from growbridge.workflow.auto_resume import recovery_entry_event
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_operator
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
@@ -29,6 +30,7 @@ class StageRecovery:
     clock: Clock
     access: Access | None
     idle_care: IdleCare | None
+    auto_resume_reason_for: Callable[[str], str | None]
 
     async def on_restart(self) -> None:
         """Process start: every live stage needs checking and every old write right is void."""
@@ -109,9 +111,15 @@ class StageRecovery:
         return not differences
 
     def _auto_resumable(self, stage: StageRow) -> bool:
+        """Only a restart's recovery may leave differences for the resume path to put back."""
+        if recovery_entry_event(self.store.history(stage.stage_id)) != "restart":
+            return False
         if stage.prior_state is S.RUNNING:
             return True
-        return auto_resume_reason(self.store.history(stage.stage_id)) is not None
+        return (
+            stage.prior_state is S.PAUSED
+            and self.auto_resume_reason_for(stage.stage_id) is not None
+        )
 
     def _exit_plan(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}

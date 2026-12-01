@@ -189,3 +189,44 @@ async def test_auto_resume_refused_when_controls_disabled(world, control):
         await world.svc.auto_resume_stage("stage-1", 300.0)
     assert caught.value.reason == "controls_disabled"
     assert world.state() == "paused"
+
+
+# --- pause signals dropped while the stage was not running -------------------------------------
+
+
+async def test_auto_resume_refused_after_a_dropped_alert_pause(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.code == "state" and caught.value.reason == "not_auto_resumable"
+    assert world.state() == "paused"
+
+
+async def test_manual_resume_with_differences_refused_after_a_dropped_pause_event(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)
+    world.control.diffs = (DIFF,)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "device_differs_from_run_sheet"
+    assert world.state() == "paused"
+
+
+async def test_dropped_non_pause_event_does_not_block(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.END_CONDITION_MET)
+    runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert runtime.state.value == "running"
+
+
+async def test_events_dropped_before_the_stage_left_running_do_not_count(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)  # dropped in the first pause
+    world.clock.advance(60)
+    await world.svc.resume_stage("stage-1", world.op)
+    world.clock.advance(60)
+    await world.report(StageEventKind.DISCONNECT_AFFECTS)
+    assert world.state() == "paused"
+    runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert runtime.state.value == "running"

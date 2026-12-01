@@ -8,7 +8,7 @@ Column names in dynamic SQL come from model field names, never from caller input
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
@@ -603,6 +603,18 @@ class WorkflowStore:
 
     def event_seen(self, event_id: str) -> bool:
         return self.db.one("SELECT 1 FROM wf_events WHERE event_id = ?", (event_id,)) is not None
+
+    def dropped_events_since(
+        self, stage_id: str, kinds: Collection[str], since: float
+    ) -> tuple[str, ...]:
+        """Kinds of this stage's dropped events in `kinds` at or after `since`, oldest first."""
+        rows = self.db.query(
+            "SELECT kind FROM wf_events WHERE stage_id = ? AND outcome = 'dropped' AND at >= ?"
+            " ORDER BY at, rowid",
+            (stage_id, since),
+        )
+        wanted = set(kinds)
+        return tuple(row["kind"] for row in rows if row["kind"] in wanted)
 
     def record_event(
         self,

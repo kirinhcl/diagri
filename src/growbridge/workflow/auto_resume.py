@@ -40,6 +40,14 @@ def auto_resume_reason(history: Sequence[Row]) -> str | None:
         rows = rows[:restart]
 
 
+def recovery_entry_event(history: Sequence[Row]) -> str | None:
+    """For a stage now in recovery_check: the event of the row that moved it in, looking back
+    over chained recovery_check entries; None when no such row exists."""
+    rows = list(history)
+    entry = _recovery_entry(rows, len(rows))
+    return None if entry is None else str(rows[entry]["event"])
+
+
 def _recovery_entry(rows: Sequence[Row], exit_at: int) -> int | None:
     """The row that moved the stage into recovery_check before the exit row at `exit_at`;
     chained entries (a second restart while checking) lead back to the first one."""
