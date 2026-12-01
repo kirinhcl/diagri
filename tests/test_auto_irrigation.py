@@ -8,6 +8,7 @@ and device: whatever the old process held in memory is gone.
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -21,6 +22,7 @@ from growbridge.archive.models import ManualTask, TaskRecord
 from growbridge.archive.store import Archive
 from growbridge.auto_irrigation import AUTO_OPERATOR, CONDITIONS, MISSED, AutoIrrigation
 from growbridge.config import Settings
+from growbridge.control import refusals
 from growbridge.control.service import ControlService
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS
 from growbridge.executor.watchdog import PumpWatchdog
@@ -650,6 +652,64 @@ async def test_a_stop_logs_a_run_that_failed_before_its_result_was_taken(rig, mo
 
     errors = [r for r in caplog.records if r.levelname == "ERROR" and "disk full" in r.message]
     assert len(errors) == 1, [r.message for r in caplog.records]
+
+
+async def test_a_stop_logs_a_cooldown_refusal_of_the_last_run_as_a_wait(rig, monkeypatch, caplog):
+    await rig.running(automatic())
+
+    async def refused(*args, **kwargs):
+        raise refusals.irrigation_running(rig.control.device_id)
+
+    monkeypatch.setattr(rig.control, "irrigate", refused)
+    await rig.at(DUE)  # the run is refused; no step has taken its result yet
+
+    with caplog.at_level(logging.INFO, logger="growbridge.auto_irrigation"):
+        await rig.auto.stop()
+
+    assert [r.message for r in caplog.records if r.levelno >= logging.ERROR] == []
+    assert any("irrigation_running" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_stop_while_the_device_is_read_starts_no_run(rig, monkeypatch):
+    await rig.running(automatic())
+    await rig.at(DUE - 1)
+    read = rig.control.read_state
+
+    async def read_while_the_runtime_stops():
+        state = await read()
+        await rig.auto.stop()  # the stop hook runs while the step awaits the device
+        return state
+
+    monkeypatch.setattr(rig.control, "read_state", read_while_the_runtime_stops)
+    rig.clock.advance(1)
+    await rig.refresh()
+
+    await rig.step_once()
+    await rig.idle()
+
+    assert rig.pump_writes() == [] and rig.records() == []
+
+
+async def test_a_persons_run_in_flight_is_not_recorded_as_a_system_run(rig):
+    await rig.running(automatic())
+    release = rig.hold_pump()
+    await rig.at(DUE - 1)
+    stage = rig.workflow.active_stage()
+    (item,) = occurrences(stage.run_sheet, STARTED, DUE + 1)
+    rig.clock.advance(1)
+    person = asyncio.create_task(
+        run_planned_irrigation(rig.control, rig.archive, stage, item, rig.op.id, rig.clock)
+    )
+    await until(lambda: rig.control.irrigating())
+
+    await rig.refresh()
+    await rig.step_once()  # the system steps while the person's run holds the pump
+    release.set()
+    await asyncio.wait_for(person, STEP_LIMIT)
+    await rig.tick()
+
+    assert rig.pump_writes() == [1, 0]
+    assert [(r.outcome, r.operator) for r in rig.records()] == [("done", rig.op.id)]
 
 
 def test_conditions_are_the_not_run_reasons_the_console_knows():

@@ -9,7 +9,8 @@ it (``make_up_allowed`` does not extend it):
   by hand, or skipped), or the system has said that it did not run.
 - While its window is open, every tick looks at what costs nothing: the local switch
   (``settings.auto_irrigation``), the stage running, device control on, the link, fresh readings,
-  no pump interlock. While they hold, at most every ``AUTO_CHECK_SECONDS`` it reads the device
+  no pump interlock, no pump run in flight (a person's: its occurrence is recorded once it has
+  ended, by its own run). While they hold, at most every ``AUTO_CHECK_SECONDS`` it reads the device
   state and then starts one open occurrence (the one tried least recently, then the oldest)
   through ``run_planned_irrigation``, so every check of a person's "start watering" applies in
   the control service: the pump time limit, the cooldown, the interlock, the edge guard.
@@ -88,6 +89,7 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
 )
 # states a person or the configuration chose: the not_run record says so, but no alert is raised
 DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled"})
+WAIT_CODE = "cooldown"  # a refusal that is only a wait: another run, or too soon after the last
 _BY_REASON = {  # a refusal's reason, then its code, names the condition
     "irrigation_running": "irrigation_running",
     "irrigation_too_soon": "irrigation_too_soon",
@@ -162,7 +164,10 @@ class AutoIrrigation:
         key = _key(item)
         task.cancel()
         (outcome,) = await asyncio.gather(task, return_exceptions=True)
-        if isinstance(outcome, Exception):  # a cancellation is not one: that is the stop itself
+        if isinstance(outcome, Denied) and outcome.code == WAIT_CODE:
+            message = "automatic irrigation %s due %s: refused before the stop (%s), a wait"
+            log.info(message, *key, outcome.reason)
+        elif isinstance(outcome, Exception):  # a cancellation is not one: that is the stop itself
             message = "automatic irrigation %s due %s: the run failed before the stop: %s"
             log.error(message, *key, outcome, exc_info=outcome)
         else:
@@ -199,11 +204,17 @@ class AutoIrrigation:
             self._reviewed = mono
             self._close_made_up(stage, latest)
         waiting = []
+        # a run in flight now is a person's (one of ours is collected first): its receipt says
+        # nothing yet about how that run ended, so no earlier run is recorded from it
+        recover = not self._control.irrigating()
         for item in due:
             key = _key(item)
             if key in latest:  # ran, recorded by a person, or already said not run
                 self._handled.add(key)
                 self._open.pop(key, None)
+            elif not recover:
+                self._open.setdefault(key, _Open())
+                waiting.append(item)  # the check names the run in flight (irrigation_running)
             elif now > item.due_at + ON_TIME_SECONDS:
                 self._settle(stage, item, key)
             elif key in self._open or not self._recovered(stage, item, key):
@@ -268,6 +279,8 @@ class AutoIrrigation:
             for item in waiting:
                 self._fail(item, "device_unreadable")
             raise  # an error is not a pass; the tick reports it
+        if self._stopped:
+            return  # the runtime began to stop while the device was read
         first = min(waiting, key=lambda item: (self._open[_key(item)].tried, item.due_at))
         self._start(stage, first, mono)
         for item in waiting:
@@ -289,6 +302,8 @@ class AutoIrrigation:
             return "readings_stale"
         if control.interlocked():
             return "interlocked"
+        if control.irrigating():
+            return "irrigation_running"  # a person's run: the control service would refuse it
         return None
 
     def _held_by_a_person(self, stage: StageRuntime) -> bool:
