@@ -1,57 +1,111 @@
-"""``serve`` stops in order: the ticker, then an automatic irrigation in flight, then the runtime.
+"""``serve`` ends an automatic irrigation in flight before the bridge closes, on every stop.
 
-The automatic run goes on beside the tick, so cancelling the ticker does not end it. The stop hook
-(``runtime_auto.stop_auto``) must end it while the bridge is still open, so that the control
-service's pump-off reaches the device before ``runtime.stop()`` closes the bridge.
+The automatic run goes on beside the tick, so cancelling the ticker does not end it. ``serve``
+hands the app a shutdown hook (``runtime_auto.before_bridge_closes``): the app's lifespan runs it
+when uvicorn stops (SIGTERM, SIGINT), before its own ``bridge.stop()``. The hook cancels the
+ticker, so no tick starts another automatic run, and ends the run in flight, whose pump-off then
+still reaches the device. ``serve``'s ``finally`` repeats the stop (a no-op by then) and always
+stops the runtime.
 """
 
+import asyncio
 from types import SimpleNamespace
+
+import pytest
 
 from growbridge import cli
 from growbridge.config import Settings
 
 
 class Irrigation:
-    """The runtime's AutoIrrigation, as the stop hook finds it."""
+    """The runtime's AutoIrrigation, as the stop hook finds it; its stop is idempotent."""
 
-    def __init__(self, order: list[str]):
+    def __init__(self, order: list[str], fails: bool = False):
         self.order = order
+        self.fails = fails
+        self.stopped = False
 
     async def stop(self) -> None:
-        self.order.append("automatic run ended")
+        if self.fails:
+            raise RuntimeError("the automatic run could not be ended")
+        if not self.stopped:
+            self.stopped = True
+            self.order.append("automatic run ended")
 
 
-async def test_serve_ends_the_automatic_run_before_it_stops_the_runtime(monkeypatch, tmp_path):
-    order: list[str] = []
+def served(monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvicorn_stop):
+    """``serve`` over a fake runtime; ``uvicorn_stop(app)`` stands for the listeners' stop."""
 
     async def start():
         order.append("started")
 
     async def tick():
         order.append("tick")
+        try:
+            await asyncio.Event().wait()  # a tick in progress when the stop comes
+        except asyncio.CancelledError:
+            order.append("ticker cancelled")
+            raise
 
     async def stop():
         order.append("runtime stopped")
 
     runtime = SimpleNamespace(
         compute=None,
-        bridge=None,
+        bridge="the runtime's bridge",
         start=start,
         tick=tick,
         stop=stop,
         workbench=lambda role_tokens=None, client=None: object(),
-        _auto_irrigation=Irrigation(order),
+        _auto_irrigation=irrigation,
     )
 
-    async def no_server(app, settings):
-        order.append("listeners closed")
+    def create_app(settings, bridge=None, workbench=None, on_shutdown=None):
+        assert bridge == "the runtime's bridge"
+        return SimpleNamespace(on_shutdown=on_shutdown)
+
+    async def listeners(app, settings):
+        while "tick" not in order:  # serving
+            await asyncio.sleep(0)
+        await uvicorn_stop(app)
 
     monkeypatch.setattr("growbridge.runtime.build_runtime", lambda *a, **k: runtime)
-    monkeypatch.setattr("growbridge.api.create_app", lambda *a, **k: object())
-    monkeypatch.setattr(cli, "_serve_listeners", no_server)
-    settings = Settings(device="SIMULATED", token="x" * 32, data_dir=tmp_path / "d")
+    monkeypatch.setattr("growbridge.api.create_app", create_app)
+    monkeypatch.setattr(cli, "_serve_listeners", listeners)
+    return Settings(device="SIMULATED", token="x" * 32, data_dir=tmp_path / "d")
+
+
+async def test_the_lifespan_shutdown_ends_the_run_before_the_bridge_stops(monkeypatch, tmp_path):
+    order: list[str] = []
+
+    async def lifespan_shutdown(app):  # uvicorn on SIGTERM or SIGINT, before re-raising it
+        await app.on_shutdown()
+        order.append("bridge stopped")
+
+    settings = served(monkeypatch, tmp_path, order, Irrigation(order), lifespan_shutdown)
 
     await cli._serve_auto_research(settings)
 
-    ends = [step for step in order if step != "tick"]
-    assert ends == ["started", "listeners closed", "automatic run ended", "runtime stopped"]
+    assert order == [
+        "started",
+        "tick",
+        "ticker cancelled",
+        "automatic run ended",
+        "bridge stopped",
+        "runtime stopped",
+    ]
+
+
+async def test_a_failing_stop_of_the_automatic_run_still_stops_the_runtime(monkeypatch, tmp_path):
+    order: list[str] = []
+
+    async def forced_exit(app):  # a second SIGINT: uvicorn skips the lifespan shutdown
+        return None
+
+    irrigation = Irrigation(order, fails=True)
+    settings = served(monkeypatch, tmp_path, order, irrigation, forced_exit)
+
+    with pytest.raises(RuntimeError, match="could not be ended"):
+        await cli._serve_auto_research(settings)
+
+    assert order[-1] == "runtime stopped"

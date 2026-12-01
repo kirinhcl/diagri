@@ -3,20 +3,22 @@
 The real runtime ticks once a beat. The control service holds the pump on the event loop's own
 clock, so ``quick_pump`` shortens that hold a thousandfold (the run still asks for 30 s and the
 record says the pump ran 30 s), and can keep the pump on until the test lets it go. The run goes
-on beside the tick: the runtime keeps ticking while the pump runs, and the stop hook
-(``runtime_auto.stop_auto``, which ``serve`` calls before stopping the runtime) ends a run in
-flight while the bridge is still open, so the pump is switched off.
+on beside the tick: the runtime keeps ticking while the pump runs, and a stop ends a run in
+flight while the bridge is still open, so the pump is switched off: the app's lifespan shutdown
+(which uvicorn runs on SIGTERM and SIGINT) calls ``serve``'s hook before it stops the bridge.
 """
 
 import asyncio
 
 import pytest
 from e2e_support import STAGE, local
+from lifespan_support import run_lifespan
 
+from growbridge.api import create_app
 from growbridge.archive.models import ManualTask
 from growbridge.config import Settings
 from growbridge.irrigation_run import planned_request_id
-from growbridge.runtime_auto import stop_auto
+from growbridge.runtime_auto import before_bridge_closes, stop_auto
 
 EXPERIMENT = f"experiment-{STAGE}"
 WATER = ManualTask(id="water-0800", kind="irrigation", at="08:00", seconds=30, automatic=True)
@@ -128,3 +130,30 @@ async def test_a_stop_mid_run_switches_the_pump_off_before_the_bridge_closes(
     assert pump_writes(world) == [1, 0] and not runtime.control.irrigating()
     assert not runtime.control.interlocked()  # the pump-off was confirmed
     await runtime.stop()
+
+
+async def test_the_app_shutdown_ends_an_automatic_run_before_the_bridge_stops(
+    world, clock, monkeypatch
+):
+    runtime = await at_0759(world, clock, monkeypatch, asyncio.Event())  # never released
+    ticker = asyncio.create_task(asyncio.sleep(3600))  # stands for serve's ticker
+    seen: dict = {}
+    stop_bridge = runtime.bridge.stop
+
+    async def bridge_stop():
+        seen["pump"], seen["irrigating"] = pump_writes(world), runtime.control.irrigating()
+        await stop_bridge()
+
+    monkeypatch.setattr(runtime.bridge, "stop", bridge_stop)
+    hook = before_bridge_closes(runtime, ticker)
+    app = create_app(world.settings, bridge=runtime.bridge, on_shutdown=hook)
+
+    async def an_automatic_run_in_flight():
+        await beat(world, runtime)
+        await until(lambda: runtime.control.irrigating() and pump_writes(world) == [1])
+
+    await run_lifespan(app, an_automatic_run_in_flight)  # uvicorn's stop: lifespan shutdown
+
+    assert ticker.cancelled()  # no tick starts another automatic run
+    assert seen == {"pump": [1, 0], "irrigating": False}  # off went out before the bridge stopped
+    assert not runtime.control.interlocked()

@@ -149,20 +149,35 @@ class AutoIrrigation:
         """Start no run from now on, and end the one in flight while the bridge is still open:
         cancelled, its pump cycle still switches the pump off (the control service's ``finally``).
         A cancellation that cut that pump-off short leaves the interlock set: the pump-off is
-        sent once more through the dedicated path."""
+        sent once more through the dedicated path. Calling it again does nothing. A pump that may
+        have been left on leaves a log line: a run that failed before its result was taken, and
+        a pump-off at the stop that was not confirmed."""
         self._stopped = True
         if self._run is None:
             return
         task, item = self._run
         self._run = None
+        key = _key(item)
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        log.info("automatic irrigation %s due %s: stopped with the runtime", *_key(item))
+        (outcome,) = await asyncio.gather(task, return_exceptions=True)
+        if isinstance(outcome, Exception):  # a cancellation is not one: that is the stop itself
+            message = "automatic irrigation %s due %s: the run failed before the stop: %s"
+            log.error(message, *key, outcome, exc_info=outcome)
+        else:
+            log.info("automatic irrigation %s due %s: stopped with the runtime", *key)
         if self._control.interlocked():
-            try:
-                await self._control.pump_off("interlock")
-            except Exception:
-                log.exception("the pump-off after a stopped automatic run failed")
+            await self._pump_off_at_stop(key)
+
+    async def _pump_off_at_stop(self, key: Key) -> None:
+        try:
+            confirmed = await self._control.pump_off("interlock")
+        except Exception:
+            message = "automatic irrigation %s due %s: the pump-off at the stop failed; the "
+            log.exception(message + "pump may still be on", *key)
+            return
+        if not confirmed:
+            message = "automatic irrigation %s due %s: the pump-off at the stop was not confirmed; "
+            log.warning(message + "the pump may still be on", *key)
 
     async def step(self) -> None:
         if self._stopped or not self._collect():

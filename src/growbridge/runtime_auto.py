@@ -25,8 +25,9 @@ which records what they change in the stage records, and runs the planned irriga
 automatic through ``AutoIrrigation`` (``auto_irrigation.py``).
 """
 
+import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -320,12 +321,29 @@ async def auto_step(runtime: "Runtime") -> None:
 
 
 async def stop_auto(runtime: "Runtime") -> None:
-    """Before the runtime stops (``serve`` calls it once the ticker is cancelled): end the
-    automatic irrigation in flight while the bridge is still open, so its pump-off reaches the
-    device. A transport that owns its radio has no edge guard to switch the pump off later."""
+    """End the automatic irrigation in flight while the bridge is still open, so its pump-off
+    reaches the device (a transport that owns its radio has no edge guard to switch the pump off
+    later). Calling it again does nothing."""
     irrigation = getattr(runtime, _IRRIGATION, None)
     if irrigation is not None:
         await irrigation.stop()
+
+
+def before_bridge_closes(
+    runtime: "Runtime", *tasks: "asyncio.Task[Any] | None"
+) -> Callable[[], Awaitable[None]]:
+    """``serve``'s shutdown hook for the app's lifespan, which runs it before it stops the bridge
+    (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): cancel ``tasks`` (the ticker, so
+    no tick starts another automatic run), then ``stop_auto``."""
+
+    async def hook() -> None:
+        running = [task for task in tasks if task is not None]
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        await stop_auto(runtime)
+
+    return hook
 
 
 def _irrigation(runtime: "Runtime") -> AutoIrrigation:

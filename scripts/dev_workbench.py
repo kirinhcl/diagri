@@ -220,7 +220,7 @@ async def _run(
         model_client_or_none,
     )
     from growbridge.runtime import build_runtime
-    from growbridge.runtime_auto import stop_auto
+    from growbridge.runtime_auto import before_bridge_closes, stop_auto
     from growbridge.sim.device import SimulatedTransport
 
     fresh = is_fresh(settings.data_dir)  # decided before build_runtime creates the databases
@@ -254,7 +254,9 @@ async def _run(
         if settings.roles:
             state = "on" if agents else "off (see the model_client alert)"
             print(f"Model roles: {state}: {', '.join(sorted(settings.roles))}")
-        app = create_app(settings, bridge=runtime.bridge, workbench=router)
+        # the lifespan shutdown stops the ticker and an automatic run before the bridge stops
+        stopping = before_bridge_closes(runtime, ticker)
+        app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stopping)
         print(f"On-site entry: http://localhost:{DEV_LAN_PORT}/workbench  (operator: {OPERATOR})")
         print(f"Overlay entry: http://127.0.0.1:{DEV_PORT}/workbench")
         try:
@@ -264,7 +266,7 @@ async def _run(
             for task in background:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
-            await stop_auto(runtime)  # an automatic run's pump-off before the bridge closes
+            await stop_auto(runtime)  # done by then unless the lifespan shutdown was skipped
     finally:
         await runtime.stop()
 

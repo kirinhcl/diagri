@@ -537,6 +537,38 @@ async def test_a_missed_alert_closes_once_a_person_makes_the_irrigation_up(rig, 
     assert MISSED in STAGE_KINDS  # and it closes when its stage is no longer the active one
 
 
+async def test_a_stop_whose_pump_off_is_not_confirmed_leaves_a_warning(rig, caplog):
+    await rig.running(automatic(seconds=5))
+    rig.hold_pump()
+    await rig.at(DUE - 1)
+    rig.clock.advance(1)
+    await rig.refresh()
+    await rig.step_once()
+    await until(lambda: rig.pump_writes() == [1] and rig.control.irrigating())
+    rig.sim.fail_off = True  # the device does not take the pump-off
+
+    await asyncio.wait_for(rig.auto.stop(), 3 * STEP_LIMIT)
+
+    assert rig.control.interlocked()
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and "still be on" in r.message]
+    assert len(warned) == 1, [r.message for r in caplog.records]
+
+
+async def test_a_stop_logs_a_run_that_failed_before_its_result_was_taken(rig, monkeypatch, caplog):
+    await rig.running(automatic())
+
+    def lost(record):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(rig.archive, "add_task_record", lost)
+    await rig.at(DUE)  # the run ends with the error; no step has taken it yet
+
+    await rig.auto.stop()
+
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and "disk full" in r.message]
+    assert len(errors) == 1, [r.message for r in caplog.records]
+
+
 def test_conditions_are_the_not_run_reasons_the_console_knows():
     known = json.loads(KNOWN_CODES.read_text(encoding="utf-8"))
     assert set(CONDITIONS) == set(known["tasks.notRun"])
