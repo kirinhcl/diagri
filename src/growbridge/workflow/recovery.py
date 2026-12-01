@@ -14,6 +14,7 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.models import RightKind, RunSheet
 from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
 from growbridge.workflow.access import Access, guard_stage
+from growbridge.workflow.auto_resume import auto_resume_reason
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_operator
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
@@ -97,9 +98,20 @@ class StageRecovery:
             return False
         if await control.reconcile_unsettled():
             return False
-        if stage.prior_state in (S.RUNNING, S.PAUSED):
-            return not await control.differences(sheet.expected_levels(self.clock.now()))
-        return True
+        if stage.prior_state not in (S.RUNNING, S.PAUSED):
+            return True
+        try:
+            differences = await control.differences(sheet.expected_levels(self.clock.now()))
+        except Denied:
+            return False  # an unreadable device state keeps the check open
+        if self._auto_resumable(stage):
+            return True  # what differs is put back later by the resume path
+        return not differences
+
+    def _auto_resumable(self, stage: StageRow) -> bool:
+        if stage.prior_state is S.RUNNING:
+            return True
+        return auto_resume_reason(self.store.history(stage.stage_id)) is not None
 
     def _exit_plan(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}

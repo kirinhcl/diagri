@@ -47,6 +47,38 @@ def test_reason_restart_from_running():
     assert auto_resume_reason(rows) == "restart"
 
 
+def test_reason_restart_twice_from_running():
+    rows = [
+        START,
+        row("restart", "running", "recovery_check"),
+        row("restart", "recovery_check", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) == "restart"
+
+
+def test_reason_none_after_pump_off_unconfirmed_recovery_despite_old_restart():
+    rows = [
+        START,
+        row("restart", "running", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+        row("resume", "paused", "running"),
+        row("pump_off_unconfirmed", "running", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) is None
+
+
+def test_reason_none_after_restart_on_top_of_pump_off_unconfirmed():
+    rows = [
+        START,
+        row("pump_off_unconfirmed", "running", "recovery_check"),
+        row("restart", "recovery_check", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) is None
+
+
 def test_reason_restart_from_disconnect_pause():
     rows = [
         START,

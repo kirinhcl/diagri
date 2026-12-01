@@ -29,10 +29,8 @@ def auto_resume_reason(history: Sequence[Row]) -> str | None:
             return str(event)
         if event != "recovery_exit":
             return None
-        restart = next(
-            (i for i in range(entering - 1, -1, -1) if rows[i]["event"] == "restart"), None
-        )
-        if restart is None:
+        restart = _recovery_entry(rows, entering)
+        if restart is None or rows[restart]["event"] != "restart":
             return None
         origin = rows[restart]["from"]
         if origin == "running":
@@ -40,6 +38,17 @@ def auto_resume_reason(history: Sequence[Row]) -> str | None:
         if origin != "paused":
             return None
         rows = rows[:restart]
+
+
+def _recovery_entry(rows: Sequence[Row], exit_at: int) -> int | None:
+    """The row that moved the stage into recovery_check before the exit row at `exit_at`;
+    chained entries (a second restart while checking) lead back to the first one."""
+    entry = next((i for i in range(exit_at - 1, -1, -1) if rows[i]["to"] == "recovery_check"), None)
+    while entry is not None and rows[entry]["from"] == "recovery_check":
+        entry = next(
+            (i for i in range(entry - 1, -1, -1) if rows[i]["to"] == "recovery_check"), None
+        )
+    return entry
 
 
 def pause_gap_seconds(history: Sequence[Row]) -> float | None:
