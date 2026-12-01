@@ -5,7 +5,10 @@ every second, so a refusal repeats every second; ``AlertBook`` merges those into
 stage, channel and reason (its count grows). Only a lasting reason raises an alert: a link that is
 down or an interlock passes by itself. The alert closes when that channel is written again, or when
 the stage is no longer running; one quiet tick does not close it, because during an outage nothing
-is attempted at all.
+is attempted at all, and a stage that cannot be read is not known to have stopped.
+
+After a restart with device control off, ``check_on_start`` opens one alert for the stage (channel
+``*``); while it is open, a ``controls_disabled`` refusal raises no alert of its own.
 """
 
 import logging
@@ -18,9 +21,10 @@ from growbridge.workflow.states import StageState
 
 log = logging.getLogger(__name__)
 
+CONTROLS_DISABLED = "controls_disabled"
 PERSISTENT_CODES = frozenset(
     {
-        "controls_disabled",
+        CONTROLS_DISABLED,
         "storage_guard",
         "readback_failing",
         "right_invalid",
@@ -43,12 +47,22 @@ async def execute_step(runtime: Any) -> TickReport:
 
 
 def refusal_alerts(runtime: Any, report: TickReport) -> None:
+    """A lasting refusal raises its alert, except ``controls_disabled`` while the stage's startup
+    alert (``check_on_start``) is open: that one already says it for every channel."""
     raised = set()
+    open_keys = {alert.key for alert in runtime.book.open() if alert.kind == ALERT_KIND}
     for refusal in report.refusals:
-        if refusal.code in PERSISTENT_CODES and refusal.stage_id is not None:
+        if refusal.code not in PERSISTENT_CODES or refusal.stage_id is None:
+            continue
+        startup = refusal.code == CONTROLS_DISABLED and _startup_key(refusal.stage_id) in open_keys
+        if not startup:
             _raise(runtime, refusal)
             raised.add(_key(refusal))
     _close(runtime, report, raised)
+
+
+def _startup_key(stage_id: str) -> str:
+    return f"{stage_id}{STARTUP_SUFFIX}"
 
 
 def _key(refusal: WriteRefusal) -> str:
@@ -77,23 +91,31 @@ def _raise(runtime: Any, refusal: WriteRefusal) -> None:
     runtime.alert(ALERT_KIND, key, message, "critical", scope, code="write_refused", params=params)
 
 
-def _running(runtime: Any, stage_id: str) -> bool:
-    try:
-        return runtime.workflow.stage(stage_id).state is StageState.RUNNING
-    except Exception:  # a stage that cannot be read is not running for this purpose
-        return False
+def _stopped(runtime: Any, stage_id: str, known: dict[str, bool]) -> bool:
+    """The stage was read and is not running. A stage that cannot be read is not known to have
+    stopped, so its alert stays open (the error is logged, once per tick and stage)."""
+    if stage_id not in known:
+        try:
+            known[stage_id] = runtime.workflow.stage(stage_id).state is not StageState.RUNNING
+        except Exception:
+            log.exception(
+                "stage %s could not be read; its write_refused alerts stay open", stage_id
+            )
+            known[stage_id] = False
+    return known[stage_id]
 
 
 def _close(runtime: Any, report: TickReport, raised: set[str]) -> None:
     """Close what was not refused again in this tick and was written to or whose stage stopped."""
     written = {(stage, channel.value) for stage, channel in report.written}
+    known: dict[str, bool] = {}
     for alert in runtime.book.open():
         if alert.kind != ALERT_KIND or alert.scope is None or alert.key in raised:
             continue
         stage_id, channel, _code = alert.key.rsplit(":", 2)
         if channel not in _CHANNELS:  # the startup alert belongs to check_on_start alone
             continue
-        if (stage_id, channel) in written or not _running(runtime, stage_id):
+        if (stage_id, channel) in written or _stopped(runtime, stage_id, known):
             runtime.resolve_alert(ALERT_KIND, alert.key, alert.scope)
 
 
@@ -108,7 +130,7 @@ def check_on_start(runtime: Any) -> None:
         stage = runtime.workflow.stage(stage_id)
         if stage.prior_state not in _RESTART_STATES or not needs_device_writes(stage.run_sheet):
             continue
-        key, scope = f"{stage_id}{STARTUP_SUFFIX}", ("stage", stage_id)
+        key, scope = _startup_key(stage_id), ("stage", stage_id)
         if enabled:
             runtime.resolve_alert(ALERT_KIND, key, scope)
             continue
