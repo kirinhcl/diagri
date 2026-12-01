@@ -172,9 +172,13 @@ class EdgePumpOffs:
         latest, ran = mine[-1], _edge_ran(item.event, run)
         if latest.ended_early_code == "edge_pump_off":
             return True  # corrected before a restart
-        if _after_confirmed_off(item.event, self._control.receipt(run.request_id) or run):
-            message = "the edge pump-off of %s came after the run was confirmed off: no correction"
-            log.info(message, run.request_id)
+        receipt = self._control.receipt(run.request_id) or run
+        if _after_confirmed_off(item.event, receipt):
+            message = (
+                "the edge pump-off of %s at %s (edge clock) came after the run was confirmed off "
+                "at %s (server clock): no correction"
+            )
+            log.warning(message, run.request_id, item.event.get("at"), receipt.confirmed_at)
             return True
         update = {
             "id": new_id("taskrec"),

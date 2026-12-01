@@ -638,7 +638,9 @@ async def test_a_replay_whose_ledger_read_failed_is_tried_again(edge, records, m
     assert len(calls) == 2 and len(records.corrections()) == 1
 
 
-async def test_an_edge_pump_off_clearly_after_the_confirmed_off_corrects_nothing(edge, records):
+async def test_an_edge_pump_off_clearly_after_the_confirmed_off_corrects_nothing(
+    edge, records, caplog
+):
     """The guard's drop looked done to the server, yet the edge sent its pump-off when the
     session ended, 30 s after the run was confirmed off: the run was a full one."""
     right = await records.start()
@@ -653,6 +655,11 @@ async def test_an_edge_pump_off_clearly_after_the_confirmed_off_corrects_nothing
 
     assert action.state is ActionState.CONFIRMED and fired["at"] > action.confirmed_at + 2
     assert [r.outcome for r in records.task_records()] == ["done"]
+    # a correction left out is said once, with both clocks' times, for whoever audits it
+    (skipped,) = [
+        r for r in caplog.records if r.levelname == "WARNING" and "no correction" in r.message
+    ]
+    assert str(fired["at"]) in skipped.message and str(action.confirmed_at) in skipped.message
 
 
 async def test_reports_with_no_run_behind_them_stay_control_events(edge, records, caplog):
