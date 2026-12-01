@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import growbridge
-from growbridge import codes
+from growbridge import codes, runtime_auto
 from growbridge.codes import CODES, Code, checked
 
 REPO = Path(__file__).resolve().parents[2]
@@ -155,7 +155,9 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
     # runtime_agents builds these two families from the outcome; a literal scan cannot see them
     for family in ("agent_task", "audit_task"):
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 39
+    # runtime_auto picks a pause notice's code by whether a local switch blocks the resume
+    assert {runtime_auto.PENDING, runtime_auto.BLOCKED} <= set(CODES["alert"])
+    assert len(CODES["alert"]) == 40
 
 
 def literal_text(node: ast.expr | None) -> str | None:
