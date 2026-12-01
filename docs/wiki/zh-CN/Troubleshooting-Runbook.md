@@ -228,8 +228,8 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `audit_schedule`（键 `schedule`） | 安排监察时出错。其他模型任务照常运行。 | 看日志。调度恢复后监察继续。 |
 | `audit_task`（键 `audit:stage`） | 一次监察运行失败，或者结束时需要处理。警告，每个阶段一条：同一阶段之后再失败的监察只累加次数。不会暂停任何东西，阶段执行不受影响。 | 看日志和消息里点名的任务，检查 SDK 和凭据。该阶段有一次监察以 `done` 结束，或者该阶段不再是当前阶段时，告警解决。 |
 | `write_refused`（键 `STAGE_ID:CHANNEL:CODE`，或 `STAGE_ID:startup:controls_disabled`） | 对某个通道的写入因持续性原因一再被拒绝：`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope` 或 `host_unregistered`。严重。 | `controls_disabled` 见“设备控制关闭”；其他的按消息里点名的原因处理。该通道再次写入成功，或阶段不再是 `running` 时解决。 |
-| `auto_resume_pending` | 一次会自动结束的暂停正在等它的稳定窗口。信息。 | 不用管，或接管阶段让它保持暂停。暂停结束时解决。 |
-| `auto_resumed` | 系统恢复了阶段，并改回了消息里列出的通道。信息。 | 想知道改了什么，就看记录下来的 `outage_realign` 干预。阶段不再是 `running` 时解决。 |
+| `auto_resume_pending` | 一次会自动结束的暂停正在等它的稳定窗口。信息。消息说它不会自动恢复时（消息码 `auto_resume_blocked`），是运行单需要的本机开关关着。 | 不用管，或接管阶段让它保持暂停。写明了开关的话：在本机配置里打开它并重启服务，或者自己恢复阶段。暂停结束时解决。 |
+| `auto_resumed` | 系统恢复了阶段，并改回了消息里列出的通道。信息。 | 想知道改了什么，就看记录下来的 `outage_realign` 干预。发出后立即解决。 |
 | `auto_resume_expired` | 最长等待时间先到了，阶段没能自己恢复。消息点名最后失败的条件（`link`、`readings`、`interlock`、`controls`、`clock`、`state_unreadable`、`unsettled`、`refused` 或 `window`）。严重。 | 解决那个条件，检查设备，然后手动续跑。阶段继续往下走时解决。 |
 | `stage_waiting` | 系统暂停了某个阶段，或把它送进了恢复待核对，阶段在等人处理（会自己结束的暂停改为产生 `auto_resume_pending`，直到最长等待时间用完）。消息里写明事件和事件携带的内容。 | 按事件名到上面对应的小节处理。阶段离开这个状态时告警自动解除。 |
 | `backup`、`backup_unconfigured` | 备份失败，或者没有配置 `backup_dir`。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |

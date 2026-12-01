@@ -57,6 +57,8 @@ CODES: dict[str, dict[str, Code]] = {
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
         "write_refused": Code(("stage_id", "channel", "refusal", "cause")),
         "auto_resume_pending": Code(("stage_id", "reason", "window_seconds")),
+        # a pause notice a local switch blocks; condition: readiness.switch_off's name
+        "auto_resume_blocked": Code(("stage_id", "reason", "condition")),
         "auto_resumed": Code(("stage_id", "reason", "gap_seconds", "channels")),
         "auto_resume_expired": Code(("stage_id", "condition")),
         # not_run_reason: an auto_irrigation.py CONDITIONS name, as its not_run task record has it

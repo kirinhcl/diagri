@@ -58,6 +58,8 @@ export default {
   "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制）；该通道再次写入成功后告警会自动关闭。",
   "msg.alert.auto_resume_pending": "阶段因断网、读数过期或重启而暂停；设备连续可达 {window_seconds} 后会自动恢复。",
   "msg.alert.auto_resume_pending.action": "如果要让它保持暂停，请在阶段页点“人工接管”。",
+  "msg.alert.auto_resume_blocked": "阶段因断网、读数过期或重启而暂停；在满足这一条件之前不会自动恢复：{condition}。",
+  "msg.alert.auto_resume_blocked.action": "请在本机配置里打开它并重启服务；或者在阶段页手动恢复阶段或人工接管。",
   "msg.alert.auto_resumed": "设备恢复可达后，阶段已自动恢复运行。缺口：{gap_seconds}。改回运行单的通道：{channels}。",
   "msg.alert.auto_resumed.action": "无需处理；阶段历史里列出了改回的内容。",
   "msg.alert.auto_resume_expired": "阶段在最长等待时间内没能自动恢复。最后一次不满足的条件：{condition}。",

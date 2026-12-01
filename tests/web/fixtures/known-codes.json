@@ -72,7 +72,7 @@
     "archive", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "report", "backup", "health"
   ],
   "autoResume.condition": [
-    "link_down", "readings_stale", "interlocked", "controls_disabled", "clock", "device_unreadable", "unsettled", "refused", "window"
+    "link_down", "readings_stale", "interlocked", "controls_disabled", "auto_irrigation_disabled", "clock", "device_unreadable", "unsettled", "refused", "window"
   ],
   "writeRefused.reason": [
     "controls_disabled", "storage_guard", "readback_failing", "right_invalid", "scope", "host_unregistered"

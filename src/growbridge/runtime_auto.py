@@ -15,7 +15,10 @@ refusal counts as a failed condition).
 Alerts, scoped to the stage and keyed by its id:
 
 - ``auto_resume_pending`` (info): a pause that may end by itself; closed when that pause ends.
-- ``auto_resumed`` (info): the system resumed the stage; closed when the stage stops running.
+  When a local switch the run sheet needs is off (device control, automatic irrigation), its
+  code is ``auto_resume_blocked`` and it names that switch instead of promising a resume.
+- ``auto_resumed`` (info): the system resumed the stage; closed as soon as it is raised (its
+  notification is queued then; the stage history's ``auto_resume`` event is the record).
 - ``auto_resume_expired`` (critical): the longest wait ran out first. ``condition`` names the
   condition that failed last (``window`` when none failed but the window had not passed yet);
   closed when the stage moves on. The longest wait itself is never named: near its end the
@@ -38,15 +41,17 @@ from growbridge.edge_pump_off import EdgePumpOffs
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS
 from growbridge.executor.outage import ClockTrust
 from growbridge.observer.alerts import AlertHook, Scope
-from growbridge.planning.writes import needs_device_writes
+from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
 from growbridge.ports import ControlPort, Denied, StageRuntime
 from growbridge.readiness import (
+    AUTO_IRRIGATION_DISABLED,
     CONTROLS_DISABLED,
     DEVICE_UNREADABLE,
     INTERLOCKED,
     LINK_DOWN,
     READINGS_STALE,
     device_unready,
+    switch_off,
 )
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
@@ -57,11 +62,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 PENDING, RESUMED, EXPIRED = "auto_resume_pending", "auto_resumed", "auto_resume_expired"
+BLOCKED = "auto_resume_blocked"  # the code of a PENDING notice a local switch blocks
 EXPIRY_EVENT = "max_wait_expired"
 RESUME_EVENT = "auto_resume"
 DEADLINE = "max_wait"  # resets the window like any condition, but is never the one named
 CONDITIONS = (  # the condition param of auto_resume_expired (autoResume.condition.<name>)
     CONTROLS_DISABLED,  # device control is off and the run sheet writes to the device
+    AUTO_IRRIGATION_DISABLED,  # it is off and the run sheet has an automatic irrigation
     LINK_DOWN,
     READINGS_STALE,
     INTERLOCKED,
@@ -112,7 +119,6 @@ class AutoResume:
         self._resolve = resolve
         self._watch: _Watch | None = None
         self._passed: tuple[str, float | None] | None = None  # a pause that may not end by itself
-        self._resumed: str | None = None  # the stage whose auto_resumed alert is open
         self._expired: tuple[str, Signature] | None = None  # open expiry: stage, where it stood
         self._first = True
 
@@ -146,9 +152,6 @@ class AutoResume:
             self._resolve(EXPIRED, stage_id, scope)
 
     def _close_settled(self, stage: StageRuntime | None) -> None:
-        if self._resumed is not None and not _running(stage, self._resumed):
-            self._resolve(RESUMED, self._resumed, _scope(self._resumed))
-            self._resumed = None
         if self._expired is not None and self._expired[1] != _signature(stage):
             self._resolve(EXPIRED, self._expired[0], _scope(self._expired[0]))
             self._expired = None
@@ -170,23 +173,36 @@ class AutoResume:
         window = stage.run_sheet.sampling.interval_seconds
         watch = _Watch(stage.stage_id, stage.paused_at, reason, window, ClockTrust(self._clock))
         self._watch = watch
-        message = (
-            f"Stage {stage.stage_id} paused ({reason}); it resumes by itself once the device has "
-            f"stayed reachable for {window:g} s, unless an operator takes it over"
-        )
-        params = {"stage_id": stage.stage_id, "reason": reason, "window_seconds": window}
+        code, message, params = self._notice(stage, reason, window)
         log.info("%s", message)
         scope = _scope(stage.stage_id)
-        self._alert(
-            PENDING,
-            stage.stage_id,
-            message,
-            "info",
-            scope,
-            code="auto_resume_pending",
-            params=params,
-        )
+        self._alert(PENDING, stage.stage_id, message, "info", scope, code=code, params=params)
         return watch
+
+    def _notice(
+        self, stage: StageRuntime, reason: str, window: float
+    ) -> tuple[str, str, dict[str, Any]]:
+        """The pause notice: it resumes by itself after the window, unless a local switch the
+        run sheet needs is off; then it names that switch instead (only a restart changes one,
+        so the watch would wait out the longest wait)."""
+        stage_id = stage.stage_id
+        switch = switch_off(self._control, **_switches(stage))
+        if switch is None:
+            message = (
+                f"Stage {stage_id} paused ({reason}); it resumes by itself once the device has "
+                f"stayed reachable for {window:g} s, unless an operator takes it over"
+            )
+            return (
+                PENDING,
+                message,
+                {"stage_id": stage_id, "reason": reason, "window_seconds": window},
+            )
+        message = (
+            f"Stage {stage_id} paused ({reason}); it does not resume by itself while {switch}: "
+            "switch it on in the local configuration and restart the service, or resume the "
+            "stage or take it over by hand"
+        )
+        return BLOCKED, message, {"stage_id": stage_id, "reason": reason, "condition": switch}
 
     def _end(self, watch: _Watch, stage: StageRuntime | None) -> None:
         """The pause ended other than by this watcher, or may no longer end by itself; when the
@@ -245,8 +261,9 @@ class AutoResume:
     def _quick_failure(self, stage: StageRuntime, mono: float, trusted: bool) -> str | None:
         """The first condition that does not hold among those that cost no device read."""
         sheet = stage.run_sheet
-        writes = needs_device_writes(sheet)
-        failed = device_unready(self._control, mono, sheet.sampling.max_gap_seconds, writes=writes)
+        failed = device_unready(
+            self._control, mono, sheet.sampling.max_gap_seconds, **_switches(stage)
+        )
         if failed is not None:
             return failed
         if not trusted:
@@ -293,7 +310,7 @@ class AutoResume:
         log.info("%s", message)
         scope = _scope(stage_id)
         self._alert(RESUMED, stage_id, message, "info", scope, code="auto_resumed", params=params)
-        self._resumed = stage_id
+        self._resolve(RESUMED, stage_id, scope)  # a notice: announced, the history keeps it
 
     def _resume_detail(self, stage_id: str) -> dict[str, Any]:
         rows = self._workflow.history(stage_id)
@@ -409,5 +426,7 @@ def _same_pause(watch: _Watch, stage: StageRuntime | None) -> bool:
     )
 
 
-def _running(stage: StageRuntime | None, stage_id: str) -> bool:
-    return stage is not None and stage.stage_id == stage_id and stage.state is StageState.RUNNING
+def _switches(stage: StageRuntime) -> dict[str, bool]:
+    """Which local switches the stage's run sheet needs (``readiness.switch_off``)."""
+    sheet = stage.run_sheet
+    return {"writes": needs_device_writes(sheet), "automatic": has_automatic_irrigation(sheet)}

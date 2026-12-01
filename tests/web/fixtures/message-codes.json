@@ -145,6 +145,14 @@
       ],
       "action": true
     },
+    "auto_resume_blocked": {
+      "params": [
+        "stage_id",
+        "reason",
+        "condition"
+      ],
+      "action": true
+    },
     "auto_resumed": {
       "params": [
         "stage_id",

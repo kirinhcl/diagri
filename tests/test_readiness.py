@@ -19,12 +19,16 @@ class Control:
 
     def __init__(self, **fields):
         self.enabled = fields.get("controls_enabled", True)
+        self.automatic = fields.get("auto_irrigation", True)
         self.up = fields.get("connected", True)
         self.locked = fields.get("interlocked", False)
         self.newest = fields.get("newest", MONO - 1)
 
     def controls_enabled(self) -> bool:
         return self.enabled
+
+    def auto_irrigation_enabled(self) -> bool:
+        return self.automatic
 
     def connected(self) -> bool:
         return self.up
@@ -70,6 +74,25 @@ def test_the_device_control_switch_is_named_first():
 
 def test_device_control_does_not_count_when_nothing_is_written():
     assert unready(Control(controls_enabled=False), writes=False) is None
+
+
+def test_the_automatic_irrigation_switch_counts_only_for_automatic_irrigation():
+    off = Control(auto_irrigation=False, connected=False)
+
+    assert (
+        readiness.device_unready(off, MONO, MAX_GAP, automatic=True) == "auto_irrigation_disabled"
+    )
+    assert unready(off) == "link_down"
+
+
+def test_the_switches_alone_are_what_only_a_restart_changes():
+    both_off = Control(controls_enabled=False, auto_irrigation=False, connected=False)
+
+    assert readiness.switch_off(both_off, writes=True, automatic=True) == "controls_disabled"
+    assert (
+        readiness.switch_off(both_off, writes=False, automatic=True) == "auto_irrigation_disabled"
+    )
+    assert readiness.switch_off(Control(connected=False), writes=True, automatic=True) is None
 
 
 def test_the_names_are_the_ones_both_watchers_use():

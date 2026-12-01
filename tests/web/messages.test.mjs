@@ -215,6 +215,21 @@ test("a missed automatic irrigation names the condition its task record names", 
   }
 });
 
+test("a pause a local switch blocks names that switch instead of promising a resume", () => {
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const pending = messageParts(ctx, "alert", "auto_resume_pending", { stage_id: "s", reason: "disconnect_affects", window_seconds: 300 });
+    for (const condition of ["controls_disabled", "auto_irrigation_disabled"]) {
+      const parts = messageParts(ctx, "alert", "auto_resume_blocked", { stage_id: "s", reason: "disconnect_affects", condition });
+      assert.equal(parts.known, true, lang);
+      assert.ok(parts.text.includes(ctx.t(`autoResume.condition.${condition}`)), `${lang}: ${parts.text}`);
+      assert.ok(!parts.text.includes("—") && !parts.text.includes("{"), parts.text);
+      assert.notEqual(parts.text, pending.text, lang);
+      assert.ok(parts.action, lang);
+    }
+  }
+});
+
 test("a refused write names its reason in the text, without blaming the device", () => {
   const known = JSON.parse(readFileSync(new URL("./fixtures/known-codes.json", import.meta.url), "utf8"));
   for (const lang of ["en", "zh"]) {
