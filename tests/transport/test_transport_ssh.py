@@ -90,8 +90,8 @@ def config(tmp_path):
         device="AA:BB:CC:DD:EE:FF",
         token="x" * 32,
         data_dir=tmp_path,
-        ble_ssh_host="pi@192.0.2.1",
-        ble_ssh_python="/home/pi/edge/.venv/bin/python",
+        ble_ssh_host="pi@edge.example",
+        ble_ssh_python="/home/user/edge/.venv/bin/python",
         ble_ssh_identity=tmp_path / "key",
         ble_ssh_known_hosts=tmp_path / "known_hosts",
     )

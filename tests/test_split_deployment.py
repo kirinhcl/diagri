@@ -32,12 +32,12 @@ def test_server_configuration_preserves_tokens_data_and_disabled_controls(tmp_pa
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args))
     (tmp_path / ".ssh").mkdir()
     args = SimpleNamespace(
-        pi_host="pi@192.0.2.10",
+        pi_host="pi@edge.example",
         host_key="ssh-ed25519 AAAA",
         device="AA:BB:CC:DD:EE:FF",
         port=8770,
         server_ip="192.0.2.11",
-        edge_python="/home/pi/diagri-edge/.venv/bin/python",
+        edge_python="/home/user/diagri-edge/.venv/bin/python",
         admin="alice",
     )
     module.configure(tmp_path / "diagri-server", args)
@@ -69,7 +69,7 @@ def test_replaced_pi_host_key_is_refused(tmp_path, monkeypatch):
     ssh = tmp_path / ".ssh"
     ssh.mkdir()
     (ssh / "diagri-known-hosts").write_text("192.0.2.10 ssh-ed25519 ORIGINAL\n")
-    args = SimpleNamespace(pi_host="pi@192.0.2.10", host_key="ssh-ed25519 CHANGED")
+    args = SimpleNamespace(pi_host="pi@edge.example", host_key="ssh-ed25519 CHANGED")
     with pytest.raises(SystemExit, match="host key changed"):
         module.configure(tmp_path / "diagri-server", args)
     assert "ORIGINAL" in (ssh / "diagri-known-hosts").read_text()
@@ -121,18 +121,18 @@ def test_existing_virtual_environment_is_validated_and_reused(tmp_path, monkeypa
 
 def test_systemd_unit_quotes_only_the_command_line():
     module = script("bootstrap_split")
-    root = Path("/home/lu/diagri server")
+    root = Path("/home/user/diagri server")
     text = module.render_unit(root, root / "service.env", root / "100%.toml")
     settings = dict(
         line.split("=", 1) for line in text.splitlines() if "=" in line and line[0] != "#"
     )
     # systemd takes these two values verbatim: quotes would be literal characters, making
     # WorkingDirectory non-absolute (unit rejected) and EnvironmentFile silently ignored.
-    assert settings["WorkingDirectory"] == "/home/lu/diagri server"
-    assert settings["EnvironmentFile"] == "-/home/lu/diagri server/service.env"
+    assert settings["WorkingDirectory"] == "/home/user/diagri server"
+    assert settings["EnvironmentFile"] == "-/home/user/diagri server/service.env"
     assert settings["ExecStart"] == (
-        '"/home/lu/diagri server/.venv/bin/growbridge" '
-        '--config "/home/lu/diagri server/100%%.toml" serve'
+        '"/home/user/diagri server/.venv/bin/growbridge" '
+        '--config "/home/user/diagri server/100%%.toml" serve'
     )
 
 
@@ -193,12 +193,12 @@ def test_bootstrap_uses_the_given_admin(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: None)
     (tmp_path / ".ssh").mkdir()
     args = SimpleNamespace(
-        pi_host="pi@192.0.2.10",
+        pi_host="pi@edge.example",
         host_key="ssh-ed25519 AAAA",
         device="AA:BB:CC:DD:EE:FF",
         port=8770,
         server_ip="192.0.2.11",
-        edge_python="/home/pi/diagri-edge/.venv/bin/python",
+        edge_python="/home/user/diagri-edge/.venv/bin/python",
         admin="alice",
     )
     module.configure(tmp_path / "diagri-server", args)
@@ -207,13 +207,19 @@ def test_bootstrap_uses_the_given_admin(tmp_path, monkeypatch):
     try:
         operators = Operators(db, SystemClock())
         assert operators.role("alice") == "admin"
-        assert operators.role("chenghao") is None
     finally:
         db.close()
 
 
-PRIVATE_HOSTS = re.compile(r"10\.235\.|192\.168\.|/Users/|8d1c312afa|\bchenghao\b|\blu@")
+# Patterns only: nothing here names a real host or person.
+PRIVATE_HOSTS = re.compile(
+    r"(?<![\d.])(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}(?![\d.])"
+    r"|/[U]sers/"
+    r"|/home/(?!user\b)[\w.-]+"
+    r"|[\w.-]+@\d{1,3}(?:\.\d{1,3}){3}"
+)
 SCANNED = [
+    "tests/test_split_deployment.py",
     "scripts/bootstrap_split.py",
     "scripts/deploy_split.py",
     "src/growbridge/remote_ble.py",
