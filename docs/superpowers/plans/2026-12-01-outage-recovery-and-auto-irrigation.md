@@ -63,7 +63,7 @@
 
 ## 第 0 阶段：把拆分部署代码合进 main
 
-### 任务 0：清理并提交拆分部署代码
+### Task 0: 清理并提交拆分部署代码
 
 在工作树 `.claude/worktrees/split-deployment` 里做，分支 `feat/split-deployment`，从 `origin/main` 开出。源文件在 `/Users/chenghao/Downloads/diagri_project/diagri_main`（下文称 MAIN）。
 
@@ -100,7 +100,7 @@
 
 ## 第 1 阶段：设备控制关闭时不再静默
 
-### 任务 1：运行单要写设备而设备控制关闭时，拒绝开始、恢复、交还
+### Task 1: 运行单要写设备而设备控制关闭时，拒绝开始、恢复、交还
 
 **Files:**
 - Create：`src/growbridge/planning/writes.py`、`tests/planning/test_planning_writes.py`
@@ -136,7 +136,7 @@
 - [ ] **Step 4：** 运行，应全部通过；全套测试也要通过（现有测试的 `settings` 是 `controls_enabled=True`，`FakeControl.controls` 默认为 True）。
 - [ ] **Step 5：** 提交 `feat: a stage that needs device writes does not start, resume or hand back while controls are disabled`。
 
-### 任务 2：执行器的持续拒绝变成一条告警
+### Task 2: 执行器的持续拒绝变成一条告警
 
 **Files:**
 - Create：`src/growbridge/runtime_refusals.py`、`tests/test_runtime_refusals.py`
@@ -179,7 +179,7 @@
 - [ ] **Step 4：** 运行，应全部通过；`tests/test_runtime_size.py` 和 node 测试也通过。
 - [ ] **Step 5：** 提交 `feat: writes the executor keeps being refused raise one alert per stage, channel and reason`。
 
-### 任务 3：启动时检查一次
+### Task 3: 启动时检查一次
 
 **Files:**
 - Modify：`src/growbridge/runtime_refusals.py`、`src/growbridge/runtime.py`（`start` 末尾加一行）
@@ -203,7 +203,7 @@
 
 ## 第 2 阶段：断网与重启后自动恢复
 
-### 任务 4：能自动恢复的暂停，手动和自动"恢复"都改回差异并记录
+### Task 4: 能自动恢复的暂停，手动和自动"恢复"都改回差异并记录
 
 **Files:**
 - Create：`src/growbridge/workflow/auto_resume.py`、`tests/workflow/test_workflow_auto_resume.py`
@@ -251,7 +251,7 @@
 - [ ] **Step 4：** 运行，应通过；全套测试和 node 测试也通过。
 - [ ] **Step 5：** 提交 `feat: resume after an outage or restart puts DiAGRI channels back and records it; the workflow can resume such a stage itself`。
 
-### 任务 5：重启后的恢复检查不再要求设备与运行单一致
+### Task 5: 重启后的恢复检查不再要求设备与运行单一致
 
 **Files:**
 - Modify：`src/growbridge/workflow/recovery.py`（`_may_exit`）
@@ -278,7 +278,7 @@
 - [ ] **Step 4：** 运行，应通过。
 - [ ] **Step 5：** 提交 `feat: a restart no longer holds a stage in the recovery check only because DiAGRI channels differ`。
 
-### 任务 6：稳定窗口后自动恢复
+### Task 6: 稳定窗口后自动恢复
 
 **Files:**
 - Create：`src/growbridge/executor/freshness.py`、`src/growbridge/runtime_auto.py`、`tests/test_runtime_auto_resume.py`、`tests/e2e/test_e2e_auto_resume.py`
@@ -334,7 +334,7 @@
 - [ ] **Step 4：** 运行，应全部通过；`tests/test_runtime_size.py` 通过（不超过 800 行）。
 - [ ] **Step 5：** 提交 `feat: a stage paused by an outage, stale readings or a restart resumes by itself after a stable window`。
 
-### 任务 7：第 1、2 阶段的文档
+### Task 7: 第 1、2 阶段的文档
 
 **Files**（`docs/wiki/{en,zh-CN}/` 下）：
 - `Workflow-and-State-Machines.md`：paused→running 的 `auto_resume`；`recovery_check` 的退出条件。
@@ -351,7 +351,7 @@
 
 ## 第 3 阶段：自动浇水（在第 0 阶段合并、本分支 rebase 之后）
 
-### 任务 8：两道开关
+### Task 8: 两道开关
 
 **Files:**
 - Modify：
@@ -382,7 +382,7 @@
 - [ ] **Step 2–4：** 先确认失败，再实现，再确认通过。
 - [ ] **Step 5：** 提交 `feat: automatic irrigation needs both the local switch and the run sheet task`。
 
-### 任务 9：边缘协议 2——预存关泵指令，会话结束时发出，下次连接时回报
+### Task 9: 边缘协议 2——预存关泵指令，会话结束时发出，下次连接时回报
 
 **Files:**
 - Modify：`src/growbridge/remote_ble.py`、`src/growbridge/ports.py`（`WriteTransport`）、`src/growbridge/transport.py`（本地传输的空实现）、`src/growbridge/sim/device.py`
@@ -414,7 +414,7 @@
 - [ ] **Step 2–4：** 先确认失败，再实现，再确认通过。
 - [ ] **Step 5：** 提交 `feat: the edge sends a pre-stored pump-off when it loses the server, and reports it on the next session`。
 
-### 任务 10：控制服务开泵前预存、关泵后撤销、接收边缘事件
+### Task 10: 控制服务开泵前预存、关泵后撤销、接收边缘事件
 
 **Files:**
 - Modify：
@@ -450,7 +450,7 @@
 - [ ] **Step 2–4：** 先确认失败，再实现，再确认通过。
 - [ ] **Step 5：** 提交 `feat: every pump run is guarded by the edge; a run that cannot be guarded does not start`。
 
-### 任务 11：任务记录的新结果 `not_run`
+### Task 11: 任务记录的新结果 `not_run`
 
 **Files:**
 - Modify：
@@ -473,7 +473,7 @@
 - [ ] **Step 2–4：** 先确认失败，再实现，再确认通过。
 - [ ] **Step 5：** 提交 `feat: a task record can say a system run did not happen, and why`。
 
-### 任务 12：到点自动浇水
+### Task 12: 到点自动浇水
 
 **Files:**
 - Create：`src/growbridge/irrigation_run.py`、`src/growbridge/auto_irrigation.py`、`tests/test_auto_irrigation.py`、`tests/e2e/test_e2e_auto_irrigation.py`
@@ -509,7 +509,7 @@
 - [ ] **Step 2–4：** 先确认失败，再实现，再确认通过；`tests/test_runtime_size.py` 通过（runtime.py 没有改动）。
 - [ ] **Step 5：** 提交 `feat: a planned irrigation marked automatic runs at its time when both switches are on`。
 
-### 任务 13：第 3 阶段的文档
+### Task 13: 第 3 阶段的文档
 
 **Files：**
 - `docs/wiki/{en,zh-CN}/Design-Decisions.md`：修订决定 12。标题和"决定"改写为：两道开关都打开时，系统可以在计划时间开泵；关泵由服务器计时加边缘断线关泵保障。"后果"写明：不覆盖 Pi 到 AC5 的蓝牙中断，也不覆盖 Pi 崩溃。
