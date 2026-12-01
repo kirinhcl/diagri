@@ -37,10 +37,12 @@ async def execute_step(runtime: Any) -> TickReport:
 
 
 def refusal_alerts(runtime: Any, report: TickReport) -> None:
+    raised = set()
     for refusal in report.refusals:
         if refusal.code in PERSISTENT_CODES and refusal.stage_id is not None:
             _raise(runtime, refusal)
-    _close(runtime, report)
+            raised.add(_key(refusal))
+    _close(runtime, report, raised)
 
 
 def _key(refusal: WriteRefusal) -> str:
@@ -76,10 +78,11 @@ def _running(runtime: Any, stage_id: str) -> bool:
         return False
 
 
-def _close(runtime: Any, report: TickReport) -> None:
+def _close(runtime: Any, report: TickReport, raised: set[str]) -> None:
+    """Close what was not refused again in this tick and was written to or whose stage stopped."""
     written = {(stage, channel.value) for stage, channel in report.written}
     for alert in runtime.book.open():
-        if alert.kind != ALERT_KIND or alert.scope is None:
+        if alert.kind != ALERT_KIND or alert.scope is None or alert.key in raised:
             continue
         stage_id, channel, _code = alert.key.rsplit(":", 2)
         if (stage_id, channel) in written or not _running(runtime, stage_id):
