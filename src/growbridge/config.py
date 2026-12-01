@@ -93,6 +93,8 @@ class Settings(BaseModel):
     pump_cooldown_seconds: float = Field(default=60, ge=0)
     pump_outlet: int = Field(default=4, ge=1, le=5)
     light_outlet: int = Field(default=1, ge=1, le=5)
+    # the light's mains plug is in light_outlet and DiAGRI switches it with the light
+    switch_light_outlet: bool = False
     exhaust_outlet: int = Field(default=2, ge=1, le=5)
     # result export: one run's output files at most, and one zip at most
     export_max_run_output_bytes: int = Field(default=200_000_000, gt=0)

@@ -12,6 +12,7 @@ from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
 from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel
+from growbridge.outlets import outlet_on
 from growbridge.ports import Capabilities, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
 
@@ -74,21 +75,29 @@ class DeviceIO:
             Channel.PUMP: settings.pump_outlet,
         }
 
+    def light_power_outlet(self) -> int | None:
+        """The outlet switched with the light (``switch_light_outlet``); ``None`` when the
+        light's power is not DiAGRI's to switch."""
+        settings = self.bridge.settings
+        return settings.light_outlet if settings.switch_light_outlet else None
+
     def capabilities(self) -> Capabilities:
         outlets = self.outlets()
-        version = content_digest(
-            {
-                "outlets": {channel.value: number for channel, number in outlets.items()},
-                "ranges": {channel.value: list(span) for channel, span in LEVEL_RANGES.items()},
-                "sensors": SENSORS,
-                "protocol": PROTOCOL_VERSION,
-            }
-        )[:16]
+        power = self.light_power_outlet()
+        described: dict[str, Any] = {
+            "outlets": {channel.value: number for channel, number in outlets.items()},
+            "ranges": {channel.value: list(span) for channel, span in LEVEL_RANGES.items()},
+            "sensors": SENSORS,
+            "protocol": PROTOCOL_VERSION,
+        }
+        if power is not None:  # an unswitched deployment keeps its version
+            described["light_power"] = power
         return Capabilities(
-            version=version,
+            version=content_digest(described)[:16],
             sensors=dict(SENSORS),
             level_ranges=dict(LEVEL_RANGES),
             outlets=outlets,
+            light_power_outlet=power,
         )
 
     def readings(self) -> tuple[Reading, ...]:
@@ -122,7 +131,7 @@ class DeviceIO:
 
     def pump_on(self, data: dict[str, Any]) -> bool | None:
         """The pump outlet's on/off from a status; ``None`` when it is missing or malformed."""
-        return _outlet_on(self._pump_outlet(data))
+        return outlet_on(self._pump_outlet(data))
 
     def _pump_outlet(self, data: dict[str, Any]) -> object:
         outlets = data.get("outlet")
@@ -274,18 +283,3 @@ class DeviceIO:
                 error_params={"mode": mode},
             )
         return CONFIRMED
-
-
-def _outlet_on(outlet: object) -> bool | None:
-    """An outlet block's ``on``: a bool, or a finite number (non-zero is on); else ``None``."""
-    if not isinstance(outlet, dict):
-        return None
-    value = outlet.get("on")
-    if isinstance(value, bool):
-        return value
-    if not isinstance(value, int | float):
-        return None
-    try:
-        return value != 0 if math.isfinite(value) else None
-    except OverflowError:  # an int beyond float range
-        return None

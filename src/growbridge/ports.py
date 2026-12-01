@@ -114,6 +114,7 @@ class Capabilities(Model):
     sensors: dict[str, str]  # sensor name -> unit
     level_ranges: dict[Channel, tuple[int, int]]
     outlets: dict[Channel, int]
+    light_power_outlet: int | None = None  # the outlet switched with the light; None when not
 
 
 class RightScope(Model):
