@@ -41,6 +41,7 @@ _register(
     ("stage_not_startable", _STAGE),
     ("stage_not_pausable", _STAGE),
     ("stage_not_resumable", _STAGE),
+    ("not_auto_resumable", ("stage_id",)),
     ("stage_already_ended", _STAGE),
     ("stage_not_takeoverable", _STAGE),
     ("stage_not_in_manual", _STAGE),

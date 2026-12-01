@@ -35,6 +35,8 @@ export default {
   "msg.denial.stage_not_pausable.action": "Refresh the page to see where the stage stands now.",
   "msg.denial.stage_not_resumable": "This stage is not paused, so it cannot be resumed (state: {state}).",
   "msg.denial.stage_not_resumable.action": "Refresh the page to see where the stage stands now.",
+  "msg.denial.not_auto_resumable": "This stage was not paused by an outage, stale readings or a restart, so it cannot resume on its own.",
+  "msg.denial.not_auto_resumable.action": "An operator needs to resume the stage by hand.",
   "msg.denial.stage_already_ended": "This stage has already ended and cannot be stopped again (state: {state}).",
   "msg.denial.stage_already_ended.action": "Refresh the page to check the stage's outcome.",
   "msg.denial.stage_not_takeoverable": "This stage cannot be taken over (state: {state}).",

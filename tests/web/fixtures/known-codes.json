@@ -11,16 +11,17 @@
     "round_aborted", "restart", "recovery_bump", "recovery_exit", "onsite_check",
     "disconnect_affects", "readings_stale", "external_change", "clock_anomaly", "result_unknown",
     "pump_off_unconfirmed", "transport_unconfirmed", "end_condition_met", "end_actions", "alert_pause",
-    "rule_pause", "max_wait_expired"
+    "rule_pause", "max_wait_expired", "auto_resume"
   ],
-  "history.kind": ["takeover", "accepted", "unexpected_watering"],
+  "history.kind": ["takeover", "accepted", "realigned", "outage_realign", "unexpected_watering"],
   "history.field": [
     "accepted", "alert", "by", "channel", "confirmed", "differences", "digest", "failed", "level", "note",
     "off_confirmed", "off_confirmed_at", "on_expiry", "period", "reason", "reasons", "request_id",
-    "request_ids", "right_number", "rule", "rules", "seconds", "state_unreadable", "status_at", "version"
+    "request_ids", "right_number", "rule", "rules", "seconds", "state_unreadable", "status_at", "version",
+    "window_seconds", "gap_seconds"
   ],
   "history.onExpiry": ["stop", "stay_paused"],
-  "history.reason": ["due_action", "device_differs", "unknown_result", "gap_too_long"],
+  "history.reason": ["due_action", "device_differs", "unknown_result", "gap_too_long", "restart"],
   "alert.kind": [
     "agent_task", "audit_finding", "audit_schedule", "audit_task", "backup", "backup_unconfigured", "data_gap",
     "external_monitor", "frozen_reading", "frozen_watch", "intervention_mirror", "measurement_missing",

@@ -35,6 +35,8 @@ export default {
   "msg.denial.stage_not_pausable.action": "请刷新页面，看阶段现在的状态。",
   "msg.denial.stage_not_resumable": "这个阶段现在是“{state}”，不在暂停，不能继续。",
   "msg.denial.stage_not_resumable.action": "请刷新页面，看阶段现在的状态。",
+  "msg.denial.not_auto_resumable": "这个阶段不是因断线、读数过期或重启而暂停的，不能自动继续。",
+  "msg.denial.not_auto_resumable.action": "请由操作员手动继续这个阶段。",
   "msg.denial.stage_already_ended": "这个阶段已经是“{state}”，不能再停止。",
   "msg.denial.stage_already_ended.action": "请刷新页面，确认阶段的结果。",
   "msg.denial.stage_not_takeoverable": "这个阶段现在是“{state}”，不能接管。",

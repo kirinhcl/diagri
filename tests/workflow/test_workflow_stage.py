@@ -10,7 +10,7 @@ from growbridge.archive.models import (
     RightKind,
     RuleAction,
 )
-from growbridge.ports import Denied, Difference
+from growbridge.ports import Denied, Difference, StageEventKind
 from growbridge.sim.fixtures import humidity_rule, make_safety
 from growbridge.workflow.permissions import REAUTH_SECONDS
 
@@ -215,7 +215,7 @@ async def test_stage_paused_to_running_when_readback_is_consistent(world):
 
 async def test_stage_resume_with_differences_is_denied(world):
     await world.running()
-    await world.svc.pause_stage("stage-1", world.op, "check")
+    await world.report(StageEventKind.EXTERNAL_CHANGE)
     world.control.diffs = (Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0),)
     with pytest.raises(Denied) as caught:
         await world.svc.resume_stage("stage-1", world.op)

@@ -924,6 +924,13 @@
       "action": true,
       "of": "state"
     },
+    "not_auto_resumable": {
+      "params": [
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "stage_already_ended": {
       "params": [
         "stage_id",

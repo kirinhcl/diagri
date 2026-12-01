@@ -300,6 +300,16 @@ def stage_not_resumable(stage: StageRow) -> Denied:
     )
 
 
+def not_auto_resumable(stage_id: str) -> Denied:
+    return Denied(
+        "state",
+        f"stage {stage_id} is not paused by an outage, stale readings or a restart; "
+        "an operator must resume it",
+        reason="not_auto_resumable",
+        params={"stage_id": stage_id},
+    )
+
+
 def unsettled_actions(stage_id: str, count: int) -> Denied:
     return Denied(
         "state",

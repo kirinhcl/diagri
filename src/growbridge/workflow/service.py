@@ -39,6 +39,7 @@ from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.curie import taxon_problems
 from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
+from growbridge.workflow.auto_resume import auto_resume_reason, pause_gap_seconds
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
@@ -77,6 +78,7 @@ PAUSE_KINDS = frozenset(
     }
 )
 UNCONFIRMED_KINDS = frozenset({K.PUMP_OFF_UNCONFIRMED, K.TRANSPORT_UNCONFIRMED})
+AUTO_RESUME_ID = "auto-resume"  # the `by` of a resume the system made itself
 log = logging.getLogger(__name__)
 Choice = Literal["redo", "next", "verify", "abort"]
 
@@ -466,19 +468,55 @@ class WorkflowService(StageRecovery):
         guard_stage(self.access, actor, stage)
         if stage.state is S.RUNNING:
             return self._runtime(stage)
+        return await self._resume(stage, actor, "resume", {"by": actor.id})
+
+    async def auto_resume_stage(self, stage_id: str, window_seconds: float) -> StageRuntime:
+        """The system ends a pause an outage, stale readings or a restart caused, once the
+        device is reachable again; any other pause is refused. Differences to the run sheet are
+        put back and recorded as an outage_realign intervention without an operator."""
+        stage = self.store.stage(stage_id)
+        history = self.store.history(stage_id)
+        reason = auto_resume_reason(history) if stage.state is S.PAUSED else None
+        if reason is None:
+            raise denials.not_auto_resumable(stage_id)
+        detail: dict[str, Any] = {
+            "by": AUTO_RESUME_ID,
+            "reason": reason,
+            "window_seconds": window_seconds,
+        }
+        if (gap := pause_gap_seconds(history)) is not None:
+            detail["gap_seconds"] = gap
+        return await self._resume(stage, None, "auto_resume", detail, reason)
+
+    async def _resume(
+        self,
+        stage: StageRow,
+        by: Actor | None,
+        event: str,
+        detail: dict[str, Any],
+        auto_reason: str | None = None,
+    ) -> StageRuntime:
+        """Paused to running, for resume_stage (by an operator) and auto_resume_stage (by=None).
+        After an outage-type pause the device is put back to the run sheet and the difference
+        recorded; after any other pause a difference refuses."""
         if stage.state is not S.PAUSED:
             raise denials.stage_not_resumable(stage)
         sheet = self._sheet(stage)
         await self._check_returnable(stage, sheet)
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
-        if diffs:
-            raise denials.device_differs_from_run_sheet(stage_id, diffs)
+        if auto_reason is None:
+            auto_reason = auto_resume_reason(self.store.history(stage.stage_id))
+        if diffs and auto_reason is None:
+            raise denials.device_differs_from_run_sheet(stage.stage_id, diffs)
+        listed = [diff.model_dump(mode="json") for diff in diffs]
+        kind = "realigned" if by is not None else "outage_realign"
         plan = Plan(
             S.RUNNING,
-            "resume",
+            event,
             updates={"paused_at": None},
             grants=(Grant(RightKind.STAGE, "right_number"), *care_if_missing(stage)),
-            detail={"by": actor.id},
+            detail={**detail, "differences": listed},
+            extra=self._intervention(stage, kind, by, {"differences": listed}) if diffs else None,
         )
         return self._runtime(await self._apply(stage, plan))
 
@@ -553,10 +591,12 @@ class WorkflowService(StageRecovery):
         return self._runtime(await self._apply(stage, plan)), diffs
 
     def _intervention(
-        self, stage: StageRow, kind: str, actor: Actor, detail: dict[str, Any]
+        self, stage: StageRow, kind: str, actor: Actor | None, detail: dict[str, Any]
     ) -> Hook:
+        operator = actor.id if actor is not None else None
+
         def record(_row: StageRow) -> None:
-            args = (stage.experiment_id, stage.stage_id, self.clock.now(), kind, actor.id)
+            args = (stage.experiment_id, stage.stage_id, self.clock.now(), kind, operator)
             self.store.add_intervention(*args, detail)
             names = ("experiment_id", "stage_id", "at", "kind", "operator")
             self._unsent.append({**dict(zip(names, args, strict=True)), "detail": detail})
