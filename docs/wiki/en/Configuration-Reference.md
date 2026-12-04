@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 33 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 37 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -37,6 +37,10 @@ There are 33 fields. "Required" means the field has no default. The last column 
 | `retention_days` | integer | `30` | 1 to 365 | Days of samples the daemon's sample store keeps. In DiAGRI mode only samples already copied to the project archive are deleted. | no |
 | `export_max_run_output_bytes` | integer | `200000000` | more than 0 | Largest total size in bytes of one analysis run's output files in a result export. Larger outputs are left out and the export's README says so. | yes |
 | `export_max_bytes` | integer | `1000000000` | more than 0 | Largest size in bytes of one result export zip. A larger export is refused with `export_too_large`. | yes |
+| `ble_ssh_host` | string | `""` | empty, or `[user@]host` made of letters, digits and `_.@:-` | When set, the daemon reaches the AC5 through a Linux edge device (for example a Raspberry Pi) over SSH instead of this machine's Bluetooth; the edge runs `python -m growbridge.remote_ble`. Empty keeps the local radio. | no |
+| `ble_ssh_python` | string | `""` | an absolute path on the edge device; must be set when `ble_ssh_host` is | Python interpreter on the edge device that has GrowBridge installed. | no |
+| `ble_ssh_identity` | path or unset | unset | any path; `~` is expanded | SSH private key for the edge device. It is provisioned separately (the split installer does this); the daemon never creates one. | no |
+| `ble_ssh_known_hosts` | path or unset | unset | any path; `~` is expanded | Known-hosts file that pins the edge device's host key. The connection always uses strict host-key checking. | no |
 | `auto_research` | boolean | `false` | `true`, `false` | Switches the daemon to DiAGRI mode: the runtime and the workbench routes start, the three bridge write routes answer 403, and the MCP server offers its read tools only. | it is the switch |
 | `multi_user` | boolean | `false` | `true`, `false` | With `auto_research`, turns on accounts with roles, greenhouse locks, project owners and per-operator visibility in the workbench (see [Multi-user](#multi-user)). Off, the workbench behaves as before. | yes |
 | `greenhouses` | list of tables | `[]` | each `{id, name, device_id}`, optionally `idle`; `id` is `[a-z0-9][a-z0-9-]{0,31}`; ids and devices unique; `device` must be one of them | The greenhouses operators can lock. Empty means one greenhouse, `gh-01`, for `device`. | yes |

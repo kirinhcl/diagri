@@ -404,5 +404,9 @@ class BleakTransport:
 
 
 def make_transport(settings):
+    if settings.ble_ssh_host:
+        from .remote_ble import SSHTransport
+
+        return SSHTransport(settings)
     backend = NativeTransport if sys.platform == "darwin" else BleakTransport
     return backend(settings.device, settings.data_dir)
