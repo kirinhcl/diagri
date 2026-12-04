@@ -145,6 +145,32 @@ def test_a_measurement_task_brings_one_simulated_value_per_plant(helper, tmp_pat
     assert all("simulated" in v["method"] and v["experiment_id"] == "exp-x" for v in values)
 
 
+def test_the_helpers_measurements_pass_the_servers_own_check(helper, tmp_path):
+    """Each value must be one the workbench stores: the packaged catalog's unit and limits.
+
+    On 30 November 2026 the helper still sent cm2/day after the catalog had moved to cm2/d, and
+    every measurement was refused until it was patched mid-stage."""
+    from growbridge.archive.models import ManualMeasurement
+    from growbridge.vocab import load_catalog, packaged_text
+    from growbridge.vocab.checks import check_measurement
+
+    first, last = 1800.0, 20 * helper.DAY_SECONDS + 1800.0  # day 0 and day 20 of a stage
+    client = FakeClient(
+        [
+            _occurrence("measure-canopy-0915", "measurement", first, "open"),
+            _occurrence("measure-canopy-0915", "measurement", last, "open"),
+        ]
+    )
+    helper.Helper(client, tmp_path / "helper.jsonl").step("stage-x")
+
+    catalog = load_catalog(packaged_text())
+    bodies = [body for path, body in client.posts if path == "/wb/measurements"]
+    assert len(bodies) == 2 * helper.PLANTS
+    for body in bodies:
+        record = ManualMeasurement(id="m", operator="dev", **body)
+        assert check_measurement(record, catalog, frozenset({helper.METRIC})) == []
+
+
 def test_chapter_metadata_ends_each_chapter_where_the_next_begins(edit, tmp_path):
     meta = tmp_path / "chapters.ffmeta"
 
@@ -237,7 +263,10 @@ def workbench_stub():
 
         def do_POST(self):  # noqa: N802 (http.server's name)
             self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path == "/wb/login":
+            own = f"http://127.0.0.1:{self.server.server_port}"
+            if self.headers.get("Origin") != own:  # the workbench checks the Origin like this
+                self._send(403, {"detail": {"code": "entry", "reason": "origin_not_allowed"}})
+            elif self.path == "/wb/login":
                 self._send(200, {"operator": "dev"}, cookie="growbridge_operator=t; Path=/wb")
             else:
                 self._send(409, {"detail": {"code": "state"}})
@@ -255,12 +284,10 @@ def workbench_stub():
     server.shutdown()
 
 
-def test_the_client_signs_in_keeps_the_cookie_and_reports_refusals(
-    helper, workbench_stub, monkeypatch
-):
-    monkeypatch.setattr(helper, "BASE", workbench_stub)
-
-    client = helper.Client("a-test-secret-value")
+def test_the_client_signs_in_keeps_the_cookie_and_reports_refusals(helper, workbench_stub):
+    # The stub refuses a POST whose Origin is not its own address, so signing in at all shows
+    # that the client sends the base it was given as its Origin.
+    client = helper.Client("a-test-secret-value", base=workbench_stub)
 
     assert client.get("/wb/projects") == {"projects": []}
     with pytest.raises(RuntimeError, match="409"):
