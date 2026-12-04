@@ -39,6 +39,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.snapshots import check_snapshot, snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,
@@ -420,7 +421,7 @@ class ControlService:
         )
 
     async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
-        _check_snapshot(request, snapshot)
+        check_snapshot(request, snapshot)
         content = {"request": request.model_dump(mode="json"), "snapshot": snapshot.block_digest}
         fingerprint = content_digest(content)
         known = self._known(request.request_id, fingerprint)
@@ -788,22 +789,3 @@ class ControlService:
                 self.sink.append_action(record)
             except Exception:
                 log.exception("record sink rejected action %s", record.request_id)
-
-
-def snapshot_digest(
-    channel: Channel, block: Mapping[str, Any], power_block: Mapping[str, Any] | None = None
-) -> str:
-    """A snapshot's content digest; the power block counts only when there is one, so a
-    snapshot without it keeps the digest it always had."""
-    content: dict[str, Any] = {"channel": channel.value, "block": dict(block)}
-    if power_block is not None:
-        content["power_block"] = dict(power_block)
-    return content_digest(content)
-
-
-def _check_snapshot(request: ActionRequest, snapshot: ChannelSnapshot) -> None:
-    expected = snapshot_digest(snapshot.channel, snapshot.block, snapshot.power_block)
-    if snapshot.block_digest != expected:
-        raise refusals.restore_invalid("the snapshot was changed")
-    if request.channel is not snapshot.channel or request.level != (snapshot.level or 0):
-        raise refusals.restore_invalid("the request does not match the snapshot")
