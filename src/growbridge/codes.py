@@ -137,6 +137,8 @@ CODES: dict[str, dict[str, Code]] = {
         "readback_level": Code(("channel", "expected")),
         "readback_unavailable": Code(),
         "readback_mode": Code(("mode",)),
+        # a switched light: the first of its two writes took effect, the second was refused
+        "partial_write": Code(("channel",)),
         "void_recovery_changed": Code(),
         "void_handover": Code(),
         "void_restart": Code(),

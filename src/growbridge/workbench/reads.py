@@ -24,7 +24,7 @@ from growbridge.observer.alerts import Alert, AlertBook, awaits_reading
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.device_notes import add_device_note_routes
-from growbridge.workbench.environment import add_environment_routes
+from growbridge.workbench.environment import add_environment_routes, powered_readings
 from growbridge.workbench.rounds import PathId, ProjectBudget
 from growbridge.workbench.scope import project_read, stage_read, visible_task
 from growbridge.workflow import denials
@@ -313,7 +313,7 @@ def add_read_routes(
 ) -> None:
     _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, access)
     _project_routes(router, operator, workflow, tasks, budget, access, archive)
-    _stage_read_routes(router, operator, workflow, archive, clock, access)
+    _stage_read_routes(router, operator, workflow, archive, clock, access, control)
     environment = (router, operator, workflow, archive, control, clock, alerts, access)
     add_environment_routes(*environment, max_pump_seconds=max_pump_seconds, device_id=device_id)
     add_device_note_routes(router, operator, notes, access, device_id)
@@ -403,7 +403,9 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None, arch
         }
 
 
-def _stage_read_routes(router, operator, workflow, archive, clock, access=None) -> None:
+def _stage_read_routes(
+    router, operator, workflow, archive, clock, access=None, control=None
+) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     cache = ReadingsCache(clock)
 
@@ -424,7 +426,9 @@ def _stage_read_routes(router, operator, workflow, archive, clock, access=None) 
         end = row.state_at if row.state in FINISHED_STAGES else clock.now()
 
         def compute() -> dict[str, Any]:
-            return bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+            found = bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+            outlet = None if control is None else control.capabilities().light_power_outlet
+            return powered_readings(found, outlet)
 
         key = (stage_id, points, row.state, row.state_at, started_at, row.experiment_id)
         return cache.get(key, compute)

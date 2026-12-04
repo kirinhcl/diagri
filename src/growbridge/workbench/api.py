@@ -113,6 +113,11 @@ class Pause(Body):
 
 class Handback(Body):
     accept_as_intervention: bool = False
+    renew_approval: bool = False  # go on with the run sheet after a capability change
+
+
+class Resume(Body):
+    renew_approval: bool = False  # go on with the run sheet after a capability change
 
 
 class Note(Body):
@@ -493,8 +498,9 @@ class Workbench:
             return runtime_json(await workflow.pause_stage(stage_id, actor, reason))
 
         @router.post("/stages/{stage_id}/resume")
-        async def resume(stage_id: str, actor: Fresh):
-            return runtime_json(await workflow.resume_stage(stage_id, actor))
+        async def resume(stage_id: str, actor: Fresh, body: Resume | None = None):
+            renew = body.renew_approval if body else False
+            return runtime_json(await workflow.resume_stage(stage_id, actor, renew))
 
         @router.post("/stages/{stage_id}/stop")
         async def stop(stage_id: str, actor: Operator):
@@ -512,7 +518,8 @@ class Workbench:
         @router.post("/stages/{stage_id}/handback")
         async def handback(stage_id: str, actor: Operator, body: Handback | None = None):
             accept = body.accept_as_intervention if body else False
-            runtime, differences = await workflow.handback(stage_id, actor, accept)
+            renew = body.renew_approval if body else False
+            runtime, differences = await workflow.handback(stage_id, actor, accept, renew)
             return {
                 "stage": runtime_json(runtime),
                 "differences": [item.model_dump(mode="json") for item in differences],

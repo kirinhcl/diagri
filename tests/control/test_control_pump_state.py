@@ -8,6 +8,9 @@ import pytest
 from growbridge.archive.models import ActionState, Channel
 from growbridge.control.device import DeviceIO, changed_nothing
 
+# the default outlet wiring, light outlet not switched
+WIRING = SimpleNamespace(pump_outlet=4, light_outlet=1, switch_light_outlet=False)
+
 
 async def wait_until(predicate, attempts=200):
     for _ in range(attempts):
@@ -41,7 +44,7 @@ async def wait_until(predicate, attempts=200):
     ],
 )
 def test_pump_on_reads_the_pump_outlet(data, expected):
-    bridge = SimpleNamespace(settings=SimpleNamespace(pump_outlet=4))
+    bridge = SimpleNamespace(settings=WIRING)
     assert DeviceIO(bridge).pump_on(data) is expected
 
 
@@ -50,12 +53,12 @@ def test_pump_on_reads_the_pump_outlet(data, expected):
     [{"outlet": {"O4": {}}}, {"outlet": None}, {"outlet": {"O4": {"on": "x"}}}, {}],
 )
 def test_levels_from_leaves_a_malformed_pump_outlet_out(data):
-    bridge = SimpleNamespace(settings=SimpleNamespace(pump_outlet=4))
+    bridge = SimpleNamespace(settings=WIRING)
     assert Channel.PUMP not in DeviceIO(bridge).levels_from(data)
 
 
 def test_levels_from_reads_a_well_formed_pump_outlet():
-    bridge = SimpleNamespace(settings=SimpleNamespace(pump_outlet=4))
+    bridge = SimpleNamespace(settings=WIRING)
     device = DeviceIO(bridge)
     assert device.levels_from({"outlet": {"O4": {"on": 1}}})[Channel.PUMP] == 1
     assert device.levels_from({"outlet": {"O4": {"on": 0}}})[Channel.PUMP] == 0

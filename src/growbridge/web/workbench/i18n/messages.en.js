@@ -321,6 +321,9 @@ export default {
   "msg.receipt.readback_mode":
     "The outlet is in mode {mode}, not manual, after the command.",
   "msg.receipt.readback_mode.action": "Check the device on site.",
+  "msg.receipt.partial_write":
+    "{channel}: only one part of the command took effect, so the dimmer and its power outlet may not match.",
+  "msg.receipt.partial_write.action": "Check the light and its outlet on site.",
   "msg.receipt.void_recovery_changed":
     "The recovery number changed, so the command was cancelled and did not run.",
   "msg.receipt.void_recovery_changed.action": "Submit it again if it is still needed.",
