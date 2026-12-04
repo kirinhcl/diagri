@@ -269,17 +269,18 @@ def _treatment_check(deps: Deps, protocol: ResearchProtocol, frozen: Frozen) -> 
     """Compare each snapshot's recorded levels with its round's allocated treatment; a round
     that never ran its treatment counts as a protocol deviation, whatever the model says."""
     failed, details, unverified = set(), [], []
+    outlet = deps.control.capabilities().light_power_outlet  # a lamp without power is off
     for snap in frozen.snaps:
         number = frozen.round_of[snap.experiment_id]
         treatment = allocated(protocol, number)
         if treatment is None:
             continue
         rows = _samples(deps, snap)
-        problems = delivered(rows, treatment)
+        problems = delivered(rows, treatment, light_outlet=outlet)
         if problems:
             failed.add(snap.experiment_id)
             details.append({**_identified(number, treatment), "problems": problems})
-        channels = unread(rows, treatment)
+        channels = unread(rows, treatment, light_outlet=outlet)
         if channels:
             unverified.append({**_identified(number, treatment), "channels": channels})
     return TreatmentCheck(frozenset(failed), tuple(details), tuple(unverified))

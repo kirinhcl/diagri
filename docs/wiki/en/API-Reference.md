@@ -162,10 +162,10 @@ A "stage runtime" below is a `StageRuntime` without its run sheet: `stage_id`, `
 | `POST` | `/wb/stages/{stage_id}/approve` | `expected_digest` (required, 1 to 128 characters; no other field): the digest of the run sheet that was reviewed. The route refuses with `state` when the current sheet differs, and with `422` when the body or the field is missing or another field is sent | the `Approval` |
 | `POST` | `/wb/stages/{stage_id}/start` | none | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/pause` | optional `reason` (at most 200, default `operator request`) | stage runtime |
-| `POST` | `/wb/stages/{stage_id}/resume` | none | stage runtime |
+| `POST` | `/wb/stages/{stage_id}/resume` | optional `renew_approval` (boolean, default `false`): renew the approval of the same run sheet when only the device capabilities changed | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/stop` | none | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/takeover` | none | stage runtime |
-| `POST` | `/wb/stages/{stage_id}/handback` | optional `accept_as_intervention` (boolean, default `false`) | `stage` (stage runtime) and `differences` (a list of `channel`, `field`, `expected`, `actual`) |
+| `POST` | `/wb/stages/{stage_id}/handback` | optional `accept_as_intervention` (boolean, default `false`) and `renew_approval` (boolean, default `false`, as for `resume`; needs a recent password) | `stage` (stage runtime) and `differences` (a list of `channel`, `field`, `expected`, `actual`) |
 | `POST` | `/wb/stages/{stage_id}/onsite-check` | `note` (1 to 500) | stage runtime |
 | `POST` | `/wb/drafts/run-sheet` | `round_id` (1 to 100), `run_sheet` (a `RunSheet`) | `stage_id` and `findings` (a list of `code`, `variant`, `params`, `message`, `blocking`) |
 | `POST` | `/wb/manual/{channel}` | path `channel`: `light`, `exhaust`, `fan` or `pump`; body `stage_id`, `request_id`, `level` (integer: light and exhaust 0 to 100, fan 0 to 10, pump 0 only), optional `note` (at most 200) | the `ActionRecord` |

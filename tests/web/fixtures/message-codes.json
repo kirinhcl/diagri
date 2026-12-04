@@ -570,6 +570,12 @@
       ],
       "action": true
     },
+    "partial_write": {
+      "params": [
+        "channel"
+      ],
+      "action": true
+    },
     "void_recovery_changed": {
       "params": [],
       "action": true
@@ -1057,7 +1063,8 @@
     "capabilities_changed": {
       "params": [
         "stage_id",
-        "detail"
+        "detail",
+        "renewable"
       ],
       "action": true,
       "of": "approval_invalid"

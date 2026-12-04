@@ -48,7 +48,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 | `state`，`actions with unknown results must be settled first` | 见“写入结果未知”。 |
 | `state`，`device differs from the run sheet: ...` | 先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
 | `interlock` | 见“关泵未确认”。 |
-| `approval_invalid` | 审批已经对不上了，例如设备能力变了。暂停中的阶段不能重新审批，切换运行单又**无路由**。能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
+| `approval_invalid` | 审批已经对不上了。如果只是设备能力变了（`capabilities_changed`，`renewable` 为真），恢复或交还这个阶段，在确认框里确认续批即可：同一份运行单会记一条新批准（需要最近输入过密码）。其他原因（运行单、目标、recovery 编号变了）时，已开始的阶段不能重新审批，切换运行单又**无路由**，能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
 | `not_connected` | 读不到设备状态。等连接恢复。 |
 
 阶段暂停的时间超过运行单的 `max_wait_seconds`，会收到事件 `max_wait_expired`。运行单里 `on_expiry = "stop"` 时阶段变成 `stopped`，否则保持 `paused`。

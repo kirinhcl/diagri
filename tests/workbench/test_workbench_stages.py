@@ -121,6 +121,48 @@ def test_takeover_needs_a_recent_reauthentication(bench, operator):
     assert bench.state() == "running"
 
 
+def paused_with_new_capabilities(bench, client) -> None:
+    running(bench, client)
+    assert act(bench, client, "pause", body={"reason": "outlet"}).status_code == 200
+    bench.control.capability_version = "caps-2"
+
+
+def test_the_review_says_a_paused_stage_can_be_renewed(bench, operator):
+    running(bench, operator)
+    assert act(bench, operator, "pause", body={"reason": "outlet"}).status_code == 200
+    before = operator.get("/wb/stages/stage-1/run-sheet").json()["renewable"]
+    bench.control.capability_version = "caps-2"
+
+    renewable = operator.get("/wb/stages/stage-1/run-sheet").json()["renewable"]
+
+    assert before is None
+    assert renewable["capability_version_then"] == "caps-1"
+    assert renewable["capability_version_now"] == "caps-2"
+    assert set(renewable) >= {"approved_at", "light_power_outlet"}
+
+
+def test_resume_with_renew_approval_runs_the_stage(bench, operator):
+    paused_with_new_capabilities(bench, operator)
+
+    refused = act(bench, operator, "resume")
+    resumed = act(bench, operator, "resume", body={"renew_approval": True})
+
+    assert refused.status_code == 403 and detail(refused)["reason"] == "capabilities_changed"
+    assert detail(refused)["params"]["renewable"] is True
+    assert resumed.status_code == 200 and resumed.json()["state"] == "running"
+
+
+def test_handback_with_renew_approval_runs_the_stage(bench, operator):
+    running(bench, operator)
+    assert act(bench, operator, "takeover").status_code == 200
+    bench.control.capability_version = "caps-2"
+
+    body = {"accept_as_intervention": False, "renew_approval": True}
+    back = act(bench, operator, "handback", body=body)
+
+    assert back.status_code == 200 and back.json()["stage"]["state"] == "running"
+
+
 def test_resume_needs_a_recent_reauthentication(bench, operator):
     running(bench, operator)
     assert act(bench, operator, "pause", body={"reason": "check"}).status_code == 200

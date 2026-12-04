@@ -397,13 +397,17 @@ class ControlService:
 
     async def snapshot(self, channel: Channel) -> ChannelSnapshot:
         block, level = await self.device.read_block(channel)
+        power = None
+        if channel is Channel.LIGHT and self.device.light_power_outlet() is not None:
+            power = await self.device.read_power_block()
         mode = block.get("modeType")
         return ChannelSnapshot(
             channel=channel,
             block=block,
             level=level,
             mode=None if mode is None else int(mode),
-            block_digest=snapshot_digest(channel, block),
+            block_digest=snapshot_digest(channel, block, power),
+            power_block=power,
         )
 
     async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
@@ -422,7 +426,9 @@ class ControlService:
             self._recheck(record, request)
             update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
             sent = self._save(record.model_copy(update=update))
-            write = self.device.write_block(snapshot.channel, snapshot.block, request.level)
+            write = self.device.write_block(
+                snapshot.channel, snapshot.block, request.level, snapshot.power_block
+            )
             return self._settle(sent, await _guarded(write))
 
     def _supersede_queued(self, channel: Channel) -> None:
@@ -767,12 +773,20 @@ async def _guarded(write: Awaitable[Outcome]) -> Outcome:
         )
 
 
-def snapshot_digest(channel: Channel, block: Mapping[str, Any]) -> str:
-    return content_digest({"channel": channel.value, "block": dict(block)})
+def snapshot_digest(
+    channel: Channel, block: Mapping[str, Any], power_block: Mapping[str, Any] | None = None
+) -> str:
+    """A snapshot's content digest; the power block counts only when there is one, so a
+    snapshot without it keeps the digest it always had."""
+    content: dict[str, Any] = {"channel": channel.value, "block": dict(block)}
+    if power_block is not None:
+        content["power_block"] = dict(power_block)
+    return content_digest(content)
 
 
 def _check_snapshot(request: ActionRequest, snapshot: ChannelSnapshot) -> None:
-    if snapshot.block_digest != snapshot_digest(snapshot.channel, snapshot.block):
+    expected = snapshot_digest(snapshot.channel, snapshot.block, snapshot.power_block)
+    if snapshot.block_digest != expected:
         raise refusals.restore_invalid("the snapshot was changed")
     if request.channel is not snapshot.channel or request.level != (snapshot.level or 0):
         raise refusals.restore_invalid("the request does not match the snapshot")

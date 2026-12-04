@@ -18,6 +18,8 @@ class SimulatedTransport:
         self.delay_pump_ack = False
         self.fail_off = False
         self.lose_replies = False  # apply writes but never answer: the result is unknown
+        self.reject_keys: set[str] = set()  # configuration keys the device refuses to write
+        self.ignore_keys: set[str] = set()  # keys whose writes are answered but not applied
         self.refuse_connect = False
         self.halt_confirmed = True  # what the transport layer reports about old writes
         self.on_event = asyncio.Event()
@@ -97,9 +99,12 @@ class SimulatedTransport:
         elif method == "setConfigField":
             section, key = command["params"]["keyPath"]
             block = command["params"][key]
+            if key in self.reject_keys:  # answered with an error code, nothing changed
+                self.emit({"method": method, "msgId": command["msgId"], "code": 500, "data": {}})
+                return
             if self.fail_off and key == "O4" and block["mOnOff"] == 0:
                 raise ConnectionError("Simulated OFF failure")
-            if not self.ignore_writes:
+            if not self.ignore_writes and key not in self.ignore_keys:
                 self.config[section][key] = copy.deepcopy(block)
             if key == "O4" and block["mOnOff"]:
                 self.on_event.set()

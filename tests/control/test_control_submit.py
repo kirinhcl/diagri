@@ -197,6 +197,25 @@ async def test_control_capabilities_version_follows_wiring(rig, settings):
     assert rig.service.capabilities().version != caps.version
 
 
+UNSWITCHED_VERSION = "5bbbde88322624c9"  # default wiring before switch_light_outlet existed
+
+
+async def test_an_unswitched_light_keeps_the_capability_version(rig):
+    caps = rig.service.capabilities()
+
+    assert caps.light_power_outlet is None
+    assert caps.version == UNSWITCHED_VERSION
+
+
+async def test_switching_the_light_outlet_changes_the_capability_version(rig, settings):
+    rig.bridge.settings = settings.model_copy(update={"switch_light_outlet": True})
+
+    caps = rig.service.capabilities()
+
+    assert caps.light_power_outlet == 1
+    assert caps.version != UNSWITCHED_VERSION
+
+
 async def test_control_readings_carry_receive_times(rig):
     readings = {item.sensor: item for item in rig.service.readings()}
     assert readings["temp"].value == 22.5 and readings["temp"].unit == "C"

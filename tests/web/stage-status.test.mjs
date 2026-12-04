@@ -487,3 +487,53 @@ test("start with a review that could not be read stays enabled and asks first", 
   await settle();
   assert.deepEqual(sent, []);
 });
+
+// --- renewing an approval after a capability change (design 2026-12-01-renew-approval) --------
+const RENEWABLE = { approved_at: 1796594700, capability_version_then: "a1", capability_version_now: "b2", light_power_outlet: 1 };
+
+function renewView(state, renewable, action) {
+  const ctx = testCtx({ lang: "zh" });
+  const posts = [];
+  const answer = state === "manual" ? { stage: { ...stage, state: "running" }, differences: [] } : { ...stage, state: "running" };
+  ctx.api = { post: async (path, body) => (posts.push([path, body]), answer) };
+  ctx.notify = () => {};
+  const log = activityLog(ctx, { signal: new AbortController().signal, alive: () => true });
+  const view = actionsView({ ctx, stage: { ...stage, state }, review: { renewable }, log, onChanged: async () => {} });
+  const group = elements(view, "div").find((node) => node.getAttribute("data-action") === action);
+  return { group, posts, path: `/stages/${encodeURIComponent(stage.stage_id)}/${action}` };
+}
+
+test("resume asks and renews when the review says the approval can be renewed", async () => {
+  const { group, posts, path } = renewView("paused", RENEWABLE, "resume");
+  buttonsOf(group)[0].dispatchEvent(new Event("click"));
+  await settle();
+  const text = visibleText(openDialogs()[0]);
+  answerNextDialog(true);
+  await settle();
+  await settle();
+  assert.match(text, /恢复这个阶段？/);
+  assert.match(text, /灯的电源插座 O1 随灯开关/);
+  assert.match(text, /按原运行单记一条新批准/);
+  assert.deepEqual(posts, [[path, { renew_approval: true }]]);
+});
+
+test("resume stays one click with an empty body when nothing is to renew", async () => {
+  const { group, posts, path } = renewView("paused", null, "resume");
+  buttonsOf(group)[0].dispatchEvent(new Event("click"));
+  await settle();
+  assert.equal(openDialogs().length, 0);
+  await settle();
+  assert.deepEqual(posts, [[path, {}]]);
+});
+
+test("hand back says so and sends renew_approval when the review says so", async () => {
+  const { group, posts, path } = renewView("manual", RENEWABLE, "handback");
+  buttonsOf(group)[0].dispatchEvent(new Event("click"));
+  await settle();
+  const text = visibleText(openDialogs()[0]);
+  answerNextDialog(true);
+  await settle();
+  await settle();
+  assert.match(text, /灯的电源插座 O1 随灯开关/);
+  assert.deepEqual(posts, [[path, { accept_as_intervention: false, renew_approval: true }]]);
+});

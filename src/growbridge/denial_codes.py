@@ -63,7 +63,7 @@ _register(
     ("approval_none_valid", ("stage_id",)),
     ("approval_run_sheet_changed", ("stage_id",)),
     ("approval_other_target", ("stage_id",)),
-    ("capabilities_changed", ("stage_id", "detail")),
+    ("capabilities_changed", ("stage_id", "detail", "renewable")),
     ("approval_recovery_changed", ("stage_id",)),
 )
 _register("safety_conflict", ("safety_conflict", ("stage_id",)))
