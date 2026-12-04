@@ -4,6 +4,7 @@ import hmac
 import io
 import math
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,10 +52,20 @@ class BrowserCode(BaseModel):
     code: str = Field(min_length=20, max_length=100)
 
 
-def create_app(settings, bridge=None, workbench: APIRouter | None = None):
+def create_app(
+    settings,
+    bridge=None,
+    workbench: APIRouter | None = None,
+    on_shutdown: Callable[[], Awaitable[None]] | None = None,
+):
     """With ``settings.auto_research`` the shared token and its browser sessions are read-only
     (the three write endpoints answer 403), the registered entry addresses join the trusted
-    hosts and allowed origins, and ``workbench`` (see ``workbench.api``) is mounted."""
+    hosts and allowed origins, and ``workbench`` (see ``workbench.api``) is mounted.
+
+    ``on_shutdown`` runs when the server stops (uvicorn runs the lifespan shutdown on SIGTERM and
+    SIGINT, before it raises the signal again), before the bridge stops: ``serve`` ends an
+    automatic irrigation in flight there, so its pump-off still reaches the device. The bridge
+    stops even when the hook fails."""
     bridge = bridge or Bridge(settings)
     sessions = BrowserSessions()
     allowed = {settings.url, f"http://localhost:{settings.port}"}
@@ -73,7 +84,11 @@ def create_app(settings, bridge=None, workbench: APIRouter | None = None):
     async def lifespan(app):
         await bridge.start()
         yield
-        await bridge.stop()
+        try:
+            if on_shutdown is not None:
+                await on_shutdown()
+        finally:
+            await bridge.stop()
 
     async def bearer(authorization: Annotated[str | None, Header()] = None):
         expected = f"Bearer {settings.token}"

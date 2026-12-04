@@ -33,8 +33,9 @@ from growbridge.workflow.states import StageState
 class Denied(Exception):
     """A request was refused by a permission or control check.
 
-    Codes used across services: ``host_unregistered``, ``controls_disabled``, ``right_invalid``,
-    ``right_held``, ``scope``, ``pump_on_forbidden``, ``interlock``, ``not_connected``,
+    Codes used across services: ``host_unregistered``, ``controls_disabled``,
+    ``auto_irrigation_disabled``, ``right_invalid``, ``right_held``, ``scope``,
+    ``pump_on_forbidden``, ``interlock``, ``edge_guard``, ``not_connected``,
     ``stale``, ``request_id_reused``, ``not_operator``, ``model_role``, ``reauth_required``,
     ``entry``, ``approval_invalid``, ``state``, ``safety_conflict``, ``budget``, ``session``,
     ``member``, ``quota``, ``param`` (compute), ``clock_unsynced`` (archive), ``script_hash``,
@@ -243,6 +244,26 @@ class WriteTransport(Protocol):
         and its BLE session are both confirmed stopped. A timeout is not a confirmation."""
         ...
 
+    guard_required: bool
+    """True when the radio sits behind an edge (SSH): a pump run needs an armed pump-off."""
+
+    edge_events: tuple[dict[str, Any], ...]
+    """Pump-offs the edge sent on its own, reported at connect:
+    ``{"at": wall seconds, "request_id", "sent": bool, "error": str | None}``."""
+
+    async def arm(self, command: dict[str, Any], request_id: str) -> bool:
+        """Hand the edge a complete pump-off to send verbatim if the session ends.
+        False: not stored (old edge, closed link). Local transports return True."""
+        ...
+
+    async def disarm(self) -> bool:
+        """Drop the armed command. False: the edge may still send it."""
+        ...
+
+    async def ack_events(self) -> None:
+        """Let the edge forget ``edge_events`` once they are recorded."""
+        ...
+
 
 class SampleSource(Protocol):
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
@@ -282,6 +303,14 @@ class ControlPort(Protocol):
     def capabilities(self) -> Capabilities: ...
 
     def connected(self) -> bool: ...
+
+    def controls_enabled(self) -> bool:
+        """False when the local configuration switches device control off."""
+        ...
+
+    def auto_irrigation_enabled(self) -> bool:
+        """False when the local configuration does not allow automatic planned irrigation."""
+        ...
 
     def irrigating(self) -> bool: ...
 
@@ -338,6 +367,15 @@ class ControlPort(Protocol):
 
     async def pump_off(self, trigger: PumpOffTrigger = "interlock") -> bool:
         """Dedicated interlock path: switch the pump outlet off and read back."""
+        ...
+
+    async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
+        """Pump-offs the edge sent on its own and reported since the last call, each recorded
+        once as a control event ``edge_pump_off`` and returned once."""
+        ...
+
+    def recorded_edge_events(self) -> tuple[dict[str, Any], ...]:
+        """Every ``edge_pump_off`` control event recorded so far, oldest first."""
         ...
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...

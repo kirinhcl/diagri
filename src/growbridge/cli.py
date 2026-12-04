@@ -143,6 +143,7 @@ async def _serve_listeners(app, settings) -> None:
 async def _serve_auto_research(settings) -> None:
     from .api import create_app
     from .runtime import build_runtime
+    from .runtime_auto import before_bridge_closes, stop_auto
     from .runtime_compute import ComputeConfigError, compute_options, install_input_guard
     from .runtime_heartbeat import heartbeats_from_env
 
@@ -164,7 +165,10 @@ async def _serve_auto_research(settings) -> None:
     await runtime.start()
     ticker = asyncio.create_task(_tick_forever(runtime))
     agents = None if client is None else asyncio.create_task(_agents_forever(runtime, client))
-    app = create_app(settings, bridge=runtime.bridge, workbench=router)
+    # the lifespan shutdown (uvicorn runs it on SIGTERM and SIGINT) stops the ticker and an
+    # automatic run in flight before it stops the bridge, so that run's pump-off goes out
+    stopping = before_bridge_closes(runtime, ticker)
+    app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stopping)
     try:
         await _serve_listeners(app, settings)
     finally:
@@ -172,7 +176,10 @@ async def _serve_auto_research(settings) -> None:
         for background_task in background:
             background_task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
-        await runtime.stop()
+        try:
+            await stop_auto(runtime)  # done by then unless the lifespan shutdown was skipped
+        finally:
+            await runtime.stop()
 
 
 def _export_dataset(settings, args) -> None:

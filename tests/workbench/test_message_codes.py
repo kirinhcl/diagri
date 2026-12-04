@@ -155,7 +155,7 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
     # runtime_agents builds these two families from the outcome; a literal scan cannot see them
     for family in ("agent_task", "audit_task"):
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 34
+    assert len(CODES["alert"]) == 39
 
 
 def literal_text(node: ast.expr | None) -> str | None:
@@ -192,7 +192,7 @@ def test_every_finding_names_a_registered_message_code() -> None:
     assert emitted <= set(CODES["finding"]), emitted - set(CODES["finding"])
     # and the registry lists nothing the server never sends
     assert set(CODES["finding"]) <= emitted, set(CODES["finding"]) - emitted
-    assert len(CODES["finding"]) == 43
+    assert len(CODES["finding"]) == 44
 
 
 RECEIPT_CALLS = {"Outcome", "_void_queued"}
@@ -215,7 +215,7 @@ def emitted_codes(root: Path) -> tuple[set[str], set[str]]:
             if isinstance(n, ast.Constant) and isinstance(n.value, str)
         }
 
-    for path in sorted(root.rglob("*.py")):
+    for path in [root] if root.is_file() else sorted(root.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call):
                 name = getattr(node.func, "id", getattr(node.func, "attr", None))
@@ -239,13 +239,16 @@ def test_every_receipt_and_task_end_code_is_registered() -> None:
     src = REPO / "src" / "growbridge"
     receipt, task_end = emitted_codes(src / "control")
     manual_receipt, manual_end = emitted_codes(src / "workbench")
-    receipt, task_end = receipt | manual_receipt, task_end | manual_end | COMPUTED_TASK_END
+    _, edge_end = emitted_codes(src / "edge_pump_off.py")  # the edge's correction of a record
+    _, planned_end = emitted_codes(src / "irrigation_run.py")  # a planned run's record
+    receipt |= manual_receipt
+    task_end |= manual_end | edge_end | planned_end | COMPUTED_TASK_END
     assert receipt <= set(CODES["receipt"]), receipt - set(CODES["receipt"])
     assert task_end <= set(CODES["task_end"]), task_end - set(CODES["task_end"])
     # and the registry lists nothing the server never sends
     assert set(CODES["receipt"]) <= receipt, set(CODES["receipt"]) - receipt
     assert set(CODES["task_end"]) <= task_end, set(CODES["task_end"]) - task_end
-    assert len(CODES["receipt"]) == 18 and len(CODES["task_end"]) == 7
+    assert len(CODES["receipt"]) == 18 and len(CODES["task_end"]) == 8
 
 
 def compute_codes(root: Path) -> tuple[set[str], set[str]]:

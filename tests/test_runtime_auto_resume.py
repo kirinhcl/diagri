@@ -1,0 +1,449 @@
+"""A stage an outage, stale readings or a restart paused resumes by itself after a stable window.
+
+AutoResume over a real WorkflowService, the in-memory FakeControl and FakeClock: the runtime
+calls ``step`` once a second, so these tests do too.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from growbridge.archive.db import Database
+from growbridge.archive.models import (
+    ActionRecord,
+    ActionState,
+    Channel,
+    ChannelPlan,
+    Ownership,
+    RightKind,
+    SamplingPlan,
+)
+from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
+from growbridge.observer.alerts import AlertBook
+from growbridge.ports import Actor, Denied, Difference, Reading, StageEvent, StageEventKind
+from growbridge.runtime_auto import CONDITIONS, AutoResume
+from growbridge.sim.clock import FakeClock
+from growbridge.sim.control import FakeControl
+from growbridge.sim.fixtures import make_protocol, make_run_sheet
+from growbridge.workflow.service import WorkflowService
+
+STAGE = "stage-1"
+EXPERIMENT = f"experiment-{STAGE}"
+WINDOW = 300.0  # production: sampling.interval_seconds
+MAX_GAP = 900.0
+MAX_WAIT = 3600.0
+DIFF = Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0)
+KNOWN_CODES = Path(__file__).resolve().parent / "web" / "fixtures" / "known-codes.json"
+
+
+class LinkControl(FakeControl):
+    """A FakeControl whose link delivers a fresh reading whenever it is up and not silent."""
+
+    def __init__(self, clock: FakeClock):
+        super().__init__(clock)
+        self.silent = False  # connected, but no reading arrives (stale readings)
+        self.last_reading: float | None = None
+
+    def readings(self) -> tuple[Reading, ...]:
+        if self.is_connected and not self.silent:
+            self.last_reading = self.clock.monotonic()
+        if self.last_reading is None:
+            return ()
+        reading = Reading(
+            sensor="temp", value=21.0, unit="C", at=self.clock.now(), mono=self.last_reading
+        )
+        return (reading,)
+
+
+class Rig:
+    def __init__(self, tmp_path: Path):
+        self.clock = FakeClock()
+        self.control = LinkControl(self.clock)
+        self.dbs = (Database(tmp_path / "workflow.db"), Database(tmp_path / "alerts.db"))
+        self.workflow = WorkflowService(
+            self.dbs[0], self.clock, self.control, check_treatments=False
+        )
+        self.book = AlertBook(self.dbs[1], self.clock, "dev")
+        self.raised: list[tuple[str, str, str | None, dict]] = []
+        self.auto = AutoResume(
+            self.workflow, self.control, self.clock, self.alert, self.book.resolve
+        )
+        self.events = 0
+
+    def alert(self, kind, key, message, severity="critical", scope=None, *, code=None, params=None):
+        self.raised.append((kind, severity, code, dict(params or {})))
+        self.book.raise_alert(kind, key, severity, message, scope, code=code, params=params)
+        return True
+
+    @property
+    def op(self) -> Actor:
+        return Actor(kind="operator", id="op-1", reauth_at=self.clock.now())
+
+    async def running(self, **fields) -> None:
+        project = self.workflow.create_project("lettuce light series", self.op)
+        protocol = make_protocol(project_id=project)
+        self.workflow.save_protocol(protocol, self.op)
+        round_id = self.workflow.create_round(project, protocol.id, self.op)
+        defaults = {
+            "id": f"sheet-{STAGE}",
+            "project_id": project,
+            "experiment_id": EXPERIMENT,
+            "stage_id": STAGE,
+            "sampling": SamplingPlan(interval_seconds=WINDOW, max_gap_seconds=MAX_GAP),
+            "max_wait_seconds": MAX_WAIT,
+        }
+        sheet = make_run_sheet(**{**defaults, **fields})
+        findings = self.workflow.submit_run_sheet(round_id, sheet, self.op)
+        assert not [finding for finding in findings if finding.blocking], findings
+        self.workflow.approve(STAGE, self.op)
+        await self.workflow.start_stage(STAGE, self.op)
+
+    async def report(self, kind: StageEventKind, **detail) -> None:
+        self.events += 1
+        event = StageEvent(
+            kind=kind,
+            stage_id=STAGE,
+            event_id=f"ev-{self.events}",
+            at=self.clock.now(),
+            detail=detail,
+        )
+        await self.workflow.report(event)
+
+    async def outage_pause(self, **fields) -> None:
+        """Running, then paused by a long outage the executor noticed when the link came back."""
+        await self.running(**fields)
+        await self.report(StageEventKind.DISCONNECT_AFFECTS, seconds=12300.0)
+        assert self.state() == "paused"
+
+    async def run(self, seconds: float, step: float = 1.0) -> None:
+        """``seconds`` of runtime ticks: time passes, then the watcher steps."""
+        for _ in range(round(seconds / step)):
+            self.clock.advance(step)
+            await self.auto.step()
+
+    def state(self) -> str:
+        return self.workflow.stage(STAGE).state.value
+
+    def events_of(self) -> list[str]:
+        return [row["event"] for row in self.workflow.history(STAGE)]
+
+    def open_codes(self) -> set[str]:
+        return {alert.code for alert in self.book.open() if alert.code is not None}
+
+    def raised_with(self, code: str) -> list[tuple[str, str, str | None, dict]]:
+        return [entry for entry in self.raised if entry[2] == code]
+
+
+@pytest.fixture
+def rig(tmp_path):
+    made = Rig(tmp_path)
+    yield made
+    for db in made.dbs:
+        db.close()
+
+
+def unknown_action(clock: FakeClock) -> ActionRecord:
+    return ActionRecord(
+        request_id="r-1",
+        state=ActionState.UNKNOWN,
+        channel=Channel.LIGHT,
+        planned_level=60,
+        right_number=1,
+        right_kind=RightKind.STAGE,
+        trigger="light-on",
+        created_at=clock.now(),
+    )
+
+
+# --- the stable window ---------------------------------------------------------------------------
+
+
+async def test_resumes_after_one_stable_window(rig):
+    await rig.outage_pause()
+    await rig.auto.step()  # the link is back: the window starts here
+
+    await rig.run(290)
+    assert rig.state() == "paused"
+
+    await rig.run(40)
+    assert rig.state() == "running"
+    assert rig.events_of()[-2:] == ["disconnect_affects", "auto_resume"]
+    detail = rig.workflow.history(STAGE)[-1]["detail"]
+    assert (detail["reason"], detail["window_seconds"]) == ("disconnect_affects", WINDOW)
+
+
+async def test_flapping_link_restarts_the_window(rig):
+    """2026-12-01: back at 12:31, dropped again at 12:33, stable from 12:42."""
+    await rig.outage_pause()
+    await rig.auto.step()
+
+    await rig.run(120)  # up for 2 minutes
+    rig.control.is_connected = False
+    await rig.run(540)  # down for 9 minutes
+    rig.control.is_connected = True
+    assert rig.state() == "paused"
+
+    await rig.run(290)  # 950 s since the first return: only the last stretch counts
+    assert rig.state() == "paused"
+    await rig.run(40)
+    assert rig.state() == "running"
+    assert rig.events_of().count("auto_resume") == 1
+
+
+async def test_no_resume_while_readings_are_stale(rig):
+    await rig.outage_pause()
+    rig.control.silent = True  # connected, but no reading has arrived
+
+    await rig.run(600)
+    assert rig.state() == "paused"
+
+    rig.control.silent = False  # readings arrive again: a full window from here
+    await rig.run(290)
+    assert rig.state() == "paused"
+    await rig.run(40)
+    assert rig.state() == "running"
+
+
+async def test_no_resume_while_state_unreadable(rig):
+    await rig.outage_pause()
+    rig.control.differences_error = Denied("not_connected", "no answer", reason="state_unreadable")
+
+    await rig.run(600)
+    assert rig.state() == "paused"
+
+    rig.control.differences_error = None  # the device answers again: a full window from here
+    await rig.run(290)
+    assert rig.state() == "paused"
+    await rig.run(40)
+    assert rig.state() == "running"
+
+
+async def test_no_resume_with_unsettled_actions(rig):
+    await rig.outage_pause()
+    rig.control.unsettled = (unknown_action(rig.clock),)
+
+    await rig.run(600)
+
+    assert rig.state() == "paused"
+    assert "auto_resume" not in rig.events_of()
+    assert ("reconcile",) in rig.control.log  # settling was tried before giving up
+
+
+async def test_no_resume_while_interlocked(rig):
+    await rig.outage_pause()
+    rig.control.interlock = True
+
+    await rig.run(600)
+
+    assert rig.state() == "paused"
+    assert "auto_resume" not in rig.events_of()
+
+
+async def test_no_resume_while_controls_disabled(rig):
+    await rig.outage_pause()
+    rig.control.controls = False
+
+    await rig.run(600)
+
+    assert rig.state() == "paused"
+    assert "auto_resume" not in rig.events_of()
+
+
+async def test_observe_only_stage_resumes_with_controls_disabled(rig):
+    """Review focus 1: a run sheet that writes nothing does not need device controls."""
+    device = Ownership.DEVICE
+    observe_only = {
+        "channels": (
+            ChannelPlan(channel=Channel.LIGHT, ownership=device),
+            ChannelPlan(channel=Channel.EXHAUST, ownership=device),
+            ChannelPlan(channel=Channel.FAN, ownership=device),
+            ChannelPlan(channel=Channel.PUMP, ownership=Ownership.HOST, retained_level=0),
+        ),
+        "timed_actions": (),
+        "care_rules": (),
+        "end_actions": (),
+    }
+    await rig.outage_pause(**observe_only)
+    rig.control.controls = False
+
+    await rig.auto.step()
+    await rig.run(330)
+
+    assert rig.state() == "running"
+
+
+@pytest.mark.parametrize("untrusted", ["unsynced", "stepped"])
+async def test_no_resume_while_clock_untrusted(rig, untrusted):
+    """Review focus 2: the host says its clock is not synchronised, or wall time jumps."""
+    await rig.outage_pause()
+    await rig.auto.step()
+    await rig.run(150)  # half a window with a good clock
+    if untrusted == "unsynced":
+        rig.clock.synced = False
+    else:
+        rig.clock.jump(120)  # an NTP step or a manual change: no time passes
+
+    await rig.run(600)
+    assert rig.state() == "paused"
+
+    rig.clock.synced = False
+    await rig.auto.step()
+    rig.clock.synced = True  # the host reports a fresh synchronisation
+    await rig.run(290)
+    assert rig.state() == "paused"  # the window starts again from the synchronisation
+    await rig.run(40)
+    assert rig.state() == "running"
+
+
+async def test_no_resume_after_takeover(rig):
+    await rig.outage_pause()
+    await rig.auto.step()
+    assert "auto_resume_pending" in rig.open_codes()
+
+    await rig.workflow.takeover(STAGE, rig.op)  # how an operator keeps a stage from resuming
+    await rig.run(600)
+
+    assert rig.state() == "manual"
+    assert "auto_resume" not in rig.events_of()
+    assert "auto_resume_pending" not in rig.open_codes()
+
+
+async def test_no_resume_after_a_pause_signal_dropped_while_paused(rig):
+    await rig.outage_pause()
+    await rig.auto.step()
+    await rig.report(StageEventKind.ALERT_PAUSE)  # arrives while paused: dropped, still binding
+
+    await rig.run(600)
+
+    assert rig.state() == "paused"
+    assert "auto_resume" not in rig.events_of()
+    assert "auto_resume_pending" not in rig.open_codes()
+
+
+async def test_no_resume_for_an_operator_pause(rig):
+    await rig.running()
+    await rig.workflow.pause_stage(STAGE, rig.op, "checking the tent")
+
+    await rig.run(600)
+
+    assert rig.state() == "paused"
+    assert rig.raised == []
+
+
+# --- alerts --------------------------------------------------------------------------------------
+
+
+async def test_pending_alert_then_resumed_alert_naming_the_channels_put_back(rig):
+    await rig.outage_pause()
+    rig.control.diffs = (DIFF,)  # the light is off where the run sheet has it on
+
+    await rig.auto.step()
+    (pending,) = rig.raised_with("auto_resume_pending")
+    assert pending[:2] == ("auto_resume_pending", "info")
+    assert pending[3] == {
+        "stage_id": STAGE,
+        "reason": "disconnect_affects",
+        "window_seconds": WINDOW,
+    }
+    await rig.run(330)
+
+    assert rig.state() == "running"
+    assert "auto_resume_pending" not in rig.open_codes()
+    (resumed,) = [a for a in rig.book.open() if a.code == "auto_resumed"]
+    assert resumed.severity == "info" and resumed.scope == ("stage", STAGE)
+    assert resumed.params == {
+        "stage_id": STAGE,
+        "reason": "disconnect_affects",
+        "gap_seconds": 12300.0,
+        "channels": ["light"],
+    }
+    kinds = [row["kind"] for row in rig.workflow.interventions(EXPERIMENT)]
+    assert kinds == ["outage_realign"]
+
+
+async def test_resumed_alert_closes_when_the_stage_pauses_again(rig):
+    await rig.outage_pause()
+    await rig.auto.step()
+    await rig.run(330)
+    assert "auto_resumed" in rig.open_codes()
+
+    await rig.report(StageEventKind.DISCONNECT_AFFECTS, seconds=1200.0)
+    await rig.auto.step()
+
+    assert "auto_resumed" not in rig.open_codes()
+    assert len(rig.raised_with("auto_resume_pending")) == 2  # a new pause, a new notice
+
+
+async def test_expiry_raises_auto_resume_expired_with_the_failing_condition(rig):
+    await rig.outage_pause()
+    await rig.auto.step()
+    rig.control.is_connected = False  # the link never comes back
+
+    await rig.run(MAX_WAIT + 10, step=5.0)
+    assert rig.raised_with("auto_resume_expired") == []
+    await rig.report(StageEventKind.MAX_WAIT_EXPIRED)  # what the executor reports
+    await rig.run(AUTO_CHECK_SECONDS)
+
+    assert rig.events_of()[-1] == "max_wait_expired" and rig.state() == "paused"
+    (expired,) = [a for a in rig.book.open() if a.code == "auto_resume_expired"]
+    assert expired.severity == "critical"
+    assert expired.params == {"stage_id": STAGE, "condition": "link"}
+    assert "auto_resume_pending" not in rig.open_codes()
+
+    rig.control.is_connected = True  # too late: the wait is over, a person decides
+    await rig.run(600)
+    assert rig.state() == "paused"
+
+    await rig.workflow.resume_stage(STAGE, rig.op)
+    await rig.auto.step()
+    assert "auto_resume_expired" not in rig.open_codes()
+
+
+async def test_expiry_that_stops_the_stage_still_names_the_condition(rig):
+    await rig.outage_pause(on_expiry="stop")
+    await rig.auto.step()
+    rig.control.interlock = True
+
+    await rig.run(MAX_WAIT + 10, step=5.0)
+    await rig.report(StageEventKind.MAX_WAIT_EXPIRED)
+    await rig.auto.step()
+
+    assert rig.state() == "stopped"
+    (expired,) = rig.raised_with("auto_resume_expired")
+    assert expired[3] == {"stage_id": STAGE, "condition": "interlock"}
+
+
+# --- cost --------------------------------------------------------------------------------------
+
+
+async def test_device_read_at_most_every_30_seconds(rig):
+    await rig.outage_pause()
+    await rig.auto.step()
+    before = len(rig.control.expected_seen)
+
+    await rig.run(120)
+
+    reads = len(rig.control.expected_seen) - before
+    assert 4 <= reads <= 5
+
+
+# --- pieces ------------------------------------------------------------------------------------
+
+
+def reading(mono: float, value: float | None = 21.0, quality: str = "ok") -> Reading:
+    return Reading(sensor="temp", value=value, unit="C", at=0.0, mono=mono, quality=quality)
+
+
+def test_readings_fresh_needs_a_valid_reading_within_the_limit():
+    assert readings_fresh((reading(100.0),), 1000.0, 900.0)
+    assert not readings_fresh((reading(99.0),), 1000.0, 900.0)
+    assert not readings_fresh((), 1000.0, 900.0)
+    assert not readings_fresh((reading(990.0, value=None),), 1000.0, 900.0)
+    assert not readings_fresh((reading(990.0, quality="suspect"),), 1000.0, 900.0)
+    assert readings_fresh((reading(50.0), reading(990.0)), 1000.0, 900.0)
+
+
+def test_every_condition_has_console_text():
+    known = json.loads(KNOWN_CODES.read_text(encoding="utf-8"))
+    assert set(CONDITIONS) == set(known["autoResume.condition"])

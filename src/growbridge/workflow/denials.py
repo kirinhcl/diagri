@@ -254,6 +254,22 @@ def safety_conflict(stage_id: str, conflicts: Sequence[str]) -> Denied:
     )
 
 
+def controls_disabled() -> Denied:
+    return Denied(
+        "controls_disabled",
+        "device control is switched off in the local configuration",
+        reason="controls_disabled",
+    )
+
+
+def auto_irrigation_disabled() -> Denied:
+    return Denied(
+        "auto_irrigation_disabled",
+        "automatic irrigation is switched off in the local configuration",
+        reason="auto_irrigation_disabled",
+    )
+
+
 def pump_unconfirmed(device_id: str) -> Denied:
     return Denied(
         "interlock",
@@ -291,6 +307,16 @@ def stage_not_resumable(stage: StageRow) -> Denied:
         f"stage {stage.stage_id} is {stage.state.value}; it cannot resume",
         reason="stage_not_resumable",
         params=_stage(stage),
+    )
+
+
+def not_auto_resumable(stage_id: str) -> Denied:
+    return Denied(
+        "state",
+        f"stage {stage_id} is not paused by an outage, stale readings or a restart; "
+        "an operator must resume it",
+        reason="not_auto_resumable",
+        params={"stage_id": stage_id},
     )
 
 

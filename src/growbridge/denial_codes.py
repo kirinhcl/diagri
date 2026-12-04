@@ -41,6 +41,7 @@ _register(
     ("stage_not_startable", _STAGE),
     ("stage_not_pausable", _STAGE),
     ("stage_not_resumable", _STAGE),
+    ("not_auto_resumable", ("stage_id",)),
     ("stage_already_ended", _STAGE),
     ("stage_not_takeoverable", _STAGE),
     ("stage_not_in_manual", _STAGE),
@@ -110,6 +111,8 @@ _register(
     ("not_write_host", ("device_id",)),
 )
 _register("controls_disabled", ("controls_disabled", ()))
+_register("auto_irrigation_disabled", ("auto_irrigation_disabled", ()))
+_register("edge_guard", ("edge_guard_unavailable", ()))
 _register(
     "right_invalid",
     ("right_revoked", ("right_id",)),

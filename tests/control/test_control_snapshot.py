@@ -1,9 +1,9 @@
 """Snapshot of one AC5 channel's configuration block, and its whole-block restore."""
 
 import pytest
+from growbridge.control.snapshots import snapshot_digest
 
 from growbridge.archive.models import ActionState, Channel, RightKind
-from growbridge.control.service import snapshot_digest
 from growbridge.ports import Denied, RightScope
 
 DEVICE = "SIMULATED"

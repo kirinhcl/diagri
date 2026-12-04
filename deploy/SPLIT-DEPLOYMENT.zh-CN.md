@@ -70,6 +70,61 @@ systemctl --user restart diagri
 systemctl --user disable --now diagri
 ```
 
+## 升级到边缘协议 2（自动灌溉与边缘关泵）
+
+关泵守护需要边缘设备和服务器都升级：服务器按每次水泵运行向边缘设备存一条关泵指令
+（`arm`），边缘设备与服务器的会话结束时自己发出。协议 1 的旧边缘设备不认识这些操作，
+服务器不会向它们发送，每次水泵运行会因此被拒绝（拒绝码 `edge_guard`，消息码
+`edge_guard_unavailable`），不会开泵。所以顺序是：**先升级树莓派，再升级服务器**。
+
+1. 在树莓派上更新 `~/diagri-edge` 里的代码（用 `scripts/deploy_split.py` 重新安装，或把
+   同一版本的源代码放到那里），暂时不动服务器。旧服务器不会发 `arm`、`disarm`
+   和 `ack`，协议 2 的边缘设备只在 `connect` 回复里多带 `protocol`、`fired` 和
+   `fired_total` 三个字段，旧服务器忽略它们。
+2. 升级服务器之前，先确认树莓派上装好的是协议 2 的代码（服务器每次连接都在树莓派上新起
+   一个 `python -m growbridge.remote_ble`，所以下一次连接运行的就是装好的这份）。用你自己的
+   登录核对：
+
+   ```sh
+   ssh <pi-user>@<pi-host> 'grep -n "^EDGE_PROTOCOL" ~/diagri-edge/src/growbridge/remote_ble.py'
+   ```
+
+   应看到 `EDGE_PROTOCOL = 2`。
+3. 再升级服务器，重启服务，核对 `systemctl --user status diagri` 和工作台。然后从服务器的
+   日志确认正在运行的边缘设备讲协议 2。服务器每次连上边缘设备都记一行 INFO：
+
+   ```sh
+   journalctl --user -u diagri --no-pager | grep "Edge connected" | tail -n 3
+   ```
+
+   应看到 `Edge connected: protocol 2, <n> guard event(s) received of <m> logged`。如果看到
+   `Edge connected: protocol 1, no edge pump-off guard`，边缘设备还是旧代码，每次水泵运行都会
+   被拒绝并给出 `edge_guard`：回到第 1 步。一次连接最多报告最早的 200 条关泵事件（回复一行
+   不超过约 32 KiB）；`<m>` 大于 `<n>` 时，剩下的在之后的连接里陆续报告。
+4. 边缘设备的会话结束时（EOF、空闲 15 秒、操作出错、停止、SIGTERM 或 SIGHUP）会先发出
+   已存的关泵指令，并把 `{at, request_id, sent, error}` 写入边缘设备数据目录里的
+   `edge-guard.jsonl`；下一次连接时报告给服务器，服务器记为控制事件 `edge_pump_off`。
+5. `auto_irrigation` 默认是 `false`，升级不会改变它。水箱加了水、浇水时长确认之后，再在
+   `config.toml` 里改为 `true`（同时需要 `controls_enabled = true`），重启服务。
+
+保证的范围：水泵靠服务器的计时停下，或在边缘设备与服务器的会话丢失时靠边缘设备的关泵停下。
+它不覆盖树莓派到 AC5 的蓝牙中断，也不覆盖树莓派崩溃。
+
+### 回滚服务器
+
+升级服务器之前，先停服务并把数据目录整个复制一份，作为部署前的数据库备份
+（`~/diagri-backups/` 里的定时备份会被下一次备份覆盖，不能代替它）：
+
+```sh
+systemctl --user stop diagri
+cp -a ~/.local/share/diagri-server ~/diagri-predeploy-$(date +%F)
+```
+
+只换回旧代码（不动数据库）的回滚可行，前提是还没有任何运行单含自动作业（`automatic`），
+也没有任何作业记录是 `not_run`：新代码只新增了表 `wf_event_arrivals`，旧代码不读它，
+`wf_events` 的列和以前一样。一旦有了自动作业或 `not_run` 记录，旧代码读不懂它们，
+回滚时要把上面这份部署前的数据目录和旧代码一起恢复（之后记录的数据会丢失，先导出需要的部分）。
+
 ## 后续启用模型与控制
 
 模型需要单独的 API 凭据或另行接入推理后端。当前部署使用生产 `serve`，不是模拟器；

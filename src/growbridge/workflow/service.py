@@ -22,6 +22,7 @@ from growbridge.archive.models import (
 )
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import safety_contradictions
+from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
 from growbridge.ports import (
     Actor,
     ControlPort,
@@ -38,6 +39,7 @@ from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.curie import taxon_problems
 from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
+from growbridge.workflow.auto_resume import auto_resume_reason, pause_cause, pause_gap_seconds
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
@@ -106,6 +108,7 @@ PAUSE_KINDS = frozenset(
     }
 )
 UNCONFIRMED_KINDS = frozenset({K.PUMP_OFF_UNCONFIRMED, K.TRANSPORT_UNCONFIRMED})
+AUTO_RESUME_ID = "auto-resume"  # the `by` of a resume the system made itself
 log = logging.getLogger(__name__)
 Choice = Literal["redo", "next", "verify", "abort"]
 
@@ -460,7 +463,14 @@ class WorkflowService(StageRecovery):
         with self.idle_care.held_back() if self.idle_care else nullcontext():
             return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
 
+    def _check_controls(self, sheet: RunSheet) -> None:
+        if needs_device_writes(sheet) and not self.control.controls_enabled():
+            raise denials.controls_disabled()
+        if has_automatic_irrigation(sheet) and not self.control.auto_irrigation_enabled():
+            raise denials.auto_irrigation_disabled()
+
     def _check_startable(self, stage: StageRow, sheet: RunSheet) -> None:
+        self._check_controls(sheet)
         busy = self.device_tests and self.device_tests.open_test(stage.device_id)
         if busy:
             raise device_test_denials.unsettled(busy.greenhouse_id, busy.test_id)
@@ -475,18 +485,20 @@ class WorkflowService(StageRecovery):
             raise denials.device_busy(stage, other)
 
     async def _check_returnable(
-        self, stage: StageRow, sheet: RunSheet, actor: Actor, renew: bool = False
+        self, stage: StageRow, sheet: RunSheet, actor: Actor | None, renew: bool = False
     ) -> Renewal | None:
-        """What a stage needs before it returns to running (resume_stage, handback): a valid
-        approval, a clear pump interlock and no unsettled actions, checked in that order. An
-        approval that only the device capabilities outdated is renewed when the operator asked
-        (``renew``, with a recent re-authentication); the renewal is returned unwritten, for the
-        transition to record, so a later refusal leaves none."""
+        """What a stage needs before it returns to running (resume_stage, auto_resume_stage,
+        handback): a valid approval, device control where the run sheet needs it, a clear pump
+        interlock and no unsettled actions, checked in that order. An approval that only the
+        device capabilities outdated is renewed when the operator asked (``renew``, with a recent
+        re-authentication); the automatic path never asks, so it is refused like a plain resume.
+        The renewal is returned unwritten, for the transition to record, so a later refusal
+        leaves none."""
         renewal = None
         old = self.renewable_approval(stage.stage_id)
         if old is None:
             self._check_approval(stage, sheet)
-        elif renew:
+        elif renew and actor is not None:
             now = self.clock.now()
             require_operator(actor, now, recent=True)
             renewal = Renewal(old, self._approval_for(sheet, actor, now))
@@ -495,6 +507,7 @@ class WorkflowService(StageRecovery):
                 self.store.void_approvals(stage.stage_id, self.clock.now())
             message = "device capabilities changed; the run sheet can be renewed"
             raise denials.capabilities_changed(stage.stage_id, message, renewable=True)
+        self._check_controls(sheet)
         if self.control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
         if unsettled := await self.control.reconcile_unsettled():
@@ -542,20 +555,85 @@ class WorkflowService(StageRecovery):
         guard_stage(self.access, actor, stage)
         if stage.state is S.RUNNING:
             return self._runtime(stage)
+        return await self._resume(stage, actor, "resume", {"by": actor.id}, renew=renew_approval)
+
+    def auto_resume_reason_for(self, stage_id: str) -> str | None:
+        """The reason the latest pause may end by itself; None when a pause signal was dropped
+        since the stage stopped running (it arrived while the stage could not act on it)."""
+        return self._outage_reason(stage_id, auto_resume_reason)
+
+    def pause_cause_for(self, stage_id: str) -> str | None:
+        """The outage that caused the latest pause, also once it reached its longest wait; the
+        operator's resume and a restart's recovery may then put back what it changed."""
+        return self._outage_reason(stage_id, pause_cause)
+
+    def _outage_reason(
+        self, stage_id: str, read: Callable[[Sequence[dict]], str | None]
+    ) -> str | None:
+        history = self.store.history(stage_id)
+        reason = read(history)
+        if reason is None:
+            return None
+        left = next((r["at"] for r in reversed(history) if r["from"] == "running"), None)
+        if left is None:
+            return reason
+        kinds = {kind.value for kind in PAUSE_KINDS}
+        if self.store.dropped_events_since(stage_id, kinds, left):
+            return None
+        return reason
+
+    async def auto_resume_stage(self, stage_id: str, window_seconds: float) -> StageRuntime:
+        """The system ends a pause an outage, stale readings or a restart caused, once the
+        device is reachable again; any other pause is refused. Differences to the run sheet are
+        put back and recorded as an outage_realign intervention without an operator."""
+        stage = self.store.stage(stage_id)
+        history = self.store.history(stage_id)
+        reason = self.auto_resume_reason_for(stage_id) if stage.state is S.PAUSED else None
+        if reason is None:
+            raise denials.not_auto_resumable(stage_id)
+        detail: dict[str, Any] = {
+            "by": AUTO_RESUME_ID,
+            "reason": reason,
+            "window_seconds": window_seconds,
+        }
+        if (gap := pause_gap_seconds(history)) is not None:
+            detail["gap_seconds"] = gap
+        return await self._resume(stage, None, "auto_resume", detail, reason)
+
+    async def _resume(
+        self,
+        stage: StageRow,
+        by: Actor | None,
+        event: str,
+        detail: dict[str, Any],
+        auto_reason: str | None = None,
+        renew: bool = False,
+    ) -> StageRuntime:
+        """Paused to running, for resume_stage (by an operator) and auto_resume_stage (by=None).
+        After an outage-type pause the device is put back to the run sheet and the difference
+        recorded; after any other pause a difference refuses. ``renew``: the operator renews an
+        approval only the device capabilities outdated."""
         if stage.state is not S.PAUSED:
             raise denials.stage_not_resumable(stage)
         sheet = self._sheet(stage)
-        renewal = await self._check_returnable(stage, sheet, actor, renew_approval)
+        renewal = await self._check_returnable(stage, sheet, by, renew)
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
-        if diffs:
-            raise denials.device_differs_from_run_sheet(stage_id, diffs)
+        if auto_reason is None:
+            auto_reason = self.pause_cause_for(stage.stage_id)
+        if diffs and auto_reason is None:
+            raise denials.device_differs_from_run_sheet(stage.stage_id, diffs)
+        listed = [diff.model_dump(mode="json") for diff in diffs]
+        kind = "realigned" if by is not None else "outage_realign"
         plan = Plan(
             S.RUNNING,
-            "resume",
+            event,
             updates={"paused_at": None},
             grants=(Grant(RightKind.STAGE, "right_number"), *care_if_missing(stage)),
-            detail={"by": actor.id, **_renewed(renewal)},
-            extra=self._renewing(renewal),
+            detail={**detail, "differences": listed, **_renewed(renewal)},
+            extra=_chain(
+                self._intervention(stage, kind, by, {"differences": listed}) if diffs else None,
+                self._renewing(renewal),
+            ),
         )
         return self._runtime(await self._apply(stage, plan))
 
@@ -637,10 +715,12 @@ class WorkflowService(StageRecovery):
         return self._runtime(await self._apply(stage, plan)), diffs
 
     def _intervention(
-        self, stage: StageRow, kind: str, actor: Actor, detail: dict[str, Any]
+        self, stage: StageRow, kind: str, actor: Actor | None, detail: dict[str, Any]
     ) -> Hook:
+        operator = actor.id if actor is not None else None
+
         def record(_row: StageRow) -> None:
-            args = (stage.experiment_id, stage.stage_id, self.clock.now(), kind, actor.id)
+            args = (stage.experiment_id, stage.stage_id, self.clock.now(), kind, operator)
             self.store.add_intervention(*args, detail)
             names = ("experiment_id", "stage_id", "at", "kind", "operator")
             self._unsent.append({**dict(zip(names, args, strict=True)), "detail": detail})
@@ -762,7 +842,7 @@ class WorkflowService(StageRecovery):
     def _drop(self, event: StageEvent, stage: StageRow) -> None:
         args = (event.event_id, stage.stage_id, stage.round_id, event.kind.value, event.at)
         try:
-            self.store.record_event(*args, "dropped")
+            self.store.record_event(*args, "dropped", self.clock.now())
         except DuplicateEvent:
             return
 
@@ -957,7 +1037,7 @@ class WorkflowService(StageRecovery):
         with self.db.transaction():
             if event is not None:
                 args = (event.event_id, fresh.stage_id, fresh.round_id, event.kind.value, event.at)
-                self.store.record_event(*args, "applied")
+                self.store.record_event(*args, "applied", self.clock.now())
             updated = self.store.update_stage(fresh, **changes)
             # What the reporter saw (differences, reasons, request ids) is the only record of
             # why the stage changed. It never replaces what this service decided, except that

@@ -13,7 +13,7 @@ from growbridge.archive.models import (
     SafetyConfig,
     WriteRight,
 )
-from growbridge.control.service import snapshot_digest
+from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,
@@ -44,6 +44,8 @@ class FakeControl:
         self.reconcile_leaves: tuple[ActionRecord, ...] | None = None  # None: settle nothing
         self.conflicts: tuple[str, ...] = ()
         self.is_connected = True
+        self.controls: bool = True  # controls_enabled(): the local configuration's switch
+        self.auto_irrigation: bool = False  # auto_irrigation_enabled(): the second switch
         self.safety_config: SafetyConfig | None = make_safety(approved_by="op-1", approved_at=1.0)
         self.highest_version: int | None = self.safety_config.version  # settable, like the rest
         self.levels: dict[Channel, int] = {}
@@ -163,6 +165,12 @@ class FakeControl:
         self.log.append(("pump_off", trigger))
         return True
 
+    async def take_edge_events(self) -> tuple[dict, ...]:
+        return ()  # no edge between this control and its device
+
+    def recorded_edge_events(self) -> tuple[dict, ...]:
+        return ()
+
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
 
@@ -183,6 +191,12 @@ class FakeControl:
 
     def interlocked(self) -> bool:
         return self.interlock
+
+    def controls_enabled(self) -> bool:
+        return self.controls
+
+    def auto_irrigation_enabled(self) -> bool:
+        return self.auto_irrigation
 
     async def onsite_check(self, operator: str, note: str) -> None:
         self.unsettled = ()

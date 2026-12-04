@@ -12,7 +12,7 @@ recovered as "result unknown" and never replayed.
 import asyncio
 import logging
 import math
-from collections.abc import Awaitable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 from growbridge.archive.clock import Clock
@@ -29,7 +29,7 @@ from growbridge.archive.models import (
     WriteRight,
 )
 from growbridge.control import refusals, rights
-from growbridge.control.device import SENSORS, DeviceIO, Outcome
+from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
     FLAG_INTERLOCK,
     FLAG_TRANSPORT_STOPPED,
@@ -38,6 +38,8 @@ from growbridge.control.ledger import (
     Ledger,
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
+from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.snapshots import check_snapshot, snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,
@@ -74,6 +76,7 @@ class ControlService:
         self.ledger = Ledger(db)
         self.device = DeviceIO(bridge)
         self.gate = PriorityGate()
+        self.guard = PumpGuard(bridge, self.ledger, clock)  # the edge's pump-off (design 6.3)
         self._cycle: asyncio.Event | None = None  # set while an irrigation cycle is in flight
         # why the running cycle was ended before its time: (English text, code, params)
         self._cycle_ended: tuple[str, str, dict[str, Any]] | None = None
@@ -343,6 +346,12 @@ class ControlService:
     def interlocked(self) -> bool:
         return self.ledger.flag(FLAG_INTERLOCK)
 
+    def controls_enabled(self) -> bool:
+        return self.bridge.settings.controls_enabled
+
+    def auto_irrigation_enabled(self) -> bool:
+        return self.bridge.settings.auto_irrigation
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]:
         return tuple(self.ledger.unsettled())
 
@@ -360,6 +369,7 @@ class ControlService:
             self.ledger.set_flag(FLAG_TRANSPORT_STOPPED, True)
             self.ledger.event("onsite_check", {"operator": operator, "note": note}, now)
         self._publish(settled)
+        await self.guard.drop_kept()  # the pump was checked off on site
 
     def _settle_unknown(self, now: float, pump_only: bool = False) -> list[ActionRecord]:
         settled = []
@@ -411,7 +421,7 @@ class ControlService:
         )
 
     async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
-        _check_snapshot(request, snapshot)
+        check_snapshot(request, snapshot)
         content = {"request": request.model_dump(mode="json"), "snapshot": snapshot.block_digest}
         fingerprint = content_digest(content)
         known = self._known(request.request_id, fingerprint)
@@ -429,7 +439,7 @@ class ControlService:
             write = self.device.write_block(
                 snapshot.channel, snapshot.block, request.level, snapshot.power_block
             )
-            return self._settle(sent, await _guarded(write))
+            return self._settle(sent, await guarded(write))
 
     def _supersede_queued(self, channel: Channel) -> None:
         """A protection write has the last word: ordinary writes queued ahead of it on its channel
@@ -459,8 +469,12 @@ class ControlService:
             return known
         right = self._authorize(request, starts_pump=True, planned=planned)
         self._check_cooldown()
-        record = rights.intent(request, right, 1, self.clock.now())
-        self._save(record, fingerprint)
+        await self.guard.arm(request.request_id, self.device_id)  # refused: no intent, no write
+        try:
+            record = self._save(rights.intent(request, right, 1, self.clock.now()), fingerprint)
+        except BaseException:
+            await self.guard.end(request.request_id, keep=False)
+            raise
         return await self._run_cycle(record, request, seconds, planned)
 
     def _check_irrigation(self, request: ActionRequest, seconds: float) -> None:
@@ -500,7 +514,7 @@ class ControlService:
             self.ledger.recovery(),
             request.right_number,
         )
-        if starts_pump and not _may_irrigate(right, request, planned):
+        if starts_pump and not rights.may_irrigate(right, request, planned):
             raise refusals.right_wrong_kind(right.number)
         rights.check_scope(right, request)
         if not starts_pump:
@@ -545,6 +559,8 @@ class ControlService:
             self._authorize(request, starts_pump, planned)
             if starts_pump:
                 self._check_cooldown()
+                if not self.guard.holds(request.request_id):  # its session ended since the arm
+                    raise refusals.edge_guard_unavailable()
         except Denied as error:
             update = {
                 "state": ActionState.VOID,
@@ -561,7 +577,7 @@ class ControlService:
         return self._settle(sent, await self._write(sent.channel, sent.planned_level))
 
     async def _write(self, channel: Channel, level: int) -> Outcome:
-        return await _guarded(self.device.write(channel, level))
+        return await guarded(self.device.write(channel, level))
 
     def _settle(self, record: ActionRecord, outcome: Outcome) -> ActionRecord:
         update: dict[str, Any] = {
@@ -613,7 +629,8 @@ class ControlService:
     async def _run_cycle(
         self, record: ActionRecord, request: ActionRequest, seconds: float, planned: bool = False
     ) -> ActionRecord:
-        """ON under the gate, wait outside it, OFF under the gate; OFF always runs (7.6, 7.8)."""
+        """ON under the gate, wait outside it, OFF under the gate; OFF always runs (7.6, 7.8).
+        The edge's pump-off goes once OFF is confirmed (or ON never ran) and stays otherwise."""
         cycle = None
         try:
             async with self.gate.acquire(NORMAL):
@@ -628,7 +645,9 @@ class ControlService:
             if on.state is ActionState.CONFIRMED:
                 sent = sent.model_copy(update=await self._hold(cycle, seconds))
         finally:
-            if cycle is not None:
+            if cycle is None:  # the pump was not switched on
+                await self.guard.end(record.request_id, keep=False)
+            else:
                 off = Outcome(
                     ActionState.UNKNOWN, "pump off did not run", error_code="pump_off_unconfirmed"
                 )
@@ -637,9 +656,13 @@ class ControlService:
                         off = await self._switch_pump_off()
                         self._last_cycle_end = self.clock.monotonic()
                 finally:
-                    self._cycle = None
-                    if off.state is not ActionState.CONFIRMED:
+                    unconfirmed = off.state is not ActionState.CONFIRMED
+                    if unconfirmed:
                         self._set_interlock(sent.request_id)
+                    try:  # irrigating until the guard is settled; the run's record comes after
+                        await self.guard.end(record.request_id, keep=unconfirmed)
+                    finally:
+                        self._cycle = None
         if off.state is not ActionState.CONFIRMED:
             on = Outcome(
                 ActionState.UNKNOWN,
@@ -695,12 +718,20 @@ class ControlService:
         )
         if not confirmed:
             self._set_interlock(record.request_id)
-        elif self.transport_stopped():
+            return False
+        if self.transport_stopped():
             with self.db.transaction():
                 settled = self._settle_unknown(self.clock.now(), pump_only=True)
                 self.ledger.set_flag(FLAG_INTERLOCK, False)
             self._publish(settled)
-        return confirmed
+        await self.guard.drop_kept()
+        return True
+
+    async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
+        return await self.guard.take_events()  # each edge report recorded once: pump_guard.py
+
+    def recorded_edge_events(self) -> tuple[dict[str, Any], ...]:
+        return self.guard.recorded()
 
     async def reconcile_unsettled(self) -> tuple[ActionRecord, ...]:
         """Read the device back and settle unknown non-pump actions as applied or not applied."""
@@ -758,48 +789,3 @@ class ControlService:
                 self.sink.append_action(record)
             except Exception:
                 log.exception("record sink rejected action %s", record.request_id)
-
-
-async def _guarded(write: Awaitable[Outcome]) -> Outcome:
-    """A device write's outcome; an unexpected exception becomes an UNKNOWN outcome."""
-    try:
-        return await write
-    except Exception as error:
-        log.exception("device write failed unexpectedly")
-        return Outcome(
-            ActionState.UNKNOWN,
-            f"{type(error).__name__}: {error}",
-            error_code="internal_error",
-        )
-
-
-def snapshot_digest(
-    channel: Channel, block: Mapping[str, Any], power_block: Mapping[str, Any] | None = None
-) -> str:
-    """A snapshot's content digest; the power block counts only when there is one, so a
-    snapshot without it keeps the digest it always had."""
-    content: dict[str, Any] = {"channel": channel.value, "block": dict(block)}
-    if power_block is not None:
-        content["power_block"] = dict(power_block)
-    return content_digest(content)
-
-
-def _check_snapshot(request: ActionRequest, snapshot: ChannelSnapshot) -> None:
-    expected = snapshot_digest(snapshot.channel, snapshot.block, snapshot.power_block)
-    if snapshot.block_digest != expected:
-        raise refusals.restore_invalid("the snapshot was changed")
-    if request.channel is not snapshot.channel or request.level != (snapshot.level or 0):
-        raise refusals.restore_invalid("the request does not match the snapshot")
-
-
-def _may_irrigate(right: WriteRight, request: ActionRequest, planned: bool) -> bool:
-    """A manual or test right may irrigate; the stage right only for a planned irrigation of its
-    stage."""
-    if right.kind in rights.OPERATOR_KINDS:
-        return True
-    return (
-        planned
-        and right.kind is RightKind.STAGE
-        and request.stage_id is not None
-        and request.stage_id == right.stage_id
-    )

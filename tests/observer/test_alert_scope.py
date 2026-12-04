@@ -108,7 +108,10 @@ def _runtime(book, waiting=(), expired=()):
     return SimpleNamespace(
         book=book,
         clock=FakeClock(),
-        workflow=SimpleNamespace(waiting_stages=lambda: list(waiting)),
+        workflow=SimpleNamespace(
+            waiting_stages=lambda: list(waiting),
+            auto_resume_reason_for=lambda _stage_id: None,  # each pause waits for a person
+        ),
         tasks=SimpleNamespace(expire=lambda _now: list(expired)),
         alert=lambda kind, key, message, severity="critical", scope=None, **fields: (
             book.raise_alert(kind, key, severity, message, scope, **fields)

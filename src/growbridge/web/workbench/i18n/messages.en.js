@@ -73,6 +73,25 @@ export default {
   "msg.alert.stage_waiting": "A stage stopped by itself. Cause: {event}. State now: {state}.",
   "msg.alert.stage_waiting.action":
     "Open the stage page, deal with the reason shown, then continue the stage.",
+  "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
+  "msg.alert.write_refused.action":
+    "Remove that reason (for example, switch device control on); the alert closes once that channel is written again.",
+  "msg.alert.auto_resume_pending":
+    "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
+  "msg.alert.auto_resume_pending.action":
+    "To keep it paused, use “Take over by hand” on the stage page.",
+  "msg.alert.auto_resumed":
+    "A stage resumed by itself after the device stayed reachable again. Gap: {gap_seconds}. Channels put back to the run sheet: {channels}.",
+  "msg.alert.auto_resumed.action":
+    "Nothing to do; the stage history lists what was put back.",
+  "msg.alert.auto_resume_expired":
+    "A stage did not resume by itself before its longest wait ran out. Condition that failed last: {condition}.",
+  "msg.alert.auto_resume_expired.action":
+    "Open the stage page, deal with that condition, then resume the stage or take it over.",
+  "msg.alert.auto_irrigation_missed":
+    "An automatic irrigation due at {due_at} did not run within its two-hour window. {condition}",
+  "msg.alert.auto_irrigation_missed.action":
+    "Water by hand if the plants need it, or start it from the stage's task list if it may still be made up; then deal with the condition.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",
   "msg.alert.task_deadline.action": "Open this task in its project; finish it or close it.",
   "msg.alert.device_test_restore_failed": "A device test could not put the settings back: {channel}.",
@@ -187,6 +206,10 @@ export default {
     "Someone must be on site every day at {at_local} to start a {seconds} watering run.",
   "msg.finding.manual_task.irrigation.action":
     "Make sure someone is there at that time to start it from the stage page.",
+  "msg.finding.manual_task.automatic_irrigation":
+    "The host starts a {seconds} watering run by itself every day at {at_local}, if automatic irrigation is on in the local configuration.",
+  "msg.finding.manual_task.automatic_irrigation.action":
+    "Check that automatic irrigation is turned on locally and that the run is safe to start without anyone present.",
   "msg.finding.no_evidence":
     "{source_kind} {source} has no evidence card or user input behind it.",
   "msg.finding.no_evidence.action":
@@ -337,6 +360,9 @@ export default {
   "msg.task_end.pump_off_interlock.action": "Find out why the interlock acted.",
   "msg.task_end.pump_off_watchdog": "The pump watchdog switched the pump off, so the irrigation ended early.",
   "msg.task_end.pump_off_watchdog.action": "Find out why the watchdog acted.",
+  "msg.task_end.edge_pump_off":
+    "The edge switched the pump off at {off_at} (edge clock) when it lost the server, so the irrigation ended early.",
+  "msg.task_end.edge_pump_off.action": "Check the link to the edge; water by hand if the plants need it.",
   "msg.task_end.pump_off_unconfirmed":
     "The pump was not confirmed off, so it may still be on; the interlock keeps the pump locked.",
   "msg.task_end.pump_off_unconfirmed.action": "Switch the pump off by hand on site.",

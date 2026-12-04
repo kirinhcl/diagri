@@ -127,7 +127,23 @@ def folder_trusted(path: Path, uid: int) -> bool:
     return stat.S_ISDIR(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o077
 
 
-class NativeTransport:
+class NoEdgeGuard:
+    """Guard members for a transport that owns its radio: no edge link, so nothing to arm."""
+
+    guard_required = False
+    edge_events: tuple[dict, ...] = ()
+
+    async def arm(self, command: dict, request_id: str) -> bool:
+        return True
+
+    async def disarm(self) -> bool:
+        return True
+
+    async def ack_events(self) -> None:
+        return None
+
+
+class NativeTransport(NoEdgeGuard):
     """macOS transport. ``halt`` confirms the old helper process (and so its BLE session) ended.
 
     ``run_root``, ``halt_timeout``, ``poll_interval``, ``spawn``, ``pid_alive`` and
@@ -357,7 +373,7 @@ class NativeTransport:
         self.connected = False
 
 
-class BleakTransport:
+class BleakTransport(NoEdgeGuard):
     def __init__(self, device: str, data_dir: Path, *, halt_timeout: float = HALT_TIMEOUT_SECONDS):
         self.device = device
         self.halt_timeout = halt_timeout

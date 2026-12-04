@@ -1,0 +1,393 @@
+"""A pause an outage, stale readings or a restart caused ends by itself after a stable window.
+
+The runtime calls ``auto_step`` every tick, right after the recovery check. ``AutoResume`` watches
+the active stage while it is paused and ``WorkflowService.auto_resume_reason_for`` (the one gate
+for that question) says the pause may end by itself. Every tick it looks at what costs nothing:
+the link, fresh readings, the pump interlock, the device-control switch, the clock and the
+longest wait. At most every ``AUTO_CHECK_SECONDS`` it asks the workflow again and, while the cheap
+conditions hold, reads the device: its state must be readable and no action may stay unsettled.
+The stable window starts at the first read where everything holds and starts over whenever any
+condition fails; once it has held for the run sheet's ``sampling.interval_seconds`` the stage
+goes back to running through ``auto_resume_stage``, which runs every resume check again (a
+refusal counts as a failed condition).
+
+Alerts, scoped to the stage and keyed by its id:
+
+- ``auto_resume_pending`` (info): a pause that may end by itself; closed when that pause ends.
+- ``auto_resumed`` (info): the system resumed the stage; closed when the stage stops running.
+- ``auto_resume_expired`` (critical): the longest wait ran out first. ``condition`` names the
+  condition that failed last (``window`` when none failed but the window had not passed yet);
+  closed when the stage moves on. The longest wait itself is never named: near its end the
+  window cannot complete, and the alert must say what kept the stage paused before that.
+
+The same step also hands the edge's pump-off reports to ``EdgePumpOffs`` (``edge_pump_off.py``),
+which records what they change in the stage records, and runs the planned irrigations marked
+automatic through ``AutoIrrigation`` (``auto_irrigation.py``).
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from growbridge.archive.clock import Clock
+from growbridge.auto_irrigation import AutoIrrigation
+from growbridge.edge_pump_off import EdgePumpOffs
+from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
+from growbridge.executor.outage import ClockTrust
+from growbridge.observer.alerts import AlertHook, Scope
+from growbridge.planning.writes import needs_device_writes
+from growbridge.ports import ControlPort, Denied, StageRuntime
+from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.states import StageState
+
+if TYPE_CHECKING:
+    from growbridge.runtime import Runtime
+
+log = logging.getLogger(__name__)
+
+PENDING, RESUMED, EXPIRED = "auto_resume_pending", "auto_resumed", "auto_resume_expired"
+EXPIRY_EVENT = "max_wait_expired"
+RESUME_EVENT = "auto_resume"
+DEADLINE = "max_wait"  # resets the window like any condition, but is never the one named
+CONDITIONS = (
+    "link",
+    "readings",
+    "interlock",
+    "controls",
+    "clock",
+    "state_unreadable",
+    "unsettled",
+    "refused",
+    "window",
+)
+_ATTRIBUTE = "_auto_resume"  # the runtime's AutoResume lives on it (runtime.py has no lines left)
+_EDGE = "_edge_pump_offs"  # and so does its EdgePumpOffs
+_IRRIGATION = "_auto_irrigation"  # and its AutoIrrigation
+
+Signature = tuple[str, StageState, float | None] | None
+
+
+@dataclass
+class _Watch:
+    """One pause that may end by itself, and where its stable window stands (monotonic)."""
+
+    stage_id: str
+    paused_at: float | None
+    reason: str
+    window: float
+    trust: ClockTrust
+    since: float | None = None  # the window started here; None while a condition fails
+    looked: float | None = None  # the workflow was last asked about the pause here
+    read: float | None = None  # the device was last read here
+    failing: str | None = None  # the condition that failed last
+
+
+class AutoResume:
+    def __init__(
+        self,
+        workflow: WorkflowService,
+        control: ControlPort,
+        clock: Clock,
+        alert: AlertHook,
+        resolve: Callable[[str, str, Scope | None], bool],
+    ):
+        self._workflow = workflow
+        self._control = control
+        self._clock = clock
+        self._alert = alert
+        self._resolve = resolve
+        self._watch: _Watch | None = None
+        self._passed: tuple[str, float | None] | None = None  # a pause that may not end by itself
+        self._resumed: str | None = None  # the stage whose auto_resumed alert is open
+        self._expired: tuple[str, Signature] | None = None  # open expiry: stage, where it stood
+        self._first = True
+
+    async def step(self) -> None:
+        stage = self._workflow.active_stage()
+        if self._first:
+            self._first = False
+            self._adopt(stage)
+        self._close_settled(stage)
+        if self._watch is not None and not _same_pause(self._watch, stage):
+            self._end(self._watch, stage)
+        if stage is None or stage.state is not StageState.PAUSED:
+            return
+        watch = self._watch or self._begin(stage)
+        if watch is not None:
+            await self._observe(watch, stage)
+
+    # --- alerts that outlive a pause -----------------------------------------------------------
+
+    def _adopt(self, stage: StageRuntime | None) -> None:
+        """A new process has not seen the pause or resume an earlier one alerted about, so those
+        alerts close; an expiry the stage still stands in stays open."""
+        if stage is None:
+            return
+        stage_id, scope = stage.stage_id, _scope(stage.stage_id)
+        self._resolve(PENDING, stage_id, scope)
+        self._resolve(RESUMED, stage_id, scope)
+        if self._expired_last(stage_id):
+            self._expired = (stage_id, _signature(stage))
+        else:
+            self._resolve(EXPIRED, stage_id, scope)
+
+    def _close_settled(self, stage: StageRuntime | None) -> None:
+        if self._resumed is not None and not _running(stage, self._resumed):
+            self._resolve(RESUMED, self._resumed, _scope(self._resumed))
+            self._resumed = None
+        if self._expired is not None and self._expired[1] != _signature(stage):
+            self._resolve(EXPIRED, self._expired[0], _scope(self._expired[0]))
+            self._expired = None
+
+    def _expired_last(self, stage_id: str) -> bool:
+        history = self._workflow.history(stage_id)
+        return bool(history) and history[-1]["event"] == EXPIRY_EVENT
+
+    # --- one pause -----------------------------------------------------------------------------
+
+    def _begin(self, stage: StageRuntime) -> _Watch | None:
+        key = (stage.stage_id, stage.paused_at)
+        if key == self._passed:
+            return None
+        reason = self._workflow.auto_resume_reason_for(stage.stage_id)
+        if reason is None:
+            self._passed = key
+            return None
+        window = stage.run_sheet.sampling.interval_seconds
+        watch = _Watch(stage.stage_id, stage.paused_at, reason, window, ClockTrust(self._clock))
+        self._watch = watch
+        message = (
+            f"Stage {stage.stage_id} paused ({reason}); it resumes by itself once the device has "
+            f"stayed reachable for {window:g} s, unless an operator takes it over"
+        )
+        params = {"stage_id": stage.stage_id, "reason": reason, "window_seconds": window}
+        log.info("%s", message)
+        scope = _scope(stage.stage_id)
+        self._alert(
+            PENDING,
+            stage.stage_id,
+            message,
+            "info",
+            scope,
+            code="auto_resume_pending",
+            params=params,
+        )
+        return watch
+
+    def _end(self, watch: _Watch, stage: StageRuntime | None) -> None:
+        """The pause ended other than by this watcher, or may no longer end by itself; when the
+        longest wait ran out, say which condition failed last."""
+        self._watch = None
+        self._passed = (watch.stage_id, watch.paused_at)
+        self._resolve(PENDING, watch.stage_id, _scope(watch.stage_id))
+        if not self._expired_last(watch.stage_id):
+            return
+        condition = watch.failing or "window"
+        message = (
+            f"Stage {watch.stage_id} did not resume by itself before its longest wait ran out; "
+            f"the condition that failed last: {condition}"
+        )
+        params = {"stage_id": watch.stage_id, "condition": condition}
+        log.warning("%s", message)
+        scope = _scope(watch.stage_id)
+        self._alert(
+            EXPIRED,
+            watch.stage_id,
+            message,
+            "critical",
+            scope,
+            code="auto_resume_expired",
+            params=params,
+        )
+        self._expired = (watch.stage_id, _signature(stage))
+
+    async def _observe(self, watch: _Watch, stage: StageRuntime) -> None:
+        mono = self._clock.monotonic()
+        trusted = watch.trust.observe()  # every tick, so a clock step between reads is seen
+        failed = self._quick_failure(stage, mono, trusted)
+        if failed is not None:
+            _fail(watch, failed)
+        if _due(watch.looked, mono):
+            watch.looked = mono
+            if self._workflow.auto_resume_reason_for(stage.stage_id) is None:
+                self._end(watch, stage)
+                return
+        if failed is not None or not _due(watch.read, mono):
+            return
+        watch.read = mono
+        try:
+            failed = await self._device_failure(stage)
+        except Exception:
+            _fail(watch, "state_unreadable")  # an error is not a pass; the tick reports it
+            raise
+        if failed is not None:
+            _fail(watch, failed)
+            return
+        if watch.since is None:
+            watch.since = mono  # the first read where everything holds starts the window
+        if mono - watch.since >= watch.window:
+            await self._resume(watch)
+
+    def _quick_failure(self, stage: StageRuntime, mono: float, trusted: bool) -> str | None:
+        """The first condition that does not hold among those that cost no device read."""
+        sheet, control = stage.run_sheet, self._control
+        if not control.connected():
+            return "link"
+        if not readings_fresh(control.readings(), mono, sheet.sampling.max_gap_seconds):
+            return "readings"
+        if control.interlocked():
+            return "interlock"
+        if needs_device_writes(sheet) and not control.controls_enabled():
+            return "controls"
+        if not trusted:
+            return "clock"
+        paused_at = stage.paused_at
+        if paused_at is not None and self._clock.now() - paused_at >= sheet.max_wait_seconds:
+            return DEADLINE
+        return None
+
+    async def _device_failure(self, stage: StageRuntime) -> str | None:
+        """Read the device: its state must be readable and no action may stay unsettled."""
+        expected = stage.run_sheet.expected_levels(self._clock.now())
+        try:
+            await self._control.differences(expected)
+        except Denied:
+            return "state_unreadable"
+        if await self._control.reconcile_unsettled():
+            return "unsettled"
+        return None
+
+    async def _resume(self, watch: _Watch) -> None:
+        stage_id = watch.stage_id
+        try:
+            await self._workflow.auto_resume_stage(stage_id, watch.window)
+        except Denied as refusal:
+            log.warning("stage %s did not resume by itself: %s", stage_id, refusal)
+            _fail(watch, "refused")
+            return
+        self._watch = None
+        self._resolve(PENDING, stage_id, _scope(stage_id))
+        detail = self._resume_detail(stage_id)
+        channels = list(dict.fromkeys(d["channel"] for d in detail.get("differences", [])))
+        reason = detail.get("reason", watch.reason)
+        message = (
+            f"Stage {stage_id} resumed by itself ({reason}); channels put back to the run "
+            f"sheet: {', '.join(channels) or 'none'}"
+        )
+        params = {
+            "stage_id": stage_id,
+            "reason": reason,
+            "gap_seconds": detail.get("gap_seconds"),
+            "channels": channels,
+        }
+        log.info("%s", message)
+        scope = _scope(stage_id)
+        self._alert(RESUMED, stage_id, message, "info", scope, code="auto_resumed", params=params)
+        self._resumed = stage_id
+
+    def _resume_detail(self, stage_id: str) -> dict[str, Any]:
+        rows = self._workflow.history(stage_id)
+        found = next((row for row in reversed(rows) if row["event"] == RESUME_EVENT), None)
+        return dict(found["detail"]) if found is not None else {}
+
+
+async def auto_step(runtime: "Runtime") -> None:
+    """The runtime's auto step: AutoResume, the edge's pump-off reports (``EdgePumpOffs``), then
+    the automatic irrigation (``AutoIrrigation``). Each runs even when an earlier one failed; the
+    first failure is raised for the tick to report, a later one is logged. All three are made on
+    the first tick and kept on the runtime."""
+    auto = getattr(runtime, _ATTRIBUTE, None)
+    if auto is None:
+        auto = AutoResume(
+            runtime.workflow, runtime.control, runtime.clock, runtime._alert, runtime.resolve_alert
+        )
+        setattr(runtime, _ATTRIBUTE, auto)
+    edge = getattr(runtime, _EDGE, None)
+    if edge is None:
+        edge = EdgePumpOffs(runtime.workflow, runtime.control, runtime.archive, runtime.clock)
+        setattr(runtime, _EDGE, edge)
+    failure: Exception | None = None
+    for part in (auto.step, edge.step, _irrigation(runtime).step):
+        try:
+            await part()
+        except Exception as error:  # a cancellation is not caught: a stopped runtime stops here
+            if failure is not None:
+                log.exception("a further part of the auto step failed")
+            failure = failure or error
+    if failure is not None:
+        raise failure
+
+
+async def stop_auto(runtime: "Runtime") -> None:
+    """End the automatic irrigation in flight while the bridge is still open, so its pump-off
+    reaches the device (a transport that owns its radio has no edge guard to switch the pump off
+    later). Calling it again does nothing."""
+    irrigation = getattr(runtime, _IRRIGATION, None)
+    if irrigation is not None:
+        await irrigation.stop()
+
+
+def before_bridge_closes(
+    runtime: "Runtime", *tasks: "asyncio.Task[Any] | None"
+) -> Callable[[], Awaitable[None]]:
+    """``serve``'s shutdown hook for the app's lifespan, which runs it before it stops the bridge
+    (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): cancel ``tasks`` (the ticker, so
+    no tick starts another automatic run), then ``stop_auto``."""
+
+    async def hook() -> None:
+        running = [task for task in tasks if task is not None]
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+        await stop_auto(runtime)
+
+    return hook
+
+
+def _irrigation(runtime: "Runtime") -> AutoIrrigation:
+    irrigation = getattr(runtime, _IRRIGATION, None)
+    if irrigation is None:
+        irrigation = AutoIrrigation(
+            runtime.workflow,
+            runtime.control,
+            runtime.archive,
+            runtime.clock,
+            runtime._alert,
+            runtime.settings,
+            runtime.resolve_alert,
+        )
+        setattr(runtime, _IRRIGATION, irrigation)
+    return irrigation
+
+
+def _due(last: float | None, mono: float) -> bool:
+    return last is None or mono - last >= AUTO_CHECK_SECONDS
+
+
+def _fail(watch: _Watch, condition: str) -> None:
+    watch.since = None
+    if condition != DEADLINE:
+        watch.failing = condition
+
+
+def _scope(stage_id: str) -> Scope:
+    return ("stage", stage_id)
+
+
+def _signature(stage: StageRuntime | None) -> Signature:
+    return None if stage is None else (stage.stage_id, stage.state, stage.paused_at)
+
+
+def _same_pause(watch: _Watch, stage: StageRuntime | None) -> bool:
+    return (
+        stage is not None
+        and stage.stage_id == watch.stage_id
+        and stage.state is StageState.PAUSED
+        and stage.paused_at == watch.paused_at
+    )
+
+
+def _running(stage: StageRuntime | None, stage_id: str) -> bool:
+    return stage is not None and stage.stage_id == stage_id and stage.state is StageState.RUNNING

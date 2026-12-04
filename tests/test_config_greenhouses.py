@@ -11,6 +11,11 @@ def settings(**fields) -> Settings:
     return Settings(device="AC5-LOCAL", token="t" * 32, data_dir="/tmp/unused", **fields)
 
 
+def test_settings_default_auto_irrigation_false():
+    assert settings().auto_irrigation is False
+    assert settings(controls_enabled=True).auto_irrigation is False
+
+
 def test_default_registry_is_the_local_device():
     registry = settings().greenhouse_registry()
 

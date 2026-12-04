@@ -8,7 +8,7 @@ Column names in dynamic SQL come from model field names, never from caller input
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
@@ -78,6 +78,9 @@ STEPS = (
     "CREATE TABLE wf_round_choices(id INTEGER PRIMARY KEY AUTOINCREMENT, round_id TEXT NOT NULL,"
     " stage_id TEXT, choice TEXT NOT NULL, actor TEXT NOT NULL, at REAL NOT NULL)",
     "CREATE INDEX wf_round_choices_round ON wf_round_choices(round_id)",
+    # when the service recorded an event; ``wf_events.at`` is when the reporter saw it. A side
+    # table, so wf_events keeps the shape older code inserts into by position.
+    "CREATE TABLE wf_event_arrivals(event_id TEXT PRIMARY KEY, recorded_at REAL NOT NULL)",
 )
 FINISHED_STATES = (StageState.ENDED, StageState.STOPPED)
 
@@ -604,6 +607,22 @@ class WorkflowStore:
     def event_seen(self, event_id: str) -> bool:
         return self.db.one("SELECT 1 FROM wf_events WHERE event_id = ?", (event_id,)) is not None
 
+    def dropped_events_since(
+        self, stage_id: str, kinds: Collection[str], since: float
+    ) -> tuple[str, ...]:
+        """Kinds of this stage's dropped events in `kinds` that reached the service at or after
+        `since`, oldest first. Rows from before arrival was dated count by the reporter's time."""
+        wanted = tuple(kinds)
+        rows = self.db.query(
+            "SELECT e.kind FROM wf_events e"
+            " LEFT JOIN wf_event_arrivals a ON a.event_id = e.event_id"
+            " WHERE e.stage_id = ? AND e.outcome = 'dropped'"
+            f" AND e.kind IN ({_marks(len(wanted))}) AND COALESCE(a.recorded_at, e.at) >= ?"
+            " ORDER BY COALESCE(a.recorded_at, e.at), e.rowid",
+            (stage_id, *wanted, since),
+        )
+        return tuple(row["kind"] for row in rows)
+
     def record_event(
         self,
         event_id: str,
@@ -612,12 +631,20 @@ class WorkflowStore:
         kind: str,
         at: float,
         outcome: str,
+        recorded_at: float | None = None,
     ) -> None:
         try:
-            self.db.execute(
-                "INSERT INTO wf_events VALUES (?, ?, ?, ?, ?, ?)",
-                (event_id, stage_id, round_id, kind, at, outcome),
-            )
+            with self.db.transaction():
+                self.db.execute(
+                    "INSERT INTO wf_events(event_id, stage_id, round_id, kind, at, outcome)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (event_id, stage_id, round_id, kind, at, outcome),
+                )
+                if recorded_at is not None:
+                    self.db.execute(
+                        "INSERT INTO wf_event_arrivals(event_id, recorded_at) VALUES (?, ?)",
+                        (event_id, recorded_at),
+                    )
         except sqlite3.IntegrityError as error:
             raise DuplicateEvent(event_id) from error
 
@@ -736,7 +763,7 @@ class WorkflowStore:
         try:
             with self.db.transaction():
                 outcome = "applied" if applies else "dropped"
-                self.record_event(event_id, None, round_id, kind, now, outcome)
+                self.record_event(event_id, None, round_id, kind, now, outcome, now)
                 if applies:
                     return self.update_round(round_id, state=target, **changes).state
         except DuplicateEvent:

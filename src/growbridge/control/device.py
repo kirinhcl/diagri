@@ -7,8 +7,9 @@ instant state (``getDevSta``) and the channel mode (``getConfigFile``).
 
 import asyncio
 import copy
+import logging
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
@@ -17,6 +18,7 @@ from growbridge.outlets import light_powered, outlet_on, outlet_state
 from growbridge.ports import Capabilities, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
 
+log = logging.getLogger(__name__)
 MODULES: dict[Channel, str] = {
     Channel.LIGHT: "light",
     Channel.EXHAUST: "blower",
@@ -61,6 +63,19 @@ class Outcome(NamedTuple):
 
 
 CONFIRMED = Outcome(ActionState.CONFIRMED)
+
+
+async def guarded(write: Awaitable[Outcome]) -> Outcome:
+    """A device write's outcome; an unexpected exception becomes an UNKNOWN outcome."""
+    try:
+        return await write
+    except Exception as error:
+        log.exception("device write failed unexpectedly")
+        return Outcome(
+            ActionState.UNKNOWN,
+            f"{type(error).__name__}: {error}",
+            error_code="internal_error",
+        )
 
 
 class DeviceIO:
