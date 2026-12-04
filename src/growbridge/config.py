@@ -101,6 +101,11 @@ class Settings(BaseModel):
     export_max_bytes: int = Field(default=1_000_000_000, gt=0)
     fan_outlet: int = Field(default=3, ge=1, le=5)
     retention_days: int = Field(default=30, ge=1, le=365)
+    # Optional Linux edge radio. SSH keys and known_hosts are provisioned separately.
+    ble_ssh_host: str = Field(default="", pattern=r"^([A-Za-z0-9][A-Za-z0-9_.@:-]*)?$")
+    ble_ssh_python: str = ""
+    ble_ssh_identity: Path | None = None
+    ble_ssh_known_hosts: Path | None = None
     # Auto Research (off by default: the daemon then behaves exactly as before).
     auto_research: bool = False
     lan_hosts: list[str] = Field(default_factory=list)  # addresses of the on-site entry
@@ -144,6 +149,8 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def _registry_fits(self) -> "Settings":
+        if self.ble_ssh_host and not Path(self.ble_ssh_python).is_absolute():
+            raise ValueError("ble_ssh_python must be an absolute path on the edge device")
         houses = self.greenhouses
         for field in ("id", "device_id"):
             values = [getattr(house, field) for house in houses]
@@ -179,6 +186,9 @@ def load(path: Path | None = None) -> Settings:
         values["backup_dir"] = Path(values["backup_dir"]).expanduser()
     if values.get("compute_templates_dir") is not None:
         values["compute_templates_dir"] = Path(values["compute_templates_dir"]).expanduser()
+    for key in ("ble_ssh_identity", "ble_ssh_known_hosts"):
+        if values.get(key) is not None:
+            values[key] = Path(values[key]).expanduser()
     settings = Settings(**values)
     mapping = [
         settings.pump_outlet,
