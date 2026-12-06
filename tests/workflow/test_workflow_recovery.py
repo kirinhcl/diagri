@@ -117,7 +117,7 @@ async def test_stage_recovery_check_from_paused_goes_back_to_paused(world):
     assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
 
 
-@pytest.mark.parametrize("breakage", ["not_stopped", "interlock", "unsettled", "differences"])
+@pytest.mark.parametrize("breakage", ["not_stopped", "interlock", "unsettled"])
 async def test_stage_recovery_check_stays_while_a_condition_fails(world, control, breakage):
     await restarted(world, "running")
     if breakage == "not_stopped":
@@ -126,10 +126,85 @@ async def test_stage_recovery_check_stays_while_a_condition_fails(world, control
         control.interlock = True
     if breakage == "unsettled":
         control.unsettled = (unknown_action(world),)
-    if breakage == "differences":
-        control.diffs = (lost_difference(),)
     runtime = await world.svc.try_exit_recovery("stage-1")
     assert runtime.state.value == "recovery_check"
+
+
+async def test_running_stage_leaves_recovery_check_despite_differences(world, control):
+    await restarted(world, "running")
+    control.diffs = (lost_difference(),)
+    runtime = await world.svc.try_exit_recovery("stage-1")
+    assert runtime.state.value == "paused"
+    assert world.svc.history("stage-1")[-1]["event"] == "recovery_exit"
+
+
+async def test_stage_restarted_twice_while_running_leaves_despite_differences(world, control):
+    await restarted(world, "running")
+    await world.svc.on_restart()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+
+async def test_unreadable_state_keeps_recovery_check(world, control):
+    await restarted(world, "running")
+    control.differences_error = Denied("unreadable", "device state cannot be read")
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+async def test_paused_by_external_change_still_needs_a_match(world, control):
+    await world.running()
+    await world.report(Kind.EXTERNAL_CHANGE)
+    await world.svc.on_restart()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+    control.diffs = ()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+
+async def test_paused_by_disconnect_leaves_despite_differences(world, control):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+    await world.svc.on_restart()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+
+async def test_restore_from_backup_still_goes_to_review(world, control):
+    await world.running()
+    control.bump_recovery("restore")
+    await world.svc.on_recovery_bump()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "pending_review"
+
+
+async def test_restore_from_backup_with_differences_stays_in_recovery_check(world, control):
+    await world.running()
+    control.bump_recovery("restore")
+    await world.svc.on_recovery_bump()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+    control.diffs = ()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "pending_review"
+
+
+async def test_restart_then_restore_with_differences_goes_to_review_never_back_to_running(
+    world, control
+):
+    await world.running()
+    await world.svc.on_restart()
+    control.bump_recovery("restore")
+    await world.svc.on_recovery_bump()
+    control.diffs = (lost_difference(),)
+    runtime = await world.svc.try_exit_recovery("stage-1")
+    assert runtime.state.value == "pending_review"  # a new number always needs a new approval
+
+
+async def test_paused_by_an_expired_outage_leaves_despite_differences(world, control):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+    await world.report(Kind.MAX_WAIT_EXPIRED)
+    await world.svc.on_restart()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
 
 
 async def test_stage_recovery_check_exit_when_the_conditions_become_true(world, control):
@@ -282,3 +357,43 @@ async def test_stage_restore_care_does_nothing_while_transport_is_unconfirmed(wo
     await world.svc.on_restart()
     await world.svc.restore_care()
     assert world.svc.stage("stage-1").care_right is None
+
+
+# --- what entered recovery decides whether differences may be put back later --------------------
+
+
+async def test_dropped_pause_event_during_recovery_check_keeps_paused_stage_held(world, control):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+    await world.svc.on_restart()
+    await world.report(Kind.EXTERNAL_CHANGE)  # dropped in recovery_check
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+async def test_pump_off_unconfirmed_recovery_still_needs_a_match(world, control):
+    await world.running()
+    await world.report(Kind.PUMP_OFF_UNCONFIRMED)
+    assert world.state() == "recovery_check"
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+    control.diffs = ()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+
+async def test_restart_on_top_of_pump_off_unconfirmed_still_needs_a_match(world, control):
+    await world.running()
+    await world.report(Kind.PUMP_OFF_UNCONFIRMED)
+    await world.svc.on_restart()
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+async def test_unconfirmed_end_actions_recovery_still_needs_a_match(world, control):
+    await world.running()
+    await world.report(Kind.END_CONDITION_MET)
+    await world.report(Kind.END_ACTIONS, detail={"confirmed": False})
+    assert world.state() == "recovery_check"
+    assert world.svc.history("stage-1")[-1]["event"] == "end_actions"
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"

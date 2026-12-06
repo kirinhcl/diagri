@@ -1,0 +1,398 @@
+import pytest
+
+from growbridge.archive.models import Channel
+from growbridge.ports import Denied, Difference, StageEventKind
+from growbridge.workflow.auto_resume import AUTO_EVENTS, auto_resume_reason, pause_cause
+
+DIFF = Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0)
+
+
+def row(event, frm, to, **detail):
+    return {"at": 0.0, "from": frm, "to": to, "event": event, "detail": detail}
+
+
+START = row("start", "pending_review", "running")
+
+
+def test_auto_events_are_the_outage_pauses():
+    assert AUTO_EVENTS == {"disconnect_affects", "readings_stale"}
+
+
+def test_reason_for_disconnect_pause():
+    assert auto_resume_reason([START, row("disconnect_affects", "running", "paused")]) == (
+        "disconnect_affects"
+    )
+
+
+def test_reason_for_readings_stale_pause():
+    assert auto_resume_reason([START, row("readings_stale", "running", "paused")]) == (
+        "readings_stale"
+    )
+
+
+def test_reason_none_for_operator_pause():
+    assert auto_resume_reason([START, row("pause", "running", "paused")]) is None
+
+
+def test_reason_none_for_external_change():
+    assert auto_resume_reason([START, row("external_change", "running", "paused")]) is None
+
+
+def test_reason_restart_from_running():
+    rows = [
+        START,
+        row("restart", "running", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) == "restart"
+
+
+def test_reason_restart_twice_from_running():
+    rows = [
+        START,
+        row("restart", "running", "recovery_check"),
+        row("restart", "recovery_check", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) == "restart"
+
+
+def test_reason_none_after_pump_off_unconfirmed_recovery_despite_old_restart():
+    rows = [
+        START,
+        row("restart", "running", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+        row("resume", "paused", "running"),
+        row("pump_off_unconfirmed", "running", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) is None
+
+
+def test_reason_none_after_restart_on_top_of_pump_off_unconfirmed():
+    rows = [
+        START,
+        row("pump_off_unconfirmed", "running", "recovery_check"),
+        row("restart", "recovery_check", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) is None
+
+
+def test_reason_restart_from_disconnect_pause():
+    rows = [
+        START,
+        row("disconnect_affects", "running", "paused"),
+        row("restart", "paused", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) == "disconnect_affects"
+
+
+def test_reason_none_for_restart_from_external_change_pause():
+    rows = [
+        START,
+        row("external_change", "running", "paused"),
+        row("restart", "paused", "recovery_check"),
+        row("recovery_exit", "recovery_check", "paused"),
+    ]
+    assert auto_resume_reason(rows) is None
+
+
+def test_reason_none_after_max_wait_expired():
+    rows = [
+        START,
+        row("disconnect_affects", "running", "paused"),
+        row("max_wait_expired", "paused", "paused"),
+    ]
+    assert auto_resume_reason(rows) is None
+
+
+def test_reason_none_without_a_pause():
+    assert auto_resume_reason([START]) is None
+
+
+EXPIRED = [
+    START,
+    row("disconnect_affects", "running", "paused"),
+    row("max_wait_expired", "paused", "paused"),
+]
+EXPIRED_THEN_RESTART = [
+    *EXPIRED,
+    row("restart", "paused", "recovery_check"),
+    row("recovery_exit", "recovery_check", "paused"),
+]
+
+
+def test_the_cause_of_an_expired_outage_pause_is_still_the_outage():
+    assert pause_cause(EXPIRED) == "disconnect_affects"
+    assert pause_cause(EXPIRED_THEN_RESTART) == "disconnect_affects"
+
+
+def test_automatic_resume_stays_off_after_expiry_also_across_a_restart():
+    assert auto_resume_reason(EXPIRED) is None
+    assert auto_resume_reason(EXPIRED_THEN_RESTART) is None
+
+
+def test_the_cause_lookup_agrees_with_the_strict_reason_without_an_expiry():
+    cases = [
+        [START, row("disconnect_affects", "running", "paused")],
+        [START, row("pause", "running", "paused")],
+        [START, row("external_change", "running", "paused")],
+        [
+            START,
+            row("external_change", "running", "paused"),
+            row("max_wait_expired", "paused", "paused"),
+        ],
+        [
+            START,
+            row("restart", "running", "recovery_check"),
+            row("recovery_exit", "recovery_check", "paused"),
+        ],
+        [START],
+    ]
+    for rows in cases:
+        if rows[-1]["event"] != "max_wait_expired":
+            assert pause_cause(rows) == auto_resume_reason(rows)
+    assert pause_cause(cases[3]) is None
+
+
+async def outage_pause(world, **detail):
+    await world.running()
+    await world.report(StageEventKind.DISCONNECT_AFFECTS, detail=detail)
+    assert world.state() == "paused"
+
+
+async def test_resume_realigns_after_disconnect_pause(world):
+    await outage_pause(world)
+    world.control.diffs = (DIFF,)
+    runtime = await world.svc.resume_stage("stage-1", world.op)
+    assert runtime.state.value == "running"
+    last = world.svc.history("stage-1")[-1]
+    assert last["event"] == "resume"
+    assert last["detail"]["differences"] == [DIFF.model_dump(mode="json")]
+    realigned = [
+        r for r in world.svc.interventions("experiment-stage-1") if r["kind"] == "realigned"
+    ]
+    assert len(realigned) == 1 and realigned[0]["operator"] == "op-1"
+
+
+async def test_resume_still_refuses_after_external_change(world):
+    await world.running()
+    await world.report(StageEventKind.EXTERNAL_CHANGE)
+    world.control.diffs = (DIFF,)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "device_differs_from_run_sheet"
+    assert world.state() == "paused"
+
+
+async def test_resume_without_differences_records_no_intervention(world):
+    await outage_pause(world)
+    await world.svc.resume_stage("stage-1", world.op)
+    assert world.svc.interventions("experiment-stage-1") == ()
+
+
+async def test_auto_resume_records_system_intervention(world):
+    await outage_pause(world, seconds=12300)
+    world.control.diffs = (DIFF,)
+    runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert runtime.state.value == "running"
+    last = world.svc.history("stage-1")[-1]
+    assert last["event"] == "auto_resume"
+    assert last["detail"]["by"] == "auto-resume"
+    assert last["detail"]["reason"] == "disconnect_affects"
+    assert last["detail"]["window_seconds"] == 300.0
+    assert last["detail"]["gap_seconds"] == 12300
+    assert last["detail"]["differences"] == [DIFF.model_dump(mode="json")]
+    rows = [
+        r for r in world.svc.interventions("experiment-stage-1") if r["kind"] == "outage_realign"
+    ]
+    assert len(rows) == 1 and rows[0]["operator"] is None
+
+
+async def test_auto_resume_refused_for_operator_pause(world):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.code == "state" and caught.value.reason == "not_auto_resumable"
+
+
+async def test_auto_resume_refused_when_taken_over(world):
+    await outage_pause(world)
+    await world.svc.takeover("stage-1", world.op)
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "not_auto_resumable"
+
+
+async def test_auto_resume_refused_when_controls_disabled(world, control):
+    await outage_pause(world)
+    control.controls = False
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "controls_disabled"
+    assert world.state() == "paused"
+
+
+# --- pause signals dropped while the stage was not running -------------------------------------
+
+
+async def test_auto_resume_refused_after_a_dropped_alert_pause(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.code == "state" and caught.value.reason == "not_auto_resumable"
+    assert world.state() == "paused"
+
+
+async def test_manual_resume_with_differences_refused_after_a_dropped_pause_event(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)
+    world.control.diffs = (DIFF,)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "device_differs_from_run_sheet"
+    assert world.state() == "paused"
+
+
+async def test_dropped_non_pause_event_does_not_block(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.END_CONDITION_MET)
+    runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert runtime.state.value == "running"
+
+
+async def test_events_dropped_before_the_stage_left_running_do_not_count(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)  # dropped in the first pause
+    world.clock.advance(60)
+    await world.svc.resume_stage("stage-1", world.op)
+    world.clock.advance(60)
+    await world.report(StageEventKind.DISCONNECT_AFFECTS)
+    assert world.state() == "paused"
+    runtime = await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert runtime.state.value == "running"
+
+
+async def expired_outage_pause(world):
+    await outage_pause(world)
+    await world.report(StageEventKind.MAX_WAIT_EXPIRED)
+    assert world.state() == "paused"
+    assert world.svc.history("stage-1")[-1]["event"] == "max_wait_expired"
+
+
+async def test_operator_resume_after_an_expired_outage_pause_realigns(world):
+    await expired_outage_pause(world)
+    world.control.diffs = (DIFF,)
+    runtime = await world.svc.resume_stage("stage-1", world.op)
+    assert runtime.state.value == "running"
+    realigned = [
+        r for r in world.svc.interventions("experiment-stage-1") if r["kind"] == "realigned"
+    ]
+    assert len(realigned) == 1 and realigned[0]["operator"] == "op-1"
+
+
+async def test_automatic_resume_stays_refused_after_expiry(world):
+    await expired_outage_pause(world)
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "not_auto_resumable"
+
+
+async def test_after_expiry_and_a_restart_recovery_exits_but_automatic_resume_stays_off(world):
+    await expired_outage_pause(world)
+    await world.svc.on_restart()
+    world.control.diffs = (DIFF,)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+    with pytest.raises(Denied):
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    runtime = await world.svc.resume_stage("stage-1", world.op)  # the operator may realign
+    assert runtime.state.value == "running"
+
+
+async def test_operator_resume_after_expiry_still_refuses_after_a_dropped_pause_event(world):
+    await expired_outage_pause(world)
+    await world.report(StageEventKind.ALERT_PAUSE)  # dropped: the stage is paused
+    world.control.diffs = (DIFF,)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "device_differs_from_run_sheet"
+
+
+async def test_late_delivered_pause_event_still_blocks_auto_resume(world):
+    await world.running()
+    seen_at = world.clock.now()
+    world.clock.advance(120)
+    await world.report(StageEventKind.DISCONNECT_AFFECTS)
+    world.clock.advance(60)
+    # the alert was observed before the pause but reached the service only now
+    await world.report(StageEventKind.ALERT_PAUSE, at=seen_at)
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "not_auto_resumable"
+
+
+MAIN_EVENT_COLUMNS = ["event_id", "stage_id", "round_id", "kind", "at", "outcome"]
+
+
+def test_an_existing_database_gains_the_arrivals_table_and_old_rows_count_by_at(tmp_path):
+    from growbridge.archive.db import Database
+    from growbridge.workflow.store import STEPS, WorkflowStore
+
+    db = Database(tmp_path / "old.db")
+    db.migrate("workflow", STEPS[:-1])  # made before events were dated on arrival
+    db.execute(
+        "INSERT INTO wf_events VALUES ('ev-old', 's-1', 'r-1', 'alert_pause', 50.0, 'dropped')"
+    )
+
+    store = WorkflowStore(db)
+
+    tables = {row["name"] for row in db.query("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "wf_event_arrivals" in tables
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 40.0) == ("alert_pause",)
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == ()
+    store.record_event("ev-new", "s-1", "r-1", "alert_pause", 50.0, "dropped", 90.0)
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == ("alert_pause",)
+    db.close()
+
+
+def test_the_events_table_keeps_its_shape_so_a_code_rollback_still_records_events(tmp_path):
+    from growbridge.archive.db import Database
+    from growbridge.workflow.store import WorkflowStore
+
+    db = Database(tmp_path / "new.db")
+    store = WorkflowStore(db)
+    store.record_event("ev-1", "s-1", "r-1", "alert_pause", 50.0, "dropped", 70.0)
+
+    columns = [row["name"] for row in db.query("PRAGMA table_info(wf_events)")]
+    assert columns == MAIN_EVENT_COLUMNS
+    # the code before this change inserts six values by position
+    db.execute(
+        "INSERT INTO wf_events VALUES ('ev-2', 's-1', 'r-1', 'alert_pause', 80.0, 'dropped')"
+    )
+    arrivals = db.query("SELECT event_id, recorded_at FROM wf_event_arrivals")
+    assert [(row["event_id"], row["recorded_at"]) for row in arrivals] == [("ev-1", 70.0)]
+    assert store.dropped_events_since("s-1", {"alert_pause"}, 60.0) == (
+        "alert_pause",
+        "alert_pause",
+    )
+    db.close()
+
+
+def test_a_duplicate_event_leaves_no_second_arrival(tmp_path):
+    from growbridge.archive.db import Database
+    from growbridge.workflow.store import DuplicateEvent, WorkflowStore
+
+    db = Database(tmp_path / "dup.db")
+    store = WorkflowStore(db)
+    store.record_event("ev-1", "s-1", "r-1", "alert_pause", 50.0, "dropped", 70.0)
+    with pytest.raises(DuplicateEvent):
+        store.record_event("ev-1", "s-1", "r-1", "alert_pause", 50.0, "dropped", 99.0)
+    arrivals = db.query("SELECT event_id, recorded_at FROM wf_event_arrivals")
+    assert [(row["event_id"], row["recorded_at"]) for row in arrivals] == [("ev-1", 70.0)]
+    db.close()

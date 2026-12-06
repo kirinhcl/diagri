@@ -165,6 +165,46 @@ def test_a_task_without_a_pump_time_dumps_as_before_so_old_digests_hold():
     assert ManualTask.model_validate(plain.model_dump()) == plain
 
 
+def test_automatic_only_on_planned_irrigation():
+    for kind in ("measurement", "photo"):
+        with pytest.raises(ValidationError):
+            ManualTask(id="m", kind=kind, at="10:00", automatic=True)
+    with pytest.raises(ValidationError):
+        ManualTask(id="w", kind="irrigation", at="09:00", automatic=True)  # no seconds
+    assert ManualTask(id="w", kind="irrigation", at="09:00", seconds=5, automatic=True).automatic
+
+
+def test_sheet_digest_unchanged_without_automatic():
+    task = ManualTask(id="w", kind="irrigation", at="09:00", seconds=5)
+
+    assert task.automatic is False
+    assert "automatic" not in task.model_dump(mode="json")
+    assert "automatic" in task.model_copy(update={"automatic": True}).model_dump(mode="json")
+    assert sheet().digest() == sheet().digest()
+    assert "automatic" not in str(sheet().model_dump(mode="json"))
+
+
+def test_occurrence_carries_automatic():
+    tasks = (
+        ManualTask(id="water", kind="irrigation", at="09:00", seconds=5, automatic=True),
+        ManualTask(id="by-hand", kind="irrigation", at="10:00", seconds=5),
+    )
+    found = mt.occurrences(
+        make_run_sheet(timezone="Europe/Helsinki", manual_tasks=tasks), START, START + DAY
+    )
+
+    assert {item.task_id: item.automatic for item in found} == {"water": True, "by-hand": False}
+
+
+def test_has_automatic_irrigation_reads_the_sheet():
+    from growbridge.planning.writes import has_automatic_irrigation
+
+    auto = ManualTask(id="w", kind="irrigation", at="09:00", seconds=5, automatic=True)
+
+    assert has_automatic_irrigation(make_run_sheet(manual_tasks=(auto,)))
+    assert not has_automatic_irrigation(sheet())
+
+
 def test_a_task_record_needs_a_time_only_when_done():
     (water, _) = mt.occurrences(sheet(), START, START + DAY)
     with pytest.raises(ValidationError):
@@ -183,3 +223,55 @@ def test_a_partial_run_says_why_and_is_never_done_in_time():
         record(water, "partial", done_at=water.due_at, ran_seconds=2.0)
     with pytest.raises(ValidationError):  # and only a partial one does
         record(water, ended_early="hand-over")
+
+
+def _not_run(item, recorded_at, **fields):
+    fields.setdefault("not_run_reason", "link_down")
+    return record(
+        item,
+        outcome="not_run",
+        recorded_at=recorded_at,
+        **fields,
+    )
+
+
+def test_not_run_needs_a_reason_and_no_done_at():
+    (item, *_) = mt.occurrences(sheet(), START, START + DAY)
+    good = _not_run(item, item.due_at + 60)
+    assert good.outcome == "not_run" and good.not_run_reason == "link_down"
+    for bad in (
+        {"not_run_reason": None},
+        {"not_run_reason": ""},
+        {"done_at": item.due_at},
+        {"ended_early": "x"},
+    ):
+        with pytest.raises(ValidationError):
+            TaskRecord(
+                **{**good.model_dump(), **bad},
+            )
+    with pytest.raises(ValidationError):  # a reason belongs to not_run only
+        record(item, outcome="done", not_run_reason="link_down")
+    with pytest.raises(ValidationError):
+        record(item, outcome="skipped", not_run_reason="link_down")
+
+
+def test_not_run_counts_as_missed():
+    items = mt.occurrences(sheet(), START, START + DAY)
+    water = next(i for i in items if i.task_id == "water")
+    now = water.due_at + 600
+    records = [_not_run(water, now)]
+    (row,) = [r for r in mt.statuses([water], records, now, START + DAY)]
+    assert row[2] == "not_run"
+    assert mt.missed([water], records, START + DAY, now) == (1, 1, {"irrigation": 1})
+
+
+def test_a_later_human_record_overrides_not_run():
+    items = mt.occurrences(sheet(), START, START + DAY)
+    water = next(i for i in items if i.task_id == "water")
+    now = water.due_at + 900
+    records = [
+        _not_run(water, water.due_at + 60),
+        record(water, outcome="done", done_at=water.due_at + 600, recorded_at=now - 60),
+    ]
+    assert mt.statuses([water], records, now, START + DAY)[0][2] == "done"
+    assert mt.missed([water], records, START + DAY, now) == (0, 1, {})

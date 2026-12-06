@@ -1,6 +1,6 @@
 """A stage that stops by itself tells the operator why: an alert, and a notification."""
 
-from e2e_support import ROUND_LIGHT, STAGE, RecordingChannel
+from e2e_support import ROUND_LIGHT, STAGE, RecordingChannel, local
 
 from growbridge.workflow.states import StageState
 
@@ -95,10 +95,32 @@ async def test_stage_held_in_recovery_check_after_a_restart_raises_a_critical_al
     assert "recovery_check" in alert.message and "restart" in alert.message
 
 
-async def test_stage_paused_after_the_recovery_check_keeps_an_alert_until_it_is_resumed(world):
+async def test_stage_paused_after_a_restart_says_it_resumes_by_itself_not_to_continue_it(world):
     first = await running_stage(world, channels={})
     await first.stop()
 
+    second = await world.boot(channels={})
+    await world.beat(second, 1)
+
+    assert second.workflow.stage(STAGE).state is StageState.PAUSED
+    assert stage_alerts(second) == []  # auto_resume_pending stands in for it
+    assert [a.code for a in second.book.open() if a.code == "auto_resume_pending"] == [
+        "auto_resume_pending"
+    ]
+
+    await second.workflow.resume_stage(STAGE, world.operator)
+    await world.beat(second, 1)
+    assert stage_alerts(second) == []
+    assert "auto_resume_pending" not in {a.code for a in second.book.open()}
+
+
+async def test_stage_paused_by_a_panel_change_before_a_restart_keeps_its_alert(world):
+    first = await running_stage(world, channels={})
+    world.sim.external_change("device", "light", mLevel=5)
+    await world.beat(first, 1)
+    await first.stop()
+
+    world.sim.external_change("device", "light", mLevel=ROUND_LIGHT[1])  # set back meanwhile
     second = await world.boot(channels={})
     await world.beat(second, 1)
 
@@ -120,3 +142,55 @@ async def test_runtime_alert_passes_code_and_params_through(world):
     found = {a.kind: (a.code, a.params) for a in runtime.book.open()}
     assert found["probe"] == ("probe_code", {"n": 1})
     assert found["probe2"] == ("c2", {"n": 2})
+
+
+async def test_controls_disabled_light_on_raises_write_refused_once(world, clock):
+    channel = RecordingChannel()
+    clock.wall = local("05:58")
+    runtime = await running_stage(world, channels={"telegram": channel})
+    runtime.bridge.settings.controls_enabled = False  # the device is switched to read-only
+
+    await world.beat(runtime, 120)  # past the 06:00 light-on
+    for _ in range(120):
+        await world.beat(runtime, 1)
+
+    refused = [a for a in runtime.book.open() if a.kind == "write_refused"]
+    assert len(refused) == 1
+    assert refused[0].scope == ("stage", STAGE) and refused[0].count > 100
+    assert refused[0].code == "write_refused"
+    assert sum("write_refused" in text or "refused" in text for text in channel.sent) == 1
+
+
+def startup_alerts(runtime):
+    return [a for a in runtime.book.open() if a.key.endswith(":startup:controls_disabled")]
+
+
+async def test_restart_with_controls_disabled_alerts_before_any_action_is_due(world):
+    first = await running_stage(world, channels={})
+    await first.stop()
+
+    world.settings.controls_enabled = False  # the restarted device is read-only
+    second = await world.boot(channels={})
+    await world.beat(second, 1)
+
+    (alert,) = startup_alerts(second)
+    assert alert.kind == "write_refused" and alert.scope == ("stage", STAGE)
+    assert alert.params["channel"] == "*" and alert.params["refusal"] == "controls_disabled"
+    for _ in range(5):  # the executor's own refusal pass must not close it
+        await world.beat(second, 1)
+    assert len(startup_alerts(second)) == 1
+
+
+async def test_restart_with_controls_enabled_closes_the_startup_alert(world):
+    first = await running_stage(world, channels={})
+    await first.stop()
+    world.settings.controls_enabled = False
+    second = await world.boot(channels={})
+    assert len(startup_alerts(second)) == 1
+    await second.stop()
+
+    world.settings.controls_enabled = True
+    third = await world.boot(channels={})
+    await world.beat(third, 1)
+
+    assert startup_alerts(third) == []

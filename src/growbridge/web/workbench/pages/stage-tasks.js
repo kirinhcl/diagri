@@ -2,7 +2,7 @@
 // that record it. A planned irrigation (an irrigation task with seconds) is started here by a
 // person on the on-site entry; the stage keeps running. Records are appended, the latest counts.
 import { formatDuration } from "../format.js";
-import { labelOr } from "../i18n.js";
+import { hasLabel, labelOr } from "../i18n.js";
 import { messageParts } from "../messages.js";
 import { askReason, confirmAction } from "../ui/dialog.js";
 import { h } from "../ui/dom.js";
@@ -14,9 +14,10 @@ const REASON_CHARS = 200; // the server keeps a note up to this long
 export const AHEAD_SECONDS = 86400; // upcoming occurrences are listed one day ahead
 export const SHOWN_ROWS = 9; // three days of a typical sheet; older occurrences fold away
 const DONE = new Set(["done", "late"]);
-// a planned irrigation runs once per occurrence and never after its deadline (then "missed")
+// a planned irrigation runs once per occurrence and never after its deadline (then "missed"); one
+// the system did not run ("not_run") stays open to a person until its deadline, as on the server
 const RUNNABLE = new Set(["upcoming", "open"]);
-const PILL = { done: "pill-active", late: "pill-waiting", open: "pill-waiting", missed: "pill-onsite", skipped: "pill-onsite", partial: "pill-onsite", upcoming: "" };
+const PILL = { done: "pill-active", late: "pill-waiting", open: "pill-waiting", missed: "pill-onsite", skipped: "pill-onsite", not_run: "pill-onsite", partial: "pill-onsite", upcoming: "" };
 
 // Newest first, without what is more than a day away.
 export function visibleRows(body) {
@@ -30,8 +31,15 @@ export function rowActions(row, body) {
   const due = (body.now || 0) >= row.due_at - (body.early_seconds || 0);
   const started = body.stage_state !== "pending_review";
   const record = due && started;
-  const irrigate = record && row.kind === "irrigation" && Boolean(row.seconds) && body.stage_state === "running" && RUNNABLE.has(row.status);
+  const irrigate = record && row.kind === "irrigation" && Boolean(row.seconds) && body.stage_state === "running" && runnable(row, body);
   return { record, irrigate };
+}
+
+// A not_run row's deadline: the stage end plus the on-time window when it may be made up, else
+// its own window, which has passed by the time the system says it did not run.
+function runnable(row, body) {
+  if (RUNNABLE.has(row.status)) return true;
+  return row.status === "not_run" && typeof row.deadline_at === "number" && (body.now || 0) <= row.deadline_at;
 }
 
 // After a planned run: done, partial (cut short or not confirmed), or nothing recorded (it never
@@ -66,9 +74,16 @@ function taskDetails(ctx, row) {
     [ctx.t("tech.id.task_id"), row.task_id],
     [ctx.t("tech.recordId"), record.id],
     [ctx.t("receipt.requestId"), record.irrigation_request_id],
+    ...(record.outcome === "not_run" ? [[ctx.t("tech.notRunReason"), record.not_run_reason]] : []),
     ...(record.outcome === "partial" ? partialParts(ctx, record).details : []),
   ]);
   return foldKey(fold, `task:${row.task_id}@${row.due_at}`);
+}
+
+// Why the system did not run it: a named condition's own text when the catalog has one, else the
+// generic line (the condition name stays in the technical details).
+function notRunText(ctx, record) {
+  return hasLabel(ctx.t, "tasks.notRun", record.not_run_reason) ? labelOr(ctx.t, "tasks.notRun", record.not_run_reason) : ctx.t("tasks.notRunGeneric");
 }
 
 function recordMeta(ctx, record) {
@@ -76,6 +91,7 @@ function recordMeta(ctx, record) {
   const when = record.done_at ? ctx.t("tasks.doneAt", { time: timeText(ctx, record.done_at), who: record.operator }) : ctx.t("tasks.by", { who: record.operator });
   const meta = [h("span", { class: "task-meta", text: when })];
   if (record.outcome === "skipped" && record.note) meta.push(h("span", { class: "task-meta", text: record.note }));
+  if (record.outcome === "not_run") meta.push(h("span", { class: "task-meta", text: notRunText(ctx, record) }));
   if (record.outcome === "partial") meta.push(...partialParts(ctx, record).lines.map((text) => h("span", { class: "task-meta", text })));
   return meta;
 }

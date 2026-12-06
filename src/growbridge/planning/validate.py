@@ -354,6 +354,16 @@ def _manual_hint(task: ManualTask) -> Finding:
     text = f"manual {task.kind} {task.id} needs the user at {task.at}"
     if task.seconds is None:
         return _hint("manual_task", text, task_kind=task.kind, task_id=task.id, at_local=task.at)
+    if task.automatic:
+        return _hint(
+            "manual_task",
+            f"automatic irrigation {task.id} at {task.at}: the host starts a "
+            f"{task.seconds:g} s pump run itself",
+            variant="automatic_irrigation",
+            task_id=task.id,
+            at_local=task.at,
+            seconds=task.seconds,
+        )
     text += f": an on-site operator starts a {task.seconds:g} s pump run from the stage page"
     return _hint(
         "manual_task",

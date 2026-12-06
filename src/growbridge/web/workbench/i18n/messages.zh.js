@@ -54,6 +54,16 @@ export default {
     "请告诉管理员；如果服务器日志显示这次干预丢失了，请重新录入。",
   "msg.alert.stage_waiting": "阶段因为「{event}」自己停下了（{state}）。",
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
+  "msg.alert.write_refused": "阶段的写入被拒绝：{refusal}。通道：{channel}。",
+  "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制）；该通道再次写入成功后告警会自动关闭。",
+  "msg.alert.auto_resume_pending": "阶段因断网、读数过期或重启而暂停；设备连续可达 {window_seconds} 后会自动恢复。",
+  "msg.alert.auto_resume_pending.action": "如果要让它保持暂停，请在阶段页点“人工接管”。",
+  "msg.alert.auto_resumed": "设备恢复可达后，阶段已自动恢复运行。缺口：{gap_seconds}。改回运行单的通道：{channels}。",
+  "msg.alert.auto_resumed.action": "无需处理；阶段历史里列出了改回的内容。",
+  "msg.alert.auto_resume_expired": "阶段在最长等待时间内没能自动恢复。最后一次不满足的条件：{condition}。",
+  "msg.alert.auto_resume_expired.action": "请打开阶段页，处理这个条件，然后恢复阶段或人工接管。",
+  "msg.alert.auto_irrigation_missed": "一次自动浇水（{due_at} 到期）没能在两小时内执行。{condition}",
+  "msg.alert.auto_irrigation_missed.action": "如果植物需要水，请人工浇水；允许补做时，也可以在阶段的任务列表里启动它。然后处理这个条件。",
   "msg.alert.task_deadline": "有一个研究任务过了截止时间，需要处理。",
   "msg.alert.task_deadline.action": "请打开项目里的这个任务，处理完或者关闭它。",
   "msg.alert.device_test_restore_failed": "设备测试没能恢复原来的设置：{channel}。",
@@ -158,6 +168,10 @@ export default {
     "每天{at_local}要有人到场，启动一次{seconds}的浇水。",
   "msg.finding.manual_task.irrigation.action":
     "确保那个时间有人在场，在阶段页启动它。",
+  "msg.finding.manual_task.automatic_irrigation":
+    "每天{at_local}由主机自己启动一次{seconds}的浇水（本机配置里要打开自动浇水）。",
+  "msg.finding.manual_task.automatic_irrigation.action":
+    "确认本机已打开自动浇水，并确认无人在场时启动这次浇水是安全的。",
   "msg.finding.no_evidence":
     "{source_kind}{source}没有证据卡，也没有用户输入作依据。",
   "msg.finding.no_evidence.action":
@@ -293,6 +307,8 @@ export default {
   "msg.task_end.pump_off_interlock.action": "查一下联锁为什么动作。",
   "msg.task_end.pump_off_watchdog": "水泵看门狗关了水泵，浇水提前结束。",
   "msg.task_end.pump_off_watchdog.action": "查一下看门狗为什么动作。",
+  "msg.task_end.edge_pump_off": "边缘设备与服务器断开时，于 {off_at}（边缘设备的时钟）关了水泵，浇水提前结束。",
+  "msg.task_end.edge_pump_off.action": "检查到边缘设备的连接；植物需要的话手动补浇。",
   "msg.task_end.pump_off_unconfirmed": "没有确认水泵已关，水泵可能还开着；联锁已锁住水泵。",
   "msg.task_end.pump_off_unconfirmed.action": "到现场手动关泵。",
   "msg.task_end.not_confirmed": "浇水没有确认完成（结果：{action_state}）。",

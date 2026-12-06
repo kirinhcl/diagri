@@ -8,17 +8,19 @@
 
 ## 拒绝码
 
-一次拒绝就是 [`ports.py`](../../../src/growbridge/ports.py) 里的异常 `Denied(code, message)`。`Denied` 的文档字符串列了 38 个拒绝码，代码里抛出的也正好是这 38 个。工作台把拒绝转成 HTTP 响应：`state`、`lock_taken` 和 `greenhouse_busy` 是 409，`session` 是 401，`locked` 是 429，其余都是 403，见 [HTTP、工作台与 MCP 接口](API-Reference.md#工作台路由)。
+一次拒绝就是 [`ports.py`](../../../src/growbridge/ports.py) 里的异常 `Denied(code, message)`。`Denied` 的文档字符串列了 40 个拒绝码，代码里抛出的也正好是这 40 个。工作台把拒绝转成 HTTP 响应：`state`、`lock_taken` 和 `greenhouse_busy` 是 409，`session` 是 401，`locked` 是 429，其余都是 403，见 [HTTP、工作台与 MCP 接口](API-Reference.md#工作台路由)。
 
 | 拒绝码 | 含义 | 由谁抛出 | 调用方该怎么做 |
 | --- | --- | --- | --- |
 | `host_unregistered` | 本机不是这台设备登记的写入主机，或者已经登记了另一台主机。 | 控制服务（[`control/service.py`](../../../src/growbridge/control/service.py)）；[`runtime.py`](../../../src/growbridge/runtime.py) 的 `register_write_host` | 从已登记的主机上写入。`growbridge host register` 可以登记本机；已经登记了别的主机时会被拒绝。 |
-| `controls_disabled` | 配置文件里 `controls_enabled` 是 `false`。 | 控制服务 | 设置 `controls_enabled = true` 并重启守护进程。 |
+| `controls_disabled` | 配置文件里 `controls_enabled` 是 `false`。运行单要写设备（`needs_device_writes`）时，工作流服务对 `start_stage`、`resume_stage` 和 `handback` 也会抛出它；只观察的运行单仍然可以启动。 | 控制服务；工作流服务 | 设置 `controls_enabled = true` 并重启守护进程。 |
+| `auto_irrigation_disabled` | 运行单里有标为 `automatic` 的浇水任务，但配置文件里 `auto_irrigation` 是 `false`。工作流服务对 `start_stage`、`resume_stage` 和 `handback` 抛出它。 | 工作流服务 | 设置 `auto_irrigation = true`（同时 `controls_enabled = true`）并重启守护进程，或去掉任务上的自动标记。 |
 | `right_invalid` | 写入权不存在、已撤销，或属于更早的恢复编号；人工写入权没有绑定操作员；灌溉请求用的不是人工写入权；或者排队中的动作在发送前被作废。 | 控制服务、[`control/rights.py`](../../../src/growbridge/control/rights.py) | 不要重复同一个请求。通过工作流重新取得写入权（启动、恢复或接管阶段），再发新的请求。 |
 | `right_held` | 这台设备的阶段写入权已被持有，此时又申请阶段写入权或人工写入权。 | 控制服务 | 先把持有写入权的阶段暂停、停止或接管。 |
 | `scope` | 请求超出了写入权或调用方的范围：不是这台设备，通道或档位不在写入权列出的范围里，阶段、实验或操作员对不上，灌溉时间过长或不是"开泵"。对模型工具来说：任务编号不是这次运行所对应的任务，在调度运行之外发起调用，任务、阶段、轮次、实验、数据快照、产物或计算作业属于其他项目或其他角色，实验被两个项目同时占用，或者快照里含有留出数据的结果。对工作流来说：运行单的 `experiment_id` 属于另一个项目。对人工测量来说：`experiment_id` 没有任何阶段拥有（`POST /wb/measurements`）。 | 控制服务、`control/rights.py`、计算服务、工作流服务（`WorkflowService.submit_run_sheet`）、模型工具的处理函数（[`agents/`](../../../src/growbridge/agents)） | 修改请求。原样重发还会被拒绝。 |
 | `pump_on_forbidden` | 一次普通写入试图开泵。 | `control/rights.py`；[`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `POST /wb/manual/{channel}` | 在局域网入口上使用 `POST /wb/irrigation`。 |
 | `interlock` | 关泵联锁生效：关泵没有得到确认。普通写入被拒绝，阶段也不能启动或恢复。 | 控制服务；工作流服务（[`workflow/service.py`](../../../src/growbridge/workflow/service.py)） | 到现场检查水泵，然后用 `POST /wb/stages/{stage_id}/onsite-check` 记录现场核对。执行 Agent 会持续尝试关泵。 |
+| `edge_guard` | （消息码 `edge_guard_unavailable`）服务器经 SSH 边缘设备连到设备，而边缘设备没有存下保护这次水泵运行的关泵指令（旧版边缘设备不支持协议 2、连接已断，或者预存之后、开泵之前会话结束了）。水泵不会打开。预存时被拒，不写意图；开泵前一刻被拒，已写的意图作废。经边缘设备的每次水泵运行都受这道保护，人工和计划浇水都一样。 | 控制服务（[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)） | 检查到边缘设备的连接，以及边缘设备是否运行协议 2，再发新的请求。 |
 | `not_connected` | 没有有效的 BLE 连接，或者读不到设备状态。 | 控制服务 | 等连接恢复后重新发送请求。 |
 | `stale` | 最新样本比 `stale_seconds` 更旧。阶段写入和人工写入都要求数据新鲜。 | 控制服务 | 等到有新样本（`GET /health` 里可以看到 `stale`），再重新发送请求。 |
 | `request_id_reused` | 这个 `request_id` 已经用于另一组参数。 | 控制服务 | 新动作用新的 `request_id`。只有重发完全相同的请求时才复用 ID。 |
@@ -27,7 +29,7 @@
 | `reauth_required` | 这个操作要求最近 300 秒内重新认证过。 | `workflow/permissions.py` | 调用 `POST /wb/reauth`，然后重发请求。 |
 | `entry` | 请求不是从已登记的入口进来的，没有通过 `Origin` 和 `X-GrowBridge-UI` 检查，进来的入口和会话所属的入口不一致，或者该操作只在局域网入口提供。 | `workbench/api.py` | 使用 `lan_hosts` 或 `overlay_hosts` 里的地址和对应的端口，并带上这两个请求头。灌溉要从局域网入口发起。 |
 | `approval_invalid` | 阶段没有有效审批；审批已经对不上（运行单内容或版本、阶段、实验、设备、能力版本或恢复编号变了）；运行单有阻断性问题；或者安全配置没有审批人，或给设备没有的传感器设了冻结读数门槛。 | 工作流服务；控制服务（`approve_safety`） | 解决校验发现的问题，再重新审批这个阶段；安全配置则改正后重新批准。 |
-| `state` | 对象不存在，当前状态不允许这个操作，或者在请求处理期间发生了变化。对证据来说：核实一张不存在的卡。对分析来说：协议版本下已有阶段启动之后还要冻结脚本，没有冻结脚本就要运行，或者运行一份被后来的更正作废的快照。对报告来说：脚本已冻结，而引用的某份快照的运行还没有结束。对留出集来说：项目里已经记录了留出批次的结局，那些数据可能已经被看过。对计算尝试来说：结算一个已经是终态或不存在的尝试（`POST /wb/compute/attempts/{attempt_id}/settle`），重试一个没有失败的尝试，或者下载一个已由操作员了结（包括在下载过程中被了结）的尝试的输出。另外：冻结脚本时已经有快照或测量，或者快照背后的阶段或测量早于冻结。对安全配置来说：版本不高于这台设备以前批准过的最高版本，不论那个版本是否仍然生效（`safety_version_not_above`）。对结果导出来说：这一轮没有冻结的快照（`export_not_ready`），项目里没有任何一轮有冻结的快照（`export_project_not_ready`），数据里会包含留出结果（`export_holdout_conflict`），或者压缩包超过 `export_max_bytes`（`export_too_large`）。 | 工作流服务、[`workflow/store.py`](../../../src/growbridge/workflow/store.py)、[`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)、`workbench/api.py`、[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)、计算服务、留出数据登记、`AlertBook`、模型工具的处理函数、控制服务（`approve_safety`） | 先读取当前状态，例如 `GET /wb/stages/{stage_id}`，再决定怎么做。 |
+| `state` | 对象不存在，当前状态不允许这个操作，或者在请求处理期间发生了变化。对证据来说：核实一张不存在的卡。对分析来说：协议版本下已有阶段启动之后还要冻结脚本，没有冻结脚本就要运行，或者运行一份被后来的更正作废的快照。对报告来说：脚本已冻结，而引用的某份快照的运行还没有结束。对留出集来说：项目里已经记录了留出批次的结局，那些数据可能已经被看过。对计算尝试来说：结算一个已经是终态或不存在的尝试（`POST /wb/compute/attempts/{attempt_id}/settle`），重试一个没有失败的尝试，或者下载一个已由操作员了结（包括在下载过程中被了结）的尝试的输出。另外：冻结脚本时已经有快照或测量，或者快照背后的阶段或测量早于冻结。对安全配置来说：版本不高于这台设备以前批准过的最高版本，不论那个版本是否仍然生效（`safety_version_not_above`）。对结果导出来说：这一轮没有冻结的快照（`export_not_ready`），项目里没有任何一轮有冻结的快照（`export_project_not_ready`），数据里会包含留出结果（`export_holdout_conflict`），或者压缩包超过 `export_max_bytes`（`export_too_large`）。对续跑来说：阶段不是因断网、读数过期或重启而暂停，系统不能自己恢复它（`not_auto_resumable`；只有自动恢复路径会抛出，操作员续跑不需要它）。 | 工作流服务、[`workflow/store.py`](../../../src/growbridge/workflow/store.py)、[`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)、`workbench/api.py`、[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)、计算服务、留出数据登记、`AlertBook`、模型工具的处理函数、控制服务（`approve_safety`） | 先读取当前状态，例如 `GET /wb/stages/{stage_id}`，再决定怎么做。 |
 | `safety_conflict` | 已批准的安全配置里有保护规则要动某个通道，而运行单没有把这个通道设为主机控制。 | 工作流服务，依据 `ControlService.safety_conflicts` | 修改运行单（生成新版本）或安全配置，然后重新审批。 |
 | `budget` | 项目的调用预算或费用预算用完了，或者从未设置；或者任务超过了修订次数上限或委派深度上限。 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py)；`workflow/tasks.py` | 停下来。这个任务需要人来决定。操作员用 `POST /wb/projects/PROJECT_ID/budget` 设置或提高项目的预算；已经进入 `needs_attention` 的任务不会因此恢复。 |
 | `session` | 没有会话，或者会话无效、已过期、早于当前恢复编号；名字或密码不对；或者角色令牌不匹配。 | `workbench/api.py`、[`workbench/auth.py`](../../../src/growbridge/workbench/auth.py) | 用 `POST /wb/login` 重新登录。 |
@@ -58,7 +60,7 @@
 | 谁收到这次拒绝 | 它看到什么 |
 | --- | --- |
 | 工作台的 HTTP 客户端 | 上面说的状态码，以及响应体 `{"detail": {"code": "<code>", "message": "<text>"}}`。 |
-| 操作员控制台（`/workbench`） | 38 个拒绝码各有一条中文或英文的白话提示，并说明下一步该做什么。控制台自己还有三个服务器不会发出的码：`validation`（表单没通过自己的检查，或服务器返回 `422`）、`network`（连不上服务器）和 `reauth_failed`（重新认证对话框里的口令不对）。见 [`web/workbench/`](../../../src/growbridge/web/workbench) 里的 `denials.js`。 |
+| 操作员控制台（`/workbench`） | 40 个拒绝码各有一条中文或英文的白话提示，并说明下一步该做什么。控制台自己还有三个服务器不会发出的码：`validation`（表单没通过自己的检查，或服务器返回 `422`）、`network`（连不上服务器）和 `reauth_failed`（重新认证对话框里的口令不对）。见 [`web/workbench/`](../../../src/growbridge/web/workbench) 里的 `denials.js`。 |
 | 模型角色（在工具调用里） | 一条错误的工具结果 `Error: denied (<code>): <message>`，最多 500 个字符。 |
 | 调度器（工具调用之外，例如 `budget`） | 任务转为 `needs_attention`，原因是 `<code>: <message>`。 |
 | 执行 Agent | 这一拍跳过这次写入，并把 `<request_id>: <code>` 记入 `TickReport.denied`。之后的 tick 会再试。 |
@@ -98,6 +100,29 @@
 | 停止阶段 | `max_wait_expired`，阶段处于 `paused`，且运行单写的是 `on_expiry = "stop"`。 | 状态变为 `stopped`。轮次随后等待一个选择（`awaiting_choice`）。 |
 
 被采纳的事件会和状态变化在同一个事务里记录为 `applied`。同一个事件 ID 最多推进阶段一次。执行 Agent 生成的 ID 形如 `<kind>:<stage_id>:<key>:<phase start>`，每个 ID 在一个时段里只上报一次；一个时段指阶段、阶段状态和阶段写入权三者的一种组合。
+
+## 拒绝与自动恢复产生的告警
+
+这些是告警，不是拒绝码或阶段事件。原因和处理办法见[故障处理手册](Troubleshooting-Runbook.md)。
+
+| 告警 | 级别 | 什么时候 |
+| --- | --- | --- |
+| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
+| `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。 |
+| `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；阶段不再是 `running` 时关闭。 |
+| `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。暂停此后等人处理，所以 `stage_waiting` 同时出现。 |
+| `auto_irrigation_missed` | 严重 | 自动灌溉的准点窗口（到点起两小时内）结束时仍没有运行，而且最后失败的条件不是刻意的状态。系统同时写下一条 `not_run` 作业记录，`not_run_reason` 是那个条件。范围是阶段，每次应执行一条；有人写的记录取代这条 `not_run` 记录，或者该阶段不再是当前阶段时关闭。操作员暂停或接管了阶段（`stage_not_running`），或 `auto_irrigation` 关闭时，只写记录，不发告警；阶段被系统暂停或送进恢复待核对（`stage_paused`）时发出告警。来源：[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)。 |
+
+## 边缘守护事件
+
+服务器经 SSH 边缘设备连到设备时，边缘设备替正在进行的那次运行存着关泵指令，会话与服务器断开时自己发出（[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)、[`edge_pump_off.py`](../../../src/growbridge/edge_pump_off.py)）。它做了什么，在下一次会话连上时报告。
+
+| 记录 | 位置 | 何时 | 随后 |
+| --- | --- | --- | --- |
+| `edge_pump_off` | 控制事件 | 边缘设备报告它发出了关泵指令。`detail` 含 `request_id`、`at`（边缘设备的时钟）、`received_at`（服务器的时钟）、`sent`、`error`。每条报告只记录一次。 | 如果它结束了某个运行中阶段的一次运行：在该阶段记一条系统干预 `edge_pump_off`，并把这次运行的作业记录更正为 `partial`，`ended_early_code` 为 `edge_pump_off`，`ended_early_params.off_at` 为关泵时刻。重启后仍然保留。 |
+| `edge_guard_left_armed` | 控制事件 | 水泵已确认关闭，但守护没能解除（撤销失败），边缘设备仍存着关泵指令。 | 之后边缘设备发出的那次关泵没有结束任何一次运行。 |
+
+结果为 `not_run` 的作业记录由系统写入，从不由人写，`not_run_reason` 说明计划灌溉为什么没有运行。它算作漏做；之后有人写的记录会取代它。
 
 ## 动作状态
 

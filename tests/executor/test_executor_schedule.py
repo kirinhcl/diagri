@@ -9,6 +9,7 @@ from growbridge.archive.models import (
     RuleAction,
     TimedAction,
 )
+from growbridge.executor.engine import WriteRefusal
 from growbridge.sim.fixtures import humidity_rule, make_run_sheet, make_safety
 
 
@@ -158,3 +159,34 @@ async def test_executor_storage_guard_blocks_experiment_actions(make_rig):
 
     assert rig.writes() == [] and report.writes == ()
     assert any("experiment_action" in item for item in report.denied)
+
+
+async def test_refused_write_is_reported_with_channel_and_code(rig):
+    await rig.at("05:59")
+    await rig.start()
+    await rig.tick()
+    rig.bridge.settings.controls_enabled = False  # the light comes due while controls are off
+
+    await rig.at("06:00")
+    report = await rig.tick()
+
+    assert report.refusals
+    assert report.refusals[0] == WriteRefusal(
+        stage_id="stage-1",
+        channel=Channel.LIGHT,
+        code="controls_disabled",
+        cause=report.refusals[0].cause,
+    )
+    assert report.written == ()
+    assert report.writes == ()
+
+
+async def test_storage_guard_refusal_is_structured(make_rig):
+    rig = await make_rig(allow=lambda kind: kind != "experiment_action")
+    await rig.start()
+
+    report = await rig.tick()
+
+    assert report.refusals
+    assert {r.code for r in report.refusals} == {"storage_guard"}
+    assert {r.stage_id for r in report.refusals} == {"stage-1"}

@@ -128,6 +128,48 @@
       ],
       "action": true
     },
+    "write_refused": {
+      "params": [
+        "stage_id",
+        "channel",
+        "refusal",
+        "cause"
+      ],
+      "action": true
+    },
+    "auto_resume_pending": {
+      "params": [
+        "stage_id",
+        "reason",
+        "window_seconds"
+      ],
+      "action": true
+    },
+    "auto_resumed": {
+      "params": [
+        "stage_id",
+        "reason",
+        "gap_seconds",
+        "channels"
+      ],
+      "action": true
+    },
+    "auto_resume_expired": {
+      "params": [
+        "stage_id",
+        "condition"
+      ],
+      "action": true
+    },
+    "auto_irrigation_missed": {
+      "params": [
+        "stage_id",
+        "task_id",
+        "due_at",
+        "condition"
+      ],
+      "action": true
+    },
     "task_deadline": {
       "params": [
         "task_id",
@@ -351,6 +393,14 @@
       "action": true
     },
     "manual_task.irrigation": {
+      "params": [
+        "task_id",
+        "at_local",
+        "seconds"
+      ],
+      "action": true
+    },
+    "manual_task.automatic_irrigation": {
       "params": [
         "task_id",
         "at_local",
@@ -647,6 +697,12 @@
       "params": [],
       "action": true
     },
+    "edge_pump_off": {
+      "params": [
+        "off_at"
+      ],
+      "action": true
+    },
     "pump_off_unconfirmed": {
       "params": [],
       "action": true
@@ -917,6 +973,13 @@
       "params": [
         "stage_id",
         "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "not_auto_resumable": {
+      "params": [
+        "stage_id"
       ],
       "action": true,
       "of": "state"
@@ -1272,6 +1335,16 @@
       "params": [],
       "action": true,
       "of": "controls_disabled"
+    },
+    "auto_irrigation_disabled": {
+      "params": [],
+      "action": true,
+      "of": "auto_irrigation_disabled"
+    },
+    "edge_guard_unavailable": {
+      "params": [],
+      "action": true,
+      "of": "edge_guard"
     },
     "right_revoked": {
       "params": [

@@ -73,10 +73,12 @@ from growbridge.runtime_access import (
 )
 from growbridge.runtime_agents import make_dispatcher, role_tools, run_agents
 from growbridge.runtime_alerts import expire_tasks, stage_alerts
+from growbridge.runtime_auto import auto_step
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE
 from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
@@ -276,6 +278,7 @@ class Runtime:
         await self._await_link()
         await self.control.startup()
         await self.workflow.on_restart()
+        check_on_start(self)
 
     async def stop(self) -> None:
         if self.stopped:
@@ -358,8 +361,9 @@ class Runtime:
     async def tick(self) -> None:
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", self._ingest),
-            ("executor", self.executor.tick),
+            ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
+            ("auto", lambda: auto_step(self)),
             ("device_tests", device_test_step(self.access_parts)),
             ("observer", self.observer.tick),
             ("outbox", self._deliver),

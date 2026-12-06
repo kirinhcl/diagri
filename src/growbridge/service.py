@@ -136,17 +136,17 @@ class Bridge:
             await asyncio.gather(self.task, return_exceptions=True)
         self.store.close()
 
+    def command(self, method, params=None):
+        """One complete device command, as ``request`` sends it: a fresh ``msgId`` each time."""
+        message_id = str(time.time_ns() // 1000000) + uuid.uuid4().hex[:6]
+        return {"method": method, **self.identity, "params": params or {}, "msgId": message_id}
+
     async def request(self, method, params=None):
         async with self.query_lock:
             if not self.connected or not self.identity or self.decoder.version != 1:
                 raise BridgeError("Supported live BLE connection required")
-            message_id = str(time.time_ns() // 1000000) + uuid.uuid4().hex[:6]
-            command = {
-                "method": method,
-                **self.identity,
-                "params": params or {},
-                "msgId": message_id,
-            }
+            command = self.command(method, params)
+            message_id = command["msgId"]
             future = asyncio.get_running_loop().create_future()
             key = message_id, method
             self.pending[key] = future
@@ -218,6 +218,30 @@ class Bridge:
         block = copy.deepcopy(block)
         block.update(modeType=0, mOnOff=int(on))
         return {"keyPath": ["outlet", key], key: block}
+
+    async def arm_pump_off(self, request_id):
+        """Hand the edge the pump-off that ends a run (the command a pump-off write sends), to
+        send by itself if its session ends. True only once this session holds it."""
+        transport = self.transport
+        if not self.connected or not self.identity or self.decoder.version != 1:
+            return False
+        try:
+            config = await self.configuration()
+            off = self.outlet_params(config, self.settings.pump_outlet, False)
+            stored = await transport.arm(self.command("setConfigField", off), request_id)
+        except (BridgeError, ConnectionError, OSError, TimeoutError, KeyError, TypeError) as error:
+            log.warning("Edge pump-off not armed for %s: %s", request_id, error)
+            return False
+        return stored is True and self.transport is transport
+
+    async def disarm_pump_off(self):
+        """True once the edge holds no pump-off; False: it may still send the one it holds.
+        Never raises: it runs after a pump-off, before the run's receipt is settled."""
+        try:
+            return await self.transport.disarm() is True
+        except Exception as error:
+            log.warning("Edge pump-off not disarmed: %s: %s", type(error).__name__, error)
+            return False
 
     async def set_outlet(self, number, on):
         config = await self.configuration()

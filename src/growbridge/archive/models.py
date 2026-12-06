@@ -357,9 +357,10 @@ TaskKind = Literal["irrigation", "measurement", "photo"]
 class ManualTask(Model):
     """A task someone on site does each day at ``at`` (project-local time).
 
-    An irrigation with ``seconds`` is a planned pump run: it is still started by a person on
-    the LAN entry (no automatic path starts the pump), from the stage page, without taking the
-    stage over. Without ``seconds`` it is watering by hand.
+    An irrigation with ``seconds`` is a planned pump run: a person on the LAN entry starts it
+    from the stage page without taking the stage over, or, when ``automatic`` is set and the
+    local ``auto_irrigation`` switch is on, the host starts it at its time. Without ``seconds``
+    it is watering by hand.
     """
 
     id: str
@@ -367,20 +368,26 @@ class ManualTask(Model):
     at: str = Field(pattern=TIME_OF_DAY)
     make_up_allowed: bool = False
     seconds: float | None = Field(default=None, gt=0, le=MAX_PLANNED_IRRIGATION_SECONDS)
+    automatic: bool = False  # the host starts this planned pump run itself (needs the local switch)
 
     @model_validator(mode="after")
     def _pump_run_is_irrigation(self) -> "ManualTask":
         if self.seconds is not None and self.kind != "irrigation":
             raise ValueError("only an irrigation task has a pump run time (seconds)")
+        if self.automatic and (self.kind != "irrigation" or self.seconds is None):
+            raise ValueError("only a planned irrigation (with seconds) can be automatic")
         return self
 
     @model_serializer(mode="wrap")
     def _without_unset_seconds(self, handler):
         # A task without a pump run dumps as it did before the field existed, so the digest
-        # of a run sheet approved earlier stays the same.
+        # of a run sheet approved earlier stays the same; so does a task that is not automatic.
         data = handler(self)
-        if isinstance(data, dict) and data.get("seconds") is None:
-            data.pop("seconds", None)
+        if isinstance(data, dict):
+            if data.get("seconds") is None:
+                data.pop("seconds", None)
+            if not data.get("automatic"):
+                data.pop("automatic", None)
         return data
 
 
@@ -390,7 +397,8 @@ class TaskRecord(Model):
     ``due_at`` names the occurrence (UTC); ``done_at`` is when it was done, as the operator
     states it, never later than when it was recorded. A planned irrigation run from the stage
     page records the action request in ``irrigation_request_id`` and the seconds the pump ran;
-    a run cut short or not confirmed is ``partial``, with why in ``ended_early``.
+    a run cut short or not confirmed is ``partial``, with why in ``ended_early``. ``not_run`` is
+    the system saying a run did not happen (``not_run_reason``); ``skipped`` is a person's decision.
     """
 
     id: str
@@ -399,7 +407,7 @@ class TaskRecord(Model):
     task_id: str
     kind: TaskKind
     due_at: float
-    outcome: Literal["done", "skipped", "partial"]
+    outcome: Literal["done", "skipped", "partial", "not_run"]
     done_at: float | None = None
     operator: str
     recorded_at: float
@@ -410,11 +418,17 @@ class TaskRecord(Model):
     # a message code for ended_early (task_end family); old records have none
     ended_early_code: str | None = None
     ended_early_params: dict[str, Any] = Field(default_factory=dict)
+    # ``not_run``: the system did not run it (not a person skipping it), and the condition why
+    not_run_reason: str | None = None
 
     @model_validator(mode="after")
     def _done_has_a_time(self) -> "TaskRecord":
-        if (self.outcome != "skipped") != (self.done_at is not None):
-            raise ValueError("a done or partial task has a done_at time, a skipped one has none")
+        if (self.outcome not in ("skipped", "not_run")) != (self.done_at is not None):
+            raise ValueError(
+                "a done or partial task has a done_at time, a skipped or not-run one has none"
+            )
+        if (self.outcome == "not_run") != bool(self.not_run_reason):
+            raise ValueError("a not-run task names the condition why, and only a not-run one")
         if (self.outcome == "partial") != (self.ended_early is not None):
             raise ValueError("a partial task says why it ended early, and only a partial one")
         require_finite(self, "Task record")

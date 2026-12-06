@@ -271,3 +271,44 @@ test("the task row shows the reason given", () => {
   assert.ok(visibleText(element).includes("pump <b>broken</b>"), visibleText(element));
   assert.equal(elements(element, "b").length, 0, "escaped as text");
 });
+
+test("a record the system did not run shows 'not run' and why, and no run button", () => {
+  const record = { ...RECORD, outcome: "not_run", done_at: null, operator: "system:auto-irrigation", not_run_reason: "link_down", irrigation_request_id: null };
+  const ctx = { ...testCtx({ lang: "zh", now: NOW }), notify: () => {} };
+  const env = { ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} };
+  const element = tasksView(env, body({ occurrences: [row({ task_id: "irrigate-daily", seconds: 600, status: "not_run", record })] }));
+  const text = visibleText(element);
+  assert.match(text, /未执行/);
+  assert.doesNotMatch(text, /link_down/);
+  assert.match(visibleTextIncludingDetails(element), /link_down/);
+  assert.equal(rowActions(row({ status: "not_run" }), body()).irrigate, false);
+  assertNoLeaks(element);
+});
+
+test("a not-run row offers the water button while its deadline allows, and not after it", () => {
+  // the system did not run it in its two-hour window; a task that may be made up stays open to a
+  // person until the stage end (deadline_at), as the server allows
+  const record = { ...RECORD, outcome: "not_run", done_at: null, operator: "system:auto-irrigation", not_run_reason: "link_down", irrigation_request_id: null };
+  const late = NOW - 3 * 3600;
+  const open = row({ status: "not_run", record, make_up_allowed: true, due_at: late, deadline_at: NOW + 86400, seconds: 600 });
+  const past = row({ status: "not_run", record, make_up_allowed: false, due_at: late, deadline_at: late + 7200, seconds: 600 });
+  assert.equal(rowActions(open, body()).irrigate, true);
+  assert.equal(rowActions({ ...open, deadline_at: NOW }, body()).irrigate, true);
+  assert.equal(rowActions(past, body()).irrigate, false);
+  assert.equal(rowActions(open, body({ stage_state: "paused" })).irrigate, false);
+  const ctx = { ...testCtx({ lang: "zh", now: NOW }), notify: () => {} };
+  const env = { ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} };
+  const buttons = (rows) => elements(tasksView(env, body({ occurrences: rows })), "button").map((b) => b.textContent);
+  assert.ok(buttons([open]).includes("立即浇水（10 分钟）"), buttons([open]).join(", "));
+  assert.ok(!buttons([past]).includes("立即浇水（10 分钟）"), buttons([past]).join(", "));
+});
+
+test("a not-run row names its condition in both languages", () => {
+  for (const [lang, expected] of [["en", /link to the device was down/], ["zh", /与设备的连接断开了/]]) {
+    const record = { ...RECORD, outcome: "not_run", done_at: null, operator: "system:auto-irrigation", not_run_reason: "link_down", irrigation_request_id: null };
+    const ctx = { ...testCtx({ lang, now: NOW }), notify: () => {} };
+    const env = { ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} };
+    const text = visibleText(tasksView(env, body({ occurrences: [row({ status: "not_run", record })] })));
+    assert.match(text, expected, lang);
+  }
+});

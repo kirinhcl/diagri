@@ -151,3 +151,16 @@ def intent(
         stage_id=request.stage_id or right.stage_id,
         supersedes=request.supersedes,
     )
+
+
+def may_irrigate(right: WriteRight, request: ActionRequest, planned: bool) -> bool:
+    """A manual or test right may irrigate; the stage right only for a planned irrigation of its
+    stage."""
+    if right.kind in OPERATOR_KINDS:
+        return True
+    return (
+        planned
+        and right.kind is RightKind.STAGE
+        and request.stage_id is not None
+        and request.stage_id == right.stage_id
+    )

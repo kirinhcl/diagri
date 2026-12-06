@@ -91,6 +91,13 @@ class Ledger:
             (at, kind, json.dumps(detail, sort_keys=True, default=str)),
         )
 
+    def events(self, kind: str) -> list[dict[str, Any]]:
+        """The details of every control event of ``kind``, oldest first."""
+        rows = self.db.query(
+            "SELECT detail FROM control_events WHERE kind = ? ORDER BY id", (kind,)
+        )
+        return [json.loads(row["detail"]) for row in rows]
+
     # --- rights -------------------------------------------------------------------------------
 
     def add_right(self, right: WriteRight) -> int:

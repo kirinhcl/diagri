@@ -4,11 +4,12 @@ import asyncio
 import copy
 
 from growbridge.protocol import encode
+from growbridge.transport import NoEdgeGuard
 
 MODULES = (("light", 20), ("blower", 25), ("fan", 1))
 
 
-class SimulatedTransport:
+class SimulatedTransport(NoEdgeGuard):
     """Synthetic device: never touches a radio or uses a captured device identity."""
 
     def __init__(self):
