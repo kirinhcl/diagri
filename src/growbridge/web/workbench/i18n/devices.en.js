@@ -18,6 +18,7 @@ export default {
   "devices.readback": "Controller: {level}",
   "devices.chosen": "Set to: {level}",
   "devices.outletOff": "Power outlet is off",
+  "devices.belowMinimum": "The controller runs {channel} only from {min}: choose 0 (off) or {min} or more. A level in between is not sent.",
   "devices.protected": "A safety rule controls this device now.",
   "devices.outlets": "Power outlets",
   "devices.outlet.label": "O{number} {device}",

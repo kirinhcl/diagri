@@ -138,4 +138,5 @@ after taking the devices by hand, setting the light to 60 and switching O3 off; 
 levels and outlet states were set to match before the read. By hand afterwards: a short session id,
 times on the other fixtures' day, and on each action `right_kind` `hand` with `sent_at`,
 `confirmed_at`, `settled_at` and `confirmed_level` as the real controller fills them (the bench's
-fake records leave them empty).
+fake records leave them empty). Added 2026-12-08: `min_running_levels` `{}`, the bench's answer
+with no controller minimum set (asserted in `tests/workbench/test_workbench_devices.py`).

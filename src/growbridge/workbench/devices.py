@@ -159,6 +159,10 @@ async def devices_view(
         "state_error": None if unread is None else denial_detail(unread),
         "outlets": outlet_rows(parts.control, state),
         "ranges": {channel.value: list(LEVEL_RANGES[Channel(channel)]) for channel in LevelChannel},
+        "min_running_levels": {
+            channel.value: level
+            for channel, level in parts.control.capabilities().min_running_levels.items()
+        },
         "max_pump_seconds": parts.settings.max_pump_seconds,
         "pump_cooldown_seconds": parts.settings.pump_cooldown_seconds,
         "protected": sorted(channel.value for channel in hand.protected()),

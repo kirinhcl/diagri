@@ -28,6 +28,7 @@ VIEW_KEYS = {
     "state_error",
     "outlets",
     "ranges",
+    "min_running_levels",
     "max_pump_seconds",
     "pump_cooldown_seconds",
     "protected",
@@ -80,7 +81,16 @@ def test_devices_view_closed_until_taken(bench):
     ]
     assert body["ranges"] == {"light": [0, 100], "exhaust": [0, 100], "fan": [0, 10]}
     assert body["max_pump_seconds"] == bench.settings.max_pump_seconds
+    assert body["min_running_levels"] == {}
     assert body["protected"] == []
+
+
+def test_the_view_states_the_controllers_running_minimum(bench):
+    """The panel keeps the exhaust slider off 1-24 (design 2026-12-07-exhaust-minimum)."""
+    minimum = CAPABILITIES.model_copy(update={"min_running_levels": {Channel.EXHAUST: 25}})
+    bench.control.capabilities = lambda: minimum
+
+    assert view(bench.user("alice"))["min_running_levels"] == {"exhaust": 25}
 
 
 def test_only_the_holder_and_administrators_read_the_panel(bench):
