@@ -294,9 +294,11 @@ class UnsafeOutput(RuntimeError):
 
 def _reject_output(out: Path, why: str) -> NoReturn:
     """Take ``out`` from every reader, then fail the run. It is renamed first, so it is gone at
-    once, then emptied of links and deleted, never following one. Should that fail (a process of
-    the script still writing, a system that cannot unlock a folder without following links),
-    what is left is locked: no reader running as this user can enter it."""
+    once, then deleted by an ``rmtree`` that works through open folders and never follows a
+    link, even one a process of the script swaps in meanwhile; nothing walks it by path. Where
+    that cannot be done (an ``rmtree`` open to such races, a folder the script locked, a process
+    still writing), the renamed folder itself is locked: the script cannot replace it, since it
+    cannot write in the run folder, and no reader running as this user can enter it."""
     LOG.error("the output in %s is not trusted: %s", out, why)
     target = out.with_name(out.name + UNSAFE_SUFFIX)
     try:
@@ -305,9 +307,10 @@ def _reject_output(out: Path, why: str) -> NoReturn:
         LOG.error("cannot move the untrusted output %s aside", out, exc_info=error)
         target = out
     try:
-        remove_links(target)  # unlocks each folder without following links
-        shutil.rmtree(target)  # only regular files and folders are left
-    except (OSError, NotImplementedError) as error:
+        if not getattr(shutil.rmtree, "avoids_symlink_attacks", False):
+            raise OSError("rmtree on this system can be led along a link swapped in meanwhile")
+        shutil.rmtree(target)
+    except OSError as error:
         LOG.error("cannot delete the untrusted output %s; locking it", target, exc_info=error)
         try:
             target.chmod(0)  # the run folder, not the script, made it: it is no link

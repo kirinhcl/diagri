@@ -136,16 +136,28 @@ def test_unlocking_a_folder_never_changes_what_a_link_points_to(tmp_path):
     assert stat.S_IMODE(host_folder.stat().st_mode) == 0o500
 
 
-def test_a_rejected_output_is_deleted_without_following_its_links(tmp_path):
-    """Nothing the script left may stay where a reader of the run folder could follow it."""
+def make_output_with_a_link_to_the_host(tmp_path) -> tuple[Path, Path]:
     host_folder = tmp_path / "host"
     host_folder.mkdir()
     (host_folder / "secret.txt").write_text("host secret")
     out = tmp_path / "out"
-    (out / "locked").mkdir(parents=True)
-    (out / "locked" / "table.csv").write_text("1,2")
-    (out / "locked").chmod(0o500)
+    (out / "tables").mkdir(parents=True)
+    (out / "tables" / "t1.csv").write_text("1,2")
     (out / "into-host").symlink_to(host_folder)
+    return out, host_folder
+
+
+def assert_locked_and_untouched(tmp_path, out, host_folder):
+    unsafe = tmp_path / "out.unsafe"
+    assert not out.exists()
+    assert stat.S_IMODE(unsafe.lstat().st_mode) == 0
+    assert (host_folder / "secret.txt").read_text() == "host secret"
+    unsafe.chmod(0o700)
+
+
+def test_a_rejected_output_is_deleted_without_following_its_links(tmp_path):
+    """Nothing the script left may stay where a reader of the run folder could follow it."""
+    out, host_folder = make_output_with_a_link_to_the_host(tmp_path)
 
     with pytest.raises(UnsafeOutput):
         sandbox_module._reject_output(out, "a test")
@@ -154,29 +166,46 @@ def test_a_rejected_output_is_deleted_without_following_its_links(tmp_path):
     assert (host_folder / "secret.txt").read_text() == "host secret"
 
 
-def test_a_rejected_output_that_cannot_be_deleted_is_locked_without_its_links(
-    tmp_path, monkeypatch
-):
-    """A process of the script still writing can make the delete fail; what is left then has
-    no links, and no reader can enter it."""
-    out = tmp_path / "out"
-    out.mkdir()
-    (out / "result.txt").write_text("42")
-    (out / "into-host").symlink_to(tmp_path)
+def test_a_rejected_output_that_cannot_be_deleted_is_locked(tmp_path, monkeypatch):
+    """A process of the script still writing can make the delete fail: the renamed folder is
+    locked, so no reader can enter it and follow what is inside."""
+    out, host_folder = make_output_with_a_link_to_the_host(tmp_path)
 
     def busy(_path, *_args, **_kwargs):
         raise OSError(39, "Directory not empty")
 
+    busy.avoids_symlink_attacks = True  # as the real one here: the delete itself fails
     monkeypatch.setattr(sandbox_module.shutil, "rmtree", busy)
     with pytest.raises(UnsafeOutput):
         sandbox_module._reject_output(out, "a test")
     monkeypatch.undo()
 
-    unsafe = tmp_path / "out.unsafe"
-    assert not out.exists()
-    assert stat.S_IMODE(unsafe.lstat().st_mode) == 0
-    unsafe.chmod(0o700)
-    assert sorted(p.name for p in unsafe.iterdir()) == ["result.txt"]
+    assert_locked_and_untouched(tmp_path, out, host_folder)
+
+
+def test_a_rejected_output_with_a_folder_the_script_locked_is_locked(tmp_path):
+    out, host_folder = make_output_with_a_link_to_the_host(tmp_path)
+    (out / "tables").chmod(0o500)
+
+    with pytest.raises(UnsafeOutput):
+        sandbox_module._reject_output(out, "a test")
+
+    assert_locked_and_untouched(tmp_path, out, host_folder)
+    (tmp_path / "out.unsafe" / "tables").chmod(0o700)
+
+
+def test_a_rejected_output_is_never_walked_by_path(tmp_path, monkeypatch):
+    """Where ``rmtree`` cannot work through open folders, a link swapped in meanwhile could lead
+    it onto the host: the output is locked instead of deleted."""
+    out, host_folder = make_output_with_a_link_to_the_host(tmp_path)
+    monkeypatch.setattr(sandbox_module.shutil.rmtree, "avoids_symlink_attacks", False)
+
+    with pytest.raises(UnsafeOutput):
+        sandbox_module._reject_output(out, "a test")
+    monkeypatch.undo()
+
+    assert_locked_and_untouched(tmp_path, out, host_folder)
+    assert (tmp_path / "out.unsafe" / "tables" / "t1.csv").read_text() == "1,2"
 
 
 def test_an_output_that_cannot_be_checked_safely_is_locked_away(tmp_path, monkeypatch):
