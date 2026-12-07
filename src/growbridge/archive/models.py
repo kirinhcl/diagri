@@ -163,6 +163,12 @@ def check_level(channel: Channel, level: int) -> int:
     return level
 
 
+def below_minimum(level: int, minimum: int) -> bool:
+    """A running level under the controller's minimum (design 2026-12-07-exhaust-minimum): the
+    controller would run the channel at its minimum instead. 0 is off, never below it."""
+    return 0 < level < minimum
+
+
 # --- run sheet --------------------------------------------------------------------------------
 
 
