@@ -731,15 +731,21 @@ SMALL_CAP = 256 * MIB
 
 
 KILLED = 128 + signal.SIGKILL  # how bwrap reports a script the OOM killer ended
+# A newer systemd (as on CI's Ubuntu 26.04) also stops the scope after the OOM kill, so the
+# launcher itself dies of SIGTERM; systemd 249 on the server leaves it to report KILLED.
+STOPPED_SCOPE = -signal.SIGTERM
 
 
 def assert_stopped_by_the_cap(result, out):
-    """Positive evidence only: the fill started, and then the kernel either refused the memory
-    or killed the script. A crash before or during the fill must not pass for a cap."""
+    """Positive evidence only: the fill started, then the kernel refused the memory or the run
+    was killed, and the script had last reported holding between half the cap and the cap. A
+    crash before or during the fill, or a stop far from the cap, must not pass for a cap."""
     assert "filling" in result.stdout, result.stderr
-    assert result.exit_code == KILLED or "refused" in result.stdout, result
+    assert result.exit_code in sandbox_module.KILLED_EXITS or "refused" in result.stdout, result
     assert not result.timed_out
     assert not (out / "survived").exists()
+    held = sandbox_module._held_mib(result.stdout)
+    assert SMALL_CAP // MIB // 2 <= held < SMALL_CAP // MIB, result
 
 
 @needs_bwrap
@@ -758,8 +764,9 @@ def test_memory_held_in_an_anonymous_file_is_capped_too(tmp_path, dirs):
         print("filling", flush=True)
         block = b"x" * {MIB}
         try:
-            for _ in range({2 * SMALL_CAP // MIB}):
+            for count in range(1, {2 * SMALL_CAP // MIB} + 1):
                 os.write(held, block)
+                print("held", count, flush=True)
         except OSError as error:
             if error.errno not in (errno.ENOMEM, errno.ENOSPC):
                 raise
@@ -798,6 +805,7 @@ def test_memory_held_in_sysv_shared_memory_is_capped_too(tmp_path, dirs):
                 print("filling", flush=True)
             ctypes.memset(address, 1, segment)
             libc.shmdt(ctypes.c_void_p(address))
+            print("held", (count + 1) * 64, flush=True)
         open(os.path.join(sys.argv[2], "survived"), "w").close()
         """,
     )
@@ -819,6 +827,7 @@ PROBE_CAP_MIB = sandbox_module.PROBE_MEMORY_BYTES // MIB
         (("fill_failed",), 0, 3, False),
         (("filling", "uncapped"), 2 * PROBE_CAP_MIB, 0, False),
         (("filling",), PROBE_CAP_MIB - 16, KILLED, True),  # the OOM killer ended it at the cap
+        (("filling",), PROBE_CAP_MIB - 16, STOPPED_SCOPE, True),  # and systemd stopped the scope
         (("filling", "refused"), PROBE_CAP_MIB - 16, 0, True),  # the kernel refused at the cap
         # stopped far below the cap, or past it: something else ended the fill, as the host's
         # own OOM killer or a full tmpfs would, so the cgroup limit is not proven
