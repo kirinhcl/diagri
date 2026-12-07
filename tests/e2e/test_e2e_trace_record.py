@@ -86,6 +86,27 @@ async def test_copy_failure_keeps_the_run_and_records_null(world, settings, monk
     assert runtime.tasks.get("task-ev-plan").state.value == "done"
 
 
+async def test_a_link_in_the_data_dir_is_named_and_leaves_no_pre_run_copy(
+    world, settings, caplog, tmp_path
+):
+    settings.model_trace = True
+    runtime = await world.boot()
+    runtime.pre_run_copies = True
+    outside = tmp_path / "host_file.txt"
+    outside.write_text("not experiment data")
+    link = settings.data_dir / "planted.txt"
+    link.symlink_to(outside)
+
+    await _planner_run(world, runtime)
+
+    (trace_path,) = _trace_files(settings)
+    trace = read_trace(trace_path)
+    assert trace.run["pre_run_copy"] is None
+    assert not list(trace_path.parent.glob("*.pre"))  # the partial copy was removed
+    assert trace.end is not None and trace.end["code"] == "run_finished"
+    assert f"cannot copy {link}: it is a symbolic link" in caplog.text
+
+
 async def test_an_uncreatable_trace_root_leaves_the_run_untraced(world, settings):
     settings.model_trace = True
     runtime = await world.boot()
