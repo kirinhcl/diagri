@@ -9,21 +9,23 @@ session ends: the device stays as the operator set it until idle care aligns it 
 """
 
 import asyncio
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, NamedTuple
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import Channel, Model, RightKind
+from growbridge.archive.models import ActionRecord, Channel, Model, RightKind
 from growbridge.config import Greenhouse
-from growbridge.ports import Actor, ControlPort, RightScope
+from growbridge.control.outlet_roles import switchable
+from growbridge.control.rights import not_switchable
+from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, RightScope
 from growbridge.workflow import device_test_denials
 from growbridge.workflow import hand_denials as denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.locks import GreenhouseLocks
-from growbridge.workflow.states import STAGE_TERMINAL
+from growbridge.workflow.states import STAGE_TERMINAL, StageState
 from growbridge.workflow.store import WorkflowStore
 
 NAMESPACE = "hand_controls"
@@ -37,6 +39,17 @@ STEPS = (
 CHANNELS = (Channel.LIGHT, Channel.EXHAUST, Channel.FAN, Channel.PUMP)
 HANDOVER = "hand control"
 SYSTEM = "system"  # the lock log's actor when the runtime ends a session (right_lost)
+RECENT = 20
+
+
+class WriteContext(NamedTuple):
+    """What a write of the caller goes under: the stage they took over, or their hand session."""
+
+    right: int
+    trigger: str  # hand:<session_id> or manual; a note follows as ": <note>"
+    stage_id: str | None
+    experiment_id: str | None
+    session_id: str | None
 
 
 class HandSession(Model):
@@ -152,6 +165,156 @@ class HandControl:
                 session = HandSession.model_validate(dict(row))
                 if not self._valid(session.right_number):
                     await self._end(session, "right_lost", None, hand_over=False)
+
+    # --- writes (design 5.1, 5.6) --------------------------------------------------------------
+
+    def context(self, greenhouse_id: str, actor: Actor) -> WriteContext:
+        """The stage the caller took over on this device, else the caller's open session; the
+        refusal otherwise (design 5.2)."""
+        house = self.check_house(greenhouse_id, actor)
+        stage = self.store.last_started_on(house.device_id)
+        if (
+            stage is not None
+            and stage.state is StageState.MANUAL
+            and stage.manual_operator == actor.id
+            and stage.manual_right is not None
+        ):
+            return WriteContext(
+                stage.manual_right, "manual", stage.stage_id, stage.experiment_id, None
+            )
+        self.check_idle(house)
+        session = self.open_session(house.device_id)
+        if session is None:
+            raise denials.not_taken(greenhouse_id)
+        if session.operator != actor.id:
+            raise denials.taken(greenhouse_id)
+        trigger = f"hand:{session.session_id}"
+        return WriteContext(session.right_number, trigger, None, None, session.session_id)
+
+    def refusal(self, greenhouse_id: str, actor: Actor) -> Denied | None:
+        try:
+            self.context(greenhouse_id, actor)
+        except Denied as error:
+            return error
+        return None
+
+    async def set_level(
+        self,
+        greenhouse_id: str,
+        channel: Channel,
+        level: int,
+        request_id: str,
+        note: str,
+        actor: Actor,
+    ) -> ActionRecord:
+        context = self._writable(greenhouse_id, channel, actor)
+        request = self._request(context, request_id, channel, level, note, actor)
+        return await self._write(context, request, lambda: self.control.submit(request))
+
+    async def switch_outlet(
+        self,
+        greenhouse_id: str,
+        number: int,
+        on: bool,
+        request_id: str,
+        note: str,
+        actor: Actor,
+    ) -> ActionRecord:
+        capabilities = self.control.capabilities()
+        role = switchable(capabilities, number)
+        if role is None or role.channel is None:
+            raise not_switchable(capabilities, number)
+        context = self._writable(greenhouse_id, role.channel, actor)
+        level = 1 if on else 0
+        request = self._request(context, request_id, role.channel, level, note, actor, number)
+        return await self._write(context, request, lambda: self.control.submit(request))
+
+    async def run_pump(
+        self, greenhouse_id: str, seconds: float, request_id: str, note: str, actor: Actor
+    ) -> ActionRecord:
+        context = self._writable(greenhouse_id, Channel.PUMP, actor)
+        request = self._request(context, request_id, Channel.PUMP, 1, note, actor)
+        return await self._write(context, request, lambda: self.control.irrigate(request, seconds))
+
+    async def pump_off(self, greenhouse_id: str, request_id: str, actor: Actor) -> ActionRecord:
+        """Never refused for a protection rule: switching the pump off only makes it safer."""
+        context = self.context(greenhouse_id, actor)
+        request = self._request(context, request_id, Channel.PUMP, 0, "", actor)
+        return await self._write(context, request, lambda: self.control.submit(request))
+
+    def recent_actions(self, session_id: str, limit: int = RECENT) -> list[ActionRecord]:
+        """The session's writes, newest first, as the control ledger has them now."""
+        rows = self.db.query(
+            "SELECT request_id FROM hand_control_actions WHERE session_id = ?"
+            " ORDER BY at DESC, rowid DESC LIMIT ?",
+            (session_id, limit),
+        )
+        found = (self.control.receipt(row["request_id"]) for row in rows)
+        return [record for record in found if record is not None]
+
+    def _writable(self, greenhouse_id: str, channel: Channel, actor: Actor) -> WriteContext:
+        context = self.context(greenhouse_id, actor)
+        if channel in self.protected():
+            raise denials.protected(greenhouse_id, channel.value)
+        return context
+
+    def _request(
+        self,
+        context: WriteContext,
+        request_id: str,
+        channel: Channel,
+        level: int,
+        note: str,
+        actor: Actor,
+        outlet: int | None = None,
+    ) -> ActionRequest:
+        note = note.strip()
+        return ActionRequest(
+            request_id=request_id,
+            right_number=context.right,
+            channel=channel,
+            level=level,
+            trigger=f"{context.trigger}: {note}" if note else context.trigger,
+            experiment_id=context.experiment_id,
+            stage_id=context.stage_id,
+            operator=actor.id,
+            outlet=outlet,
+        )
+
+    async def _write(
+        self,
+        context: WriteContext,
+        request: ActionRequest,
+        send: Callable[[], Awaitable[ActionRecord]],
+    ) -> ActionRecord:
+        """A session's write is linked to it before it is sent, so a write cut off by a lost
+        connection still shows; a refusal that stored nothing removes the link again."""
+        if context.session_id is None:
+            return await send()
+        linked = self._link(context.session_id, request.request_id)
+        try:
+            return await send()
+        except Denied:
+            if linked and self.control.receipt(request.request_id) is None:
+                self.db.execute(
+                    "DELETE FROM hand_control_actions WHERE session_id = ? AND request_id = ?",
+                    (context.session_id, request.request_id),
+                )
+            raise
+
+    def _link(self, session_id: str, request_id: str) -> bool:
+        """Whether this call added the link (a repeated request id is already linked)."""
+        known = self.db.one(
+            "SELECT 1 FROM hand_control_actions WHERE session_id = ? AND request_id = ?",
+            (session_id, request_id),
+        )
+        if known is not None:
+            return False
+        self.db.execute(
+            "INSERT INTO hand_control_actions(session_id, request_id, at) VALUES (?, ?, ?)",
+            (session_id, request_id, self.clock.now()),
+        )
+        return True
 
     async def _open(self, house: Greenhouse, actor: Actor) -> HandSession:
         if self.idle is not None:

@@ -241,6 +241,10 @@ class WritingFakeControl(FakeControl):
         self.refuse: dict[str, Exception] = {}
         self.snapshot_gate: asyncio.Event | None = None
         self.handover_gate: asyncio.Event | None = None
+        self.receipts: dict[str, ActionRecord] = {}  # every receipt returned, by request id
+
+    def receipt(self, request_id: str) -> ActionRecord | None:
+        return self.receipts.get(request_id)
 
     async def submit(self, request: ActionRequest) -> ActionRecord:
         self._maybe_refuse("submit")
@@ -300,7 +304,7 @@ class WritingFakeControl(FakeControl):
         self, request: ActionRequest, state: ActionState, error_code: str | None = None
     ) -> ActionRecord:
         right = self.rights[request.right_number]
-        return ActionRecord(
+        record = ActionRecord(
             error_code=error_code,
             request_id=request.request_id,
             state=state,
@@ -315,3 +319,5 @@ class WritingFakeControl(FakeControl):
             stage_id=request.stage_id or right.stage_id,
             outlet=request.outlet,
         )
+        self.receipts[request.request_id] = record
+        return record

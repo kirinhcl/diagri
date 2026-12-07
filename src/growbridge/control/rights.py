@@ -140,7 +140,7 @@ def check_outlet(right: WriteRight, request: ActionRequest, capabilities: Capabi
     number = request.outlet
     role = switchable(capabilities, number) if number is not None else None
     if role is None:
-        raise _not_switchable(capabilities, number)
+        raise not_switchable(capabilities, number)
     if role.channel is not request.channel or request.level not in (0, 1):
         raise Denied(
             "scope",
@@ -154,7 +154,7 @@ def check_outlet(right: WriteRight, request: ActionRequest, capabilities: Capabi
         )
 
 
-def _not_switchable(capabilities: Capabilities, number: int | None) -> Denied:
+def not_switchable(capabilities: Capabilities, number: int | None) -> Denied:
     roles = {role.number: role.role for role in outlet_roles(capabilities)}
     role = roles.get(number, "none") if number is not None else "none"
     return Denied(

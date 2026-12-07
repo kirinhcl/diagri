@@ -155,7 +155,7 @@ async def test_a_refused_grant_leaves_idle_care_running(rig, monkeypatch):
     rig.idle.restore()
 
     def refuse(*_args, **_kwargs):
-        raise Denied("state", "simulated refusal", reason="controls_disabled")
+        raise Denied("controls_disabled", "simulated refusal", reason="controls_disabled")
 
     monkeypatch.setattr(rig.control, "grant", refuse)
     error = await refused_take(rig)
