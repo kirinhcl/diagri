@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from growbridge.archive.models import ResearchTask
+from growbridge.planning.measurement_tasks import protocol_variables
 from growbridge.planning.treatment import allocated
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.listing import project_detail
@@ -101,9 +102,8 @@ def _variables(catalog: Any, protocols: Iterable[Any], language: str) -> dict[st
     the device, "factor" is set by the treatment. A name the catalog does not know is left out."""
     out: dict[str, dict] = {}
     for protocol in protocols:
-        for name in (*protocol.variables, protocol.analysis.primary_endpoint):
-            variable = catalog.resolve(name)
-            if variable is None or name in out:
+        for name, variable in protocol_variables(protocol, catalog).items():
+            if name in out:
                 continue
             labels = {"en": variable.label_en, "zh": variable.label_zh}
             label = labels.get(language, labels[TEXT_LANGUAGE])

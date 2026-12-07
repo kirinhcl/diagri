@@ -37,7 +37,7 @@
     "superseded_source", "retracted_source", "dependency_invalid_source", "contested_source", "pending_relation",
     "variable_mismatch", "evidence_unit_mismatch", "crop_mismatch", "uncataloged_card", "exploratory_finding",
     "treatment_not_applied", "unknown_treatment", "missing_control", "no_replication", "unbalanced_block",
-    "confounded_with_time", "seed_mismatch"
+    "confounded_with_time", "seed_mismatch", "measurement_task_missing"
   ],
   "chat.tool": [
     "get_project_state", "get_run_status", "create_research_task", "delegate_task", "get_task_status",
@@ -93,7 +93,7 @@
     "history.onExpiry": "Values of the on_expiry detail key (workflow/store.py expiry_plan): stop, stay_paused.",
     "history.reason": "executor/outage.py outage_reasons: the 'reasons' list of a disconnect_affects event (due_action, device_differs, unknown_result, gap_too_long).",
     "alert.kind": "Every alert is stored by AlertBook.raise_alert (observer/alerts.py). Kinds found with grep -rn 'raise_alert(\\|\\.alert(\\|_alert(\\|_raise(\\|_enter(\\|self._set(' --include='*.py' . and the module constants they pass: observer/service.py (data_gap, threshold, frozen_watch, stage_checks), observer/frozen_watch.py KIND (frozen_reading), observer/stage_checks.py (task_missed, measurement_missing, measurement_outside_window, audit_finding, audit_task), agents/handlers_auditor.py (audit_finding), executor/watchdog.py (pump_unreadable, pump_unexpected, pump_watchdog), runtime.py (backup_unconfigured, notify_unconfigured, monitor_unconfigured, runtime, tick_step, source_rewound, stage_waiting, task_deadline, run_health, external_monitor, intervention_mirror), runtime_agents.py (agent_task, audit_task, audit_schedule), runtime_backup.py (backup), cli.py (model_client), runtime_auto.py (auto_resume_pending, auto_resumed, auto_resume_expired), auto_irrigation.py MISSED (auto_irrigation_missed). The kinds are passed through hooks (runtime.alert, watchdog._raise), so the drift test cannot enumerate them; this list is by hand.",
-    "finding": "Every Finding code in the server: grep -rn 'Finding(\\|_block(\\|_hint(' planning/. The run-sheet review (workbench/rounds.py review_json) shows planning/validate.py validate_run_sheet and check_evidence; agents/handlers_common.py check_sheet adds planning/treatment.py (treatment_not_applied); planning/design.py codes come from the design check.",
+    "finding": "Every Finding code in the server: grep -rn 'Finding(\\|_block(\\|_hint(' planning/. The run-sheet review (workbench/rounds.py review_json) shows planning/validate.py validate_run_sheet, check_evidence and planning/measurement_tasks.py (measurement_task_missing); agents/handlers_common.py check_sheet and workflow/service.py _findings add planning/treatment.py (treatment_not_applied) and measurement_task_missing; planning/design.py codes come from the design check.",
     "chat.tool": "agents/tools.py ROLE_TOOLS: every tool name of every role. A model may still call a name outside this list; it then shows as unknown.",
     "chat.role": "agents/tools.py ROLE_TOOLS keys (the model roles, agents/dispatch.py records task.owner_role) and 'user' (workbench/rounds.py conversation.add(..., \"user\", \"message\", ...)).",
     "safety.op": "archive/models.py Condition.op: Literal['>', '>=', '<', '<='] (the trigger of a safety rule).",

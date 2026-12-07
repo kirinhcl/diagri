@@ -84,6 +84,33 @@ async def test_validate_run_sheet_reports_without_saving(env):
     assert env.workflow.store.find_stage("stage-1") is None
 
 
+async def test_validate_run_sheet_asks_for_a_measurement_task_a_photo_cannot_replace(env):
+    photo = [{"id": "daily-canopy-image", "kind": "photo", "at": "10:00"}]  # the rehearsal's
+    measure = [{"id": "daily-canopy", "kind": "measurement", "at": "10:00"}]
+
+    without = _payload(
+        await env.invoke(
+            "planner",
+            "validate_run_sheet",
+            round_id=env.round_id,
+            run_sheet=env.sheet_json(manual_tasks=photo),
+        )
+    )
+    measured = _payload(
+        await env.invoke(
+            "planner",
+            "validate_run_sheet",
+            round_id=env.round_id,
+            run_sheet=env.sheet_json(manual_tasks=measure),
+        )
+    )
+
+    (finding,) = [f for f in without["findings"] if f["code"] == "measurement_task_missing"]
+    assert finding["blocking"] is False
+    assert finding["params"]["variable_ids"] == ["canopy_area_growth"]
+    assert "measurement_task_missing" not in [f["code"] for f in measured["findings"]]
+
+
 # what qwen3.6 filed: the light held by the device at a "retained" 70, no timed action on it
 DEVICE_HELD = [
     {"channel": "light", "ownership": "device", "retained_level": 70},
