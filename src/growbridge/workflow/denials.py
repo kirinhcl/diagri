@@ -213,12 +213,14 @@ def approval_other_target(stage_id: str, message: str) -> Denied:
     )
 
 
-def capabilities_changed(stage_id: str, message: str) -> Denied:
+def capabilities_changed(stage_id: str, message: str, renewable: bool = False) -> Denied:
+    """``renewable``: the stage may go on with its run sheet once an operator confirms a new
+    approval of it when resuming or handing back (design 2026-12-01-renew-approval)."""
     return Denied(
         "approval_invalid",
         message,
         reason="capabilities_changed",
-        params={"stage_id": stage_id, "detail": message},
+        params={"stage_id": stage_id, "detail": message, "renewable": renewable},
     )
 
 

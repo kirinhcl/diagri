@@ -65,6 +65,7 @@ class EdgeSession(SimulatedTransport):
         self.before_ack = lambda: None
         self.armed: tuple[dict, str] | None = None
         self.held: list[dict] = []  # every command the edge was given to hold
+        self.lose_on_pump_on = False  # set: the session ends while the pump-on is being written
 
     async def arm(self, command, request_id):
         self.calls.append(("arm", request_id))
@@ -89,6 +90,9 @@ class EdgeSession(SimulatedTransport):
     async def send(self, command):
         if command["method"] == "setConfigField" and "O4" in command["params"]:
             self.calls.append(("pump", command["params"]["O4"]["mOnOff"]))
+            if self.lose_on_pump_on and command["params"]["O4"]["mOnOff"] == 1:
+                self.fire()  # the edge switches the pump off as its session ends
+                raise ConnectionError("the session ended during the pump-on write")
         await super().send(command)
 
     def fire(self) -> str:
@@ -236,6 +240,19 @@ async def test_guard_armed_before_on_and_disarmed_after_confirmed_off(edge):
     (held,) = edge.session.held
     assert without_msg_id(held) == without_msg_id(edge.sent_pump_offs()[-1])
     assert held["method"] == "setConfigField" and held["pid"] == "SYNTHETIC_DEVICE"
+
+
+async def test_a_session_lost_during_the_pump_on_write_fails_closed(edge):
+    """The session ends while the pump-on is still unconfirmed: the edge's armed pump-off goes
+    out, the run is not confirmed, and the server, unable to confirm its own off, interlocks."""
+    edge.session.lose_on_pump_on = True
+
+    record = await edge.service.irrigate(edge.pump(edge.manual_right()), PUMP_SECONDS)
+
+    assert record.state is ActionState.UNKNOWN and record.error_code == "pump_off_unconfirmed"
+    assert edge.service.interlocked() is True
+    assert edge.session.config["outlet"]["O4"]["mOnOff"] == 0  # the edge switched it off
+    assert edge.session.armed is None  # the armed pump-off was used up by the session's end
 
 
 async def test_unconfirmed_off_keeps_the_guard_armed(edge):
@@ -479,8 +496,19 @@ async def cut_off_mid_run(edge, records, ahead: float = 0.0, taken_by=None):
     report while the run is still being timed (default: the runtime's auto step).
     Returns the run's receipt, the report and when the pump was switched on."""
     right = await records.start()
+    # Drop the session only once the pump is confirmed on and being timed. Waiting for the
+    # pump-on to be *sent* races its readback: Python 3.11's wait_for yields even on a reply
+    # that is already there, so a slow runner could drop the session mid-write (see below).
+    holding = asyncio.Event()
+    hold = edge.service._hold
+
+    async def timed(cycle, seconds):
+        holding.set()
+        return await hold(cycle, seconds)
+
+    edge.service._hold = timed  # this test's service only
     run = asyncio.create_task(edge.service.irrigate(records.planned(right), HOLD, planned=True))
-    await until(lambda: ("pump", 1) in edge.calls)
+    await asyncio.wait_for(holding.wait(), timeout=2.0)
     sent_at = edge.service.receipt(records.planned(right).request_id).sent_at
     edge.clock.advance(0.4)
     request_id = edge.session.fire()  # the session drops: the edge switches the pump off

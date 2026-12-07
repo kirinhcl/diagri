@@ -39,6 +39,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.snapshots import check_snapshot, snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,
@@ -406,17 +407,21 @@ class ControlService:
 
     async def snapshot(self, channel: Channel) -> ChannelSnapshot:
         block, level = await self.device.read_block(channel)
+        power = None
+        if channel is Channel.LIGHT and self.device.light_power_outlet() is not None:
+            power = await self.device.read_power_block()
         mode = block.get("modeType")
         return ChannelSnapshot(
             channel=channel,
             block=block,
             level=level,
             mode=None if mode is None else int(mode),
-            block_digest=snapshot_digest(channel, block),
+            block_digest=snapshot_digest(channel, block, power),
+            power_block=power,
         )
 
     async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
-        _check_snapshot(request, snapshot)
+        check_snapshot(request, snapshot)
         content = {"request": request.model_dump(mode="json"), "snapshot": snapshot.block_digest}
         fingerprint = content_digest(content)
         known = self._known(request.request_id, fingerprint)
@@ -431,7 +436,9 @@ class ControlService:
             self._recheck(record, request)
             update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
             sent = self._save(record.model_copy(update=update))
-            write = self.device.write_block(snapshot.channel, snapshot.block, request.level)
+            write = self.device.write_block(
+                snapshot.channel, snapshot.block, request.level, snapshot.power_block
+            )
             return self._settle(sent, await guarded(write))
 
     def _supersede_queued(self, channel: Channel) -> None:
@@ -782,14 +789,3 @@ class ControlService:
                 self.sink.append_action(record)
             except Exception:
                 log.exception("record sink rejected action %s", record.request_id)
-
-
-def snapshot_digest(channel: Channel, block: Mapping[str, Any]) -> str:
-    return content_digest({"channel": channel.value, "block": dict(block)})
-
-
-def _check_snapshot(request: ActionRequest, snapshot: ChannelSnapshot) -> None:
-    if snapshot.block_digest != snapshot_digest(snapshot.channel, snapshot.block):
-        raise refusals.restore_invalid("the snapshot was changed")
-    if request.channel is not snapshot.channel or request.level != (snapshot.level or 0):
-        raise refusals.restore_invalid("the request does not match the snapshot")

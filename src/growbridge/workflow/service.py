@@ -9,7 +9,7 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
@@ -63,6 +63,36 @@ from growbridge.workflow.store import (
 
 S = StageState
 K = StageEventKind
+
+
+class Renewal(NamedTuple):
+    """An approval outdated only by the device capabilities, and its renewal of the same sheet."""
+
+    old: Approval
+    new: Approval
+
+
+def _renewed(renewal: Renewal | None) -> dict[str, Any]:
+    """The transition detail naming a renewed approval's capability versions; empty without."""
+    if renewal is None:
+        return {}
+    versions = {"from": renewal.old.capability_version, "to": renewal.new.capability_version}
+    return {"renewed_approval": versions}
+
+
+def _chain(*hooks: Hook | None) -> Hook | None:
+    """One transition hook running the given ones in order; None when there are none."""
+    present = [hook for hook in hooks if hook is not None]
+    if not present:
+        return None
+
+    def run(row: StageRow) -> None:
+        for hook in present:
+            hook(row)
+
+    return run
+
+
 DESIGNERS = ("operator", "workflow")
 DRAFTERS = ("operator", "workflow", "model")
 MODEL_DRAFTER = "planner"  # the one model role that files run sheets (``agents/roles.py``)
@@ -371,6 +401,28 @@ class WorkflowService(StageRecovery):
             return None
         return approval
 
+    def renewable_approval(self, stage_id: str) -> Approval | None:
+        """The stage's last approval when only the device capabilities changed since it was given:
+        a started stage (paused or manual) may then go on with the same run sheet once an operator
+        confirms a new approval of it (design 2026-12-01-renew-approval). None otherwise."""
+        stage = self.store.stage(stage_id)
+        approvals = self.store.approvals(stage_id)
+        if stage.state not in (S.PAUSED, S.MANUAL) or not approvals:
+            return None
+        last, sheet = approvals[-1], self._sheet(stage)
+        same_sheet = (
+            last.run_sheet_digest == sheet.digest()
+            and last.run_sheet_version == sheet.version
+            and (last.stage_id, last.experiment_id) == (stage.stage_id, stage.experiment_id)
+            and last.device_id == sheet.device_id
+            and last.recovery_number == self.control.recovery_number()
+        )
+        if not same_sheet or last.capability_version == self.control.capabilities().version:
+            return None
+        if any(finding.blocking for finding in self._findings(sheet, stage.round_id)):
+            return None
+        return last
+
     def _check_approval(self, stage: StageRow, sheet: RunSheet) -> None:
         approval = self.store.valid_approval(stage.stage_id)
         if approval is None:
@@ -432,15 +484,46 @@ class WorkflowService(StageRecovery):
         if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
             raise denials.device_busy(stage, other)
 
-    async def _check_returnable(self, stage: StageRow, sheet: RunSheet) -> None:
-        """What a stage needs before it returns to running (resume_stage, handback): a valid
-        approval, a clear pump interlock and no unsettled actions, checked in that order."""
-        self._check_approval(stage, sheet)
+    async def _check_returnable(
+        self, stage: StageRow, sheet: RunSheet, actor: Actor | None, renew: bool = False
+    ) -> Renewal | None:
+        """What a stage needs before it returns to running (resume_stage, auto_resume_stage,
+        handback): a valid approval, device control where the run sheet needs it, a clear pump
+        interlock and no unsettled actions, checked in that order. An approval that only the
+        device capabilities outdated is renewed when the operator asked (``renew``, with a recent
+        re-authentication); the automatic path never asks, so it is refused like a plain resume.
+        The renewal is returned unwritten, for the transition to record, so a later refusal
+        leaves none."""
+        renewal = None
+        old = self.renewable_approval(stage.stage_id)
+        if old is None:
+            self._check_approval(stage, sheet)
+        elif renew and actor is not None:
+            now = self.clock.now()
+            require_operator(actor, now, recent=True)
+            renewal = Renewal(old, self._approval_for(sheet, actor, now))
+        else:
+            with self.db.transaction():
+                self.store.void_approvals(stage.stage_id, self.clock.now())
+            message = "device capabilities changed; the run sheet can be renewed"
+            raise denials.capabilities_changed(stage.stage_id, message, renewable=True)
         self._check_controls(sheet)
         if self.control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
         if unsettled := await self.control.reconcile_unsettled():
             raise denials.unsettled_actions(stage.stage_id, len(unsettled))
+        return renewal
+
+    def _renewing(self, renewal: Renewal | None) -> Hook | None:
+        """The transition's record of a renewed approval: the old ones voided, the new one in."""
+        if renewal is None:
+            return None
+
+        def record(_row: StageRow) -> None:
+            self.store.void_approvals(renewal.new.stage_id, renewal.new.approved_at)
+            self.store.add_approval(renewal.new)
+
+        return record
 
     def _release_care(self, holders: tuple[StageRow, ...]) -> None:
         for holder in holders:
@@ -464,13 +547,15 @@ class WorkflowService(StageRecovery):
         )
         return self._runtime(await self._apply(stage, plan))
 
-    async def resume_stage(self, stage_id: str, actor: Actor) -> StageRuntime:
+    async def resume_stage(
+        self, stage_id: str, actor: Actor, renew_approval: bool = False
+    ) -> StageRuntime:
         require_operator(actor, self.clock.now())
         stage = self.store.stage(stage_id)
         guard_stage(self.access, actor, stage)
         if stage.state is S.RUNNING:
             return self._runtime(stage)
-        return await self._resume(stage, actor, "resume", {"by": actor.id})
+        return await self._resume(stage, actor, "resume", {"by": actor.id}, renew=renew_approval)
 
     def auto_resume_reason_for(self, stage_id: str) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
@@ -522,14 +607,16 @@ class WorkflowService(StageRecovery):
         event: str,
         detail: dict[str, Any],
         auto_reason: str | None = None,
+        renew: bool = False,
     ) -> StageRuntime:
         """Paused to running, for resume_stage (by an operator) and auto_resume_stage (by=None).
         After an outage-type pause the device is put back to the run sheet and the difference
-        recorded; after any other pause a difference refuses."""
+        recorded; after any other pause a difference refuses. ``renew``: the operator renews an
+        approval only the device capabilities outdated."""
         if stage.state is not S.PAUSED:
             raise denials.stage_not_resumable(stage)
         sheet = self._sheet(stage)
-        await self._check_returnable(stage, sheet)
+        renewal = await self._check_returnable(stage, sheet, by, renew)
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
         if auto_reason is None:
             auto_reason = self.pause_cause_for(stage.stage_id)
@@ -542,8 +629,11 @@ class WorkflowService(StageRecovery):
             event,
             updates={"paused_at": None},
             grants=(Grant(RightKind.STAGE, "right_number"), *care_if_missing(stage)),
-            detail={**detail, "differences": listed},
-            extra=self._intervention(stage, kind, by, {"differences": listed}) if diffs else None,
+            detail={**detail, "differences": listed, **_renewed(renewal)},
+            extra=_chain(
+                self._intervention(stage, kind, by, {"differences": listed}) if diffs else None,
+                self._renewing(renewal),
+            ),
         )
         return self._runtime(await self._apply(stage, plan))
 
@@ -588,7 +678,11 @@ class WorkflowService(StageRecovery):
         return self._runtime(await self._apply(stage, plan))
 
     async def handback(
-        self, stage_id: str, actor: Actor, accept_as_intervention: bool
+        self,
+        stage_id: str,
+        actor: Actor,
+        accept_as_intervention: bool,
+        renew_approval: bool = False,
     ) -> tuple[StageRuntime, tuple[Difference, ...]]:
         """Return a manual stage to automation; the differences to the run sheet's target at
         this moment are listed, and recorded as an intervention when the operator accepts them.
@@ -600,20 +694,23 @@ class WorkflowService(StageRecovery):
         if stage.state is not S.MANUAL or stage.manual_right is None:
             raise denials.stage_not_in_manual(stage)
         sheet = self._sheet(stage)
-        await self._check_returnable(stage, sheet)
+        renewal = await self._check_returnable(stage, sheet, actor, renew_approval)
         # read first: if the device cannot be read the stage keeps its manual right
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
         self._require_unchanged(stage)  # stopped meanwhile: handing over would end irrigation
         await self.control.handover(stage.manual_right, "handback")
         detail = {"differences": [diff.model_dump(mode="json") for diff in diffs]}
         record = self._intervention(stage, "accepted", actor, detail)
+        accepted_by = {"accepted": accept_as_intervention, "by": actor.id}
         plan = Plan(
             S.RUNNING,
             "handback",
             updates={"manual_right": None, "manual_operator": None, "paused_at": None},
             grants=(Grant(RightKind.STAGE, "right_number"), Grant(RightKind.CARE, "care_right")),
-            detail={**detail, "accepted": accept_as_intervention, "by": actor.id},
-            extra=record if accept_as_intervention and diffs else None,
+            detail={**detail, **accepted_by, **_renewed(renewal)},
+            extra=_chain(
+                record if accept_as_intervention and diffs else None, self._renewing(renewal)
+            ),
         )
         return self._runtime(await self._apply(stage, plan)), diffs
 

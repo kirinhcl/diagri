@@ -13,7 +13,7 @@ from growbridge.archive.models import (
     SafetyConfig,
     WriteRight,
 )
-from growbridge.control.service import snapshot_digest
+from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,

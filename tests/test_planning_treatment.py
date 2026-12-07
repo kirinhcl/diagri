@@ -97,5 +97,26 @@ def test_samples_without_a_level_cannot_be_checked_and_say_so():
     assert unread([reading(40)], CONTROL) == []
 
 
+def unpowered(level):
+    """A dimmed light whose switched outlet O1 is off, as on the RTX3090 on 2026-12-01."""
+    return {**reading(level), "outlet": {"O1": {"on": 0}}}
+
+
+def test_a_light_without_power_counts_as_off():
+    rows = [unpowered(70)] * 10
+
+    assert delivered(rows, HIGH, light_outlet=1) == [
+        {"channel": "light", "kind": "never_at", "level": 70, "recorded": [0], "share": 0.0}
+    ]
+    assert delivered(rows, HIGH) == []  # unswitched: the dimmer is the light
+
+
+def test_a_light_outlet_that_cannot_be_read_leaves_the_light_unread():
+    rows = [reading(70)] * 3  # no outlet block
+
+    assert delivered(rows, HIGH, light_outlet=1) == []
+    assert unread(rows, HIGH, light_outlet=1) == ["light"]
+
+
 def test_the_device_fields_follow_the_device_driver():
     assert DEVICE_FIELDS == MODULES

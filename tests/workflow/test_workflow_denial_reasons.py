@@ -186,7 +186,11 @@ async def test_capabilities_changed_carries_the_stage_and_the_original_sentence(
     world.control.capability_version = "caps-2"
     exc = await refused(world.svc.start_stage("stage-1", world.op), "approval_invalid")
     assert exc.reason == "capabilities_changed"
-    assert exc.params == {"stage_id": "stage-1", "detail": "device capabilities changed"}
+    assert exc.params == {
+        "stage_id": "stage-1",
+        "detail": "device capabilities changed",
+        "renewable": False,  # a stage that has not started is approved, not renewed
+    }
 
 
 async def test_approval_recovery_changed_carries_the_stage(world):

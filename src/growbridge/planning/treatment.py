@@ -22,6 +22,7 @@ from growbridge.archive.models import (
     RunSheet,
     Treatment,
 )
+from growbridge.outlets import light_powered
 from growbridge.planning.findings import block as _block
 from growbridge.planning.findings import treatment_name
 from growbridge.ports import Finding
@@ -159,36 +160,50 @@ DEVICE_FIELDS = {Channel.LIGHT: "light", Channel.EXHAUST: "blower", Channel.FAN:
 MAX_OTHER_SHARE = 0.1  # readings at another non-zero level, beyond which the treatment slipped
 
 
-def _recorded(data: dict, channel: Channel) -> int | None:
+def _recorded(data: dict, channel: Channel, light_outlet: int | None = None) -> int | None:
+    """The level a sample recorded; a light whose switched outlet ``light_outlet`` is off is
+    off (0), and one whose outlet the sample does not show is not recorded."""
     block = data.get(DEVICE_FIELDS[channel])
     level = block.get("level") if isinstance(block, dict) else None
-    if isinstance(level, int | float) and not isinstance(level, bool):
-        return int(level)
-    return None
+    if not isinstance(level, int | float) or isinstance(level, bool):
+        return None
+    if channel is Channel.LIGHT:
+        powered = light_powered(data, light_outlet)
+        if powered is None:
+            return None
+        if not powered:
+            return OFF
+    return int(level)
 
 
-def unread(samples: Iterable[dict], treatment: Treatment) -> list[str]:
+def unread(
+    samples: Iterable[dict], treatment: Treatment, light_outlet: int | None = None
+) -> list[str]:
     """The treatment's level channels for which no sample recorded a level."""
     rows = list(samples)
     return [
         channel.value
         for channel in levels(treatment)
-        if channel in DEVICE_FIELDS and all(_recorded(row, channel) is None for row in rows)
+        if channel in DEVICE_FIELDS
+        and all(_recorded(row, channel, light_outlet) is None for row in rows)
     ]
 
 
-def delivered(samples: Iterable[dict], treatment: Treatment) -> list[dict]:
+def delivered(
+    samples: Iterable[dict], treatment: Treatment, light_outlet: int | None = None
+) -> list[dict]:
     """Where the recorded readings (sample ``data`` dicts) contradict ``treatment``, as
     ``{channel, kind, level, recorded, share}``: ``never_at`` (the level never showed; ``share``
     is 0) or ``other_share`` (``share`` is the share of readings at other non-zero levels);
     empty when they agree or show nothing (see ``unread``). Off (0) is allowed: a light
-    schedule has nights."""
+    schedule has nights. ``light_outlet`` is the outlet switched with the light, if any."""
     rows = list(samples)
     problems: list[dict] = []
     for channel, level in levels(treatment).items():
         if channel not in DEVICE_FIELDS:
             continue
-        seen = [r for r in (_recorded(row, channel) for row in rows) if r is not None]
+        recorded = (_recorded(row, channel, light_outlet) for row in rows)
+        seen = [r for r in recorded if r is not None]
         if not seen:
             continue
         item = {"channel": channel.value, "level": level, "recorded": sorted(set(seen))}

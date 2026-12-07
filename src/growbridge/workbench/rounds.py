@@ -227,11 +227,27 @@ def review_json(workflow: WorkflowService, stage_id: str, archive: Archive | Non
             if approval is not None
             else None
         ),
+        "renewable": _renewable_json(workflow, stage_id),
         "run_sheet_version": sheet.version,
         "run_sheet_digest": sheet.digest(),
         "run_sheet": sheet.model_dump(mode="json"),
         "findings": [item.model_dump(mode="json") for item in findings],
         "blocking": any(item.blocking for item in findings),
+    }
+
+
+def _renewable_json(workflow: WorkflowService, stage_id: str) -> dict | None:
+    """When resume or handback may renew the approval of the same run sheet: when it was given
+    and the capability versions then and now (the light's switched outlet names what changed)."""
+    old = workflow.renewable_approval(stage_id)
+    if old is None:
+        return None
+    caps = workflow.control.capabilities()
+    return {
+        "approved_at": old.approved_at,
+        "capability_version_then": old.capability_version,
+        "capability_version_now": caps.version,
+        "light_power_outlet": caps.light_power_outlet,
     }
 
 

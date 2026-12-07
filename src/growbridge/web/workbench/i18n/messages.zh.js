@@ -280,6 +280,8 @@ export default {
   "msg.receipt.readback_unavailable.action": "到现场核对设备。",
   "msg.receipt.readback_mode": "指令发出后，插座的模式是 {mode}，不是手动模式。",
   "msg.receipt.readback_mode.action": "到现场核对设备。",
+  "msg.receipt.partial_write": "{channel}：命令只执行了一半，调光和电源插座可能不一致。",
+  "msg.receipt.partial_write.action": "到现场核对灯和它的插座。",
   "msg.receipt.void_recovery_changed": "恢复编号变了，指令已作废，没有执行。",
   "msg.receipt.void_recovery_changed.action": "需要的话重新提交。",
   "msg.receipt.void_handover": "控制权交接了，指令已作废，没有执行。",

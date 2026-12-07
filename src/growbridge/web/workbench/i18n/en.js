@@ -386,6 +386,11 @@ export default {
   "stage.pause.reason": "Reason (optional)",
   "stage.resume": "Resume stage",
   "stage.resume.note": "Hands the device back to the run sheet. Asks for your password again.",
+  "stage.resume.title": "Resume this stage?",
+  "stage.renew.line":
+    "The device capabilities changed after the approval (now: the light's power outlet O{outlet} is switched with the light). Continuing records a new approval of the same run sheet.",
+  "stage.renew.lineNoOutlet":
+    "The device capabilities changed after the approval. Continuing records a new approval of the same run sheet.",
   "stage.takeover": "Take over by hand",
   "stage.takeover.note": "You set the channels yourself until you hand back. Asks for your password again.",
   "stage.takeover.title": "Take over this stage by hand?",

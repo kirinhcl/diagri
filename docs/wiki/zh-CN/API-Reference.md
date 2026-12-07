@@ -162,10 +162,10 @@
 | `POST` | `/wb/stages/{stage_id}/approve` | `expected_digest`（必填，1 到 128 个字符，不接受其他字段）：审阅过的运行单的摘要。当前运行单与它不同时，路由以 `state` 拒绝；缺少请求体或该字段、或带了其他字段时，以 `422` 拒绝 | 这次的 `Approval` |
 | `POST` | `/wb/stages/{stage_id}/start` | 无 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/pause` | 可选 `reason`（最长 200，默认 `operator request`） | 阶段运行信息 |
-| `POST` | `/wb/stages/{stage_id}/resume` | 无 | 阶段运行信息 |
+| `POST` | `/wb/stages/{stage_id}/resume` | 可选 `renew_approval`（布尔，默认 `false`）：只有设备能力变了时，按同一份运行单续批 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/stop` | 无 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/takeover` | 无 | 阶段运行信息 |
-| `POST` | `/wb/stages/{stage_id}/handback` | 可选 `accept_as_intervention`（布尔，默认 `false`） | `stage`（阶段运行信息）和 `differences`（由 `channel`、`field`、`expected`、`actual` 组成的列表） |
+| `POST` | `/wb/stages/{stage_id}/handback` | 可选 `accept_as_intervention`（布尔，默认 `false`）和 `renew_approval`（布尔，默认 `false`，同 `resume`；需要最近输入过密码） | `stage`（阶段运行信息）和 `differences`（由 `channel`、`field`、`expected`、`actual` 组成的列表） |
 | `POST` | `/wb/stages/{stage_id}/onsite-check` | `note`（1 到 500） | 阶段运行信息 |
 | `POST` | `/wb/drafts/run-sheet` | `round_id`（1 到 100）、`run_sheet`（一个 `RunSheet`） | `stage_id` 和 `findings`（由 `code`、`variant`、`params`、`message`、`blocking` 组成的列表） |
 | `POST` | `/wb/manual/{channel}` | 路径参数 `channel`：`light`、`exhaust`、`fan` 或 `pump`；请求体 `stage_id`、`request_id`、`level`（整数：灯和排风 0 到 100，风扇 0 到 10，水泵只能是 0）、可选 `note`（最长 200） | 对应的 `ActionRecord` |

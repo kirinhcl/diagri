@@ -98,16 +98,35 @@ function shutButton(label, reason) {
   return [why, h("button", { class: "button button-primary", attrs, text: label })];
 }
 
+// When only the device capabilities outdated the approval, resume and hand back can renew it for
+// the same run sheet (design 2026-12-01-renew-approval): the review says so, the confirm says why.
+const renewable = (env) => (env.review && env.review.renewable) || null;
+
+function renewLine(ctx, renewal) {
+  const outlet = renewal.light_power_outlet;
+  return outlet ? ctx.t("stage.renew.line", { outlet }) : ctx.t("stage.renew.lineNoOutlet");
+}
+
 function plainAction(env, name) {
   const { ctx, stage } = env;
   const spec = PLAIN[name];
   const label = ctx.t(`stage.${name}`);
   // Start waits for an approval of the current run sheet; an unread sheet is left to the server.
   if (name === "start" && env.review && !env.review.approval) return group(name, label, ...shutButton(label, ctx.t("stage.start.notApproved")));
+  const renewal = name === "resume" ? renewable(env) : null;
+  if (renewal) return renewingResume(env, label, renewal);
   const ask = spec.ask ? { title: ctx.t(`stage.${name}.title`), lines: plainActionLines(ctx, name, stage) } : null;
   const run = () => ctx.api.post(stagePath(stage, spec.verb), {}, { action: label });
   const control = actionButton(env, { label, tone: spec.tone, ask, run });
   return group(name, label, note(ctx.t(`stage.${name}.note`)), control.element);
+}
+
+function renewingResume(env, label, renewal) {
+  const { ctx, stage } = env;
+  const ask = { title: ctx.t("stage.resume.title"), lines: [renewLine(ctx, renewal)] };
+  const run = () => ctx.api.post(stagePath(stage, "resume"), { renew_approval: true }, { action: label });
+  const control = actionButton(env, { label, tone: PLAIN.resume.tone, ask, run });
+  return group("resume", label, note(ctx.t("stage.resume.note")), control.element);
 }
 
 // Blocking groups first; inside each, one group per code in order of first appearance.
@@ -422,12 +441,17 @@ function handbackGroup(env) {
   const id = `handback-accept-${++counter}`;
   const check = h("input", { attrs: { id, type: "checkbox", name: "accept_as_intervention" } });
   const choice = h("label", { class: "check", attrs: { for: id } }, check, h("span", { text: ctx.t("stage.handback.accept") }));
+  const renewal = renewable(env);
   const ask = () => ({
     title: ctx.t("stage.handback.title"),
-    lines: [ctx.t("stage.handback.line"), ctx.t(check.checked ? "stage.handback.willRecord" : "stage.handback.wontRecord")],
+    lines: [
+      ctx.t("stage.handback.line"),
+      ctx.t(check.checked ? "stage.handback.willRecord" : "stage.handback.wontRecord"),
+      ...(renewal ? [renewLine(ctx, renewal)] : []),
+    ],
   });
   const run = async () => {
-    const body = { accept_as_intervention: check.checked };
+    const body = { accept_as_intervention: check.checked, ...(renewal ? { renew_approval: true } : {}) };
     const answer = await ctx.api.post(stagePath(stage, "handback"), body, { action: label });
     env.log.add(label, differenceLines(ctx, answer && answer.differences));
   };
