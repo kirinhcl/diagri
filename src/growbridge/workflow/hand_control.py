@@ -243,14 +243,18 @@ class HandControl:
         return await self._write(context, request, lambda: self.control.submit(request))
 
     def recent_actions(self, session_id: str, limit: int = RECENT) -> list[ActionRecord]:
-        """The session's writes, newest first, as the control ledger has them now."""
+        """The session's writes, newest first, as the control ledger has them now. A request id
+        is the caller's choice, so only a record under the session's right and trigger shows."""
+        session = self.record(session_id)
+        if session is None:
+            return []
         rows = self.db.query(
             "SELECT request_id FROM hand_control_actions WHERE session_id = ?"
             " ORDER BY at DESC, rowid DESC LIMIT ?",
             (session_id, limit),
         )
         found = (self.control.receipt(row["request_id"]) for row in rows)
-        return [record for record in found if record is not None]
+        return [record for record in found if record is not None and _own(session, record)]
 
     def _writable(self, greenhouse_id: str, channel: Channel, actor: Actor) -> WriteContext:
         context = self.context(greenhouse_id, actor)
@@ -288,14 +292,16 @@ class HandControl:
         send: Callable[[], Awaitable[ActionRecord]],
     ) -> ActionRecord:
         """A session's write is linked to it before it is sent, so a write cut off by a lost
-        connection still shows; a refusal that stored nothing removes the link again."""
+        connection still shows; a refusal that stored nothing under the session's right removes
+        the link again."""
         if context.session_id is None:
             return await send()
         linked = self._link(context.session_id, request.request_id)
         try:
             return await send()
         except Denied:
-            if linked and self.control.receipt(request.request_id) is None:
+            stored = self.control.receipt(request.request_id)
+            if linked and (stored is None or stored.right_number != context.right):
                 self.db.execute(
                     "DELETE FROM hand_control_actions WHERE session_id = ? AND request_id = ?",
                     (context.session_id, request.request_id),
@@ -381,3 +387,10 @@ class HandControl:
         if right is None or right.revoked_at is not None:
             return False
         return right.recovery_number == self.control.recovery_number()
+
+
+def _own(session: HandSession, record: ActionRecord) -> bool:
+    """A write of this session: its right, and its trigger with or without a note."""
+    trigger = f"hand:{session.session_id}"
+    named = record.trigger == trigger or record.trigger.startswith(f"{trigger}: ")
+    return named and record.right_number == session.right_number

@@ -5,8 +5,10 @@ from device_test_support import calls
 from hand_support import make_hand_rig
 
 from growbridge.archive.models import Channel, RightKind
-from growbridge.ports import Denied
+from growbridge.control import refusals
+from growbridge.ports import ActionRequest, Denied, RightScope
 from growbridge.sim.control import WritingFakeControl
+from growbridge.sim.fixtures import DEVICE
 
 
 @pytest.fixture
@@ -160,3 +162,36 @@ async def test_a_refused_write_leaves_no_trace_in_the_session(rig, session):
     await refused(rig.hand.set_level("gh-01", Channel.LIGHT, 40, "r-12", "", rig.people.alice))
 
     assert rig.hand.recent_actions(session.session_id) == []
+
+
+async def another_write(rig, request_id: str) -> None:
+    """A write that is not the session's: bob's device test, under its own right."""
+    scope = RightScope(device_id=DEVICE, channels=(Channel.LIGHT,))
+    right = rig.control.grant(RightKind.TEST, scope, "bob")
+    request = ActionRequest(
+        request_id=request_id, right_number=right, channel=Channel.LIGHT, level=5, trigger="t"
+    )
+    await rig.control.submit(request)
+
+
+async def test_another_writes_request_id_is_not_linked_to_the_session(rig, session):
+    await another_write(rig, "theirs")
+    rig.control.refuse["submit"] = refusals.request_id_reused("theirs")
+
+    await refused(rig.hand.set_level("gh-01", Channel.LIGHT, 40, "theirs", "", rig.people.alice))
+
+    linked = rig.world.db.query("SELECT request_id FROM hand_control_actions")
+    assert [row["request_id"] for row in linked] == []
+    assert rig.hand.recent_actions(session.session_id) == []
+
+
+async def test_recent_actions_show_only_the_sessions_own_writes(rig, session):
+    await another_write(rig, "theirs")
+    rig.world.db.execute(
+        "INSERT INTO hand_control_actions(session_id, request_id, at) VALUES (?, 'theirs', 0)",
+        (session.session_id,),
+    )
+
+    await rig.hand.set_level("gh-01", Channel.LIGHT, 40, "mine", "", rig.people.alice)
+
+    assert [action.request_id for action in rig.hand.recent_actions(session.session_id)] == ["mine"]
