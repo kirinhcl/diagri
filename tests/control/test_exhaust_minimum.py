@@ -16,7 +16,14 @@ def with_minimum(rig, settings, minimum=25):
 
 @pytest.mark.parametrize(
     ("level", "minimum", "below"),
-    [(0, 25, False), (1, 25, True), (24, 25, True), (25, 25, False), (100, 25, False), (10, 0, False)],
+    [
+        (0, 25, False),
+        (1, 25, True),
+        (24, 25, True),
+        (25, 25, False),
+        (100, 25, False),
+        (10, 0, False),
+    ],
 )
 def test_a_level_is_below_the_minimum_only_while_running_under_it(level, minimum, below):
     assert below_minimum(level, minimum) is below
