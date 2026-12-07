@@ -46,6 +46,24 @@ async def test_a_task_message_carries_the_history(world):
     assert [n["text"] for n in history["notes"]] == ["changed the CO2 probe"]
 
 
+async def test_the_record_names_every_protocol_as_the_workbench_does(world):
+    runtime = await world.boot()
+    project, protocol, earlier = await design(world, runtime)
+    delivered_round(world, runtime, project, earlier)
+    current = runtime.workflow.create_round(project, protocol.id, world.operator)
+    refs = (f"round:{current}",)
+    runtime.tasks.create(task(project, "planner", "ev-names", language="en", input_refs=refs))
+
+    client = ScriptedClient([text_reply("ok")])
+    await runtime.run_agents(client)
+
+    context = task_record(client)["context"]
+    (listed,) = context["rounds"]
+    (history,) = context["history"]["rounds"]
+    assert (listed["round_id"], history["round_id"]) == (current, earlier)
+    assert listed["protocol_name"] == history["protocol_name"] == "Protocol 1"
+
+
 def delivered_round(world, runtime, project: str, round_id: str) -> None:
     """Round 1 ran for four days and was delivered with a report on snapshot ``snap-1``."""
     store, archive, now = runtime.workflow.store, runtime.archive, world.clock.now()

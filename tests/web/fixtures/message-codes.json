@@ -584,6 +584,13 @@
         "treatment_ids"
       ],
       "action": true
+    },
+    "measurement_task_missing": {
+      "params": [
+        "variables",
+        "variable_ids"
+      ],
+      "action": true
     }
   },
   "receipt": {

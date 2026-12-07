@@ -45,6 +45,18 @@ async def test_reads_a_round_of_its_own_project(env):
     assert isinstance(body["episodes"], list)
 
 
+async def test_the_round_names_its_protocol_in_the_language_of_the_bound_task(env):
+    deps = env.make_deps(memory=memory(env))
+    english = env.task("planner", "ev-english", language="en")
+    chinese = env.task("planner", "ev-chinese", language="zh")
+
+    en = await env.invoke_as(english.id, "planner", TOOL, deps, round_id=env.round_id)
+    zh = await env.invoke_as(chinese.id, "planner", TOOL, deps, round_id=env.round_id)
+
+    assert json.loads(en.content)["protocol_name"] == "Protocol 1"
+    assert json.loads(zh.content)["protocol_name"] == "协议 1"
+
+
 async def test_other_project_round_reads_as_unknown(env):
     _, theirs = env.other_project()
     deps = env.make_deps(memory=memory(env))
