@@ -6,6 +6,7 @@ Nothing here is reachable from ``Runtime.tick``: a model is only called when som
 
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -90,9 +91,12 @@ def make_dispatcher(
     timezone = runtime.settings.report_timezone
 
     def context(task):
-        base = project_context(runtime.workflow, runtime.control, timezone, task)
+        # the language the dispatcher tells the model to write in, so the names match it
+        language = task_language(task, runtime.tasks)
+        base = project_context(runtime.workflow, runtime.control, timezone, task, language)
         shown = {item["round_id"] for item in base["rounds"]}
-        history = build_history(memory_sources(runtime), task.project_id, shown)
+        sources = replace(memory_sources(runtime), language=language)
+        history = build_history(sources, task.project_id, shown)
         return {**base, "history": history}
 
     conversation = getattr(runtime, "conversation", None)

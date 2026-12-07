@@ -1,21 +1,24 @@
 """What a model role is told about its project when a task starts (architecture doc §5.2,
-"对话上下文"): the open rounds with their protocol, allocated treatment and stages, and the
-controlled device.
+"对话上下文"): the open rounds with their protocol, allocated treatment and stages, how each
+variable of those protocols is recorded, and the controlled device.
 
 Run sheets must name the round's own project, protocol version and device; a model that is not
 told those ids invents them, and the draft is refused only at submission. A round that takes
 drafts also gets ids for its next run sheet, so a model never has to choose between inventing an
-id and refusing to.
+id and refusing to. Beside each protocol id stands the name the workbench shows for it, in the
+task's language: the model writes that name for the operator, never the id.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from growbridge.archive.models import ResearchTask
 from growbridge.planning.treatment import allocated
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.listing import project_detail
+from growbridge.workflow.naming import protocol_name
 from growbridge.workflow.states import RoundState
 from growbridge.workflow.tasks import TaskBoard
 
@@ -62,7 +65,7 @@ def _new_stage(row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any
     }
 
 
-def _round(workflow: Any, row: dict[str, Any]) -> dict[str, Any]:
+def _round(workflow: Any, row: dict[str, Any], language: str) -> dict[str, Any]:
     stages = workflow.store.stages_of_round(row["round_id"])
     protocol = workflow.store.protocol(row["protocol_id"], row["protocol_version"])
     number = workflow.store.round_number(row["round_id"])
@@ -71,6 +74,7 @@ def _round(workflow: Any, row: dict[str, Any]) -> dict[str, Any]:
         "round_id": row["round_id"],
         "state": row["state"],
         "protocol_id": row["protocol_id"],
+        "protocol_name": protocol_name(row["protocol_id"], language),  # what the operator sees
         "protocol_version": row["protocol_version"],
         "protocol_round": number,  # the protocol's allocation round this round runs
         "treatment": None if treatment is None else treatment.model_dump(mode="json"),
@@ -91,9 +95,28 @@ def _round(workflow: Any, row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def project_context(workflow: Any, control: Any, timezone: str, task: ResearchTask) -> dict:
+def _variables(catalog: Any, protocols: Iterable[Any], language: str) -> dict[str, dict]:
+    """How each variable the protocols measure (and each primary endpoint) is recorded, under
+    the name the protocol gives it: "manual" is entered by a person on site, "sensor" comes from
+    the device, "factor" is set by the treatment. A name the catalog does not know is left out."""
+    out: dict[str, dict] = {}
+    for protocol in protocols:
+        for name in (*protocol.variables, protocol.analysis.primary_endpoint):
+            variable = catalog.resolve(name)
+            if variable is None or name in out:
+                continue
+            labels = {"en": variable.label_en, "zh": variable.label_zh}
+            label = labels.get(language, labels[TEXT_LANGUAGE])
+            out[name] = {"kind": variable.kind, "label": label, "unit": variable.unit}
+    return out
+
+
+def project_context(
+    workflow: Any, control: Any, timezone: str, task: ResearchTask, language: str
+) -> dict:
     """The context of ``task``: its round first (when it names one), then the newest open ones,
-    the protocol version of each listed round, the device id and the site's timezone."""
+    the protocol version of each listed round and how its variables are recorded, the device id
+    and the site's timezone. Names are written in ``language``, the task's."""
     detail = project_detail(workflow.store, task.project_id) or {"rounds": []}
     named = {ref.removeprefix(ROUND_REF) for ref in task.input_refs if ref.startswith(ROUND_REF)}
     rows = [r for r in detail["rounds"] if r["round_id"] in named]
@@ -102,16 +125,17 @@ def project_context(workflow: Any, control: Any, timezone: str, task: ResearchTa
         for r in detail["rounds"]
         if r["round_id"] not in named and r["state"] not in CLOSED_ROUNDS
     ]
-    rounds = [_round(workflow, row) for row in rows[:MAX_ROUNDS]]
-    protocols = {}
+    rounds = [_round(workflow, row, language) for row in rows[:MAX_ROUNDS]]
+    found = {}
     for item in rounds:
         key = f"{item['protocol_id']} v{item['protocol_version']}"
         protocol = workflow.store.protocol(item["protocol_id"], item["protocol_version"])
-        if protocol is not None and key not in protocols:
-            protocols[key] = protocol.model_dump(mode="json")
+        if protocol is not None and key not in found:
+            found[key] = protocol
     return {
         "device_id": getattr(control, "device_id", None),
         "timezone": timezone,
         "rounds": rounds,
-        "protocols": protocols,
+        "protocols": {key: protocol.model_dump(mode="json") for key, protocol in found.items()},
+        "variables": _variables(workflow.catalog, found.values(), language),
     }
