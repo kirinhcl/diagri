@@ -1,0 +1,88 @@
+"""Switching a power outlet through the control service, with read-back (design 2026-12-07)."""
+
+import pytest
+
+from growbridge.archive.models import ActionState, Channel, RightKind
+from growbridge.ports import Denied, RightScope
+
+DEVICE = "SIMULATED"
+ALL = (Channel.LIGHT, Channel.EXHAUST, Channel.FAN, Channel.PUMP)
+
+
+def hand_right(rig, operator="alice"):
+    scope = RightScope(device_id=DEVICE, channels=ALL)
+    return rig.service.grant(RightKind.HAND, scope, operator=operator)
+
+
+def key_paths(rig, start=0):
+    return [write["params"]["keyPath"] for write in rig.writes()[start:]]
+
+
+async def test_switching_the_exhaust_outlet_on(rig):
+    rig.sim.external_change("outlet", "O2", mOnOff=0, modeType=1)
+
+    record = await rig.service.submit(rig.request(hand_right(rig), Channel.EXHAUST, 1, outlet=2))
+
+    assert record.state is ActionState.CONFIRMED
+    assert record.outlet == 2
+    assert record.confirmed_level == 1
+    assert record.right_kind is RightKind.HAND
+    assert key_paths(rig) == [["outlet", "O2"]]
+    assert rig.sim.config["outlet"]["O2"]["mOnOff"] == 1
+    assert rig.sim.config["outlet"]["O2"]["modeType"] == 0
+
+
+async def test_switching_an_outlet_off_leaves_the_module_alone(rig):
+    blower = dict(rig.sim.config["device"]["blower"])
+    right = hand_right(rig)
+
+    record = await rig.service.submit(rig.request(right, Channel.EXHAUST, 0, outlet=2))
+
+    assert record.state is ActionState.CONFIRMED
+    assert rig.sim.config["outlet"]["O2"]["mOnOff"] == 0
+    assert rig.sim.config["device"]["blower"] == blower
+
+
+async def test_a_rejected_outlet_write_changed_nothing(rig):
+    rig.sim.reject_keys = {"O2"}
+
+    record = await rig.service.submit(rig.request(hand_right(rig), Channel.EXHAUST, 0, outlet=2))
+
+    assert record.state is ActionState.FAILED
+    assert record.error_code == "device_rejected"
+    assert rig.sim.config["outlet"]["O2"]["mOnOff"] == 1
+
+
+async def test_an_outlet_switch_under_a_stage_right_is_refused(rig):
+    request = rig.request(rig.stage_right(), Channel.FAN, 0, outlet=3)
+
+    with pytest.raises(Denied) as caught:
+        await rig.service.submit(request)
+
+    assert caught.value.reason == "right_wrong_kind"
+    assert rig.writes() == []
+    assert rig.service.receipt(request.request_id) is None
+
+
+async def test_the_pump_outlet_is_never_switched(rig):
+    with pytest.raises(Denied) as caught:
+        await rig.service.submit(rig.request(hand_right(rig), Channel.PUMP, 1, outlet=4))
+
+    assert caught.value.reason == "outlet_not_switchable"
+    assert rig.writes() == []
+
+
+async def test_a_level_write_under_a_hand_right(rig):
+    record = await rig.service.submit(rig.request(hand_right(rig), Channel.FAN, 7))
+
+    assert record.state is ActionState.CONFIRMED
+    assert record.outlet is None
+    assert key_paths(rig) == [["device", "fan"]]
+
+
+async def test_read_state_reports_the_outlets(rig):
+    rig.sim.external_change("outlet", "O2", mOnOff=0)
+
+    state = await rig.service.read_state()
+
+    assert state.outlets == {1: True, 2: False, 3: True, 4: False, 5: False}

@@ -34,6 +34,7 @@ class FakeControl:
     def __init__(self, clock=None):
         self.clock = clock
         self.recovery = 1
+        self.outlet_states: dict[int, bool] = {}  # O<n> on/off read_state shows
         self.capability_version = "caps-1"
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
@@ -97,7 +98,9 @@ class FakeControl:
         return ()
 
     async def read_state(self) -> DeviceState:
-        return DeviceState(levels=dict(self.levels), modes={}, at=self._now())
+        return DeviceState(
+            levels=dict(self.levels), modes={}, at=self._now(), outlets=dict(self.outlet_states)
+        )
 
     async def differences(self, expected: Mapping[Channel, int]) -> tuple[Difference, ...]:
         if self.differences_error is not None:
@@ -244,7 +247,10 @@ class WritingFakeControl(FakeControl):
         self.log.append(("submit", request.channel, request.level, request.request_id))
         if self.not_taken:
             return self._receipt(request, ActionState.FAILED, "not_sent")
-        self.levels[request.channel] = request.level
+        if request.outlet is not None:  # a power outlet: the level stays as it was
+            self.outlet_states[request.outlet] = request.level == 1
+        else:
+            self.levels[request.channel] = request.level
         return self._receipt(request, ActionState.CONFIRMED)
 
     async def irrigate(
@@ -305,4 +311,7 @@ class WritingFakeControl(FakeControl):
             trigger=request.trigger,
             created_at=self._now(),
             operator=request.operator or right.operator,
+            experiment_id=request.experiment_id or right.experiment_id,
+            stage_id=request.stage_id or right.stage_id,
+            outlet=request.outlet,
         )

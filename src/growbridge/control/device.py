@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
 from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel
+from growbridge.control.outlet_roles import OUTLET_COUNT
 from growbridge.outlets import light_powered, outlet_on, outlet_state
 from growbridge.ports import Capabilities, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
@@ -192,9 +193,46 @@ class DeviceIO:
     async def read_state(self, at: float) -> DeviceState:
         status = await self.bridge.request("getDevSta")
         config = await self.bridge.configuration()
+        data = status["data"]
         return DeviceState(
-            levels=self.levels_from(status["data"]), modes=self.modes_from(config), at=at
+            levels=self.levels_from(data),
+            modes=self.modes_from(config),
+            at=at,
+            outlets=self.outlets_from(data),
         )
+
+    @staticmethod
+    def outlets_from(data: dict[str, Any]) -> dict[int, bool]:
+        """Each outlet's on/off a status shows; an outlet it does not show is left out."""
+        found = {number: outlet_state(data, number) for number in range(1, OUTLET_COUNT + 1)}
+        return {number: on for number, on in found.items() if on is not None}
+
+    async def write_outlet(self, channel: Channel, number: int, on: bool) -> Outcome:
+        """Switch outlet ``O<number>`` (which powers ``channel``) by hand and read it back: its
+        on/off in the status, then its manual mode. Never raises for device or link trouble."""
+        try:
+            config = await self.bridge.configuration()
+            params = dict(self.bridge.outlet_params(config, number, on))
+        except (BridgeError, ConnectionError, KeyError, TypeError) as error:
+            return Outcome(ActionState.FAILED, f"{NOT_SENT}: {error}", error_code="not_sent")
+        failed = await self._send_field(params)
+        shows = lambda data: outlet_state(data, number) == on  # noqa: E731
+        failed = failed or await self._await_status(shows, channel, int(on))
+        return failed or await self._confirm_outlet_mode(number)
+
+    async def _confirm_outlet_mode(self, number: int) -> Outcome:
+        try:
+            mode = _outlet_mode(await self.bridge.configuration(), number)
+        except (BridgeError, ConnectionError, OSError) as error:
+            return _unavailable(error)
+        if mode != 0:
+            return Outcome(
+                ActionState.FAILED,
+                f"read-back mode is {mode}, expected 0",
+                error_code="readback_mode",
+                error_params={"mode": mode},
+            )
+        return CONFIRMED
 
     # --- writing ------------------------------------------------------------------------------
 
