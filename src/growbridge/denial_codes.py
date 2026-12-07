@@ -124,6 +124,7 @@ _register(
 )
 _register("right_held", ("right_held", ("device_id", "stage_id")))
 _register("param", ("restore_invalid", ("detail",)))
+_register("param", ("outlet_not_switchable", ("outlet", "role")))
 _register(
     "scope",
     ("right_channel", ("right_id", "channel")),

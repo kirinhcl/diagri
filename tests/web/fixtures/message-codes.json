@@ -1403,6 +1403,14 @@
       "action": true,
       "of": "param"
     },
+    "outlet_not_switchable": {
+      "params": [
+        "outlet",
+        "role"
+      ],
+      "action": true,
+      "of": "param"
+    },
     "right_channel": {
       "params": [
         "right_id",

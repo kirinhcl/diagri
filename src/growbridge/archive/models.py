@@ -132,6 +132,7 @@ class RightKind(StrEnum):
     CARE = "care"
     TEST = "test"  # an operator's short on-site device test on an idle greenhouse
     PROTECTION = "protection"
+    HAND = "hand"  # an operator's hand control of an idle greenhouse (manual device panel)
 
 
 class ActionState(StrEnum):
@@ -620,6 +621,8 @@ class ActionRecord(Model):
     ended_early: str | None = None  # an irrigation ended before its time: why
     ended_early_code: str | None = None  # the same as a message code (task_end family)
     ended_early_params: dict[str, Any] = Field(default_factory=dict)
+    # a power outlet switch: the outlet's number; ``channel`` is what it powers, level 1 on, 0 off
+    outlet: int | None = None
 
 
 class ManualMeasurement(Model):

@@ -458,6 +458,8 @@ export default {
   "msg.denial.device_test_unsettled.action": "On the Greenhouses page, retry the restore, or confirm you checked the device on site.",
   "msg.denial.device_test_protected": "A safety rule controls this channel right now, so it cannot be tested: {channel}.",
   "msg.denial.device_test_protected.action": "Wait until the safety rule lets go, then test again.",
+  "msg.denial.outlet_not_switchable": "Outlet O{outlet} is not switched by hand: it runs the pump, switches with the light, or has no device assigned.",
+  "msg.denial.outlet_not_switchable.action": "Use the light slider or “Run pump” instead; an unassigned outlet needs a device in the settings first.",
   "msg.denial.greenhouse_unknown": "There is no such greenhouse.",
   "msg.denial.greenhouse_unknown.action": "Refresh the Greenhouses page and pick from the list.",
   "msg.denial.greenhouses_named_twice": "Each greenhouse can be named only once.",

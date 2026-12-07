@@ -9,11 +9,14 @@ from growbridge.archive.models import (
     WriteRight,
     check_level,
 )
-from growbridge.ports import ActionRequest, Denied, RightScope
+from growbridge.control.outlet_roles import outlet_roles, switchable
+from growbridge.ports import ActionRequest, Capabilities, Denied, RightScope
 
 LISTED_LEVEL_KINDS = (RightKind.CARE, RightKind.PROTECTION)
-ORDINARY_KINDS = (RightKind.STAGE, RightKind.MANUAL, RightKind.TEST)
-OPERATOR_KINDS = (RightKind.MANUAL, RightKind.TEST)  # bound to an authenticated operator
+ORDINARY_KINDS = (RightKind.STAGE, RightKind.MANUAL, RightKind.TEST, RightKind.HAND)
+# bound to an authenticated operator
+OPERATOR_KINDS = (RightKind.MANUAL, RightKind.TEST, RightKind.HAND)
+OUTLET_KINDS = (RightKind.MANUAL, RightKind.HAND)  # the rights that may switch a power outlet
 
 
 def build_right(
@@ -124,6 +127,44 @@ def check_scope(right: WriteRight, request: ActionRequest) -> None:
             )
 
 
+def check_outlet(right: WriteRight, request: ActionRequest, capabilities: Capabilities) -> None:
+    """An outlet switch: an operator's manual or hand right, an outlet an operator may switch,
+    ``channel`` the one it powers and level 1 (on) or 0 (off)."""
+    if right.kind not in OUTLET_KINDS:
+        raise Denied(
+            "right_invalid",
+            "a power outlet is switched under a manual or hand write right",
+            reason="right_wrong_kind",
+            params={"right_id": right.number},
+        )
+    number = request.outlet
+    role = switchable(capabilities, number) if number is not None else None
+    if role is None:
+        raise _not_switchable(capabilities, number)
+    if role.channel is not request.channel or request.level not in (0, 1):
+        raise Denied(
+            "scope",
+            f"outlet {number} powers {role.channel}; it is switched on (1) or off (0)",
+            reason="right_value",
+            params={
+                "right_id": right.number,
+                "channel": request.channel.value,
+                "level": request.level,
+            },
+        )
+
+
+def _not_switchable(capabilities: Capabilities, number: int | None) -> Denied:
+    roles = {role.number: role.role for role in outlet_roles(capabilities)}
+    role = roles.get(number, "none") if number is not None else "none"
+    return Denied(
+        "param",
+        f"outlet {number} is not one an operator switches ({role})",
+        reason="outlet_not_switchable",
+        params={"outlet": number, "role": role},
+    )
+
+
 def check_pump_not_started(request: ActionRequest) -> None:
     if request.channel is Channel.PUMP and request.level != 0:
         raise Denied(
@@ -150,6 +191,7 @@ def intent(
         experiment_id=request.experiment_id or right.experiment_id,
         stage_id=request.stage_id or right.stage_id,
         supersedes=request.supersedes,
+        outlet=request.outlet,
     )
 
 

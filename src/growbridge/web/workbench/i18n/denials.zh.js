@@ -458,6 +458,8 @@ export default {
   "msg.denial.device_test_unsettled.action": "请在「温室」页重试还原，或确认已在现场检查过设备。",
   "msg.denial.device_test_protected": "安全规则正在控制{channel}，现在不能测试。",
   "msg.denial.device_test_protected.action": "等安全规则解除后再测试。",
+  "msg.denial.outlet_not_switchable": "插座 O{outlet} 不能手动开关：它接的是水泵、随灯光开关，或没有分配设备。",
+  "msg.denial.outlet_not_switchable.action": "请改用灯光滑块或“运行水泵”；未分配的插座要先在设置里指定设备。",
   "msg.denial.greenhouse_unknown": "没有这个温室。",
   "msg.denial.greenhouse_unknown.action": "刷新「温室」页，从列表里选择。",
   "msg.denial.greenhouses_named_twice": "每个温室只能选一次。",
