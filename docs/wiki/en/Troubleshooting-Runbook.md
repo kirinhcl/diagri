@@ -110,6 +110,14 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You do.** Decide whether the change should stay. To return to the run sheet, take over and hand back; the handback answer lists the differences, and `{"accept_as_intervention": true}` records them. The executor's next writes also put the channel back into manual mode on the device. If writes keep failing, check the device and its wiring before you resume.
 
+## An exhaust level the controller does not hold
+
+**You see.** A write of the exhaust at a low level (for example 20) fails with "read-back level differs from 20", the device shows 25, and the stage is `paused` with `external_change`. Or, with `exhaust_min_level` set, the run-sheet check reports `level_below_minimum`, a write is refused with `scope` (`level_below_minimum`), or startup refuses the idle exhaust.
+
+**The system has.** The SF-GGS-PS5 runs its blower at 25 when it is written 1 to 24 (seen on 2026-12-07; 25, 35 and 40 to 100 read back exactly). Without `exhaust_min_level` DiAGRI does not know this: the write is sent, the read-back shows 25 and the executor pauses. With it, such a level is blocked in the run sheet and refused before anything is sent; 0 (off) is always allowed.
+
+**You do.** Set `exhaust_min_level = 25` in the [configuration](Configuration-Reference.md) and restart, after changing any idle exhaust between 1 and 24 to 0 or 25. Plan the exhaust at 0 or from 25. A stage approved before needs a renewed approval, which is refused while its run sheet still sets the exhaust below 25: stop it and file a run sheet with 0 or 25 and more (`redo`). A stage that already paused this way without the setting: take over and hand back; the executor writes the run sheet's current level, so a stage still at the low step pauses again.
+
 ## Clock anomaly
 
 **You see.** The stage is `paused` with the event `clock_anomaly`.

@@ -77,6 +77,8 @@
 
 设备上看得到，才算写成了。下发之后，[`control/device.py`](../../../src/growbridge/control/device.py) 的 `DeviceIO.write` 最多读三次设备（`READBACK_POLLS`），要求档位等于计划值，并且通道处于手动模式（`modeType` 为 0）。没等到回复、连接中断，或者回读做不了，结果就是 `unknown`。
 
+控制器不会保持的档位根本不会发出。设置了 `exhaust_min_level`（SF-GGS-PS5 需要 25）后，把排风设在 1 到它以下的写入在发出任何内容之前就以 `scope`（原因 `level_below_minimum`）被拒绝：AC5 会让排风以最低档位运行，回读会失败，阶段会暂停。0（关）始终允许。运行单检查在批准之前就把这样的档位列为阻断问题（`level_below_minimum`），规划者和表单都会被告知，启动时也会拒绝这样的空闲档位。设备测试的写回把控制器自己的配置块原样写回，不受这个下限限制。设计：[`docs/superpowers/specs/2026-12-07-exhaust-minimum-design.md`](../../superpowers/specs/2026-12-07-exhaust-minimum-design.md)。
+
 对 `unknown` 的处理原则是：**去核对设备，绝不重发。**
 
 - 只要还有未定的 unknown 动作，阶段写入权和人工写入权名下的写入都以 `unsettled` 拒绝。
