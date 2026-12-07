@@ -115,12 +115,15 @@ def check_treatment(
     sheet: RunSheet, protocol: ResearchProtocol, round_number: int | None
 ) -> tuple[Finding, ...]:
     """Blocking when the sheet does not apply the round's treatment, or, when the round has no
-    single allocation, none of the protocol's treatments. Nothing to check: no finding."""
+    single allocation, none of the protocol's treatments. Nothing to check (no treatment fixes a
+    level, or the round's own treatment fixes none): no finding."""
     checkable: Iterable[Treatment] = [t for t in protocol.treatments if levels(t)]
     if not checkable:
         return ()
     expected = allocated(protocol, round_number)
-    if expected is not None and levels(expected):
+    if expected is not None and not levels(expected):
+        return ()
+    if expected is not None:
         problems = applies(sheet, expected)
         if not problems:
             return ()
