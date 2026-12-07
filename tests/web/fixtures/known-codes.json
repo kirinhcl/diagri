@@ -69,7 +69,7 @@
     "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task"
   ],
   "tickStep": [
-    "archive", "executor", "safety_minimum", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "report", "backup", "health"
+    "archive", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "report", "backup", "health"
   ],
   "autoResume.condition": [
     "link", "readings", "interlock", "controls", "clock", "state_unreadable", "unsettled", "refused", "window"

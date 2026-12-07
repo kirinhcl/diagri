@@ -78,7 +78,7 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE
 from growbridge.runtime_mirror import InterventionMirror
-from growbridge.runtime_refusals import check_on_start, execute_step, safety_minimum_step
+from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
@@ -362,7 +362,6 @@ class Runtime:
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", self._ingest),
             ("executor", lambda: execute_step(self)),
-            ("safety_minimum", lambda: safety_minimum_step(self)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
             ("device_tests", device_test_step(self.access_parts)),

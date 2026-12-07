@@ -65,9 +65,11 @@ def safety_minimum_step(runtime: Any) -> None:
 
 
 async def execute_step(runtime: Any) -> TickReport:
-    """The runtime's executor step: tick, then turn lasting refusals into alerts."""
+    """The runtime's executor step: tick, then turn lasting refusals into alerts, and flag safety
+    rules whose protection writes would be refused (``safety_minimum_step``)."""
     report = await runtime.executor.tick()
     refusal_alerts(runtime, report)
+    safety_minimum_step(runtime)
     return report
 
 

@@ -268,7 +268,6 @@ export default {
   "safety.op.<=": "at or below",
   "tickStep.archive": "archive",
   "tickStep.executor": "executor",
-  "tickStep.safety_minimum": "safety rules against the controller minimum",
   "tickStep.recovery": "recovery check",
   "tickStep.auto": "automatic resume and irrigation",
   "tickStep.device_tests": "device tests",

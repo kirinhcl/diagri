@@ -31,6 +31,8 @@ class FakeRuntime:
         self.notified = 0
         self.report = TickReport(at=0.0)
         self.executor = SimpleNamespace(tick=self._tick)
+        no_minimum = SimpleNamespace(min_running_levels={})
+        self.control = SimpleNamespace(safety=lambda: None, capabilities=lambda: no_minimum)
 
     async def _tick(self):
         return self.report
@@ -208,6 +210,14 @@ def test_the_safety_alert_closes_once_a_corrected_set_is_in_force(runtime):
     safety_minimum_step(runtime)
 
     assert minimum_alerts(runtime) == []
+
+
+async def test_execute_step_also_flags_safety_rules_below_the_minimum(runtime):
+    in_force(runtime, 20)
+
+    await execute_step(runtime)
+
+    assert len(minimum_alerts(runtime)) == 1
 
 
 def test_without_a_minimum_no_safety_alert_is_raised(runtime):

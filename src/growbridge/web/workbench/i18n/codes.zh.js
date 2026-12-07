@@ -268,7 +268,6 @@ export default {
   "safety.op.<=": "不高于",
   "tickStep.archive": "存档",
   "tickStep.executor": "执行器",
-  "tickStep.safety_minimum": "安全规则与控制器最低档位核对",
   "tickStep.recovery": "恢复检查",
   "tickStep.auto": "自动恢复和自动浇水",
   "tickStep.device_tests": "设备测试",
