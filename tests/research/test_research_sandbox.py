@@ -10,8 +10,10 @@ import pytest
 from growbridge.ports import Denied
 from growbridge.research.sandbox import (
     SANDBOX_EXEC,
+    BubblewrapSandbox,
     RefusingSandbox,
     SeatbeltSandbox,
+    bubblewrap_unavailable,
     make_sandbox,
 )
 
@@ -54,6 +56,8 @@ def test_make_sandbox_picks_a_backend_for_this_platform():
 
     if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
         assert isinstance(backend, SeatbeltSandbox)
+    elif sys.platform.startswith("linux") and bubblewrap_unavailable() is None:
+        assert isinstance(backend, BubblewrapSandbox)
     else:
         assert isinstance(backend, RefusingSandbox)
 
@@ -159,6 +163,25 @@ def test_the_child_cannot_see_credentials_from_the_parent_environment(tmp_path, 
     assert FAKE_CREDENTIAL not in result.stdout
     assert "None" in result.stdout
     assert FAKE_CREDENTIAL not in (out / "env.json").read_text()
+
+
+@needs_seatbelt
+def test_links_the_script_leaves_in_the_output_are_removed_and_reported(tmp_path, dirs):
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        """
+        import os, pathlib, sys
+        os.symlink("/etc/hosts", os.path.join(sys.argv[2], "leak.txt"))
+        pathlib.Path(sys.argv[2], "kept.txt").write_text("kept")
+        """,
+    )
+
+    result = SeatbeltSandbox().run(script, snapshot, out, TIMEOUT)
+
+    assert result.exit_code == 0, result.stderr
+    assert sorted(path.name for path in out.iterdir()) == ["kept.txt"]
+    assert "leak.txt" in result.stderr
 
 
 @needs_seatbelt

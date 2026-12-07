@@ -13,7 +13,6 @@ import logging
 import os
 import secrets
 import shutil
-import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -63,7 +62,7 @@ from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, StageRuntime
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry, project_outcomes
-from growbridge.research.sandbox import SANDBOX_EXEC, RefusingSandbox, SeatbeltSandbox
+from growbridge.research.sandbox import Sandbox, make_sandbox
 from growbridge.runtime_access import (
     AccessParts,
     build_access,
@@ -166,10 +165,8 @@ def register_write_host(settings: Settings, clock: Clock | None = None) -> str:
     return host_id
 
 
-def make_runtime_sandbox(deny_read: list[Path]) -> RefusingSandbox | SeatbeltSandbox:
-    if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
-        return SeatbeltSandbox(deny_read)
-    return RefusingSandbox()
+def make_runtime_sandbox(deny_read: list[Path]) -> Sandbox:
+    return make_sandbox(deny_read)
 
 
 def _listed(name: str) -> list[str]:

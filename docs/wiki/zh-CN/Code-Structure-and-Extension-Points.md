@@ -142,11 +142,11 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 其他平台的沙箱
 
 - **文件。** [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py)。
-- **契约。** `Sandbox` 协议：`run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`。子进程不能联网，对快照只读，只能写 `out_dir`，环境变量是空的。
-- **装配。** 选择后端的函数有两个：同一文件里的 `make_sandbox`，和 `runtime.py` 里的 `make_runtime_sandbox`。两者在没有可用后端时都退回 `RefusingSandbox`，也就是什么都不运行。这个兜底要保留。
-- **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里仅在 macOS 上运行的那些测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止。
+- **契约。** `Sandbox` 协议：`run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`。子进程不能联网，对快照只读，只能写 `out_dir`，环境变量是空的，也没有标准输入。两个后端都通过 `execute_captured` 运行它，每个输出流最多保留 1 MiB（开头和结尾），运行结束后再把脚本留在 `out_dir` 里的链接和特殊文件全部删掉，并在 stderr 里注明。
+- **装配。** 同一文件里的 `make_sandbox` 选择后端；`runtime.py` 里的 `make_runtime_sandbox` 带着运行时的禁读列表调用它。没有可用后端时返回 `RefusingSandbox`，也就是什么都不运行。这个兜底要保留。
+- **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 macOS 测试和 [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 Linux 测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止。
 
-目前只有 macOS 有可用的后端（`SeatbeltSandbox`）。在 Linux 上，包括树莓派，分析脚本会被拒绝执行。
+现在有两个后端：macOS 上的 `SeatbeltSandbox` 和 Linux 上的 `BubblewrapSandbox`。Linux 后端需要 `/usr/bin/bwrap` 和 `/usr/bin/prlimit`，并且每个进程先用一个探测脚本证明自己确实隔离；做不到时分析脚本会被拒绝，日志里写明原因。
 
 ### 新增控制台页面
 

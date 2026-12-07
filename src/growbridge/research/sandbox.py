@@ -2,20 +2,85 @@
 
 A script runs as a child process with no network, a read-only view of the snapshot, write access
 only to its output directory, and an empty environment so no credential of the parent leaks in.
-On platforms without an isolation backend the sandbox refuses instead of running unprotected.
+macOS isolates with ``sandbox-exec``, Linux with ``bwrap`` (bubblewrap) under ``prlimit``. Where
+neither is usable the sandbox refuses instead of running unprotected.
 """
 
+import functools
+import json
+import logging
 import os
+import selectors
+import stat
 import subprocess
 import sys
+import tempfile
+import textwrap
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
 from growbridge.ports import Denied
 
+LOG = logging.getLogger(__name__)
+
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+# Fixed paths, never looked up on PATH: whoever controls PATH must not pick the isolation tool.
+BWRAP = "/usr/bin/bwrap"
+PRLIMIT = "/usr/bin/prlimit"
+MEMORY_LIMIT_BYTES = 4 * 1024**3  # address space of the script, soft and hard alike
+# The Linux counterpart of SYSTEM_READ: libraries and shared data, no binaries and no shell.
+LINUX_SYSTEM_READ = (
+    "/usr/lib",
+    "/usr/lib64",
+    "/usr/share",
+    "/lib",
+    "/lib64",
+    "/etc/ld.so.cache",
+    "/etc/localtime",
+)
+# Namespaces: user, pid, net, ipc, uts, cgroup. ``--unshare-user`` makes the user namespace
+# mandatory (``--unshare-all`` alone only tries), so bwrap fails rather than run without one.
+NAMESPACE_OPTIONS = (
+    "--unshare-all",
+    "--unshare-user",
+    "--die-with-parent",
+    "--new-session",
+    "--clearenv",
+    "--cap-drop",
+    "ALL",
+)
+# The server keeps at most this much of each stream, its start and its end; a script that prints
+# without end must not fill the server's memory, which also runs the irrigation control.
+OUTPUT_LIMIT_BYTES = 1024 * 1024
+READ_CHUNK_BYTES = 64 * 1024
+TEARDOWN_SECONDS = 5.0  # how long a killed sandbox may take to lose its last process
+PROBE_TIMEOUT_SECONDS = 20.0
+PROBE_OUTSIDE = "outside.txt"  # written beside the probe's snapshot; must stay invisible
+PROBE_SCRIPT = textwrap.dedent(
+    """
+    import os, pathlib, resource, socket, sys
+
+    def refused(path):
+        try:
+            open(path, "w").close()
+        except OSError:
+            return True
+        return False
+
+    snapshot, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+    checks = (
+        [name for _index, name in socket.if_nameindex()] == ["lo"],
+        resource.getrlimit(resource.RLIMIT_AS)[1] != resource.RLIM_INFINITY,
+        refused("/probe") and refused("/dev/probe") and refused(snapshot / "probe"),
+        not os.path.exists(snapshot.parent / "{outside}"),
+    )
+    if all(checks):
+        (out / "isolated").write_text("yes")
+    """
+).replace("{outside}", PROBE_OUTSIDE)
 # Reads are denied by default; only what the interpreter needs to start is allowed back.
 SYSTEM_READ = (
     "/usr/lib",
@@ -79,24 +144,153 @@ class Sandbox(Protocol):
 class RefusingSandbox:
     """Used where no isolation backend exists: nothing runs."""
 
+    def __init__(self, detail: str = "no isolation backend on this platform"):
+        self.detail = detail
+
     def run(self, script: Path, snapshot_dir: Path, out_dir: Path, timeout: float) -> SandboxResult:
         raise Denied(
             "sandbox_unavailable",
-            "no isolation backend on this platform",
+            self.detail,
             reason="sandbox_unavailable",
             params={},
         )
 
 
-def _text(value: str | bytes | None) -> str:
-    if value is None:
-        return ""
-    return value.decode(errors="replace") if isinstance(value, bytes) else value
-
-
 def _package_manager_roots(binary: Path) -> list[Path]:
     """A Homebrew interpreter loads its dylibs from the Homebrew prefix (the dir above Cellar)."""
     return [parent.parent for parent in binary.parents if parent.name == "Cellar"]
+
+
+def _interpreter_roots() -> list[Path]:
+    """The installations Python needs to start: the (virtual) environment, the base install
+    and the one that holds the real binary."""
+    real_python = Path(sys.executable).resolve()
+    roots = {
+        Path(sys.prefix).resolve(),
+        Path(sys.base_prefix).resolve(),
+        real_python.parents[1],
+        *_package_manager_roots(real_python),
+    }
+    return sorted(roots)
+
+
+class _Capped:
+    """The start and the end of a stream, ``limit`` bytes at most; the middle is counted."""
+
+    def __init__(self, limit: int):
+        self.half = limit // 2
+        self.head = bytearray()
+        self.tail = bytearray()
+        self.dropped = 0
+
+    def add(self, chunk: bytes) -> None:
+        room = self.half - len(self.head)
+        if room > 0:
+            self.head += chunk[:room]
+            chunk = chunk[room:]
+        self.tail += chunk
+        excess = len(self.tail) - self.half
+        if excess > 0:
+            del self.tail[:excess]
+            self.dropped += excess
+
+    def text(self) -> str:
+        gap = f"\n[... {self.dropped} bytes dropped ...]\n".encode() if self.dropped else b""
+        return (bytes(self.head) + gap + bytes(self.tail)).decode(errors="replace")
+
+
+def _drain(streams: dict, deadline: float) -> bool:
+    """Read every pipe until it closes; False when the deadline passes first."""
+    with selectors.DefaultSelector() as selector:
+        for stream in streams:
+            selector.register(stream, selectors.EVENT_READ)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            for key, _events in selector.select(remaining):
+                chunk = os.read(key.fd, READ_CHUNK_BYTES)
+                if chunk:
+                    streams[key.fileobj].add(chunk)
+                else:
+                    selector.unregister(key.fileobj)
+    return True
+
+
+def execute_captured(
+    command: list[str], cwd: Path, timeout: float, pass_fds: Sequence[int] = ()
+) -> SandboxResult:
+    """Run with an empty environment and no stdin, keeping a bounded part of the output. At the
+    timeout the process is killed and the run marked so, with what it printed until then."""
+    process = subprocess.Popen(
+        command,
+        env={},
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        pass_fds=tuple(pass_fds),
+    )
+    stdout, stderr = _Capped(OUTPUT_LIMIT_BYTES), _Capped(OUTPUT_LIMIT_BYTES)
+    deadline = time.monotonic() + timeout
+    try:
+        finished = _drain({process.stdout: stdout, process.stderr: stderr}, deadline)
+        if finished:
+            process.wait(max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        finished = False
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.wait()
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+    if not finished:
+        return SandboxResult(-1, stdout.text(), stderr.text(), True)
+    return SandboxResult(process.returncode, stdout.text(), stderr.text(), False)
+
+
+def remove_links(out: Path) -> list[str]:
+    """Delete from ``out`` whatever is neither a regular file nor a directory (symlinks, FIFOs,
+    sockets), without following anything; the relative paths removed. A reader on the host,
+    such as a data-directory copy, must never be led by the script out of ``out``."""
+    removed: list[str] = []
+    _owner_may_enter(out)  # the script owns what it made and may have locked it
+    for folder, dirnames, filenames in os.walk(out, followlinks=False):
+        kept_dirs = []
+        for name in [*dirnames, *filenames]:
+            path = Path(folder, name)
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                _owner_may_enter(path)
+                kept_dirs.append(name)
+            elif not stat.S_ISREG(mode):
+                path.unlink()
+                removed.append(path.relative_to(out).as_posix())
+        dirnames[:] = kept_dirs
+    return sorted(removed)
+
+
+def _owner_may_enter(folder: Path) -> None:
+    mode = folder.lstat().st_mode
+    if stat.S_IMODE(mode) & stat.S_IRWXU != stat.S_IRWXU:
+        folder.chmod(stat.S_IMODE(mode) | stat.S_IRWXU)
+
+
+REMOVED_SHOWN = 20  # names of removed entries quoted in stderr; the rest are counted
+
+
+def _finish(out: Path, result: SandboxResult) -> SandboxResult:
+    """Clear links out of ``out`` and say so in stderr, which is kept with the run."""
+    removed = remove_links(out)
+    if not removed:
+        return result
+    LOG.warning("removed %d links or special files the script left in %s", len(removed), out)
+    shown = ", ".join(removed[:REMOVED_SHOWN])
+    more = f" and {len(removed) - REMOVED_SHOWN} more" if len(removed) > REMOVED_SHOWN else ""
+    note = f"\n[sandbox] removed links or special files from the output: {shown}{more}\n"
+    return replace(result, stderr=result.stderr + note)
 
 
 class SeatbeltSandbox:
@@ -114,14 +308,7 @@ class SeatbeltSandbox:
         snapshot = snapshot_dir.resolve()
         out = out_dir.resolve()
         script = script.resolve()
-        real_python = Path(sys.executable).resolve()
-        interpreter = {
-            Path(sys.prefix).resolve(),
-            Path(sys.base_prefix).resolve(),
-            real_python.parents[1],  # installation that holds the real binary
-            *_package_manager_roots(real_python),
-        }
-        allowed = [snapshot, out, script.parent, *sorted(interpreter)]
+        allowed = [snapshot, out, script.parent, *_interpreter_roots()]
         profile, definitions = build_profile(self.deny_read, allowed)
         flags = [item for definition in definitions for item in ("-D", definition)]
         command = [
@@ -137,22 +324,218 @@ class SeatbeltSandbox:
             str(snapshot),
             str(out),
         ]
+        return _finish(out, execute_captured(command, out, timeout))
+
+
+def _system_layout() -> tuple[list[Path], list[str]]:
+    """The system paths that exist here: those to mount read-only, and ``--symlink`` options for
+    those that are links (on a merged-/usr host ``/lib`` points into ``/usr`` and stays a link)."""
+    mounts: list[Path] = []
+    links: list[str] = []
+    for name in LINUX_SYSTEM_READ:
+        path = Path(name)
+        if path.is_symlink():
+            links += ["--symlink", os.readlink(path), name]
+        elif path.exists():
+            mounts.append(path)
+    return mounts, links
+
+
+def bubblewrap_args(
+    *,
+    read_only: Sequence[Path],
+    deny_read: Sequence[Path],
+    script: Path,
+    snapshot: Path,
+    out: Path,
+    links: Sequence[str] = (),
+    disable_userns: bool = False,
+) -> list[str]:
+    """bwrap options for one run, in the order bwrap applies them.
+
+    The sandbox root starts empty. System libraries and the interpreter are mounted read-only; a
+    denied root that lies inside one of them is covered by an empty tmpfs. Then the run's own
+    paths are mounted, ``out`` the only writable one, so they stay usable inside a denied root.
+    Last the masks, ``/dev`` and the root are remounted read-only: bwrap leaves its tmpfs root
+    and ``/dev`` writable, which would be storage outside ``out`` and outside the memory limit.
+    """
+    roots = sorted(set(read_only))
+    if any(root == Path("/") or root in deny_read for root in roots):
+        # a masked subdirectory could not help: the mount itself would expose too much
+        raise Denied(
+            "sandbox_unavailable",
+            "the interpreter's installation is the root or a denied directory",
+            reason="sandbox_unavailable",
+            params={},
+        )
+    masks = sorted(
+        denied
+        for denied in set(deny_read)
+        if denied.is_dir() and any(denied.is_relative_to(root) for root in roots)
+    )
+    args = [*NAMESPACE_OPTIONS, *(["--disable-userns"] if disable_userns else [])]
+    for root in roots:
+        args += ["--ro-bind", str(root), str(root)]
+    args += links
+    for mask in masks:
+        args += ["--tmpfs", str(mask)]
+    args += ["--dev", "/dev", "--proc", "/proc"]
+    args += ["--ro-bind", str(snapshot), str(snapshot), "--ro-bind", str(script), str(script)]
+    args += ["--bind", str(out), str(out)]
+    for target in [*map(str, masks), "/dev", "/"]:
+        args += ["--remount-ro", target]
+    return [*args, "--chdir", str(out)]
+
+
+@functools.cache
+def _supports_disable_userns(bwrap: str) -> bool:
+    """bwrap 0.8 and later can stop the script from creating nested user namespaces."""
+    try:
+        done = subprocess.run(
+            [bwrap, "--help"],
+            env={},
+            capture_output=True,
+            text=True,
+            timeout=PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "--disable-userns" in done.stdout + done.stderr
+
+
+class BubblewrapSandbox:
+    """Linux ``bwrap`` under ``prlimit``. The script receives ``<snapshot_dir> <out_dir>``.
+
+    Only what is mounted exists inside: system libraries, the interpreter's installation, the
+    snapshot and the script (read-only) and ``out`` (writable). Reads under ``deny_read`` stay
+    refused even where an interpreter mount covers them. Every namespace is new, so there is no
+    network but an isolated loopback and no host process to see. The address space is capped at
+    ``memory_limit`` bytes; at timeout the PID namespace dies with every process of the script.
+    """
+
+    def __init__(
+        self,
+        deny_read: Sequence[Path] | None = None,
+        memory_limit: int = MEMORY_LIMIT_BYTES,
+        *,
+        bwrap: str = BWRAP,
+        prlimit: str = PRLIMIT,
+    ):
+        if memory_limit <= 0:
+            raise ValueError("memory_limit must be a positive number of bytes")
+        roots = [Path.home()] if deny_read is None else list(deny_read)
+        self.deny_read = tuple(root.resolve() for root in roots)
+        self.memory_limit = memory_limit
+        self.bwrap = bwrap
+        self.prlimit = prlimit
+
+    def run(self, script: Path, snapshot_dir: Path, out_dir: Path, timeout: float) -> SandboxResult:
+        snapshot = snapshot_dir.resolve()
+        out = out_dir.resolve()
+        script = script.resolve()
+        system, links = _system_layout()
+        options = bubblewrap_args(
+            read_only=[*system, *_interpreter_roots()],
+            deny_read=self.deny_read,
+            script=script,
+            snapshot=snapshot,
+            out=out,
+            links=links,
+            disable_userns=_supports_disable_userns(self.bwrap),
+        )
+        # soft and hard limit alike, so the script cannot raise it; no core dump into ``out``
+        limits = [self.prlimit, f"--as={self.memory_limit}", "--core=0", "--"]
+        info_read, info_write = os.pipe()  # bwrap reports the host PID of the sandbox's init
         try:
-            done = subprocess.run(
-                command,
-                env={},
-                cwd=out,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as expired:
-            return SandboxResult(-1, _text(expired.stdout), _text(expired.stderr), True)
-        return SandboxResult(done.returncode, done.stdout, done.stderr, False)
+            command = [*limits, self.bwrap, "--info-fd", str(info_write), *options]
+            command += [sys.executable, "-I", str(script), str(snapshot), str(out)]
+            result = execute_captured(command, out, timeout, pass_fds=(info_write,))
+        finally:
+            os.close(info_write)
+            init_pid = _read_init_pid(info_read)
+        if init_pid is not None:
+            _await_exit(init_pid)
+        return _finish(out, result)
 
 
-def make_sandbox() -> Sandbox:
+def _read_init_pid(info_read: int) -> int | None:
+    """The ``child-pid`` bwrap wrote to its info pipe; None when it wrote none. Closes the fd."""
+    try:
+        os.set_blocking(info_read, False)
+        data = os.read(info_read, READ_CHUNK_BYTES)
+        pid = json.loads(data)["child-pid"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    finally:
+        os.close(info_read)
+    return pid if isinstance(pid, int) and pid > 0 else None
+
+
+def _await_exit(pid: int) -> None:
+    """Wait until the sandbox's init has exited. It is the PID namespace's init, and the kernel
+    ends an init only after every other process in the namespace: once it is gone or a zombie,
+    no process of the script can still write to ``out``. Killed at a timeout, the outer bwrap
+    returns before that; a run that ended normally finds the init already gone."""
+    deadline = time.monotonic() + TEARDOWN_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except (OSError, IndexError):
+            return
+        if state in ("Z", "X"):
+            return
+        time.sleep(0.01)
+    LOG.error(
+        "the sandbox with init pid %d is still running %ss after its run", pid, TEARDOWN_SECONDS
+    )
+
+
+_PROVEN: set[tuple[str, str]] = set()  # only a success is remembered; a failure is probed again
+
+
+def _probe(bwrap: str, prlimit: str) -> str | None:
+    """Run a probe script under the full isolation. None when it saw only loopback, a memory
+    limit, a read-only root, ``/dev`` and snapshot, and no file beside its snapshot; otherwise
+    why the backend cannot be trusted here."""
+    if (bwrap, prlimit) in _PROVEN:
+        return None
+    with tempfile.TemporaryDirectory(prefix="growbridge-sandbox-probe-") as folder:
+        root = Path(folder)
+        snapshot, out, script = root / "snapshot", root / "out", root / "probe.py"
+        snapshot.mkdir()
+        out.mkdir()
+        (root / PROBE_OUTSIDE).write_text("must stay invisible")
+        script.write_text(PROBE_SCRIPT)
+        sandbox = BubblewrapSandbox(deny_read=[], bwrap=bwrap, prlimit=prlimit)
+        try:
+            result = sandbox.run(script, snapshot, out, PROBE_TIMEOUT_SECONDS)
+        except (OSError, Denied) as error:
+            return f"the probe could not start: {error}"
+        if result.exit_code != 0 or not (out / "isolated").is_file():
+            tail = result.stderr.strip()[-300:]
+            return f"the probe run did not prove isolation (exit {result.exit_code}): {tail}"
+    _PROVEN.add((bwrap, prlimit))
+    return None
+
+
+def bubblewrap_unavailable() -> str | None:
+    """Why the Linux backend cannot be used on this host, or None when it can."""
+    for binary in (BWRAP, PRLIMIT):
+        if not os.access(binary, os.X_OK):
+            return f"{binary} is not installed"
+    return _probe(BWRAP, PRLIMIT)
+
+
+def make_sandbox(deny_read: Sequence[Path] | None = None) -> Sandbox:
+    """The isolation backend of this host (``deny_read`` defaults to the home directory); a
+    refusing one where none is usable, never an unprotected run."""
     if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
-        return SeatbeltSandbox()
+        return SeatbeltSandbox(deny_read)
+    if sys.platform.startswith("linux"):
+        problem = bubblewrap_unavailable()
+        if problem is None:
+            return BubblewrapSandbox(deny_read, bwrap=BWRAP, prlimit=PRLIMIT)
+        LOG.warning("analysis scripts cannot run: bubblewrap is not usable (%s)", problem)
+        return RefusingSandbox("no usable isolation backend on this host")
     return RefusingSandbox()

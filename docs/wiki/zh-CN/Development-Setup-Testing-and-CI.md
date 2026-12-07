@@ -156,7 +156,9 @@ GROWBRIDGE_DEV_SECRET='YOUR_DEV_SECRET' .venv/bin/python scripts/dev_workbench.p
 
 | 测试 | 什么时候跳过 | 原因 |
 | --- | --- | --- |
-| [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 14 个，[`tests/e2e/test_e2e_assembly.py`](../../../tests/e2e/test_e2e_assembly.py) 里的 1 个，[`tests/e2e/test_e2e_sandbox_roots.py`](../../../tests/e2e/test_e2e_sandbox_roots.py) 里的 1 个 | 不是 macOS，或者没有 `/usr/bin/sandbox-exec`。 | 它们在 macOS 的沙箱（`SeatbeltSandbox`）里真正运行脚本，或者检查沙箱禁止读取哪些目录。其他平台上代码使用 `RefusingSandbox`，第一个文件里的其他测试覆盖了它。 |
+| [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 15 个，[`tests/e2e/test_e2e_assembly.py`](../../../tests/e2e/test_e2e_assembly.py) 里的 1 个 | 不是 macOS，或者没有 `/usr/bin/sandbox-exec`。 | 它们在 macOS 的沙箱（`SeatbeltSandbox`）里真正运行脚本，或者检查沙箱禁止读取哪些目录。没有可用后端时代码使用 `RefusingSandbox`，第一个文件里的其他测试覆盖了它。 |
+| [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 23 个，没有 `/proc` 的系统上是 24 个 | 不是 Linux，或者这台机器不能带用户命名空间运行 `/usr/bin/bwrap`，或者没有 `/usr/bin/prlimit`。CI 的 `ubuntu-latest` 没有 bubblewrap。 | 它们在 Linux 的沙箱（`BubblewrapSandbox`）里真正运行脚本。同一文件里检查工厂函数和 bwrap 参数的测试在所有平台上都运行。 |
+| [`tests/e2e/test_e2e_sandbox_roots.py`](../../../tests/e2e/test_e2e_sandbox_roots.py) 里的 1 个 | 这台机器上两个后端都不可用。 | 它检查运行时的沙箱禁止读取哪些目录。 |
 | [`tests/agents/test_agents_llm.py`](../../../tests/agents/test_agents_llm.py) 里的 2 个 | 没有安装 `anthropic`。 | 它们构造 `AnthropicClient`，并把 `messages.create` 换成桩。不会发出任何请求。 |
 | [`tests/docs/test_build_wiki_site.py`](../../../tests/docs/test_build_wiki_site.py) 里的 1 个 | 没有安装 `zensical`（即 `docs`）。 | 它构建整个网站，并检查没有链接跑出站点。CI 装了 `docs`，所以在 CI 里会运行。 |
 

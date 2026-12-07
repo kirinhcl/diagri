@@ -142,11 +142,11 @@ No channel has been tried against a real service. See [Status and known limitati
 ### A sandbox for another platform
 
 - **File.** [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py).
-- **Contract.** The `Sandbox` protocol: `run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`. The child process has no network, a read-only view of the snapshot, write access to `out_dir` only, and an empty environment.
-- **Wiring.** Two functions choose the backend: `make_sandbox` in the same file and `make_runtime_sandbox` in `runtime.py`. Both fall back to `RefusingSandbox`, which runs nothing. Keep that fallback.
-- **Tests.** The macOS-only tests in [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) are the behavior a new backend must reproduce under its own skip condition: no network, no write outside `out_dir`, no credentials from the parent, a timeout that stops the script.
+- **Contract.** The `Sandbox` protocol: `run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`. The child process has no network, a read-only view of the snapshot, write access to `out_dir` only, an empty environment and no stdin. Both backends run it through `execute_captured`, which keeps at most 1 MiB of each output stream (its start and its end), and afterwards remove from `out_dir` every link or special file the script left, noting them in stderr.
+- **Wiring.** `make_sandbox` in the same file chooses the backend; `make_runtime_sandbox` in `runtime.py` calls it with the runtime's deny list. Where no backend is usable it returns `RefusingSandbox`, which runs nothing. Keep that fallback.
+- **Tests.** The macOS tests in [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) and the Linux tests in [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) are the behavior a new backend must reproduce under its own skip condition: no network, no write outside `out_dir`, no credentials from the parent, a timeout that stops the script.
 
-Today only macOS has a backend (`SeatbeltSandbox`). On Linux, including a Raspberry Pi, analysis scripts are refused.
+Two backends exist: `SeatbeltSandbox` on macOS and `BubblewrapSandbox` on Linux. The Linux one needs `/usr/bin/bwrap` and `/usr/bin/prlimit`, and proves once per process with a probe script that it isolates; otherwise analysis scripts are refused and the log says why.
 
 ### A new console page
 
