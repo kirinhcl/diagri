@@ -1,14 +1,19 @@
 """What every backend does around the run: bounded output, no stdin, no links left in ``out``."""
 
+import contextlib
 import os
+import stat
 import sys
 from pathlib import Path
 
 import pytest
 
 from growbridge.ports import Denied
+from growbridge.research import sandbox as sandbox_module
 from growbridge.research.sandbox import (
     OUTPUT_LIMIT_BYTES,
+    SandboxResult,
+    UnsafeOutput,
     bubblewrap_args,
     execute_captured,
     remove_links,
@@ -114,6 +119,44 @@ def test_an_output_without_links_is_left_as_it_is(tmp_path):
 
     assert remove_links(tmp_path) == []
     assert (tmp_path / "result.json").read_text() == "{}"
+
+
+def test_unlocking_a_folder_never_changes_what_a_link_points_to(tmp_path):
+    """Should a folder become a link between the check and the unlock, the unlock changes the
+    link itself (macOS) or nothing at all (Linux refuses), never a folder on the host."""
+    host_folder = tmp_path / "host-folder"
+    host_folder.mkdir(mode=0o500)
+    entry = tmp_path / "entry"
+    entry.symlink_to(host_folder)
+    seen_by_lstat = stat.S_IFDIR | 0o500  # the entry was a locked folder when it was checked
+
+    with contextlib.suppress(NotImplementedError):
+        sandbox_module._owner_may_enter(entry, seen_by_lstat)
+
+    assert stat.S_IMODE(host_folder.stat().st_mode) == 0o500
+
+
+def test_an_output_that_cannot_be_checked_without_following_links_is_moved_aside(
+    tmp_path, monkeypatch
+):
+    """Where the system cannot unlock a folder without following a link, the output is not
+    trusted: it is moved aside and the run fails, so nothing reads it as the run's result."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "locked").mkdir(mode=0o000)
+
+    def no_unlock(*_args, **_kwargs):
+        raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+
+    monkeypatch.setattr(sandbox_module.os, "chmod", no_unlock)
+    with pytest.raises(UnsafeOutput):
+        sandbox_module._finish(out, SandboxResult(0, "", "", False))
+    monkeypatch.undo()
+
+    assert not out.exists()
+    unsafe = tmp_path / "out.unsafe"
+    assert (unsafe / "locked").exists()
+    (unsafe / "locked").chmod(0o700)
 
 
 @pytest.fixture

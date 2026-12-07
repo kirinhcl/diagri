@@ -142,7 +142,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 其他平台的沙箱
 
 - **文件。** [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py)。
-- **契约。** `Sandbox` 协议：`run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`。子进程不能联网，对快照只读，只能写 `out_dir`，环境变量是空的，也没有标准输入。两个后端都通过 `execute_captured` 运行它，每个输出流最多保留 1 MiB（开头和结尾），运行结束后再把脚本留在 `out_dir` 里的链接和特殊文件全部删掉，并在 stderr 里注明。
+- **契约。** `Sandbox` 协议：`run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`。子进程不能联网，对快照只读，只能写 `out_dir`，环境变量是空的，也没有标准输入。两个后端都通过 `execute_captured` 运行它，每个输出流最多保留 1 MiB（开头和结尾），运行结束后再把脚本留在 `out_dir` 里的链接和特殊文件全部删掉，并在 stderr 里注明。`run` 返回时 `out_dir` 已经不会再变：在 macOS 上脚本不能启动其他进程，在 Linux 上 `run` 会等到沙箱的 PID 命名空间结束。如果无法确认这一点，它会把 `out_dir` 改名为 `<out_dir>.unsafe` 并抛出 `UnsafeOutput`，运行器把这次运行记为失败。
 - **装配。** 同一文件里的 `make_sandbox` 选择后端；`runtime.py` 里的 `make_runtime_sandbox` 带着运行时的禁读列表调用它。没有可用后端时返回 `RefusingSandbox`，也就是什么都不运行。这个兜底要保留。
 - **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 macOS 测试和 [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 Linux 测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止。
 

@@ -526,25 +526,111 @@ def test_await_exit_returns_only_once_the_process_has_exited():
     sleeper = subprocess.Popen(["sleep", "0.5"])  # not reaped: it becomes a zombie
     try:
         started = time.monotonic()
-        sandbox_module._await_exit(sleeper.pid)
+        assert sandbox_module._await_exit(sleeper.pid) is True
         assert time.monotonic() - started >= 0.4
     finally:
         sleeper.wait()
 
     started = time.monotonic()
-    sandbox_module._await_exit(sleeper.pid)  # reaped now, so gone
+    assert sandbox_module._await_exit(sleeper.pid) is True  # reaped now, so gone
     assert time.monotonic() - started < 0.1
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
+def test_await_exit_reports_a_process_that_does_not_end_in_time(monkeypatch):
+    monkeypatch.setattr(sandbox_module, "TEARDOWN_SECONDS", 0.2)
+    sleeper = subprocess.Popen(["sleep", "5"])
+    try:
+        assert sandbox_module._await_exit(sleeper.pid) is False
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def make_out(tmp_path) -> Path:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.txt").write_text("42")
+    return out
+
+
+def test_a_run_whose_sandbox_has_ended_keeps_its_output(tmp_path, monkeypatch):
+    out = make_out(tmp_path)
+    monkeypatch.setattr(sandbox_module, "_await_exit", lambda pid: True)
+
+    sandbox_module._confirm_teardown(4242, out)
+
+    assert (out / "result.txt").read_text() == "42"
+
+
+@pytest.mark.parametrize("init_pid, ended", [(4242, False), (None, True)])
+def test_a_run_whose_processes_may_outlive_it_fails_and_its_output_is_moved_aside(
+    tmp_path, monkeypatch, init_pid, ended
+):
+    """Fail closed: without proof that every process of the script has ended, one of them could
+    still change ``out`` while the host reads it, so nothing may read it as the run's result."""
+    out = make_out(tmp_path)
+    monkeypatch.setattr(sandbox_module, "_await_exit", lambda pid: ended)
+
+    with pytest.raises(sandbox_module.UnsafeOutput):
+        sandbox_module._confirm_teardown(init_pid, out)
+
+    assert not out.exists()
+    assert (tmp_path / "out.unsafe" / "result.txt").read_text() == "42"
+
+
+@needs_bwrap
+def test_a_run_fails_when_its_sandbox_does_not_end_in_time(tmp_path, dirs, monkeypatch):
+    snapshot, out = dirs
+    monkeypatch.setattr(sandbox_module, "_await_exit", lambda pid: False)
+    script = write_script(tmp_path, "print('done')")
+
+    with pytest.raises(sandbox_module.UnsafeOutput):
+        BubblewrapSandbox().run(script, snapshot, out, TIMEOUT)
+
+    assert not out.exists()
+
+
+@needs_bwrap
+def test_a_child_left_behind_by_a_finished_script_cannot_change_the_output(tmp_path, dirs):
+    """The script exits normally while a child it detached keeps writing: the namespace ends
+    with the script, so ``out`` is final when ``run`` returns."""
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        """
+        import os, sys, time
+        late = os.path.join(sys.argv[2], "late.txt")
+        if os.fork() == 0:
+            os.setsid()
+            for count in range(1000):
+                with open(late, "w") as handle:
+                    handle.write(str(count))
+                time.sleep(0.01)
+            os._exit(0)
+        time.sleep(0.3)
+        """,
+    )
+
+    result = BubblewrapSandbox().run(script, snapshot, out, TIMEOUT)
+    before = {path.name: path.read_text() for path in out.iterdir()}
+    time.sleep(0.5)
+    after = {path.name: path.read_text() for path in out.iterdir()}
+
+    assert result.exit_code == 0, result.stderr
+    assert "late.txt" in before and before == after
 
 
 @needs_bwrap
 def test_every_run_waits_for_the_init_that_bwrap_reports(tmp_path, dirs, monkeypatch):
     snapshot, out = dirs
-    awaited: list[int] = []
+    awaited: list[tuple[int, bool]] = []
     real_await = sandbox_module._await_exit
 
-    def recording(pid: int) -> None:
-        awaited.append(pid)
-        real_await(pid)
+    def recording(pid: int) -> bool:
+        ended = real_await(pid)
+        awaited.append((pid, ended))
+        return ended
 
     monkeypatch.setattr(sandbox_module, "_await_exit", recording)
     script = write_script(tmp_path, "print('done')")
@@ -552,9 +638,18 @@ def test_every_run_waits_for_the_init_that_bwrap_reports(tmp_path, dirs, monkeyp
     result = BubblewrapSandbox().run(script, snapshot, out, TIMEOUT)
 
     assert result.exit_code == 0, result.stderr
-    assert len(awaited) == 1 and awaited[0] > 1
-    stat_file = Path(f"/proc/{awaited[0]}/stat")
-    assert not stat_file.exists() or stat_file.read_text().rsplit(")", 1)[1].split()[0] in "ZX"
+    [(pid, ended)] = awaited
+    assert pid > 1 and ended is True
+    assert process_state(pid) in (None, "Z", "X")
+
+
+def process_state(pid: int) -> str | None:
+    """The state letter in ``/proc/<pid>/stat``; None once the process is gone. A read races
+    with the reaping: it can fail even after the file was seen, so any failure means gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except OSError:
+        return None
 
 
 @needs_bwrap

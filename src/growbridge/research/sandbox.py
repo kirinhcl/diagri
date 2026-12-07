@@ -20,7 +20,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import NoReturn, Protocol
 
 from growbridge.ports import Denied
 
@@ -57,6 +57,8 @@ NAMESPACE_OPTIONS = (
 OUTPUT_LIMIT_BYTES = 1024 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 TEARDOWN_SECONDS = 5.0  # how long a killed sandbox may take to lose its last process
+UNSAFE_SUFFIX = ".unsafe"  # where an output the sandbox cannot vouch for is moved
+LOGGED_STDERR_CHARS = 500  # of bwrap's stderr, logged when it reports no sandbox process
 PROBE_TIMEOUT_SECONDS = 20.0
 PROBE_OUTSIDE = "outside.txt"  # written beside the probe's snapshot; must stay invisible
 PROBE_SCRIPT = textwrap.dedent(
@@ -95,6 +97,7 @@ SYSTEM_READ = (
 BASE_PROFILE = """
 (version 1)
 (allow default)
+(deny process-fork)  ; no PID namespace here: a child could outlive the run and change OUT
 (deny network*)
 (deny signal)
 (allow signal (target self))
@@ -256,14 +259,14 @@ def remove_links(out: Path) -> list[str]:
     sockets), without following anything; the relative paths removed. A reader on the host,
     such as a data-directory copy, must never be led by the script out of ``out``."""
     removed: list[str] = []
-    _owner_may_enter(out)  # the script owns what it made and may have locked it
+    _owner_may_enter(out, out.lstat().st_mode)  # the script owns what it made and may lock it
     for folder, dirnames, filenames in os.walk(out, followlinks=False):
         kept_dirs = []
         for name in [*dirnames, *filenames]:
             path = Path(folder, name)
             mode = path.lstat().st_mode
             if stat.S_ISDIR(mode):
-                _owner_may_enter(path)
+                _owner_may_enter(path, mode)
                 kept_dirs.append(name)
             elif not stat.S_ISREG(mode):
                 path.unlink()
@@ -272,18 +275,38 @@ def remove_links(out: Path) -> list[str]:
     return sorted(removed)
 
 
-def _owner_may_enter(folder: Path) -> None:
-    mode = folder.lstat().st_mode
+def _owner_may_enter(folder: Path, mode: int) -> None:
+    """Give the owner rwx on a folder ``lstat`` saw as ``mode``. Never through a link: should
+    the entry have become one since, macOS changes the link itself and Linux raises
+    ``NotImplementedError``."""
     if stat.S_IMODE(mode) & stat.S_IRWXU != stat.S_IRWXU:
-        folder.chmod(stat.S_IMODE(mode) | stat.S_IRWXU)
+        os.chmod(folder, stat.S_IMODE(mode) | stat.S_IRWXU, follow_symlinks=False)
 
 
 REMOVED_SHOWN = 20  # names of removed entries quoted in stderr; the rest are counted
 
 
+class UnsafeOutput(RuntimeError):
+    """The sandbox cannot vouch for the run's output: it was moved aside, and the runner records
+    the run as failed (any exception but ``Denied`` counts as a failed run)."""
+
+
+def _reject_output(out: Path, why: str) -> NoReturn:
+    """Move ``out`` to a sibling no reader looks at, then fail the run."""
+    LOG.error("the output in %s is not trusted: %s", out, why)
+    try:
+        out.rename(out.with_name(out.name + UNSAFE_SUFFIX))
+    except OSError as error:
+        LOG.error("cannot move the untrusted output %s aside", out, exc_info=error)
+    raise UnsafeOutput(why)
+
+
 def _finish(out: Path, result: SandboxResult) -> SandboxResult:
     """Clear links out of ``out`` and say so in stderr, which is kept with the run."""
-    removed = remove_links(out)
+    try:
+        removed = remove_links(out)
+    except NotImplementedError:  # this system cannot unlock a folder without following links
+        _reject_output(out, "a locked folder in the output cannot be checked safely")
     if not removed:
         return result
     LOG.warning("removed %d links or special files the script left in %s", len(removed), out)
@@ -454,9 +477,20 @@ class BubblewrapSandbox:
         finally:
             os.close(info_write)
             init_pid = _read_init_pid(info_read)
-        if init_pid is not None:
-            _await_exit(init_pid)
+        if init_pid is None:
+            tail = result.stderr[-LOGGED_STDERR_CHARS:]
+            LOG.error("bwrap reported no sandbox process; its stderr ends: %s", tail)
+        _confirm_teardown(init_pid, out)
         return _finish(out, result)
+
+
+def _confirm_teardown(init_pid: int | None, out: Path) -> None:
+    """Fail closed: unless the sandbox's init is known and has exited, a process of the script
+    may still change ``out`` while the host reads it."""
+    if init_pid is None:
+        _reject_output(out, "the sandbox did not report its process")
+    if not _await_exit(init_pid):
+        _reject_output(out, f"the sandbox was still running {TEARDOWN_SECONDS}s after its run")
 
 
 def _read_init_pid(info_read: int) -> int | None:
@@ -472,23 +506,22 @@ def _read_init_pid(info_read: int) -> int | None:
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
-def _await_exit(pid: int) -> None:
-    """Wait until the sandbox's init has exited. It is the PID namespace's init, and the kernel
-    ends an init only after every other process in the namespace: once it is gone or a zombie,
-    no process of the script can still write to ``out``. Killed at a timeout, the outer bwrap
-    returns before that; a run that ended normally finds the init already gone."""
+def _await_exit(pid: int) -> bool:
+    """Wait until the sandbox's init has exited; False when it is still running at the deadline.
+    It is the PID namespace's init, and the kernel ends an init only after every other process
+    in the namespace: once it is gone or a zombie, no process of the script can still write to
+    ``out``. Killed at a timeout, the outer bwrap returns before that; a run that ended normally
+    finds the init already gone."""
     deadline = time.monotonic() + TEARDOWN_SECONDS
     while time.monotonic() < deadline:
         try:
             state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
         except (OSError, IndexError):
-            return
+            return True
         if state in ("Z", "X"):
-            return
+            return True
         time.sleep(0.01)
-    LOG.error(
-        "the sandbox with init pid %d is still running %ss after its run", pid, TEARDOWN_SECONDS
-    )
+    return False
 
 
 _PROVEN: set[tuple[str, str]] = set()  # only a success is remembered; a failure is probed again
@@ -510,7 +543,7 @@ def _probe(bwrap: str, prlimit: str) -> str | None:
         sandbox = BubblewrapSandbox(deny_read=[], bwrap=bwrap, prlimit=prlimit)
         try:
             result = sandbox.run(script, snapshot, out, PROBE_TIMEOUT_SECONDS)
-        except (OSError, Denied) as error:
+        except (OSError, Denied, UnsafeOutput) as error:
             return f"the probe could not start: {error}"
         if result.exit_code != 0 or not (out / "isolated").is_file():
             tail = result.stderr.strip()[-300:]
