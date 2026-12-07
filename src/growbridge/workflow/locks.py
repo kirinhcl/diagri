@@ -50,6 +50,7 @@ class GreenhouseLocks:
         self.store = store
         self.control = control
         self.tests: Any = None  # the device tests (DeviceTests), set at assembly when built
+        self.hand: Any = None  # hand control (HandControl): a release hands the devices back
         db.migrate(NAMESPACE, STEPS)
 
     # --- reading -------------------------------------------------------------------------------
@@ -185,6 +186,8 @@ class GreenhouseLocks:
         if not force:
             _require_plants_removed(greenhouse_id, plants_removed)
             note = PLANTS_REMOVED_NOTE
+        if self.hand is not None:  # every check passed: the hand session ends with the release
+            await self.hand.end_for_release(self.greenhouse(greenhouse_id).device_id, actor)
         holder = self.store.care_holder(self.greenhouse(greenhouse_id).device_id)
         if holder is None or holder.care_right is None:
             self._finish_release(greenhouse_id, actor, force, note)

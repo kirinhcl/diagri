@@ -81,6 +81,7 @@ class HandControl:
         self.tests: Any = None
         self.protected: Callable[[], frozenset[Channel]] = frozenset
         self._lock = asyncio.Lock()  # one take, hand back or end at a time
+        self._taking: dict[str, str] = {}  # device id -> greenhouse id of a take in progress
         db.migrate(NAMESPACE, STEPS)
 
     # --- reading -------------------------------------------------------------------------------
@@ -126,6 +127,15 @@ class HandControl:
         if unsettled is not None:
             raise device_test_denials.unsettled(house.id, unsettled.test_id)
 
+    def check_free(self, device_id: str) -> None:
+        """A stage start or a device test: refused while a session is open or being taken (the
+        take awaits the idle hand-over before its session is stored)."""
+        session = self.open_session(device_id)
+        if session is not None:
+            raise denials.hand_open(session.greenhouse_id)
+        if device_id in self._taking:
+            raise denials.hand_open(self._taking[device_id])
+
     # --- sessions ------------------------------------------------------------------------------
 
     async def take(self, greenhouse_id: str, actor: Actor) -> HandSession:
@@ -138,7 +148,11 @@ class HandControl:
                 if current.operator == actor.id:
                     return current
                 raise denials.taken(greenhouse_id)
-            return await self._open(house, actor)
+            self._taking[house.device_id] = house.id
+            try:
+                return await self._open(house, actor)
+            finally:
+                self._taking.pop(house.device_id, None)
 
     async def back(self, greenhouse_id: str, actor: Actor) -> HandSession:
         async with self._lock:
