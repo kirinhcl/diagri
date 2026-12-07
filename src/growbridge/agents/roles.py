@@ -96,6 +96,9 @@ Duties:
   The run sheet must apply the round's "treatment": each channel it names is host-controlled
   and set to that level by timed actions (0 is allowed, e.g. at night). A retained_level alone
   is only the state kept while paused; it applies nothing.
+- A channel listed in the device capabilities' min_running_levels runs only from that level:
+  plan 0 (off) or a level at or above it, treatments included. A level in between is refused
+  (level_below_minimum), because the controller would run the channel at its minimum instead.
 - No timed action, care rule or feedback rule may switch the pump on. Plan watering as a manual
   task of kind "irrigation"; give it "seconds" for a pump run, which a person on site starts
   from the stage page while the stage keeps running. Every manual task needs someone on site

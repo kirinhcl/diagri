@@ -1,6 +1,7 @@
 // Stage controls. Which ones show follows stage-rules.js; the server stays the judge and every
 // refusal is shown with its reason. Nothing is shown as done before the server answered.
 import { ApiError } from "../api.js";
+import { belowMinimum, minimumOf } from "../capabilities.js";
 import { labelOr } from "../i18n.js";
 import { claimIntent, intentKey, settleIntent, settleOnFinal } from "../intents.js";
 import { answerLost, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
@@ -326,7 +327,7 @@ const inputNamed = (node, name) => {
 
 // The level must be a whole number inside the chosen channel's range, read when the form is sent;
 // without capabilities the server judges the range.
-function levelField(ctx, rangeNow) {
+function levelField(ctx, rangeNow, minimumNow) {
   const parse = (text, t) => {
     const level = Number(text);
     if (!Number.isFinite(level)) return { error: t("form.badNumber") };
@@ -334,6 +335,8 @@ function levelField(ctx, rangeNow) {
     const [min, max] = rangeNow() || [];
     if (min !== undefined && level < min) return { error: t("form.tooSmall", { min }) };
     if (max !== undefined && level > max) return { error: t("form.tooBig", { max }) };
+    const minimum = minimumNow();
+    if (belowMinimum(level, minimum)) return { error: t("form.belowMinimum", { min: minimum }) };
     return { value: level };
   };
   return { name: "level", label: ctx.t("stage.manual.level"), type: "number", step: 1, required: true, parse };
@@ -368,9 +371,10 @@ export function manualGroup(env) {
   const options = [{ value: "", label: ctx.t("form.choose") }, ...CHANNELS.map((value) => ({ value, label: labelOr(ctx.t, "channel", value) }))];
   let controls = null;
   const rangeNow = () => levelRange(capabilities, controls && controls.get("channel"));
+  const minimumNow = () => minimumOf(capabilities, controls && controls.get("channel"));
   const fields = [
     { name: "channel", label: ctx.t("stage.manual.channel"), type: "select", options, required: true },
-    levelField(ctx, rangeNow),
+    levelField(ctx, rangeNow, minimumNow),
     { name: "note", label: ctx.t("stage.manual.note") },
   ];
   const onSubmit = async ({ channel, level, note: text }) => {
@@ -393,7 +397,9 @@ export function manualGroup(env) {
       if (range) levelInput.setAttribute(name, String(value));
       else levelInput.removeAttribute(name);
     }
-    hint.textContent = range ? ctx.t("stage.manual.range", { channel: labelOr(ctx.t, "channel", channel), min: range[0], max: range[1] }) : "";
+    const minimum = minimumOf(capabilities, channel);
+    const runsFrom = minimum ? ` ${ctx.t("form.runsFrom", { min: minimum })}` : "";
+    hint.textContent = range ? ctx.t("stage.manual.range", { channel: labelOr(ctx.t, "channel", channel), min: range[0], max: range[1] }) + runsFrom : "";
     hint.hidden = !range;
   };
   inputNamed(form, "channel").addEventListener("change", follow);

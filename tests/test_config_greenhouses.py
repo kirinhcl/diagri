@@ -127,3 +127,38 @@ def test_top_level_pump_idle_is_refused():
 
 def test_no_idle_by_default():
     assert settings().local_idle() == ()
+
+
+# --- the exhaust's controller minimum (design 2026-12-07-exhaust-minimum) ----------------------
+
+
+def test_no_exhaust_minimum_by_default():
+    assert settings().exhaust_min_level == 0
+
+
+def test_an_idle_exhaust_below_the_controller_minimum_is_refused():
+    with pytest.raises(ValidationError, match="below exhaust_min_level 25"):
+        settings(idle={"exhaust": 10}, exhaust_min_level=25)
+
+
+@pytest.mark.parametrize("level", [0, 25])
+def test_an_idle_exhaust_off_or_at_the_minimum_is_accepted(level):
+    idle = settings(idle={"exhaust": level}, exhaust_min_level=25).local_idle()
+
+    assert idle == (RuleAction(channel=Channel.EXHAUST, level=level),)
+
+
+def test_the_local_greenhouse_idle_below_the_minimum_is_refused():
+    houses = [{"id": "gh-01", "name": "North", "device_id": "AC5-LOCAL", "idle": IDLE}]
+
+    with pytest.raises(ValidationError, match="below exhaust_min_level 25"):
+        settings(greenhouses=houses, exhaust_min_level=25)
+
+
+def test_another_device_s_idle_is_not_held_to_this_controller_s_minimum():
+    houses = [
+        {"id": "gh-01", "name": "North", "device_id": "AC5-LOCAL"},
+        {"id": "gh-02", "name": "South", "device_id": "AC5-2", "idle": IDLE},
+    ]
+
+    assert settings(greenhouses=houses, exhaust_min_level=25).local_idle() == ()

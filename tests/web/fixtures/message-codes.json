@@ -137,6 +137,14 @@
       ],
       "action": true
     },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
+      ],
+      "action": true
+    },
     "auto_resume_pending": {
       "params": [
         "stage_id",
@@ -266,6 +274,17 @@
       "action": true
     },
     "level_range": {
+      "params": [
+        "source_kind",
+        "source",
+        "channel",
+        "level",
+        "min",
+        "max"
+      ],
+      "action": true
+    },
+    "level_below_minimum": {
       "params": [
         "source_kind",
         "source",
@@ -1427,6 +1446,15 @@
       "action": true,
       "of": "scope"
     },
+    "level_below_minimum": {
+      "params": [
+        "channel",
+        "level",
+        "min"
+      ],
+      "action": true,
+      "of": "scope"
+    },
     "right_binding": {
       "params": [
         "right_id",
@@ -1537,6 +1565,15 @@
     "safety_unknown_sensors": {
       "params": [
         "sensors"
+      ],
+      "action": true,
+      "of": "approval_invalid"
+    },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
       ],
       "action": true,
       "of": "approval_invalid"

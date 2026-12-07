@@ -110,6 +110,14 @@ POST /wb/stages/STAGE_ID/onsite-check
 
 **你要做的。** 先决定这次改动要不要保留。要回到运行单的设定，就接管再交还；交还的响应会列出差异，带上 `{"accept_as_intervention": true}` 会把差异记录下来。执行 Agent 之后的写入也会把设备上的这个通道切回手动模式。如果写入一直失败，先检查设备和接线，再续跑。
 
+## 控制器不保持的排风档位
+
+**你看到。** 把排风写到一个低档位（例如 20）时失败，提示 "read-back level differs from 20"，设备显示 25，阶段以 `external_change` 处于 `paused`。或者设置了 `exhaust_min_level` 后，运行单检查报告 `level_below_minimum`，写入以 `scope`（`level_below_minimum`）被拒绝，或启动时空闲档位里的排风被拒绝。
+
+**系统做了什么。** SF-GGS-PS5 在写入 1 到 24 时让排风以 25 运行（2026-12-07 观察到；25、35 和 40 到 100 都回读一致）。没有 `exhaust_min_level` 时 DiAGRI 不知道这一点：写入照样发出，回读是 25，执行器暂停。设置后，这样的档位在运行单里被阻断，并在发出任何内容之前被拒绝；0（关）始终允许。
+
+**你要做。** 先把空闲档位里 1 到 24 的排风改成 0 或 25，再在[配置](Configuration-Reference.md)里设置 `exhaust_min_level = 25` 并重启。也检查已批准的安全规则：把排风设在 1 到 24 的规则会引发告警 `safety_below_minimum`，它的保护写入会被拒绝，所以要批准一套改正后的安全设置（含这种规则的新设置会被拒绝批准）。排风只计划 0 或从 25 起。之前批准的 stage 需要续批，而运行单仍把排风设在 25 以下时续批会被拒绝：停止它，按 `redo` 提交一份排风为 0 或不低于 25 的运行单。没有这个设置时已经这样暂停的 stage：接管再交回；执行器会写运行单当前的档位，所以仍处在低档那一步的 stage 会再次暂停。
+
 ## 时钟异常
 
 **你会看到。** 阶段是 `paused`，事件为 `clock_anomaly`。
@@ -228,6 +236,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `audit_schedule`（键 `schedule`） | 安排监察时出错。其他模型任务照常运行。 | 看日志。调度恢复后监察继续。 |
 | `audit_task`（键 `audit:stage`） | 一次监察运行失败，或者结束时需要处理。警告，每个阶段一条：同一阶段之后再失败的监察只累加次数。不会暂停任何东西，阶段执行不受影响。 | 看日志和消息里点名的任务，检查 SDK 和凭据。该阶段有一次监察以 `done` 结束，或者该阶段不再是当前阶段时，告警解决。 |
 | `write_refused`（键 `STAGE_ID:CHANNEL:CODE`，或 `STAGE_ID:startup:controls_disabled`） | 对某个通道的写入因持续性原因一再被拒绝：`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope` 或 `host_unregistered`。严重。 | `controls_disabled` 见“设备控制关闭”；其他的按消息里点名的原因处理。该通道再次写入成功，或阶段不再是 `running` 时解决。 |
+| `safety_below_minimum`（键 `safety`） | 正在生效的安全设置里有规则把通道设在控制器最低档位以下，这些保护写入会被拒绝。严重。 | 批准一套规则档位为 0 或不低于下限的安全设置（见“控制器不保持的排风档位”）。它生效后告警关闭。 |
 | `auto_resume_pending` | 一次会自动结束的暂停正在等它的稳定窗口。信息。 | 不用管，或接管阶段让它保持暂停。暂停结束时解决。 |
 | `auto_resumed` | 系统恢复了阶段，并改回了消息里列出的通道。信息。 | 想知道改了什么，就看记录下来的 `outage_realign` 干预。阶段不再是 `running` 时解决。 |
 | `auto_resume_expired` | 最长等待时间先到了，阶段没能自己恢复。消息点名最后失败的条件（`link`、`readings`、`interlock`、`controls`、`clock`、`state_unreadable`、`unsettled`、`refused` 或 `window`）。严重。 | 解决那个条件，检查设备，然后手动续跑。阶段继续往下走时解决。 |

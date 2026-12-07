@@ -55,7 +55,7 @@ POST /wb/manual/light
 | Field | Rule |
 | --- | --- |
 | channel (in the path) | `light`, `exhaust`, `fan` or `pump` |
-| `level` | `light` and `exhaust` 0 to 100, `fan` 0 to 10, `pump` 0 only |
+| `level` | `light` and `exhaust` 0 to 100, `fan` 0 to 10, `pump` 0 only. With `exhaust_min_level` set, the exhaust is 0 (off) or that minimum and more; 1 up to below it is refused (`level_below_minimum`) and nothing is sent. |
 | `request_id` | 8 to 100 characters: letters, digits, `_` and `-`. Use a new one for every write. |
 | `note` | Optional, up to 200 characters. It is stored as the trigger of the action. |
 

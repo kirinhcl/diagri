@@ -9,9 +9,11 @@ from growbridge.archive.models import (
     Condition,
     RightKind,
     RuleAction,
+    TimedAction,
 )
+from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, Difference, StageEventKind
-from growbridge.sim.fixtures import humidity_rule, make_safety
+from growbridge.sim.fixtures import humidity_rule, make_run_sheet, make_safety
 from growbridge.workflow.permissions import REAUTH_SECONDS
 
 STAGE, CARE, MANUAL = RightKind.STAGE, RightKind.CARE, RightKind.MANUAL
@@ -565,6 +567,29 @@ async def test_resume_renews_a_paused_stage(world):
 
     assert runtime.state.value == "running"
     assert len(renewed(world)) == 1
+
+
+async def test_a_sheet_below_a_newly_stated_controller_minimum_is_not_renewed(world):
+    """Design 2026-12-07-exhaust-minimum: the sheet runs the exhaust at 30, under a minimum of 35
+    stated after the approval, so the sheet now has a blocking finding and is not renewed."""
+    vent = TimedAction(id="vent", channel=Channel.EXHAUST, at="08:00", level=30)
+    fields = {"timed_actions": (*make_run_sheet().timed_actions, vent)}
+    await world.running(**fields)
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    world.svc.validate = lambda sheet: validate_run_sheet(sheet, world.control.capabilities())
+    world.control.capability_version = "caps-2"
+    world.control.min_running_levels = {Channel.EXHAUST: 35}
+    blocking = [f.code for f in world.svc.validate(world.sheet("stage-1", **fields)) if f.blocking]
+    assert set(blocking) == {"level_below_minimum"}  # nothing else blocks the renewal
+
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op, renew_approval=True)
+
+    assert (caught.value.reason, caught.value.params.get("renewable")) == (
+        "capabilities_changed",
+        False,
+    )
+    assert world.state() == "paused" and renewed(world) == []
 
 
 async def test_renewal_needs_a_recent_reauthentication(world):

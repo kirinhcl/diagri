@@ -75,6 +75,13 @@ def test_the_auditor_prompt_points_to_the_tools_that_hold_history_and_interventi
     assert "get_stage_records for the run sheet, the manual tasks and their records" in lines
 
 
+def test_the_planner_plans_a_minimum_channel_off_or_at_its_minimum():
+    lines = " ".join(PLANNER.system.split())
+
+    assert "min_running_levels" in lines
+    assert "plan 0 (off) or a level at or above it" in lines
+
+
 @pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
 def test_every_role_carries_the_writing_rules(role):
     for phrase in ("language", "epoch seconds", "what the operator should do", "in your own words"):

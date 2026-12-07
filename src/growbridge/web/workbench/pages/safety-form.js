@@ -1,6 +1,7 @@
 // The safety limits as a form: protection rules as rows, a frozen-reading check per sensor. It never
 // invents a safety value: it starts from the latest approved set, or empty, and builds the same
 // config the JSON editor would send (the approver, with its confirmation, takes it unchanged).
+import { belowMinimum, minimumOf } from "../capabilities.js";
 import { labelOr } from "../i18n.js";
 import { h } from "../ui/dom.js";
 import { rowGroup } from "../ui/field-forms.js";
@@ -31,11 +32,12 @@ const positive = (max) => (text, t) => {
   return number > max ? { error: t("form.tooBig", { max }) } : { value: number };
 };
 
-const levelParse = (range) => (text, t) => {
+const levelParse = (range, minimum = 0) => (text, t) => {
   const number = Number(text);
   if (!Number.isInteger(number)) return { error: t("safety.form.levelWhole") };
   if (range && number < range[0]) return { error: t("form.tooSmall", { min: range[0] }) };
   if (range && number > range[1]) return { error: t("form.tooBig", { max: range[1] }) };
+  if (belowMinimum(number, minimum)) return { error: t("form.belowMinimum", { min: minimum }) };
   return { value: number };
 };
 
@@ -95,13 +97,15 @@ function linkRow(ctx, capabilities, units, channels) {
     const sync = () => {
       unit.textContent = unitText(units[sensor.input.value]);
       const range = capabilities?.level_ranges?.[channel.input.value];
-      level.field = { ...level.field, parse: levelParse(range) };
+      const minimum = minimumOf(capabilities, channel.input.value);
+      level.field = { ...level.field, parse: levelParse(range, minimum) };
       for (const [attr, at] of [["min", 0], ["max", 1]]) {
         if (range) level.input.setAttribute(attr, String(range[at]));
         else level.input.removeAttribute(attr);
       }
       const overview = levelOverview(ctx.t, capabilities, channels);
-      if (hint) hint.textContent = range ? ctx.t("safety.form.levelRange", { min: range[0], max: range[1] }) : overview || "";
+      const runsFrom = minimum ? ` ${ctx.t("form.runsFrom", { min: minimum })}` : "";
+      if (hint) hint.textContent = range ? ctx.t("safety.form.levelRange", { min: range[0], max: range[1] }) + runsFrom : overview || "";
     };
     sensor.input.addEventListener("change", sync);
     channel.input.addEventListener("change", sync);

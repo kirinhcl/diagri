@@ -448,6 +448,17 @@ def test_capabilities_answers_level_ranges_sensors_and_the_pump_cap(bench, opera
     assert body["level_ranges"] == {c.value: list(r) for c, r in LEVEL_RANGES.items()}
     assert body["sensors"] == bench.control.capabilities().sensors
     assert body["max_pump_seconds"] == bench.settings.max_pump_seconds
+    assert body["min_running_levels"] == {}
+
+
+def test_capabilities_answer_the_controller_minimums(bench, operator):
+    from growbridge.archive.models import Channel
+
+    bench.control.min_running_levels = {Channel.EXHAUST: 25}
+
+    body = operator.get("/wb/capabilities").json()
+
+    assert body["min_running_levels"] == {"exhaust": 25}
 
 
 def test_a_review_says_whether_the_current_run_sheet_is_approved(bench, operator):

@@ -118,6 +118,9 @@ class Capabilities(Model):
     level_ranges: dict[Channel, tuple[int, int]]
     outlets: dict[Channel, int]
     light_power_outlet: int | None = None  # the outlet switched with the light; None when not
+    # the lowest level each listed channel runs at; 1 up to it is never planned or sent, 0 (off)
+    # always is (design 2026-12-07-exhaust-minimum). Empty: no channel has a minimum.
+    min_running_levels: dict[Channel, int] = Field(default_factory=dict)
 
 
 class RightScope(Model):

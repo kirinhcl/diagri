@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from growbridge.archive.models import Channel, RuleAction, check_level
+from growbridge.archive.models import Channel, RuleAction, below_minimum, check_level
 
 DEFAULT_MODEL = "claude-opus-5-5"  # the model whose price is built in (agents/llm.py)
 
@@ -97,6 +97,9 @@ class Settings(BaseModel):
     # the light's mains plug is in light_outlet and DiAGRI switches it with the light
     switch_light_outlet: bool = False
     exhaust_outlet: int = Field(default=2, ge=1, le=5)
+    # the lowest level the controller runs the exhaust at; 1 up to it is never planned or sent,
+    # 0 (off) always is (design 2026-12-07-exhaust-minimum). 0 here: no minimum.
+    exhaust_min_level: int = Field(default=0, ge=0, le=100)
     # result export: one run's output files at most, and one zip at most
     export_max_run_output_bytes: int = Field(default=200_000_000, gt=0)
     export_max_bytes: int = Field(default=1_000_000_000, gt=0)
@@ -161,6 +164,18 @@ class Settings(BaseModel):
             raise ValueError(f"the local device {self.device!r} is not a registered greenhouse")
         if houses and self.idle is not None:
             raise ValueError("with registered greenhouses, set idle on each greenhouse")
+        return self
+
+    @model_validator(mode="after")
+    def _idle_runs(self) -> "Settings":
+        """The local device's idle exhaust is off or at least the controller's minimum."""
+        minimum = self.exhaust_min_level
+        for action in self.local_idle():
+            if action.channel is Channel.EXHAUST and below_minimum(action.level, minimum):
+                raise ValueError(
+                    f"idle exhaust {action.level} is below exhaust_min_level {minimum}: "
+                    f"use 0 (off) or {minimum} to 100"
+                )
         return self
 
     def greenhouse_registry(self) -> tuple[Greenhouse, ...]:

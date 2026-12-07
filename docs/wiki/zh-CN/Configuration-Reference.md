@@ -18,7 +18,7 @@
 
 ## `Settings` 字段
 
-共 39 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
+共 40 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
 
 | 字段 | 类型 | 默认值 | 允许的取值 | 作用 | 仅 DiAGRI |
 | --- | --- | --- | --- | --- | --- |
@@ -35,6 +35,7 @@
 | `light_outlet` | 整数 | `1` | 1 到 5 | 灯接在哪个插座。 | 否 |
 | `switch_light_outlet` | 布尔 | `false` | `true` 或 `false` | 灯的市电插头插在 `light_outlet` 上，DiAGRI 随灯光开关这个插座：灯设到大于 0 时打开，设到 0 时关掉。这个插座关着时，读数把灯算作 0。打开或关闭它会改变设备能力，之前批准的 stage 要在恢复或交还时由操作员确认续批，才能按原运行单继续（`capabilities_changed`、`renewable`）。只有确认灯插在这个插座上、而且这个插座上没有别的东西时才打开。 | 否 |
 | `exhaust_outlet` | 整数 | `2` | 1 到 5 | 排风扇接在哪个插座。 | 否 |
+| `exhaust_min_level` | 整数 | `0` | 0 到 100 | 控制器让排风运行的最低档位；`0` 表示没有下限。从 1 到它以下的档位永远不会被计划或发出：运行单检查把它列为阻断问题（`level_below_minimum`），控制层在发出任何内容之前拒绝，规划者和表单都会被告知，空闲档位里的 `exhaust` 也必须是 0 或不低于它。0（关）始终允许。SF-GGS-PS5 写 20 时排风实际以 25 运行，所以那里设 `25`。改动它会改变设备能力：之前批准的 stage 要由操作员确认续批才能继续（`capabilities_changed`、`renewable`），而运行单仍把排风设在下限以下时续批会被拒绝。 | 是 |
 | `fan_outlet` | 整数 | `3` | 1 到 5 | 循环风扇接在哪个插座。 | 否 |
 | `retention_days` | 整数 | `30` | 1 到 365 | 守护进程的样本库保留多少天的样本。在 DiAGRI 模式下，只删除已经复制到项目档案的样本。 | 否 |
 | `export_max_run_output_bytes` | 整数 | `200000000` | 大于 0 | 结果导出时，一次分析运行的输出文件加起来最多多少字节。超过的不放进压缩包，并在压缩包的 README 里说明。 | 是 |
@@ -46,7 +47,7 @@
 | `auto_research` | 布尔 | `false` | `true`、`false` | 把守护进程切换到 DiAGRI 模式：启动运行时和工作台路由，三个桥接写入路由返回 403，MCP 服务只提供读取工具。 | 它就是开关 |
 | `multi_user` | 布尔 | `false` | `true`、`false` | 与 `auto_research` 一起打开工作台的多用户：带角色的账号、温室锁定、项目所有者、每人只看自己的（见[多用户](#多用户)）。关闭时工作台与以前一样。 | 是 |
 | `greenhouses` | 表的列表 | `[]` | 每项 `{id, name, device_id}`，可选 `idle`；`id` 形如 `[a-z0-9][a-z0-9-]{0,31}`；编号与设备各不重复；`device` 必须在其中 | 操作员可以锁定的温室。为空时只有一个温室 `gh-01`，对应 `device`。 | 是 |
-| `idle` | 表 | 无 | `light` 0–100、`exhaust` 0–100、`fan` 0–10；不能写 `pump` | `greenhouses` 为空时那个隐式温室的空闲档位（登记了温室时，在每个温室上写 `idle`）。见[多用户](#多用户)。 | 是 |
+| `idle` | 表 | 无 | `light` 0–100、`exhaust` 0 或 `exhaust_min_level` 到 100、`fan` 0–10；不能写 `pump` | `greenhouses` 为空时那个隐式温室的空闲档位（登记了温室时，在每个温室上写 `idle`）。见[多用户](#多用户)。 | 是 |
 | `lan_hosts` | 字符串列表 | `[]` | 主机名或地址；端口部分会被忽略 | 局域网入口的地址。它们会加入受信任主机和允许的浏览器来源。 | 是 |
 | `overlay_hosts` | 字符串列表 | `[]` | 主机名或地址；端口部分会被忽略 | 覆盖网络入口的地址。它们会加入受信任主机和允许的浏览器来源（按 `https://`）。 | 是 |
 | `lan_bind` | 字符串 | `""` | 本机的一个地址 | 局域网监听绑定的地址。只有 `lan_bind` 和 `lan_port` 都设置了，这个监听才会启动。 | 是 |
@@ -114,7 +115,7 @@
 | 1 | 指定路径或默认路径上有这个文件（`~` 会展开）。 | `FileNotFoundError` |
 | 2 | 文件是合法的 TOML。 | `tomllib.TOMLDecodeError` |
 | 3 | 有 `data_dir`。 | `KeyError` |
-| 4 | 每个字段符合上面两张表的类型、范围和模式，并且没有未知的键。`report_timezone` 是已知时区。使用非默认模型的角色写明了两个单价。 | `pydantic.ValidationError` |
+| 4 | 每个字段符合上面两张表的类型、范围和模式，并且没有未知的键。`report_timezone` 是已知时区。使用非默认模型的角色写明了两个单价。本机设备空闲档位里的 `exhaust` 是 0 或不低于 `exhaust_min_level`。 | `pydantic.ValidationError` |
 | 5 | `pump_outlet`、`light_outlet`、`exhaust_outlet`、`fan_outlet` 是四个不同的编号。 | `ValueError: Each device must have a separate outlet` |
 
 `load` 不读取模板文件，`serve` 在启动时检查它们。`load` 不检查这些：`data_dir`、`backup_dir` 和 `compute_templates_dir` 是否存在，`lan_bind` 和 `lan_port` 是否成对设置，`roles` 里的角色名，以及 `tools` 里的工具名。
@@ -196,7 +197,7 @@ multi_user = true
 id = "gh-01"
 name = "温室 1"
 device_id = "SF-GGS-PS5"
-idle = { light = 0, exhaust = 10, fan = 0 }
+idle = { light = 0, exhaust = 25, fan = 0 }
 ```
 
 ## 示例
