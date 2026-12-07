@@ -1431,6 +1431,15 @@
       "action": true,
       "of": "scope"
     },
+    "level_below_minimum": {
+      "params": [
+        "channel",
+        "level",
+        "min"
+      ],
+      "action": true,
+      "of": "scope"
+    },
     "right_binding": {
       "params": [
         "right_id",

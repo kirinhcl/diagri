@@ -151,6 +151,8 @@ export default {
   "msg.denial.right_channel.action": "Use a right that includes this channel, or change the command to a channel the right covers.",
   "msg.denial.right_value": "The write right does not allow this setting: {channel} at {level}.",
   "msg.denial.right_value.action": "Pick a level the right allows, or ask for a right that lists this level.",
+  "msg.denial.level_below_minimum": "The controller does not hold this level. {channel}: {level}, but it runs only from {min}, so nothing was sent.",
+  "msg.denial.level_below_minimum.action": "Use 0 (off) or a level of {min} or more.",
   "msg.denial.right_binding": "This write right belongs to a different stage or operator than the command.",
   "msg.denial.right_binding.action": "Send the command from the stage or operator the right was granted to.",
   "msg.denial.right_incomplete": "The write right is missing the values or channels it must list.",

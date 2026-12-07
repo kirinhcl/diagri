@@ -151,6 +151,8 @@ export default {
   "msg.denial.right_channel.action": "请换用包含{channel}的写入权，或把指令改到它所包括的通道。",
   "msg.denial.right_value": "这个写入权不允许把{channel}设为{level}。",
   "msg.denial.right_value.action": "请选一个写入权允许的档位，或申请包含这个档位的写入权。",
+  "msg.denial.level_below_minimum": "控制器不会保持这个档位：{channel}设为{level}，但它只从{min}起运行，所以什么也没有发出。",
+  "msg.denial.level_below_minimum.action": "改成 0（关）或不低于{min}的档位。",
   "msg.denial.right_binding": "这个写入权属于另一个阶段或另一位操作员，和这条指令对不上。",
   "msg.denial.right_binding.action": "请用获得写入权的阶段或操作员来发这条指令。",
   "msg.denial.right_incomplete": "这个写入权缺少必须列出的通道或档位。",

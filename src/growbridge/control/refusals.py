@@ -225,3 +225,15 @@ def right_voided(right_id: int) -> Denied:
         reason="right_voided",
         params={"right_id": right_id},
     )
+
+
+def level_below_minimum(channel: str, level: int, minimum: int) -> Denied:
+    """The controller would run the channel at its minimum instead (design
+    2026-12-07-exhaust-minimum), so the read-back would fail and a stage would pause."""
+    return Denied(
+        "scope",
+        f"{channel} runs only from {minimum}: {level} would run at {minimum}; use 0 (off) or "
+        f"{minimum} and above",
+        reason="level_below_minimum",
+        params={"channel": channel, "level": level, "min": minimum},
+    )

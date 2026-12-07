@@ -128,6 +128,7 @@ _register(
     "scope",
     ("right_channel", ("right_id", "channel")),
     ("right_value", ("right_id", "channel", "level")),
+    ("level_below_minimum", ("channel", "level", "min")),
     ("right_binding", ("right_id", "stage_id")),
     ("right_incomplete", ("right_id",)),
     ("irrigation_seconds_range", ("seconds", "max_seconds")),

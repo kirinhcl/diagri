@@ -4,7 +4,8 @@ no level between 0 and it is ever sent."""
 
 import pytest
 
-from growbridge.archive.models import ActionState, Channel, below_minimum
+from growbridge.archive.models import ActionState, Channel, RightKind, below_minimum
+from growbridge.ports import Denied, RightScope
 
 UNSWITCHED_VERSION = "5bbbde88322624c9"  # default wiring, before any minimum existed
 
@@ -47,3 +48,45 @@ async def test_a_stated_minimum_is_a_capability(rig, settings):
 
     assert caps.min_running_levels == {Channel.EXHAUST: 25}
     assert caps.version != UNSWITCHED_VERSION
+
+
+# --- the control layer never sends a level the controller would not hold ------------------------
+
+
+async def test_a_level_below_the_minimum_is_refused_before_anything_is_sent(rig, settings):
+    with_minimum(rig, settings)
+    right = rig.stage_right()
+    sent = len(rig.writes())
+
+    with pytest.raises(Denied) as refused:
+        await rig.service.submit(rig.request(right, Channel.EXHAUST, 20))
+
+    assert refused.value.reason == "level_below_minimum"
+    assert refused.value.params == {"channel": "exhaust", "level": 20, "min": 25}
+    assert len(rig.writes()) == sent
+
+
+@pytest.mark.parametrize("level", [0, 25])
+async def test_the_exhaust_off_or_at_its_minimum_is_written(rig, settings, level):
+    with_minimum(rig, settings)
+
+    record = await rig.service.submit(rig.request(rig.stage_right(), Channel.EXHAUST, level))
+
+    assert record.state is ActionState.CONFIRMED
+
+
+async def test_a_device_test_restore_is_not_held_to_the_minimum(rig, settings):
+    """A restore writes the controller's own block back, whatever level it read."""
+    rig.sim.external_change("device", "blower", modeType=2, mLevel=20)
+    snapshot = await rig.service.snapshot(Channel.EXHAUST)
+    with_minimum(rig, settings)
+    scope = RightScope(device_id="SIMULATED", channels=(Channel.EXHAUST,))
+    number = rig.service.grant(RightKind.TEST, scope, operator="alice")
+    await rig.service.submit(rig.request(number, Channel.EXHAUST, 100))
+
+    request = rig.request(number, Channel.EXHAUST, snapshot.level or 0, "restore-1")
+    record = await rig.service.restore(request, snapshot)
+
+    assert snapshot.level == 20
+    assert record.state is ActionState.CONFIRMED
+    assert rig.sim.config["device"]["blower"] == snapshot.block
