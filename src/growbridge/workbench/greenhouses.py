@@ -15,6 +15,7 @@ from pydantic import Field, StringConstraints
 from growbridge.archive.models import Channel
 from growbridge.ports import Actor
 from growbridge.workbench.common import Body
+from growbridge.workbench.devices import DeviceParts, add_device_routes
 from growbridge.workbench.rounds import PathId
 from growbridge.workflow import device_test_denials
 from growbridge.workflow.access import Access
@@ -92,6 +93,7 @@ def add_greenhouse_routes(
     locks: GreenhouseLocks,
     access: Access,
     tests: DeviceTests | None = None,
+    devices: DeviceParts | None = None,
 ) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     Fresh = Annotated[Actor, Depends(fresh)]  # noqa: N806
@@ -112,6 +114,8 @@ def add_greenhouse_routes(
 
     if tests is not None:
         add_device_test_routes(router, Operator, locks, access, tests)
+    if devices is not None:
+        add_device_routes(router, operator, fresh, locks, access, devices)
 
 
 def add_device_test_routes(

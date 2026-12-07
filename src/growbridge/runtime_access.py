@@ -78,4 +78,4 @@ def workbench_access(parts: AccessParts | None) -> dict[str, Any]:
     """The keyword arguments ``create_workbench`` takes for the multi-user rules."""
     if parts is None:
         return {}
-    return {"access": parts.access, "locks": parts.locks, "tests": parts.tests}
+    return {"access": parts.access, "locks": parts.locks, "tests": parts.tests, "hand": parts.hand}
