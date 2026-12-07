@@ -249,3 +249,18 @@ def test_routes_absent_without_multi_user(tmp_path):
 
     assert alice.get(f"{BASE}/devices").status_code == 404
     assert bench.post(alice, f"{BASE}/hand").status_code == 404
+
+
+def test_the_greenhouse_row_says_tests_wait_for_the_hand_back(bench):
+    alice = bench.user("alice")
+
+    def test_state():
+        rows = alice.get("/wb/greenhouses").json()["greenhouses"]
+        row = next(r for r in rows if r["id"] == "gh-01")
+        return row["testable"], row["test_by_hand"]
+
+    assert test_state() == (True, False)
+
+    take(bench, alice)
+
+    assert test_state() == (False, True)

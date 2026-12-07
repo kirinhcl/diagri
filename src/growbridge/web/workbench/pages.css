@@ -621,3 +621,27 @@ code {
 .settle-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .settle-form input { flex: 1 1 220px; min-width: 0; }
 .test-history { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted-strong); }
+
+/* Manual device panel on the Greenhouses page (design 2026-12-07) */
+.device-panel { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
+.device-panel:first-of-type { border-top: 0; }
+.device-panel h3 { margin: 0; font-size: 15px; }
+.device-panel h4 { margin: 6px 0 2px; font-size: 13px; }
+.device-panel-body, .device-levels { display: grid; gap: 10px; }
+.device-actions-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.device-row { display: grid; grid-template-columns: 7em minmax(140px, 1fr) 8em 10em; gap: 4px 12px; align-items: center; }
+.device-row > .block-note { grid-column: 1 / -1; margin: 0; }
+.device-row input[type="range"] { width: 100%; accent-color: var(--green); }
+.device-row input[type="range"]:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.device-row input[type="range"]:disabled { opacity: 0.45; cursor: not-allowed; }
+.device-name { font-weight: 650; }
+.device-readback { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted-strong); }
+.device-outlets { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.device-outlet { display: grid; grid-template-columns: 9em 6em auto; gap: 12px; align-items: center; justify-items: start; }
+.device-pump-field { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
+.device-pump-field input { width: 5em; }
+.device-writes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted-strong); }
+@media (max-width: 600px) {
+  .device-row { grid-template-columns: 1fr; }
+  .device-outlet { grid-template-columns: 1fr auto; }
+}

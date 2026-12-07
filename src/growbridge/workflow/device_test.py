@@ -141,8 +141,12 @@ class DeviceTests:
         """``row`` is one of ``GreenhouseLocks.overview()``."""
         device = row["device_id"]
         mine = row["holder"] == actor.id and device == self.access.local_device
-        by_hand = self.hand is not None and self.hand.open_session(device) is not None
-        return mine and self.idle_device(device) and self.open_test(device) is None and not by_hand
+        free = self.open_test(device) is None and not self.by_hand(device)
+        return mine and self.idle_device(device) and free
+
+    def by_hand(self, device_id: str) -> bool:
+        """A hand session is open on the device: tests wait until it is handed back."""
+        return self.hand is not None and self.hand.open_session(device_id) is not None
 
     def seconds(self) -> dict[str, float]:
         """How long each channel's test runs, by channel name."""

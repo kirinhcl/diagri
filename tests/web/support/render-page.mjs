@@ -55,6 +55,7 @@ const ROUTES = [
   [/^\/compute$/, () => "compute.json"],
   [/^\/greenhouses$/, () => "greenhouses.json"],
   [/^\/greenhouses\/[^/]+\/tests$/, () => "greenhouse-tests.json"],
+  [/^\/greenhouses\/[^/]+\/devices$/, () => "greenhouse-devices.json"],
   [/^\/admin\/operators$/, () => "admin-operators.json"],
   [/^\/admin\/locks$/, () => "admin-locks.json"],
   [/^\/guide\/sessions\/[^/]+$/, () => "guide-session.json"],

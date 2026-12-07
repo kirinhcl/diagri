@@ -59,6 +59,7 @@ against the server's enums and literals.
 | holdouts.json | `/holdouts?project_id={project_id}` |
 | greenhouses.json | `/greenhouses` (multi-user; synthetic) |
 | greenhouse-tests.json | `/greenhouses/{id}/tests` (device tests; synthetic) |
+| greenhouse-devices.json | `/greenhouses/{id}/devices` (manual device panel, a hand session; see below) |
 | admin-operators.json | `/admin/operators` (multi-user; synthetic) |
 | admin-locks.json | `/admin/locks` (multi-user; synthetic) |
 | guide-session.json | `/guide/sessions/{session_id}` (just drafted: the question chosen, and a `sheet` of six blocks, five drafted and the treatments block a catalog gap; shape of the real answer, synthetic ids) |
@@ -130,3 +131,11 @@ The result export added `export` (`{ready, reason}`) by hand, following the serv
 round.json ready (the delivered round has a snapshot), in round-pending.json not ready with
 `export_not_ready` (no snapshot yet), in each round row of project.json ready, and project.json's
 `export_ready` true.
+
+greenhouse-devices.json is the answer of `GET /wb/greenhouses/gh-01/devices` captured on
+2026-12-07 at commit 4ea5b31 from the workbench test bench (`tests/workbench/workbench_support.py`)
+after taking the devices by hand, setting the light to 60 and switching O3 off; the fake controller's
+levels and outlet states were set to match before the read. By hand afterwards: a short session id,
+times on the other fixtures' day, and on each action `right_kind` `hand` with `sent_at`,
+`confirmed_at`, `settled_at` and `confirmed_level` as the real controller fills them (the bench's
+fake records leave them empty).

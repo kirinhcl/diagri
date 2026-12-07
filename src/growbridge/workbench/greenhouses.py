@@ -46,6 +46,7 @@ def test_fields(tests: DeviceTests | None, row: dict, actor: Actor) -> dict[str,
     if tests is None or row["holder"] != actor.id:
         return {
             "testable": False,
+            "test_by_hand": False,
             "test_running": None,
             "test_unsettled": None,
             "test_seconds": None,
@@ -57,6 +58,7 @@ def test_fields(tests: DeviceTests | None, row: dict, actor: Actor) -> dict[str,
         shown["state"] = unsettled.state
     return {
         "testable": tests.testable(row, actor),
+        "test_by_hand": tests.by_hand(row["device_id"]),
         "test_running": None if running is None else running.channel.value,
         "test_unsettled": shown,
         "test_seconds": tests.seconds(),
