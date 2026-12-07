@@ -403,6 +403,13 @@ _register(
     ("device_test_running", ("greenhouse_id", "channel")),
     ("device_test_unsettled", ("greenhouse_id", "test_id")),
     ("device_test_protected", ("greenhouse_id", "channel")),
+    ("devices_not_local", ("greenhouse_id",)),
+    ("devices_stage_running", ("greenhouse_id", "stage_id")),
+    ("devices_not_idle", ("greenhouse_id",)),
+    ("hand_not_taken", ("greenhouse_id",)),
+    ("hand_taken", ("greenhouse_id",)),
+    ("devices_protected", ("greenhouse_id", "channel")),
+    ("hand_open", ("greenhouse_id",)),
 )
 _register(
     "param",
