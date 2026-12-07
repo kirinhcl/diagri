@@ -1,12 +1,17 @@
 """Write-right rules that need no I/O: what a right may carry and what it may write (spec 7.1)."""
 
+from collections.abc import Mapping
+
 from growbridge.archive.models import (
     ActionRecord,
     ActionState,
     Channel,
+    ProtectionRule,
     RightKind,
     RuleAction,
+    SafetyConfig,
     WriteRight,
+    below_minimum,
     check_level,
 )
 from growbridge.control.outlet_roles import outlet_roles, switchable
@@ -17,6 +22,19 @@ ORDINARY_KINDS = (RightKind.STAGE, RightKind.MANUAL, RightKind.TEST, RightKind.H
 # bound to an authenticated operator
 OPERATOR_KINDS = (RightKind.MANUAL, RightKind.TEST, RightKind.HAND)
 OUTLET_KINDS = (RightKind.MANUAL, RightKind.HAND)  # the rights that may switch a power outlet
+
+
+def rules_below_minimum(
+    config: SafetyConfig | None, minimums: Mapping[Channel, int]
+) -> tuple[ProtectionRule, ...]:
+    """The protection rules whose action the controller would not hold, so their protection
+    write would be refused (design 2026-12-07-exhaust-minimum)."""
+    rules = config.rules if config is not None else ()
+    return tuple(
+        rule
+        for rule in rules
+        if below_minimum(rule.action.level, minimums.get(rule.action.channel, 0))
+    )
 
 
 def build_right(

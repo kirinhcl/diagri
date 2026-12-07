@@ -20,6 +20,7 @@ from growbridge.archive.models import (
     RightKind,
     RunSheet,
 )
+from growbridge.planning.measurement_tasks import check_measurement_tasks
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import safety_contradictions
 from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
@@ -130,7 +131,8 @@ class WorkflowService(StageRecovery):
         self.clock = clock
         self.control = control
         self.validate = validate
-        # whether a sheet must apply its round's treatment; off only in tests whose fixture
+        # whether a sheet is checked against its round's protocol (it must apply the round's
+        # treatment; a missing measurement task is a hint); off only in tests whose fixture
         # sheets ignore the fixture protocol's treatments
         self.check_treatments = check_treatments
         self.on_intervention = on_intervention  # hands each recorded intervention on, once saved
@@ -233,7 +235,8 @@ class WorkflowService(StageRecovery):
                 raise denials.not_this_project(sheet.project_id, sheet.experiment_id)
 
     def _findings(self, run_sheet: RunSheet, round_id: str) -> tuple[Finding, ...]:
-        """The program checks, and whether the sheet applies the treatment of ``round_id``."""
+        """The program checks, whether the sheet applies the treatment of ``round_id``, and
+        whether it has a measurement task for the protocol's hand-measured variables (a hint)."""
         own = tuple(self.validate(run_sheet)) if self.validate else ()
         if not self.check_treatments:
             return own
@@ -242,7 +245,9 @@ class WorkflowService(StageRecovery):
         if protocol is None:  # a round is only created for a saved protocol
             message = f"protocol {rnd.protocol_id} is not saved"
             raise denials.record_not_found("protocol", rnd.protocol_id, message)
-        return (*own, *check_treatment(run_sheet, protocol, self.store.round_number(round_id)))
+        number = self.store.round_number(round_id)
+        measured = check_measurement_tasks(run_sheet, protocol, self.catalog)
+        return (*own, *check_treatment(run_sheet, protocol, number), *measured)
 
     def _add_stage(self, rnd: RoundRow, sheet: RunSheet) -> None:
         if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:

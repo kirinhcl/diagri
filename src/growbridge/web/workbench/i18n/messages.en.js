@@ -76,6 +76,9 @@ export default {
   "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
   "msg.alert.write_refused.action":
     "Remove that reason (for example, switch device control on); the alert closes once that channel is written again.",
+  "msg.alert.safety_below_minimum": "Approved safety rules set a level the controller does not hold: {names}. {channel}: it runs only from {min}, so these protection writes would be refused.",
+  "msg.alert.safety_below_minimum.action":
+    "Approve a safety set whose rules use 0 (off) or {min} or more; the alert closes once it is in force.",
   "msg.alert.auto_resume_pending":
     "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
   "msg.alert.auto_resume_pending.action":
@@ -138,6 +141,10 @@ export default {
     "{source_kind} {source} sets a level the device does not accept. {channel}: {level}, outside the range {min} to {max}.",
   "msg.finding.level_range.action":
     "Change it to a level inside that range.",
+  "msg.finding.level_below_minimum":
+    "{source_kind} {source} sets a level the controller does not hold. {channel}: {level}, but it runs only from {min}, so it would run at {min} instead and the stage would pause.",
+  "msg.finding.level_below_minimum.action":
+    "Use 0 (off) or a level from {min} to {max}.",
   "msg.finding.pump_device_owned":
     "The run sheet leaves the pump to the device timer or leaves it out, but the pump must be host-controlled.",
   "msg.finding.pump_device_owned.action":
@@ -302,6 +309,10 @@ export default {
     "The run sheet applies none of the protocol's treatments ({treatments}).",
   "msg.finding.treatment_not_applied.none.action":
     "Add timed actions for the levels of the treatment this round needs.",
+  "msg.finding.measurement_task_missing":
+    "The protocol records {variables} by hand, but the run sheet has no measurement task, so no value of it is recorded in this stage.",
+  "msg.finding.measurement_task_missing.action":
+    "Add a measurement task at the time the protocol measures it; a photo task records no value.",
   "msg.receipt.not_sent": "The command was never sent, so the device is unchanged.",
   "msg.receipt.not_sent.action": "Check the connection, then try again.",
   "msg.receipt.device_rejected": "The device refused the command, so it is unchanged.",

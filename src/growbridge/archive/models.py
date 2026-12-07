@@ -164,6 +164,12 @@ def check_level(channel: Channel, level: int) -> int:
     return level
 
 
+def below_minimum(level: int, minimum: int) -> bool:
+    """A running level under the controller's minimum (design 2026-12-07-exhaust-minimum): the
+    controller would run the channel at its minimum instead. 0 is off, never below it."""
+    return 0 < level < minimum
+
+
 # --- run sheet --------------------------------------------------------------------------------
 
 
@@ -365,7 +371,13 @@ class ManualTask(Model):
     """
 
     id: str
-    kind: TaskKind
+    # the description reaches the planner through the run sheet tools' input schemas
+    kind: TaskKind = Field(
+        description='"irrigation": watering, by hand or as a pump run of "seconds". '
+        '"measurement": a person on site measures and enters a value; every protocol variable '
+        'recorded by hand needs one. "photo": a person takes a picture; it records no value, '
+        "so it never stands in for a measurement."
+    )
     at: str = Field(pattern=TIME_OF_DAY)
     make_up_allowed: bool = False
     seconds: float | None = Field(default=None, gt=0, le=MAX_PLANNED_IRRIGATION_SECONDS)

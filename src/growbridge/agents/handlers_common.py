@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict
 
 from growbridge.archive.models import ResearchProtocol, ResearchTask, RunSheet, Snapshot
+from growbridge.planning.measurement_tasks import check_measurement_tasks
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, Finding
@@ -102,8 +103,9 @@ def sheet_protocol(deps: Deps, sheet: RunSheet) -> ResearchProtocol | None:
 
 
 def check_sheet(deps: Deps, sheet: RunSheet, round_id: str | None = None) -> tuple[Finding, ...]:
-    """The program checks, and whether the sheet applies its round's treatment (a model's sheet
-    must; without ``round_id`` it must apply one of the protocol's treatments)."""
+    """The program checks, whether the sheet applies its round's treatment (a model's sheet
+    must; without ``round_id`` it must apply one of the protocol's treatments), and whether it
+    has a measurement task for the protocol's hand-measured variables (a hint)."""
     own = validate_run_sheet(
         sheet, deps.control.capabilities(), deps.control.safety(), deps.workflow.catalog
     )
@@ -112,7 +114,8 @@ def check_sheet(deps: Deps, sheet: RunSheet, round_id: str | None = None) -> tup
     if protocol is None:
         return own  # the workflow refuses an unknown protocol on submission
     number = None if round_id is None else store.round_number(round_id)
-    return (*own, *check_treatment(sheet, protocol, number))
+    measured = check_measurement_tasks(sheet, protocol, deps.workflow.catalog)
+    return (*own, *check_treatment(sheet, protocol, number), *measured)
 
 
 def submit_draft(deps: Deps, role: str, data: DraftInput) -> dict:

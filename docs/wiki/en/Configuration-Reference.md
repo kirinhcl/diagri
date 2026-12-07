@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 39 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 40 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -35,6 +35,7 @@ There are 39 fields. "Required" means the field has no default. The last column 
 | `light_outlet` | integer | `1` | 1 to 5 | Outlet of the light. | no |
 | `switch_light_outlet` | boolean | `false` | `true` or `false` | The light's mains plug is in `light_outlet`, and DiAGRI switches that outlet with the light: on when the light is set above 0, off at 0. Readings count the light as 0 while that outlet is off. Turning it on or off changes the device capabilities, so a stage approved before goes on with its run sheet only after an operator confirms a renewed approval when resuming or handing it back (`capabilities_changed`, `renewable`). Leave it off unless the light's plug is in that outlet and nothing else is. | no |
 | `exhaust_outlet` | integer | `2` | 1 to 5 | Outlet of the exhaust fan. | no |
+| `exhaust_min_level` | integer | `0` | 0 to 100 | The lowest level the controller runs the exhaust at; `0` means none. A level from 1 up to it is never planned or sent: the run-sheet check blocks it (`level_below_minimum`), the control layer refuses it before anything is sent, the planner and the forms are told, and the idle `exhaust` must be 0 or at least this. 0 (off) is always allowed. The SF-GGS-PS5 runs its blower at 25 when written 20, so set `25` there. Changing it changes the device capabilities: a stage approved before goes on only after an operator confirms a renewed approval (`capabilities_changed`, `renewable`), which is refused while its run sheet still sets the exhaust below the minimum. | yes |
 | `fan_outlet` | integer | `3` | 1 to 5 | Outlet of the circulation fan. | no |
 | `retention_days` | integer | `30` | 1 to 365 | Days of samples the daemon's sample store keeps. In DiAGRI mode only samples already copied to the project archive are deleted. | no |
 | `export_max_run_output_bytes` | integer | `200000000` | more than 0 | Largest total size in bytes of one analysis run's output files in a result export. Larger outputs are left out and the export's README says so. | yes |
@@ -46,7 +47,7 @@ There are 39 fields. "Required" means the field has no default. The last column 
 | `auto_research` | boolean | `false` | `true`, `false` | Switches the daemon to DiAGRI mode: the runtime and the workbench routes start, the three bridge write routes answer 403, and the MCP server offers its read tools only. | it is the switch |
 | `multi_user` | boolean | `false` | `true`, `false` | With `auto_research`, turns on accounts with roles, greenhouse locks, project owners and per-operator visibility in the workbench (see [Multi-user](#multi-user)). Off, the workbench behaves as before. | yes |
 | `greenhouses` | list of tables | `[]` | each `{id, name, device_id}`, optionally `idle`; `id` is `[a-z0-9][a-z0-9-]{0,31}`; ids and devices unique; `device` must be one of them | The greenhouses operators can lock. Empty means one greenhouse, `gh-01`, for `device`. | yes |
-| `idle` | table | none | `light` 0–100, `exhaust` 0–100, `fan` 0–10; never `pump` | Idle levels of the one implicit greenhouse when `greenhouses` is empty (with registered greenhouses, set `idle` on each). See [Multi-user](#multi-user). | yes |
+| `idle` | table | none | `light` 0–100, `exhaust` 0 or `exhaust_min_level` to 100, `fan` 0–10; never `pump` | Idle levels of the one implicit greenhouse when `greenhouses` is empty (with registered greenhouses, set `idle` on each). See [Multi-user](#multi-user). | yes |
 | `lan_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the LAN entry. They join the trusted hosts and the allowed browser origins. | yes |
 | `overlay_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the overlay entry. They join the trusted hosts and the allowed browser origins (as `https://`). | yes |
 | `lan_bind` | string | `""` | an address of this machine | Address the LAN listener binds to. The listener starts only when `lan_bind` and `lan_port` are both set. | yes |
@@ -114,7 +115,7 @@ Each `*.json` file in `compute_templates_dir` is one `JobTemplate` ([`compute/ba
 | 1 | The file exists at the given or default path (`~` expanded). | `FileNotFoundError` |
 | 2 | The file is valid TOML. | `tomllib.TOMLDecodeError` |
 | 3 | `data_dir` is present. | `KeyError` |
-| 4 | Every field has the type, range and pattern in the tables above, and there is no unknown key. `report_timezone` is a known zone. A role on a model other than the default states both prices. | `pydantic.ValidationError` |
+| 4 | Every field has the type, range and pattern in the tables above, and there is no unknown key. `report_timezone` is a known zone. A role on a model other than the default states both prices. The local device's idle `exhaust` is 0 or at least `exhaust_min_level`. | `pydantic.ValidationError` |
 | 5 | `pump_outlet`, `light_outlet`, `exhaust_outlet` and `fan_outlet` are four different numbers. | `ValueError: Each device must have a separate outlet` |
 
 Template files are not read by `load`; `serve` checks them at start. `load` does not check these: that `data_dir`, `backup_dir` or `compute_templates_dir` exist, that `lan_bind` and `lan_port` are set together, the role names in `roles`, and the tool names in `tools`.
@@ -196,7 +197,7 @@ multi_user = true
 id = "gh-01"
 name = "Greenhouse 1"
 device_id = "SF-GGS-PS5"
-idle = { light = 0, exhaust = 10, fan = 0 }
+idle = { light = 0, exhaust = 25, fan = 0 }
 ```
 
 ## Examples

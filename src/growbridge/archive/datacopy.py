@@ -3,11 +3,14 @@
 Databases are copied through the online backup API (one consistent snapshot each, writers are
 never locked out); ``-wal``/``-shm``/``-journal`` side files and the model-trace directory are
 left behind. Report artifacts are stored with their absolute path inside database columns, so
-``relocate_paths`` rewrites those paths in the copy to point at the copy.
+``relocate_paths`` rewrites those paths in the copy to point at the copy. Links are never
+followed: an entry that is not a regular file or a directory stops the copy (see
+``copy_data_dir``).
 """
 
 import shutil
 import sqlite3
+import stat
 from pathlib import Path
 
 from growbridge.agents.trace import TRACE_DIR
@@ -18,13 +21,36 @@ SKIPPED_SUFFIXES = ("-wal", "-shm", "-journal")
 DIR_MODE = 0o700
 
 
+class UnsupportedEntryError(OSError):
+    """The data directory holds an entry that is neither a regular file nor a directory."""
+
+
 def copy_data_dir(source: Path, target: Path, *, immutable: bool = False) -> None:
-    """Copy ``source`` to the not yet existing ``target`` without writing to ``source``."""
+    """Copy ``source`` to the not yet existing ``target`` without writing to ``source``.
+
+    The copy holds only what ``source`` itself holds: its regular files and directories. Links
+    are never followed, so nothing outside ``source`` can enter the copy. An entry the copy would
+    take that is neither (a symbolic link, dangling or not, a named pipe, a socket, a device)
+    raises ``UnsupportedEntryError`` naming it instead of being skipped: the copy is a research
+    record and must not silently differ from ``source``. Entries left behind by name (the trace
+    directory, SQLite side files) are left behind whatever their kind. ``source`` itself may be
+    a link to the data directory.
+
+    The check guards against links left in ``source``, not against a writer racing the copy:
+    an entry is checked, then copied by path, so a regular file replaced by a link between the
+    two steps would still be followed. Nothing that writes a data directory makes links. A hard
+    link is a regular file and is copied like one.
+
+    On any error ``target`` is removed again, so a failed copy leaves no partial record."""
     if target.exists():
         raise FileExistsError(f"copy target already exists: {target}")
     target.mkdir(mode=DIR_MODE, parents=True)
-    target.chmod(DIR_MODE)
-    _copy_tree(source, target, is_root=True, immutable=immutable)
+    try:
+        target.chmod(DIR_MODE)
+        _copy_tree(source, target, is_root=True, immutable=immutable)
+    except BaseException as error:
+        _remove_partial_copy(target, error)
+        raise
 
 
 def _copy_tree(source: Path, target: Path, *, is_root: bool, immutable: bool) -> None:
@@ -32,16 +58,47 @@ def _copy_tree(source: Path, target: Path, *, is_root: bool, immutable: bool) ->
         if is_root and entry.name == TRACE_DIR:
             continue
         destination = target / entry.name
-        if entry.is_dir():
+        if entry.is_dir() and not entry.is_symlink():
             destination.mkdir(mode=DIR_MODE)
             destination.chmod(DIR_MODE)
             _copy_tree(entry, destination, is_root=False, immutable=immutable)
         elif entry.name.endswith(SKIPPED_SUFFIXES):
             continue
-        elif entry.name.endswith(DATABASE_SUFFIX):
-            copy_database(str(entry), destination, immutable=immutable)
         else:
-            shutil.copy2(entry, destination)
+            _require_regular_file(entry)
+            if entry.name.endswith(DATABASE_SUFFIX):
+                copy_database(str(entry), destination, immutable=immutable)
+            else:
+                shutil.copy2(entry, destination)
+
+
+_ENTRY_KINDS = (
+    (stat.S_ISLNK, "symbolic link"),
+    (stat.S_ISFIFO, "named pipe"),
+    (stat.S_ISSOCK, "socket"),
+    (stat.S_ISBLK, "block device"),
+    (stat.S_ISCHR, "character device"),
+)
+
+
+def _require_regular_file(entry: Path) -> None:
+    """Raise ``UnsupportedEntryError`` unless ``entry`` itself, not what it links to, is a
+    regular file."""
+    mode = entry.lstat().st_mode
+    if stat.S_ISREG(mode):
+        return
+    kind = next((name for is_kind, name in _ENTRY_KINDS if is_kind(mode)), "special file")
+    raise UnsupportedEntryError(
+        f"cannot copy {entry}: it is a {kind}, and a data directory copy holds only regular "
+        "files and directories"
+    )
+
+
+def _remove_partial_copy(target: Path, error: BaseException) -> None:
+    try:
+        shutil.rmtree(target)
+    except OSError as cleanup:
+        error.add_note(f"the partial copy at {target} could not be removed: {cleanup}")
 
 
 def relocate_paths(data_dir: Path, old: str, new: str) -> int:

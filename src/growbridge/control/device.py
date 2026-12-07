@@ -98,9 +98,15 @@ class DeviceIO:
         settings = self.bridge.settings
         return settings.light_outlet if settings.switch_light_outlet else None
 
+    def min_running_levels(self) -> dict[Channel, int]:
+        """The channels the controller runs only from a minimum (``exhaust_min_level``)."""
+        minimum = self.bridge.settings.exhaust_min_level
+        return {Channel.EXHAUST: minimum} if minimum > 0 else {}
+
     def capabilities(self) -> Capabilities:
         outlets = self.outlets()
         power = self.light_power_outlet()
+        minimums = self.min_running_levels()
         described: dict[str, Any] = {
             "outlets": {channel.value: number for channel, number in outlets.items()},
             "ranges": {channel.value: list(span) for channel, span in LEVEL_RANGES.items()},
@@ -109,12 +115,15 @@ class DeviceIO:
         }
         if power is not None:  # an unswitched deployment keeps its version
             described["light_power"] = power
+        if minimums:  # so does one whose controller has no minimum
+            described["min_running"] = {channel.value: level for channel, level in minimums.items()}
         return Capabilities(
             version=content_digest(described)[:16],
             sensors=dict(SENSORS),
             level_ranges=dict(LEVEL_RANGES),
             outlets=outlets,
             light_power_outlet=power,
+            min_running_levels=minimums,
         )
 
     def readings(self) -> tuple[Reading, ...]:

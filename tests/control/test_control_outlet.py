@@ -32,6 +32,17 @@ async def test_switching_the_exhaust_outlet_on(rig):
     assert rig.sim.config["outlet"]["O2"]["modeType"] == 0
 
 
+async def test_an_outlet_switch_is_not_held_to_the_exhausts_running_minimum(rig, settings):
+    """Outlet on is written as level 1, but that is the mains power, not the blower's level."""
+    rig.bridge.settings = settings.model_copy(update={"exhaust_min_level": 25})
+    rig.sim.external_change("outlet", "O2", mOnOff=0, modeType=1)
+
+    record = await rig.service.submit(rig.request(hand_right(rig), Channel.EXHAUST, 1, outlet=2))
+
+    assert record.state is ActionState.CONFIRMED
+    assert rig.sim.config["outlet"]["O2"]["mOnOff"] == 1
+
+
 async def settle_lost_switch(rig, on, after=None):
     """Switch O2 with every reply lost, optionally change the device, then settle by read-back."""
     rig.sim.lose_replies = True

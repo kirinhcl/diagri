@@ -2,6 +2,7 @@
 // the manual tasks and the end actions. It never rebuilds the sheet: the body starts from a deep copy of the stored
 // sheet and only the values the operator changed are written back, so whatever the form does not show (rules, ids,
 // ownership, evidence, the number formats and key order of untouched values) goes back exactly as it was read.
+import { belowMinimum, minimumOf } from "../capabilities.js";
 import { labelOr } from "../i18n.js";
 import { saveDraft, takeDraft } from "../drafts.js";
 import { h } from "../ui/dom.js";
@@ -92,12 +93,14 @@ const pumpSeconds = (text, t) => {
   const number = Number(text);
   return Number.isFinite(number) && number > 0 && number <= MAX_IRRIGATION_SECONDS ? { value: number } : { error: t("runsheet.form.pumpRange", { max: MAX_IRRIGATION_SECONDS }) };
 };
-// A level is a whole number inside the channel's range, when the device told the range; else the server judges.
-const levelParse = (range) => (text, t) => {
+// A level is a whole number inside the channel's range, when the device told the range, and 0 or at least the
+// controller's minimum; else the server judges.
+const levelParse = (range, minimum = 0) => (text, t) => {
   const number = Number(text);
   if (!Number.isInteger(number)) return { error: t("runsheet.form.levelWhole") };
   if (range && number < range[0]) return { error: t("form.tooSmall", { min: range[0] }) };
   if (range && number > range[1]) return { error: t("form.tooBig", { max: range[1] }) };
+  if (belowMinimum(number, minimum)) return { error: t("form.belowMinimum", { min: minimum }) };
   return { value: number };
 };
 
@@ -208,7 +211,7 @@ function linkLevel(capabilities) {
     const level = named("level");
     const sync = () => {
       const range = capabilities?.level_ranges?.[channel.input.value];
-      level.field = { ...level.field, parse: levelParse(range) };
+      level.field = { ...level.field, parse: levelParse(range, minimumOf(capabilities, channel.input.value)) };
       for (const [attr, at] of [["min", 0], ["max", 1]]) {
         if (range) level.input.setAttribute(attr, String(range[at]));
         else level.input.removeAttribute(attr);

@@ -6,14 +6,39 @@ its ``stage_index`` (its place, from 1, among its round's stages in creation ord
 ``phase`` the round's protocol version gives that place. A lookup that finds nothing answers None
 (a project or round that is gone, a protocol that is gone or lists fewer phases than the round has
 stages), never an error: a read must not fail for want of a name.
+
+A protocol is named as the workbench names it (``protocolName`` in ``web/workbench/ui/names.js``):
+an id the console made is "Protocol 3", one a person typed is called by that text.
 """
 
+import re
 from typing import Any
 
 from growbridge.ports import Denied
+from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.store import RoundRow, StageRow, WorkflowStore
 
 STAGE_NAME_KEYS = ("project_name", "round_number", "stage_index", "phase")
+# The ids the protocol form and the guided setup make ("protocol-3-ab12cd": a number, then the
+# project id's last six characters) and the simulator's ("protocol-1"); the workbench's pattern.
+MADE_PROTOCOL_ID = re.compile(r"protocol-(\d+)(?:-.{1,6})?", re.ASCII)  # \d as JavaScript's
+# The workbench's texts (i18n "name.protocol", "name.protocol.typed", "name.protocol.unnamed").
+PROTOCOL_NAMES: dict[str, dict[str, str]] = {
+    "en": {"made": "Protocol {n}", "typed": "Protocol “{name}”", "unnamed": "Unnamed protocol"},
+    "zh": {"made": "协议 {n}", "typed": "协议「{name}」", "unnamed": "未命名协议"},
+}
+
+
+def protocol_name(protocol_id: str | None, language: str) -> str:
+    """What the workbench calls the protocol, in ``language`` (the default one when it has no
+    texts). The name never carries the version: the version is a number of its own."""
+    texts = PROTOCOL_NAMES.get(language, PROTOCOL_NAMES[TEXT_LANGUAGE])
+    if not protocol_id:
+        return texts["unnamed"]
+    made = MADE_PROTOCOL_ID.fullmatch(protocol_id)
+    if made is not None:
+        return texts["made"].format(n=int(made.group(1)))
+    return texts["typed"].format(name=protocol_id)
 
 
 def project_name(store: WorkflowStore, project_id: str) -> str | None:

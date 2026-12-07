@@ -116,6 +116,23 @@ test("a treatment finding names the treatments and keeps their ids in the detail
   }
 });
 
+test("a measurement finding names the variables in the viewer's language, their ids in the details", () => {
+  const code = "measurement_task_missing";
+  const params = { variables: [{ label_en: "Canopy area growth", label_zh: "冠层面积增长" }], variable_ids: ["canopy_area_growth"] };
+  const en = messageParts(testCtx({ lang: "en" }), "finding", code, params);
+  const zh = messageParts(testCtx({ lang: "zh" }), "finding", code, params);
+  assert.ok(en.known && zh.known);
+  assert.match(en.text, /Canopy area growth/);
+  assert.match(zh.text, /冠层面积增长/);
+  for (const parts of [en, zh]) {
+    assert.ok(!parts.text.includes("canopy_area_growth"), parts.text);
+    assert.ok(parts.details.map(([label]) => label).includes("variable_ids"));
+  }
+  assert.match(en.action, /measurement task/);
+  const odd = messageParts(testCtx({ lang: "en" }), "finding", code, { variables: ["canopy_area_growth"] });
+  assert.ok(odd.text.includes("—") && !odd.text.includes("canopy_area_growth"), odd.text);
+});
+
 test("a time param is a date and time in the site's zone", () => {
   const epoch = Date.UTC(2026, 5, 1, 10, 0) / 1000;
   const format = formatterFor("due_at");

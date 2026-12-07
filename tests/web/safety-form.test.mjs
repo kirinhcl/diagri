@@ -479,3 +479,25 @@ test("a set that changed between the two reads is never overwritten, and the ref
   assert.ok(!status.hidden);
   assert.ok(status.textContent.includes(ctx.t("safety.changedMeanwhile")));
 });
+
+// --- the controller's minimum (design 2026-12-07-exhaust-minimum) ---------------------------------
+const MIN_25 = { fixtures: { "capabilities.json": { ...FIXTURES["capabilities.json"], min_running_levels: { exhaust: 25 } } } };
+
+test("an exhaust level under the controller's minimum is refused beside the field, and the hint says where it starts", async () => {
+  const { element, ctx } = await open(MIN_25);
+  const form = formOf(element);
+  addRule(form);
+  const row = rowsOf(form)[1];
+  fillRow(row);
+  change(named(row, "channel")[0], "exhaust");
+  change(named(row, "level")[0], "20");
+  assert.match(visibleText(row), /Allowed: 0 to 100\. Runs only from 25; 0 is off\./);
+  await submit(form);
+  assert.equal(post(ctx), undefined);
+  assert.deepEqual(errorsIn(row), ["The controller runs this only from 25: enter 0 (off) or 25 or more."]);
+  change(named(row, "level")[0], "25");
+  await submit(form);
+  assert.deepEqual(errorsIn(row), []);
+  answerNextDialog(false);
+  await settle();
+});

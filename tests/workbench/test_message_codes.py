@@ -155,7 +155,7 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
     # runtime_agents builds these two families from the outcome; a literal scan cannot see them
     for family in ("agent_task", "audit_task"):
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 39
+    assert len(CODES["alert"]) == 40
 
 
 def literal_text(node: ast.expr | None) -> str | None:
@@ -192,7 +192,7 @@ def test_every_finding_names_a_registered_message_code() -> None:
     assert emitted <= set(CODES["finding"]), emitted - set(CODES["finding"])
     # and the registry lists nothing the server never sends
     assert set(CODES["finding"]) <= emitted, set(CODES["finding"]) - emitted
-    assert len(CODES["finding"]) == 44
+    assert len(CODES["finding"]) == 46
 
 
 RECEIPT_CALLS = {"Outcome", "_void_queued"}

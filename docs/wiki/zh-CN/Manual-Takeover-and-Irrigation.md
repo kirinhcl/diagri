@@ -55,7 +55,7 @@ POST /wb/manual/light
 | 字段 | 规则 |
 | --- | --- |
 | 通道（写在路径里） | `light`、`exhaust`、`fan` 或 `pump` |
-| `level` | `light` 和 `exhaust` 为 0 到 100，`fan` 为 0 到 10，`pump` 只能是 0 |
+| `level` | `light` 和 `exhaust` 为 0 到 100，`fan` 为 0 到 10，`pump` 只能是 0。设置了 `exhaust_min_level` 时，排风只能是 0（关）或不低于这个下限；从 1 到它以下会被拒绝（`level_below_minimum`），什么也不会发出。 |
 | `request_id` | 8 到 100 个字符，只能用字母、数字、`_` 和 `-`。每次写入用一个新的。 |
 | `note` | 可选，最多 200 个字符。它会作为这次动作的触发依据保存下来。 |
 

@@ -36,6 +36,7 @@ class FakeControl:
         self.recovery = 1
         self.outlet_states: dict[int, bool] = {}  # O<n> on/off read_state shows
         self.capability_version = "caps-1"
+        self.min_running_levels: dict[Channel, int] = {}  # the controller's minimums, if any
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
         self._last_pump_off: str | None = None
@@ -89,6 +90,7 @@ class FakeControl:
             sensors={"temp": "C", "humi": "%"},
             level_ranges=dict(LEVEL_RANGES),
             outlets={},
+            min_running_levels=dict(self.min_running_levels),
         )
 
     def connected(self) -> bool:
