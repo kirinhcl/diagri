@@ -4,8 +4,17 @@ no level between 0 and it is ever sent."""
 
 import pytest
 
-from growbridge.archive.models import ActionState, Channel, RightKind, below_minimum
+from growbridge.archive.models import (
+    ActionState,
+    Channel,
+    Condition,
+    ProtectionRule,
+    RightKind,
+    RuleAction,
+    below_minimum,
+)
 from growbridge.ports import Denied, RightScope
+from growbridge.sim.fixtures import make_safety
 
 UNSWITCHED_VERSION = "5bbbde88322624c9"  # default wiring, before any minimum existed
 
@@ -97,3 +106,38 @@ async def test_a_device_test_restore_is_not_held_to_the_minimum(rig, settings):
     assert snapshot.level == 20
     assert record.state is ActionState.CONFIRMED
     assert rig.sim.config["device"]["blower"] == snapshot.block
+
+
+# --- a safety rule the controller would not hold is not approved (final review, finding 1) -------
+
+
+def damp_vent(level):
+    return ProtectionRule(
+        id="damp-vent",
+        sensor="humi",
+        unit="%",
+        validity_seconds=20,
+        trigger=Condition(op=">", value=85),
+        duration_seconds=30,
+        action=RuleAction(channel=Channel.EXHAUST, level=level),
+    )
+
+
+async def test_a_safety_rule_below_the_minimum_is_not_approved(rig, settings):
+    with_minimum(rig, settings)
+
+    with pytest.raises(Denied) as refused:
+        rig.service.approve_safety(make_safety(rules=(damp_vent(20),)), "alice")
+
+    assert refused.value.reason == "safety_below_minimum"
+    assert refused.value.params == {"names": ["damp-vent"], "channel": "exhaust", "min": 25}
+    assert rig.service.safety() is None
+
+
+@pytest.mark.parametrize("level", [0, 25])
+async def test_a_safety_rule_off_or_at_the_minimum_is_approved(rig, settings, level):
+    with_minimum(rig, settings)
+
+    rig.service.approve_safety(make_safety(rules=(damp_vent(level),)), "alice")
+
+    assert rig.service.safety().rules[0].action.level == level

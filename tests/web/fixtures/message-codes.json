@@ -137,6 +137,14 @@
       ],
       "action": true
     },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
+      ],
+      "action": true
+    },
     "auto_resume_pending": {
       "params": [
         "stage_id",
@@ -1550,6 +1558,15 @@
     "safety_unknown_sensors": {
       "params": [
         "sensors"
+      ],
+      "action": true,
+      "of": "approval_invalid"
+    },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
       ],
       "action": true,
       "of": "approval_invalid"

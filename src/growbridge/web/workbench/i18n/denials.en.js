@@ -187,6 +187,8 @@ export default {
   "msg.denial.safety_needs_approver.action": "Sign in as an operator and approve it again.",
   "msg.denial.safety_unknown_sensors": "The safety configuration names sensors this device does not have: {sensors}.",
   "msg.denial.safety_unknown_sensors.action": "Remove those sensors from the frozen-value thresholds, then approve again.",
+  "msg.denial.safety_below_minimum": "The safety rules set a level the controller does not hold: {names}. {channel}: it runs only from {min}, so their protection would be refused.",
+  "msg.denial.safety_below_minimum.action": "Change those rules to 0 (off) or a level of {min} or more, then approve again.",
   "msg.denial.safety_version_not_above": "Version {version} of the safety limits is not above version {current_version}, the highest approved so far.",
   "msg.denial.safety_version_not_above.action": "Approve again with a version above {current_version}; the form numbers it for you.",
   "msg.denial.not_signed_in": "You are not signed in.",

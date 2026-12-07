@@ -158,6 +158,7 @@ _register(
     "approval_invalid",
     ("safety_needs_approver", ()),
     ("safety_unknown_sensors", ("sensors",)),
+    ("safety_below_minimum", ("names", "channel", "min")),
 )
 _register("state", ("safety_version_not_above", ("version", "current_version")))
 

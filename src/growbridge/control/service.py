@@ -224,6 +224,11 @@ class ControlService:
         unknown = sorted(set(config.frozen.minutes) - set(SENSORS))
         if unknown:  # a misspelt name would silently switch that sensor's frozen check off
             raise refusals.safety_unknown_sensors(unknown)
+        minimums = self.device.min_running_levels()
+        if low := rights.rules_below_minimum(config, minimums):  # their writes would be refused
+            channel = low[0].action.channel
+            names = [rule.id for rule in low]
+            raise refusals.safety_below_minimum(names, channel.value, minimums[channel])
         self._require_host()
         now = self.clock.now()
         approved = config.model_copy(update={"approved_by": operator, "approved_at": now})

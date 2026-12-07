@@ -187,6 +187,8 @@ export default {
   "msg.denial.safety_needs_approver.action": "请用操作员账号登录后再批准。",
   "msg.denial.safety_unknown_sensors": "安全配置里写了这台设备没有的传感器：{sensors}。",
   "msg.denial.safety_unknown_sensors.action": "请把它们从“读数不变”阈值里去掉，再批准。",
+  "msg.denial.safety_below_minimum": "这些安全规则把档位设在控制器不保持的范围：{names}。{channel}只从{min}起运行，所以它们的保护写入会被拒绝。",
+  "msg.denial.safety_below_minimum.action": "把这些规则改成 0（关）或不低于{min}的档位，再批准。",
   "msg.denial.safety_version_not_above": "安全限值的版本 {version} 不高于已批准过的最高版本 {current_version}。",
   "msg.denial.safety_version_not_above.action": "请用高于 {current_version} 的版本再批准；表单会自动编号。",
   "msg.denial.not_signed_in": "你还没有登录。",

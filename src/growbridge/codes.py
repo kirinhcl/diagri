@@ -56,6 +56,7 @@ CODES: dict[str, dict[str, Code]] = {
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
         "write_refused": Code(("stage_id", "channel", "refusal", "cause")),
+        "safety_below_minimum": Code(("names", "channel", "min")),
         "auto_resume_pending": Code(("stage_id", "reason", "window_seconds")),
         "auto_resumed": Code(("stage_id", "reason", "gap_seconds", "channels")),
         "auto_resume_expired": Code(("stage_id", "condition")),
