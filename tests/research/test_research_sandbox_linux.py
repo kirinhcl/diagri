@@ -564,7 +564,7 @@ def test_a_run_whose_sandbox_has_ended_keeps_its_output(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("init_pid, ended", [(4242, False), (None, True)])
-def test_a_run_whose_processes_may_outlive_it_fails_and_its_output_is_moved_aside(
+def test_a_run_whose_processes_may_outlive_it_fails_and_its_output_is_deleted(
     tmp_path, monkeypatch, init_pid, ended
 ):
     """Fail closed: without proof that every process of the script has ended, one of them could
@@ -575,8 +575,7 @@ def test_a_run_whose_processes_may_outlive_it_fails_and_its_output_is_moved_asid
     with pytest.raises(sandbox_module.UnsafeOutput):
         sandbox_module._confirm_teardown(init_pid, out)
 
-    assert not out.exists()
-    assert (tmp_path / "out.unsafe" / "result.txt").read_text() == "42"
+    assert not out.exists() and not (tmp_path / "out.unsafe").exists()
 
 
 @needs_bwrap

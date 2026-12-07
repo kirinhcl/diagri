@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import selectors
+import shutil
 import stat
 import subprocess
 import sys
@@ -57,7 +58,7 @@ NAMESPACE_OPTIONS = (
 OUTPUT_LIMIT_BYTES = 1024 * 1024
 READ_CHUNK_BYTES = 64 * 1024
 TEARDOWN_SECONDS = 5.0  # how long a killed sandbox may take to lose its last process
-UNSAFE_SUFFIX = ".unsafe"  # where an output the sandbox cannot vouch for is moved
+UNSAFE_SUFFIX = ".unsafe"  # an output the sandbox cannot vouch for, moved here to be deleted
 LOGGED_STDERR_CHARS = 500  # of bwrap's stderr, logged when it reports no sandbox process
 PROBE_TIMEOUT_SECONDS = 20.0
 PROBE_OUTSIDE = "outside.txt"  # written beside the probe's snapshot; must stay invisible
@@ -287,17 +288,31 @@ REMOVED_SHOWN = 20  # names of removed entries quoted in stderr; the rest are co
 
 
 class UnsafeOutput(RuntimeError):
-    """The sandbox cannot vouch for the run's output: it was moved aside, and the runner records
-    the run as failed (any exception but ``Denied`` counts as a failed run)."""
+    """The sandbox cannot vouch for the run's output: it was deleted (or, failing that, locked),
+    and the runner records the run as failed (any exception but ``Denied`` counts so)."""
 
 
 def _reject_output(out: Path, why: str) -> NoReturn:
-    """Move ``out`` to a sibling no reader looks at, then fail the run."""
+    """Take ``out`` from every reader, then fail the run. It is renamed first, so it is gone at
+    once, then emptied of links and deleted, never following one. Should that fail (a process of
+    the script still writing, a system that cannot unlock a folder without following links),
+    what is left is locked: no reader running as this user can enter it."""
     LOG.error("the output in %s is not trusted: %s", out, why)
+    target = out.with_name(out.name + UNSAFE_SUFFIX)
     try:
-        out.rename(out.with_name(out.name + UNSAFE_SUFFIX))
+        out.rename(target)
     except OSError as error:
         LOG.error("cannot move the untrusted output %s aside", out, exc_info=error)
+        target = out
+    try:
+        remove_links(target)  # unlocks each folder without following links
+        shutil.rmtree(target)  # only regular files and folders are left
+    except (OSError, NotImplementedError) as error:
+        LOG.error("cannot delete the untrusted output %s; locking it", target, exc_info=error)
+        try:
+            target.chmod(0)  # the run folder, not the script, made it: it is no link
+        except OSError as lock_error:
+            LOG.error("cannot lock the untrusted output %s", target, exc_info=lock_error)
     raise UnsafeOutput(why)
 
 

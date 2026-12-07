@@ -136,26 +136,71 @@ def test_unlocking_a_folder_never_changes_what_a_link_points_to(tmp_path):
     assert stat.S_IMODE(host_folder.stat().st_mode) == 0o500
 
 
-def test_an_output_that_cannot_be_checked_without_following_links_is_moved_aside(
+def test_a_rejected_output_is_deleted_without_following_its_links(tmp_path):
+    """Nothing the script left may stay where a reader of the run folder could follow it."""
+    host_folder = tmp_path / "host"
+    host_folder.mkdir()
+    (host_folder / "secret.txt").write_text("host secret")
+    out = tmp_path / "out"
+    (out / "locked").mkdir(parents=True)
+    (out / "locked" / "table.csv").write_text("1,2")
+    (out / "locked").chmod(0o500)
+    (out / "into-host").symlink_to(host_folder)
+
+    with pytest.raises(UnsafeOutput):
+        sandbox_module._reject_output(out, "a test")
+
+    assert not out.exists() and not (tmp_path / "out.unsafe").exists()
+    assert (host_folder / "secret.txt").read_text() == "host secret"
+
+
+def test_a_rejected_output_that_cannot_be_deleted_is_locked_without_its_links(
     tmp_path, monkeypatch
 ):
-    """Where the system cannot unlock a folder without following a link, the output is not
-    trusted: it is moved aside and the run fails, so nothing reads it as the run's result."""
+    """A process of the script still writing can make the delete fail; what is left then has
+    no links, and no reader can enter it."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "result.txt").write_text("42")
+    (out / "into-host").symlink_to(tmp_path)
+
+    def busy(_path, *_args, **_kwargs):
+        raise OSError(39, "Directory not empty")
+
+    monkeypatch.setattr(sandbox_module.shutil, "rmtree", busy)
+    with pytest.raises(UnsafeOutput):
+        sandbox_module._reject_output(out, "a test")
+    monkeypatch.undo()
+
+    unsafe = tmp_path / "out.unsafe"
+    assert not out.exists()
+    assert stat.S_IMODE(unsafe.lstat().st_mode) == 0
+    unsafe.chmod(0o700)
+    assert sorted(p.name for p in unsafe.iterdir()) == ["result.txt"]
+
+
+def test_an_output_that_cannot_be_checked_safely_is_locked_away(tmp_path, monkeypatch):
+    """A system that cannot unlock a folder without following links (glibc before 2.32): the
+    output is rejected, and since it cannot be deleted safely either, it is locked."""
     out = tmp_path / "out"
     out.mkdir()
     (out / "locked").mkdir(mode=0o000)
+    real_chmod = os.chmod
 
-    def no_unlock(*_args, **_kwargs):
-        raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+    def no_unlock_without_following(path, mode, *, follow_symlinks=True, **kwargs):
+        if not follow_symlinks:
+            raise NotImplementedError("chmod: follow_symlinks unavailable on this platform")
+        return real_chmod(path, mode, **kwargs)
 
-    monkeypatch.setattr(sandbox_module.os, "chmod", no_unlock)
+    monkeypatch.setattr(sandbox_module.os, "chmod", no_unlock_without_following)
     with pytest.raises(UnsafeOutput):
         sandbox_module._finish(out, SandboxResult(0, "", "", False))
     monkeypatch.undo()
 
-    assert not out.exists()
     unsafe = tmp_path / "out.unsafe"
-    assert (unsafe / "locked").exists()
+    assert not out.exists()
+    assert stat.S_IMODE(unsafe.lstat().st_mode) == 0
+    unsafe.chmod(0o700)
     (unsafe / "locked").chmod(0o700)
 
 
