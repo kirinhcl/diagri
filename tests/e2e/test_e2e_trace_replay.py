@@ -258,6 +258,23 @@ async def test_cli_replay_exit_codes(world, settings, capsys, monkeypatch):
     assert "Traceback" not in captured.err
 
 
+async def test_cli_replay_names_a_link_in_the_source(world, settings, capsys, tmp_path):
+    _, trace_path = await _traced(world, settings)
+    outside = tmp_path / "host_file.txt"
+    outside.write_text("not experiment data")
+    link = trace_path.with_suffix(".pre") / "planted.txt"
+    link.symlink_to(outside)
+
+    code = await asyncio.to_thread(run_trace, _args(trace_path), lambda: settings)
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.err.startswith(
+        f"cannot replay {trace_path}: cannot copy {link}: it is a symbolic link"
+    )
+    assert "Traceback" not in captured.err
+
+
 async def test_data_dir_option_on_a_pre_run_copy_leaves_it_byte_identical(world, settings):
     _, trace_path = await _traced(world, settings)
     pre = trace_path.with_suffix(".pre")
