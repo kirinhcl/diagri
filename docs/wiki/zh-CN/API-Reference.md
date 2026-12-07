@@ -349,7 +349,7 @@
 
 另外两个角色以同样的方式绑定。编排和计划 Agent 调用里的每个 `project_id`、`round_id`、`stage_id` 和 `experiment_id`，都必须属于正在运行的任务所在的项目，而且该实验必须只有一个所属项目。`get_task_status` 只回答正在运行的任务和它下面委派出去的任务；`read_artifact` 只回答本项目任务的产物；`delegate_task` 只接受正在运行的任务作为 `parent_task_id`。以上情况都以 `scope` 拒绝。
 
-`growbridge serve` 构建的守护进程没有传入搜索后端，所以 `lookup_crop_conditions` 和 `search_and_verify_sources` 返回 `denied (unavailable)`。`submit_compute_job`、`get_compute_job` 和 `fetch_compute_artifacts` 只在配置了计算服务时才可用（见[启用 DiAGRI](Enable-DiAGRI.md)第 5 步），否则同样返回 `denied (unavailable)`。计算输入的 `ref` 是 `<快照 id>` 或 `<快照 id>/<文件>`，服务只接受任务所属项目的、已通过校验且不含留出结果的快照；其他一律在任何字节离开本机之前被拒绝。工作台的四个计算路由只在有计算服务时存在。沙箱只在 macOS 上存在；在其他系统上，`run_local_analysis` 返回 `denied (sandbox_unavailable)`。
+`growbridge serve` 构建的守护进程没有传入搜索后端，所以 `lookup_crop_conditions` 和 `search_and_verify_sources` 返回 `denied (unavailable)`。`submit_compute_job`、`get_compute_job` 和 `fetch_compute_artifacts` 只在配置了计算服务时才可用（见[启用 DiAGRI](Enable-DiAGRI.md)第 5 步），否则同样返回 `denied (unavailable)`。计算输入的 `ref` 是 `<快照 id>` 或 `<快照 id>/<文件>`，服务只接受任务所属项目的、已通过校验且不含留出结果的快照；其他一律在任何字节离开本机之前被拒绝。工作台的四个计算路由只在有计算服务时存在。沙箱在 macOS（`sandbox-exec`）和装了 bubblewrap 的 Linux（`/usr/bin/prlimit` 下的 `/usr/bin/bwrap`，运行在 `systemd-run --user` 的 scope 里）上可用；在其他系统上，或者 Linux 的自检没有通过时，`run_local_analysis` 返回 `denied (sandbox_unavailable)`。
 
 `agents/tools.py` 的 `CONTROL_TOOLS` 列出了 14 个阶段和设备控制类的工具名，任何模型角色都拿不到它们。这些名字都没有对应的处理函数。
 

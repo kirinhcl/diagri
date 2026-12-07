@@ -79,7 +79,7 @@
 
 **每个实验只有一个所属项目。** 快照属于其实验所在的项目，这由运行该实验的阶段确定。实验编号只属于一个项目：工作流会拒绝 `experiment_id` 已被另一个项目的阶段使用的运行单（`WorkflowService.submit_run_sheet` 里的 `Denied("scope")`）；一个实验若被两个项目的阶段同时占用，对它的数据查找同样被拒绝，所以这样的编号永远不会让一个项目的数据看起来像另一个项目的。
 
-**绝对做不了。** 修改运行单。在沙箱之外运行代码：macOS 上的沙箱不能联网，也读不到用户主目录和数据目录；其他平台还没有沙箱，工具直接以 `sandbox_unavailable` 拒绝。自行认定结果是确认性的：它能传入的标记只会让结论等级更严，不会更松。
+**绝对做不了。** 修改运行单。在沙箱之外运行代码：macOS 和装了 bubblewrap 的 Linux 上的沙箱不能联网，也读不到用户主目录和数据目录；两者都不可用时，工具直接以 `sandbox_unavailable` 拒绝。自行认定结果是确认性的：它能传入的标记只会让结论等级更严，不会更松。
 
 **代码。** [`agents/handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、`agents/handlers_report.py`、[`research/`](../../../src/growbridge/research/)。方法上的道理见[科研方法](Research-Methodology.md)。
 

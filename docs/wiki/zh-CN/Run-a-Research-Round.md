@@ -370,7 +370,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 5. `snapshot_incomplete`：快照不完整，或者某个文件和清单对不上了。
 6. `scope`：快照里有留出批次的结局数据。留出数据不进入任何分析。`state`：快照里有人工测量是在脚本冻结之前记录的（以档案自己的记录时间为准，不看你填的 `measured_at`），或者它没有记录时间，因为它早于档案开始保存这个时间。
 7. `already_run`：这份快照以前运行过。失败或超时的运行同样用掉了这一次机会。
-8. `sandbox_unavailable`：这个平台没有沙箱（只有 macOS 有）。这一次机会不会被用掉。
+8. `sandbox_unavailable`：这台机器没有可用的沙箱（需要 macOS，或装了 bubblewrap 的 Linux）。这一次机会不会被用掉。
 
 报告按它的数据被收集时所在的协议版本来分析，这个版本从它引用的快照所属的轮次读出；快照来自不止一个版本，就以 `param` 被拒绝。那个版本已经冻结脚本时，只要研究 Agent 的 `publish_research_report` 引用的快照里有任何一份的运行状态是 `none` 或 `running`，它就以 `state` 被拒绝。所有运行都结束后，报告才会发布：所有运行都成功、也没有别的原因压低标签时，它可以是确认性的；有一次运行失败，它就是探索性的。没有冻结脚本时一切照旧：报告是探索性的。
 

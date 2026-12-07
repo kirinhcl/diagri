@@ -1,10 +1,8 @@
 """The runtime's sandbox denies reads of the data directory and of the backup directory."""
 
-import sys
-
 import pytest
 
-from growbridge.research.sandbox import SeatbeltSandbox
+from growbridge.research.sandbox import BubblewrapSandbox, SeatbeltSandbox
 
 
 @pytest.fixture
@@ -13,13 +11,11 @@ def settings(settings, tmp_path):
 
 
 async def test_the_runtime_sandbox_denies_the_data_and_backup_directories(world, settings):
-    if sys.platform != "darwin":
-        pytest.skip("the isolation backend is macOS only")
     runtime = await world.boot()
 
     sandbox = runtime.sandbox
-    if not isinstance(sandbox, SeatbeltSandbox):
-        pytest.skip("sandbox-exec is not available")
+    if not isinstance(sandbox, SeatbeltSandbox | BubblewrapSandbox):
+        pytest.skip("no isolation backend is usable on this host")
 
     assert settings.data_dir.resolve() in sandbox.deny_read
     assert settings.backup_dir.resolve() in sandbox.deny_read
