@@ -12,13 +12,14 @@ import logging
 import os
 import selectors
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn, Protocol
@@ -31,7 +32,9 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 # Fixed paths, never looked up on PATH: whoever controls PATH must not pick the isolation tool.
 BWRAP = "/usr/bin/bwrap"
 PRLIMIT = "/usr/bin/prlimit"
-MEMORY_LIMIT_BYTES = 4 * 1024**3  # address space of the script, soft and hard alike
+SYSTEMD_RUN = "/usr/bin/systemd-run"
+MEMORY_LIMIT_BYTES = 4 * 1024**3  # the run's address space, and all the memory its cgroup holds
+TASKS_LIMIT = 256  # processes and threads of one run together (a BLAS pool counts per thread)
 # The Linux counterpart of SYSTEM_READ: libraries and shared data, no binaries and no shell.
 LINUX_SYSTEM_READ = (
     "/usr/lib",
@@ -62,9 +65,17 @@ UNSAFE_SUFFIX = ".unsafe"  # an output the sandbox cannot vouch for, moved here 
 LOGGED_STDERR_CHARS = 500  # of bwrap's stderr, logged when it reports no sandbox process
 PROBE_TIMEOUT_SECONDS = 20.0
 PROBE_OUTSIDE = "outside.txt"  # written beside the probe's snapshot; must stay invisible
+MIB = 1024**2
+PROBE_MEMORY_BYTES = 256 * MIB  # the probe's own cap: small, so it is quickly overrun
+PROBE_TASKS_LIMIT = 16
+# The probe proves isolation, then measures both cgroup limits and leaves the evidence for the
+# host to judge. It forks until a fork fails and writes how many children it started and why it
+# stopped. Then it holds twice its memory cap in a memfd, which the address-space limit does not
+# see, printing how much it holds after each MiB. It goes through libc because standalone
+# interpreters built on an old glibc have no ``os.memfd_create``.
 PROBE_SCRIPT = textwrap.dedent(
     """
-    import os, pathlib, resource, socket, sys
+    import ctypes, errno, os, pathlib, resource, signal, socket, sys
 
     def refused(path):
         try:
@@ -72,6 +83,26 @@ PROBE_SCRIPT = textwrap.dedent(
         except OSError:
             return True
         return False
+
+    def count_tasks():
+        children, outcome = [], "unlimited"
+        try:
+            for _ in range({forks}):
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        signal.pause()
+                    finally:
+                        os._exit(0)
+                children.append(pid)
+        except BlockingIOError:
+            outcome = "eagain"
+        except OSError as error:
+            outcome = "error " + repr(error)
+        for pid in children:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        return f"{len(children)} {outcome}"
 
     snapshot, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     checks = (
@@ -82,8 +113,32 @@ PROBE_SCRIPT = textwrap.dedent(
     )
     if all(checks):
         (out / "isolated").write_text("yes")
+        (out / "tasks").write_text(count_tasks())
+        held = ctypes.CDLL(None, use_errno=True).memfd_create(b"probe", 0)
+        if held < 0:
+            (out / "fill_failed").write_text(os.strerror(ctypes.get_errno()))
+            sys.exit(3)
+        (out / "filling").write_text("yes")
+        block = b"x" * 1048576
+        try:
+            for count in range(1, {overflow_mib} + 1):
+                os.write(held, block)
+                print("held", count, flush=True)
+        except OSError as error:
+            if error.errno not in (errno.ENOMEM, errno.ENOSPC):
+                (out / "fill_failed").write_text(repr(error))
+                sys.exit(3)
+            (out / "refused").write_text("yes")
+            sys.exit(0)
+        (out / "uncapped").write_text("yes")
     """
-).replace("{outside}", PROBE_OUTSIDE)
+)
+for _name, _value in (
+    ("outside", PROBE_OUTSIDE),
+    ("forks", 2 * PROBE_TASKS_LIMIT),
+    ("overflow_mib", 2 * PROBE_MEMORY_BYTES // MIB),
+):
+    PROBE_SCRIPT = PROBE_SCRIPT.replace("{" + _name + "}", str(_value))
 # Reads are denied by default; only what the interpreter needs to start is allowed back.
 SYSTEM_READ = (
     "/usr/lib",
@@ -222,13 +277,18 @@ def _drain(streams: dict, deadline: float) -> bool:
 
 
 def execute_captured(
-    command: list[str], cwd: Path, timeout: float, pass_fds: Sequence[int] = ()
+    command: list[str],
+    cwd: Path,
+    timeout: float,
+    pass_fds: Sequence[int] = (),
+    env: Mapping[str, str] | None = None,
 ) -> SandboxResult:
-    """Run with an empty environment and no stdin, keeping a bounded part of the output. At the
-    timeout the process is killed and the run marked so, with what it printed until then."""
+    """Run with no stdin and only ``env`` (default: an empty environment), keeping a bounded
+    part of the output. At the timeout the process is killed and the run marked so, with what
+    it printed until then."""
     process = subprocess.Popen(
         command,
-        env={},
+        env=dict(env or {}),
         cwd=cwd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -391,6 +451,7 @@ def bubblewrap_args(
     out: Path,
     links: Sequence[str] = (),
     disable_userns: bool = False,
+    hidden: Sequence[Path] = (),
 ) -> list[str]:
     """bwrap options for one run, in the order bwrap applies them.
 
@@ -399,6 +460,8 @@ def bubblewrap_args(
     paths are mounted, ``out`` the only writable one, so they stay usable inside a denied root.
     Last the masks, ``/dev`` and the root are remounted read-only: bwrap leaves its tmpfs root
     and ``/dev`` writable, which would be storage outside ``out`` and outside the memory limit.
+    No mount may hold a ``hidden`` path, such as the user manager's runtime directory, whose
+    sockets would start any command for the script outside the sandbox.
     """
     roots = sorted(set(read_only))
     if any(root == Path("/") or root in deny_read for root in roots):
@@ -406,6 +469,14 @@ def bubblewrap_args(
         raise Denied(
             "sandbox_unavailable",
             "the interpreter's installation is the root or a denied directory",
+            reason="sandbox_unavailable",
+            params={},
+        )
+    sources = [*roots, snapshot, script, out]
+    if any(secret.is_relative_to(source) for secret in hidden for source in sources):
+        raise Denied(
+            "sandbox_unavailable",
+            "a sandbox mount would hold the user manager's runtime directory",
             reason="sandbox_unavailable",
             params={},
         )
@@ -446,30 +517,39 @@ def _supports_disable_userns(bwrap: str) -> bool:
 
 
 class BubblewrapSandbox:
-    """Linux ``bwrap`` under ``prlimit``. The script receives ``<snapshot_dir> <out_dir>``.
+    """Linux ``bwrap`` under ``prlimit``, in a ``systemd-run`` user scope. The script receives
+    ``<snapshot_dir> <out_dir>``.
 
     Only what is mounted exists inside: system libraries, the interpreter's installation, the
     snapshot and the script (read-only) and ``out`` (writable). Reads under ``deny_read`` stay
     refused even where an interpreter mount covers them. Every namespace is new, so there is no
     network but an isolated loopback and no host process to see. The address space is capped at
-    ``memory_limit`` bytes; at timeout the PID namespace dies with every process of the script.
+    ``memory_limit`` bytes, and so is everything the run's cgroup holds (shared memory, memfd and
+    tmpfs included), with no swap; processes and threads together stay under ``tasks_limit``. At
+    timeout the PID namespace dies with every process of the script.
     """
 
     def __init__(
         self,
         deny_read: Sequence[Path] | None = None,
         memory_limit: int = MEMORY_LIMIT_BYTES,
+        tasks_limit: int = TASKS_LIMIT,
         *,
         bwrap: str = BWRAP,
         prlimit: str = PRLIMIT,
+        systemd_run: str = SYSTEMD_RUN,
     ):
         if memory_limit <= 0:
             raise ValueError("memory_limit must be a positive number of bytes")
+        if tasks_limit <= 0:
+            raise ValueError("tasks_limit must be a positive number of processes and threads")
         roots = [Path.home()] if deny_read is None else list(deny_read)
         self.deny_read = tuple(root.resolve() for root in roots)
         self.memory_limit = memory_limit
+        self.tasks_limit = tasks_limit
         self.bwrap = bwrap
         self.prlimit = prlimit
+        self.systemd_run = systemd_run
 
     def run(self, script: Path, snapshot_dir: Path, out_dir: Path, timeout: float) -> SandboxResult:
         snapshot = snapshot_dir.resolve()
@@ -484,14 +564,17 @@ class BubblewrapSandbox:
             out=out,
             links=links,
             disable_userns=_supports_disable_userns(self.bwrap),
+            hidden=[Path(manager_env()["XDG_RUNTIME_DIR"]).resolve()],
         )
+        scope = [self.systemd_run, *scope_options(self.memory_limit, self.tasks_limit)]
         # soft and hard limit alike, so the script cannot raise it; no core dump into ``out``
         limits = [self.prlimit, f"--as={self.memory_limit}", "--core=0", "--"]
         info_read, info_write = os.pipe()  # bwrap reports the host PID of the sandbox's init
         try:
-            command = [*limits, self.bwrap, "--info-fd", str(info_write), *options]
+            command = [*scope, *limits, self.bwrap, "--info-fd", str(info_write), *options]
             command += [sys.executable, "-I", str(script), str(snapshot), str(out)]
-            result = execute_captured(command, out, timeout, pass_fds=(info_write,))
+            fds = (info_write,)
+            result = execute_captured(command, out, timeout, pass_fds=fds, env=manager_env())
         finally:
             os.close(info_write)
             init_pid = _read_init_pid(info_read)
@@ -509,6 +592,30 @@ def _confirm_teardown(init_pid: int | None, out: Path) -> None:
         _reject_output(out, "the sandbox did not report its process")
     if not _await_exit(init_pid):
         _reject_output(out, f"the sandbox was still running {TEARDOWN_SECONDS}s after its run")
+
+
+def scope_options(memory_limit: int, tasks_limit: int) -> list[str]:
+    """``systemd-run`` options for a transient scope of the user manager that holds the run:
+    every page the run's cgroup holds counts against ``memory_limit`` (shared memory, memfd and
+    tmpfs too, which the address-space limit misses), none goes to swap, and processes and
+    threads together stay under ``tasks_limit``. Needs the user's systemd manager (reached
+    through ``XDG_RUNTIME_DIR``) to delegate the memory and pids controllers, as Ubuntu does."""
+    return [
+        "--user",
+        "--scope",
+        "--quiet",
+        "--collect",
+        f"--property=MemoryMax={memory_limit}",
+        "--property=MemorySwapMax=0",
+        f"--property=TasksMax={tasks_limit}",
+        "--",
+    ]
+
+
+def manager_env() -> dict[str, str]:
+    """What ``systemd-run --user`` needs to reach the user manager, and nothing else; bwrap's
+    ``--clearenv`` keeps it from the script."""
+    return {"XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"}
 
 
 def _read_init_pid(info_read: int) -> int | None:
@@ -542,14 +649,18 @@ def _await_exit(pid: int) -> bool:
     return False
 
 
-_PROVEN: set[tuple[str, str]] = set()  # only a success is remembered; a failure is probed again
+# Only a success is remembered, per tools and user manager; a failure is probed again. A host
+# whose cgroup delegation changes later is not noticed until the service restarts.
+_PROVEN: set[tuple[str, ...]] = set()
 
 
-def _probe(bwrap: str, prlimit: str) -> str | None:
-    """Run a probe script under the full isolation. None when it saw only loopback, a memory
-    limit, a read-only root, ``/dev`` and snapshot, and no file beside its snapshot; otherwise
-    why the backend cannot be trusted here."""
-    if (bwrap, prlimit) in _PROVEN:
+def _probe(bwrap: str, prlimit: str, systemd_run: str = SYSTEMD_RUN) -> str | None:
+    """Run a probe script under the full isolation. None when it saw only loopback, an
+    address-space limit, a read-only root, ``/dev`` and snapshot and no file beside its
+    snapshot, and its cgroup stopped both its forks and its memory at their caps; otherwise why
+    the backend cannot be trusted here."""
+    tools = (bwrap, prlimit, systemd_run, manager_env()["XDG_RUNTIME_DIR"])
+    if tools in _PROVEN:
         return None
     with tempfile.TemporaryDirectory(prefix="growbridge-sandbox-probe-") as folder:
         root = Path(folder)
@@ -558,24 +669,86 @@ def _probe(bwrap: str, prlimit: str) -> str | None:
         out.mkdir()
         (root / PROBE_OUTSIDE).write_text("must stay invisible")
         script.write_text(PROBE_SCRIPT)
-        sandbox = BubblewrapSandbox(deny_read=[], bwrap=bwrap, prlimit=prlimit)
+        sandbox = BubblewrapSandbox(
+            deny_read=[],
+            memory_limit=PROBE_MEMORY_BYTES,
+            tasks_limit=PROBE_TASKS_LIMIT,
+            bwrap=bwrap,
+            prlimit=prlimit,
+            systemd_run=systemd_run,
+        )
         try:
             result = sandbox.run(script, snapshot, out, PROBE_TIMEOUT_SECONDS)
         except (OSError, Denied, UnsafeOutput) as error:
             return f"the probe could not start: {error}"
-        if result.exit_code != 0 or not (out / "isolated").is_file():
+        if result.timed_out or not (out / "isolated").is_file():
             tail = result.stderr.strip()[-300:]
             return f"the probe run did not prove isolation (exit {result.exit_code}): {tail}"
-    _PROVEN.add((bwrap, prlimit))
+        problem = _task_cap_verdict(out) or _memory_cap_verdict(out, result)
+        if problem is not None:
+            return problem
+    _PROVEN.add(tools)
     return None
+
+
+# How a run ends when the kernel kills the script: bwrap reports 128 + SIGKILL; should systemd
+# stop the scope after the OOM kill, the outer bwrap itself may die of SIGKILL or SIGTERM.
+KILLED_EXITS = frozenset({128 + signal.SIGKILL, -signal.SIGKILL, -signal.SIGTERM})
+
+
+def _task_cap_verdict(out: Path) -> str | None:
+    """None only when the probe's fork was refused with EAGAIN, as ``pids.max`` refuses it, after
+    at least half of its task limit and before the limit itself. A stop far below the limit came
+    from another limit, such as the address space, and proves nothing about the cgroup."""
+    try:
+        started, _, outcome = (out / "tasks").read_text(errors="replace").partition(" ")
+        count = int(started)
+    except (OSError, ValueError):
+        return "the probe did not report how many processes it could start"
+    if outcome == "eagain" and PROBE_TASKS_LIMIT // 2 <= count < PROBE_TASKS_LIMIT:
+        return None
+    return (
+        f"the probe started {count} processes ({outcome[:200]}) under a task limit of "
+        f"{PROBE_TASKS_LIMIT}: no cgroup task limit is proven"
+    )
+
+
+def _held_mib(stdout: str) -> int:
+    """How many MiB the probe last reported holding in its memfd."""
+    held = 0
+    for line in stdout.splitlines():
+        word, _, count = line.partition(" ")
+        if word == "held" and count.isdigit():
+            held = int(count)
+    return held
+
+
+def _memory_cap_verdict(out: Path, result: SandboxResult) -> str | None:
+    """None only on positive evidence that the cgroup stopped the probe's fill: the kernel
+    refused the memory, or killed the probe while it was filling, and it did so between half
+    the cap and the cap. A probe that crashed, before or during the fill, proves nothing; nor
+    does a stop elsewhere, which the host's own OOM killer or a full tmpfs would cause. Either
+    way the backend is refused."""
+    if (out / "uncapped").exists():
+        return "the probe held more memory than its cap: no cgroup limit applies"
+    if (out / "fill_failed").exists():
+        reason = (out / "fill_failed").read_text(errors="replace")[:200]
+        return f"the probe could not test the memory cap: {reason}"
+    killed = (out / "filling").exists() and result.exit_code in KILLED_EXITS
+    if not ((out / "refused").exists() or killed):
+        return f"the probe's fill ended without proof of a memory cap (exit {result.exit_code})"
+    held, cap = _held_mib(result.stdout), PROBE_MEMORY_BYTES // MIB
+    if cap // 2 <= held < cap:
+        return None
+    return f"the probe's fill stopped at {held} MiB, not at its cgroup cap of {cap} MiB"
 
 
 def bubblewrap_unavailable() -> str | None:
     """Why the Linux backend cannot be used on this host, or None when it can."""
-    for binary in (BWRAP, PRLIMIT):
+    for binary in (BWRAP, PRLIMIT, SYSTEMD_RUN):
         if not os.access(binary, os.X_OK):
             return f"{binary} is not installed"
-    return _probe(BWRAP, PRLIMIT)
+    return _probe(BWRAP, PRLIMIT, SYSTEMD_RUN)
 
 
 def make_sandbox(deny_read: Sequence[Path] | None = None) -> Sandbox:
@@ -586,7 +759,9 @@ def make_sandbox(deny_read: Sequence[Path] | None = None) -> Sandbox:
     if sys.platform.startswith("linux"):
         problem = bubblewrap_unavailable()
         if problem is None:
-            return BubblewrapSandbox(deny_read, bwrap=BWRAP, prlimit=PRLIMIT)
+            return BubblewrapSandbox(
+                deny_read, bwrap=BWRAP, prlimit=PRLIMIT, systemd_run=SYSTEMD_RUN
+            )
         LOG.warning("analysis scripts cannot run: bubblewrap is not usable (%s)", problem)
         return RefusingSandbox("no usable isolation backend on this host")
     return RefusingSandbox()

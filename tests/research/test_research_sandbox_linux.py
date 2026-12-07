@@ -5,6 +5,7 @@ The isolation tests run only where ``bwrap`` works; the factory and argument tes
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -50,7 +51,40 @@ def host_runs_bwrap() -> bool:
     return done.returncode == 0
 
 
-needs_bwrap = pytest.mark.skipif(not host_runs_bwrap(), reason="this host cannot run bwrap")
+def runtime_dir() -> str:
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def host_runs_user_scope() -> bool:
+    """Whether this host can start a systemd user scope whose memory and task limits apply,
+    judged without the backend: a user manager must run and delegate those controllers."""
+    if not sys.platform.startswith("linux") or not os.access(sandbox_module.SYSTEMD_RUN, os.X_OK):
+        return False
+    limits = ["--property=MemoryMax=64M", "--property=TasksMax=8"]
+    read = (
+        "import pathlib; group = pathlib.Path('/sys/fs/cgroup' + pathlib.Path("
+        "'/proc/self/cgroup').read_text().split(':', 2)[2].strip()); "
+        "print(*((group / name).read_text().strip() for name in ('memory.max', 'pids.max')))"
+    )
+    scope = [sandbox_module.SYSTEMD_RUN, "--user", "--scope", "--quiet", "--collect", *limits]
+    try:
+        done = subprocess.run(
+            [*scope, "--", sys.executable, "-c", read],
+            env={"XDG_RUNTIME_DIR": runtime_dir()},
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.stdout.split() == [str(64 * 1024**2), "8"]
+
+
+needs_bwrap = pytest.mark.skipif(
+    not (host_runs_bwrap() and host_runs_user_scope()),
+    reason="this host cannot run bwrap in a systemd user scope",
+)
 
 
 @pytest.fixture
@@ -692,6 +726,215 @@ def test_memory_beyond_the_limit_is_refused(tmp_path, dirs):
     assert "limited" in result.stdout
 
 
+MIB = 1024**2
+SMALL_CAP = 256 * MIB
+
+
+KILLED = 128 + signal.SIGKILL  # how bwrap reports a script the OOM killer ended
+
+
+def assert_stopped_by_the_cap(result, out):
+    """Positive evidence only: the fill started, and then the kernel either refused the memory
+    or killed the script. A crash before or during the fill must not pass for a cap."""
+    assert "filling" in result.stdout, result.stderr
+    assert result.exit_code == KILLED or "refused" in result.stdout, result
+    assert not result.timed_out
+    assert not (out / "survived").exists()
+
+
+@needs_bwrap
+def test_memory_held_in_an_anonymous_file_is_capped_too(tmp_path, dirs):
+    """A memfd is not part of the address space, so only the cgroup can stop it. The call goes
+    through libc: the standalone interpreter the server uses has no ``os.memfd_create``."""
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        f"""
+        import ctypes, errno, os, sys
+        libc = ctypes.CDLL(None, use_errno=True)
+        held = libc.memfd_create(b"hold", 0)
+        if held < 0:
+            sys.exit("memfd_create failed: " + os.strerror(ctypes.get_errno()))
+        print("filling", flush=True)
+        block = b"x" * {MIB}
+        try:
+            for _ in range({2 * SMALL_CAP // MIB}):
+                os.write(held, block)
+        except OSError as error:
+            if error.errno not in (errno.ENOMEM, errno.ENOSPC):
+                raise
+            print("refused", flush=True)
+            sys.exit(0)
+        open(os.path.join(sys.argv[2], "survived"), "w").close()
+        """,
+    )
+
+    result = BubblewrapSandbox(memory_limit=SMALL_CAP).run(script, snapshot, out, TIMEOUT)
+
+    assert_stopped_by_the_cap(result, out)
+
+
+@needs_bwrap
+def test_memory_held_in_sysv_shared_memory_is_capped_too(tmp_path, dirs):
+    """Segments attached, filled and detached one at a time never exceed the address space, but
+    they stay allocated in the run's IPC namespace."""
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        f"""
+        import ctypes, os, sys
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.shmat.restype = ctypes.c_void_p
+        IPC_PRIVATE, IPC_CREAT, FAILED = 0, 0o1000, ctypes.c_void_p(-1).value
+        segment = 64 * {MIB}
+        for count in range({2 * SMALL_CAP // (64 * MIB)}):
+            key = libc.shmget(IPC_PRIVATE, ctypes.c_size_t(segment), IPC_CREAT | 0o600)
+            if key < 0:
+                sys.exit("shmget failed: " + os.strerror(ctypes.get_errno()))
+            address = libc.shmat(key, None, 0)
+            if address in (None, FAILED):
+                sys.exit("shmat failed: " + os.strerror(ctypes.get_errno()))
+            if count == 0:
+                print("filling", flush=True)
+            ctypes.memset(address, 1, segment)
+            libc.shmdt(ctypes.c_void_p(address))
+        open(os.path.join(sys.argv[2], "survived"), "w").close()
+        """,
+    )
+
+    result = BubblewrapSandbox(memory_limit=SMALL_CAP).run(script, snapshot, out, TIMEOUT)
+
+    assert_stopped_by_the_cap(result, out)
+
+
+PROBE_CAP_MIB = sandbox_module.PROBE_MEMORY_BYTES // MIB
+
+
+@pytest.mark.parametrize(
+    "markers, held_mib, exit_code, proven",
+    [
+        ((), 0, 1, False),  # crashed before filling, as without os.memfd_create
+        (("filling",), 10, 1, False),  # an exception while filling
+        (("filling",), 10, 128 + signal.SIGSEGV, False),
+        (("fill_failed",), 0, 3, False),
+        (("filling", "uncapped"), 2 * PROBE_CAP_MIB, 0, False),
+        (("filling",), PROBE_CAP_MIB - 16, KILLED, True),  # the OOM killer ended it at the cap
+        (("filling", "refused"), PROBE_CAP_MIB - 16, 0, True),  # the kernel refused at the cap
+        # stopped far below the cap, or past it: something else ended the fill, as the host's
+        # own OOM killer or a full tmpfs would, so the cgroup limit is not proven
+        (("filling",), 3, KILLED, False),
+        (("filling", "refused"), 3, 0, False),
+        (("filling",), PROBE_CAP_MIB + 44, KILLED, False),
+        (("filling", "refused"), PROBE_CAP_MIB + 44, 0, False),
+    ],
+)
+def test_the_memory_cap_counts_as_proven_only_on_positive_evidence(
+    tmp_path, markers, held_mib, exit_code, proven
+):
+    for name in markers:
+        (tmp_path / name).write_text("x")
+    stdout = "".join(f"held {count}\n" for count in range(1, held_mib + 1))
+    result = sandbox_module.SandboxResult(exit_code, stdout, "", False)
+
+    verdict = sandbox_module._memory_cap_verdict(tmp_path, result)
+
+    assert (verdict is None) is proven, verdict
+
+
+@pytest.mark.parametrize(
+    "evidence, proven",
+    [
+        (None, False),  # the probe never counted
+        (f"{sandbox_module.PROBE_TASKS_LIMIT - 3} eagain", True),  # pids.max stopped the fork
+        # stopped well below the cap: another limit, such as the address space, did it
+        ("3 eagain", False),
+        (f"{sandbox_module.PROBE_TASKS_LIMIT} eagain", False),  # more than the cap allows
+        (f"{2 * sandbox_module.PROBE_TASKS_LIMIT} unlimited", False),
+        ("5 error OSError(12, 'Cannot allocate memory')", False),
+        ("garbled", False),
+    ],
+)
+def test_the_task_cap_counts_as_proven_only_when_fork_is_refused_at_the_cap(
+    tmp_path, evidence, proven
+):
+    if evidence is not None:
+        (tmp_path / "tasks").write_text(evidence)
+
+    verdict = sandbox_module._task_cap_verdict(tmp_path)
+
+    assert (verdict is None) is proven, verdict
+
+
+def test_a_proven_host_is_probed_again_for_another_user_manager(monkeypatch, tmp_path):
+    proven = tmp_path / "proven-runtime"
+    tools = (sandbox_module.BWRAP, sandbox_module.PRLIMIT, sandbox_module.SYSTEMD_RUN)
+    monkeypatch.setattr(sandbox_module, "_PROVEN", {(*tools, str(proven))})
+
+    def cannot_start(*_args, **_kwargs):
+        raise OSError("stub: no sandbox here")
+
+    monkeypatch.setattr(sandbox_module.BubblewrapSandbox, "run", cannot_start)
+
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(proven))
+    assert sandbox_module._probe(*tools) is None
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "another-runtime"))
+    assert sandbox_module._probe(*tools) is not None
+
+
+@needs_bwrap
+def test_threads_beyond_the_task_limit_cannot_start(tmp_path, dirs):
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        """
+        import threading, time
+        threading.stack_size(256 * 1024)
+        started = 0
+        try:
+            for _ in range(64):
+                threading.Thread(target=time.sleep, args=(2,), daemon=True).start()
+                started += 1
+        except RuntimeError:
+            pass
+        print(started)
+        """,
+    )
+
+    result = BubblewrapSandbox(tasks_limit=16).run(script, snapshot, out, TIMEOUT)
+
+    assert result.exit_code == 0, result.stderr
+    assert 0 < int(result.stdout) < 16
+
+
+@needs_bwrap
+def test_the_script_does_not_see_the_address_of_the_user_manager(tmp_path, dirs):
+    """The launcher needs ``XDG_RUNTIME_DIR``; the script still gets an empty environment."""
+    snapshot, out = dirs
+    script = write_script(tmp_path, "import json, os\nprint(json.dumps(sorted(os.environ)))")
+
+    result = BubblewrapSandbox().run(script, snapshot, out, TIMEOUT)
+
+    assert result.exit_code == 0, result.stderr
+    # PWD comes from bwrap; LC_CTYPE is set by Python itself, coercing the C locale (PEP 538)
+    assert set(json.loads(result.stdout)) <= {"PWD", "LC_CTYPE"}
+
+
+@needs_bwrap
+@pytest.mark.parametrize("dropped", ["MemoryMax", "TasksMax"])
+def test_the_self_test_refuses_a_host_where_a_cgroup_limit_does_not_apply(monkeypatch, dropped):
+    real_options = sandbox_module.scope_options
+
+    def without_limit(memory_limit: int, tasks_limit: int) -> list[str]:
+        return [o for o in real_options(memory_limit, tasks_limit) if dropped not in o]
+
+    monkeypatch.setattr(sandbox_module, "scope_options", without_limit)
+    monkeypatch.setattr(sandbox_module, "_PROVEN", set())
+
+    problem = sandbox_module._probe(sandbox_module.BWRAP, sandbox_module.PRLIMIT)
+
+    assert problem is not None
+
+
 @needs_bwrap
 def test_standard_library_imports_still_work(tmp_path, dirs):
     snapshot, out = dirs
@@ -734,6 +977,43 @@ def test_linux_without_bwrap_refuses(on_linux, monkeypatch, tmp_path, dirs):
     assert_refuses(make_sandbox(), tmp_path, dirs)
 
 
+def test_linux_without_systemd_run_refuses(on_linux, monkeypatch, tmp_path, dirs):
+    monkeypatch.setattr(sandbox_module, "BWRAP", "/usr/bin/true")
+    monkeypatch.setattr(sandbox_module, "PRLIMIT", "/usr/bin/true")
+    monkeypatch.setattr(sandbox_module, "SYSTEMD_RUN", str(tmp_path / "no-systemd-run"))
+
+    assert_refuses(make_sandbox(), tmp_path, dirs)
+
+
+def test_the_sandbox_runs_in_a_user_scope_with_memory_swap_and_task_limits():
+    options = sandbox_module.scope_options(512 * MIB, 32)
+
+    assert options[:3] == ["--user", "--scope", "--quiet"]
+    assert "--property=MemoryMax=536870912" in options
+    assert "--property=MemorySwapMax=0" in options
+    assert "--property=TasksMax=32" in options
+    assert options[-1] == "--"
+
+
+@pytest.mark.parametrize("limits", [{"memory_limit": 0}, {"tasks_limit": 0}])
+def test_limits_must_be_positive(limits):
+    with pytest.raises(ValueError):
+        BubblewrapSandbox(**limits)
+
+
+def test_the_launcher_gets_only_the_address_of_the_user_manager(monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/4242")
+    monkeypatch.setenv("FAKE_CREDENTIAL", FAKE_CREDENTIAL)
+
+    assert sandbox_module.manager_env() == {"XDG_RUNTIME_DIR": "/run/user/4242"}
+
+
+def test_without_a_runtime_dir_the_launcher_uses_the_users_own(monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+
+    assert sandbox_module.manager_env() == {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}"}
+
+
 def test_linux_without_prlimit_refuses(on_linux, monkeypatch, tmp_path, dirs):
     monkeypatch.setattr(sandbox_module, "BWRAP", "/usr/bin/true")
     monkeypatch.setattr(sandbox_module, "PRLIMIT", str(tmp_path / "no-prlimit"))
@@ -741,13 +1021,14 @@ def test_linux_without_prlimit_refuses(on_linux, monkeypatch, tmp_path, dirs):
     assert_refuses(make_sandbox(), tmp_path, dirs)
 
 
-@pytest.mark.skipif(not os.access("/usr/bin/false", os.X_OK), reason="needs /usr/bin/false")
+@pytest.mark.skipif(not os.access("/usr/bin/true", os.X_OK), reason="needs /usr/bin/true")
 def test_linux_refuses_when_the_self_test_does_not_prove_isolation(
     on_linux, monkeypatch, tmp_path, dirs
 ):
-    """Both binaries exist, but a probe run fails (as when user namespaces are blocked)."""
-    monkeypatch.setattr(sandbox_module, "BWRAP", "/usr/bin/true")
-    monkeypatch.setattr(sandbox_module, "PRLIMIT", "/usr/bin/false")
+    """Every binary exists, but a probe run proves nothing (as when user namespaces are blocked
+    or no user manager is reachable)."""
+    for name in ("BWRAP", "PRLIMIT", "SYSTEMD_RUN"):
+        monkeypatch.setattr(sandbox_module, name, "/usr/bin/true")
 
     assert bubblewrap_unavailable() is not None
     assert_refuses(make_sandbox(), tmp_path, dirs)

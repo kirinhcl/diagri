@@ -146,7 +146,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 - **装配。** 同一文件里的 `make_sandbox` 选择后端；`runtime.py` 里的 `make_runtime_sandbox` 带着运行时的禁读列表调用它。没有可用后端时返回 `RefusingSandbox`，也就是什么都不运行。这个兜底要保留。
 - **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 macOS 测试和 [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 Linux 测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止。
 
-现在有两个后端：macOS 上的 `SeatbeltSandbox` 和 Linux 上的 `BubblewrapSandbox`。Linux 后端需要 `/usr/bin/bwrap` 和 `/usr/bin/prlimit`，并且每个进程先用一个探测脚本证明自己确实隔离；做不到时分析脚本会被拒绝，日志里写明原因。
+现在有两个后端：macOS 上的 `SeatbeltSandbox` 和 Linux 上的 `BubblewrapSandbox`。Linux 后端需要 `/usr/bin/bwrap`、`/usr/bin/prlimit` 和 `/usr/bin/systemd-run`，每个脚本都在一个临时的用户 scope 里运行，它的 cgroup 限制内存（4 GiB，不用交换区）和进程加线程数（256）；每个进程先用一个探测脚本证明自己确实隔离，并且 cgroup 正好在两个上限处拦住探测脚本，而不只是在某处拦住它；做不到时分析脚本会被拒绝，日志里写明原因。
 
 ### 新增控制台页面
 

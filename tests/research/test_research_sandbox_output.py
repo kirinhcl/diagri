@@ -249,3 +249,29 @@ def test_a_mount_that_would_expose_everything_or_a_denied_root_is_refused(run_pa
         bubblewrap_args(read_only=[root], deny_read=[Path.home()], **run_paths)
 
     assert caught.value.code == "sandbox_unavailable"
+
+
+@pytest.mark.parametrize("holder", ["read_only", "snapshot", "out"])
+def test_no_mount_may_hold_the_user_managers_sockets(run_paths, tmp_path, holder):
+    """Inside ``XDG_RUNTIME_DIR`` lies the socket of the user's systemd manager, which would
+    start any command for the script outside the sandbox."""
+    install = tmp_path / "install"
+    install.mkdir()
+    folder = install if holder == "read_only" else run_paths[holder]
+    runtime = folder / "run" / "user" / "1001"
+
+    with pytest.raises(Denied) as caught:
+        bubblewrap_args(read_only=[install], deny_read=[], hidden=[runtime], **run_paths)
+
+    assert caught.value.code == "sandbox_unavailable"
+
+
+def test_a_mount_beside_the_user_managers_sockets_is_allowed(run_paths, tmp_path):
+    install = tmp_path / "install"
+    install.mkdir()
+
+    args = bubblewrap_args(
+        read_only=[install], deny_read=[], hidden=[tmp_path / "run" / "user" / "1001"], **run_paths
+    )
+
+    assert str(install) in args
