@@ -136,6 +136,7 @@ export default {
   "finding.uncataloged_card": "证据卡未登记变量",
   "finding.exploratory_finding": "探索性发现",
   "finding.treatment_not_applied": "未执行分配的处理",
+  "finding.measurement_task_missing": "缺少测量任务",
   "finding.unknown_treatment": "未知处理",
   "finding.missing_control": "缺少对照",
   "finding.no_replication": "重复不足",

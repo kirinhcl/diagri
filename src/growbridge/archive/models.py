@@ -370,7 +370,13 @@ class ManualTask(Model):
     """
 
     id: str
-    kind: TaskKind
+    # the description reaches the planner through the run sheet tools' input schemas
+    kind: TaskKind = Field(
+        description='"irrigation": watering, by hand or as a pump run of "seconds". '
+        '"measurement": a person on site measures and enters a value; every protocol variable '
+        'recorded by hand needs one. "photo": a person takes a picture; it records no value, '
+        "so it never stands in for a measurement."
+    )
     at: str = Field(pattern=TIME_OF_DAY)
     make_up_allowed: bool = False
     seconds: float | None = Field(default=None, gt=0, le=MAX_PLANNED_IRRIGATION_SECONDS)

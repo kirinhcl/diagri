@@ -130,6 +130,8 @@ CODES: dict[str, dict[str, Code]] = {
         "seed_mismatch.differs": Code(),
         "treatment_not_applied": Code(("round", "treatment", "treatment_id", "problems")),
         "treatment_not_applied.none": Code(("round", "treatments", "treatment_ids")),
+        # variables: {"label_en", "label_zh"} each, so the console names them in its language
+        "measurement_task_missing": Code(("variables", "variable_ids")),
     },
     "receipt": {
         "not_sent": Code(),

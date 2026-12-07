@@ -115,6 +115,8 @@ const EXACT = {
   channels: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "channel", x) : DASH)),
   problems: listOf(problem),
   treatments: listOf((ctx, x) => quote(ctx, x)),
+  // catalog variables the server sends with both labels: the viewer's language, else English
+  variables: listOf((ctx, x) => quote(ctx, ctx.lang === "zh" && isText(x?.label_zh) ? x.label_zh : x?.label_en)),
   fraction: guarded(isNum, (ctx, v) => `${formatNumber(v * PERCENT, 0, ctx.lang)}%`),
   device_unit: guarded(isText, (ctx, v) => unitText(v)),
   rule_unit: guarded(isText, (ctx, v) => unitText(v)),

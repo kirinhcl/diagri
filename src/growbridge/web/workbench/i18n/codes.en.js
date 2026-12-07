@@ -136,6 +136,7 @@ export default {
   "finding.uncataloged_card": "Card not in the catalog",
   "finding.exploratory_finding": "Exploratory finding",
   "finding.treatment_not_applied": "Allocated treatment not applied",
+  "finding.measurement_task_missing": "No measurement task",
   "finding.unknown_treatment": "Unknown treatment",
   "finding.missing_control": "Missing control",
   "finding.no_replication": "Too few replicates",

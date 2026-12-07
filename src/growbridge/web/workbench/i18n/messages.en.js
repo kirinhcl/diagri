@@ -309,6 +309,10 @@ export default {
     "The run sheet applies none of the protocol's treatments ({treatments}).",
   "msg.finding.treatment_not_applied.none.action":
     "Add timed actions for the levels of the treatment this round needs.",
+  "msg.finding.measurement_task_missing":
+    "The protocol records {variables} by hand, but the run sheet has no measurement task, so no value of it is recorded in this stage.",
+  "msg.finding.measurement_task_missing.action":
+    "Add a measurement task at the time the protocol measures it; a photo task records no value.",
   "msg.receipt.not_sent": "The command was never sent, so the device is unchanged.",
   "msg.receipt.not_sent.action": "Check the connection, then try again.",
   "msg.receipt.device_rejected": "The device refused the command, so it is unchanged.",

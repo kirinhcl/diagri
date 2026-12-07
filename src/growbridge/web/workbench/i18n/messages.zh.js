@@ -270,6 +270,10 @@ export default {
     "运行单没有实现协议里的任何一个处理（{treatments}）。",
   "msg.finding.treatment_not_applied.none.action":
     "为这一轮需要的处理的每个档位加上定时动作。",
+  "msg.finding.measurement_task_missing":
+    "协议要人工记录{variables}，但运行单里没有测量任务，所以这一阶段不会记录它的数值。",
+  "msg.finding.measurement_task_missing.action":
+    "在协议测量它的时间加一个测量任务；拍照任务不记录数值。",
   "msg.receipt.not_sent": "指令没有发出去，设备没有变化。",
   "msg.receipt.not_sent.action": "检查连接后重试。",
   "msg.receipt.device_rejected": "设备拒收了指令，设备没有变化。",
