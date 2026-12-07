@@ -111,7 +111,7 @@ A measurement is refused (the whole export is refused) when its name is not in t
 
 ### `actions.csv` and `interventions.csv`
 
-`actions.csv`: `request_id`, `channel`, `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes` and `operator`. The `trigger` is cleaned: see [Free text](#free-text-and-names).
+`actions.csv`: `request_id`, `channel`, `outlet` (the power outlet a switch request turned on or off, its `planned_level` 1 for on and 0 for off; empty for every other request), `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes` and `operator`. The `trigger` is cleaned: see [Free text](#free-text-and-names).
 
 `interventions.csv`: `id`, `time`, `stage_id`, `kind`, `detail` (what the system recorded, as JSON with sorted keys) and `operator`.
 
