@@ -110,6 +110,7 @@ export default {
   "finding.device_owned_write": "写入设备自控的通道",
   "finding.pump_action": "自动启动水泵",
   "finding.level_range": "档位超出范围",
+  "finding.level_below_minimum": "低于控制器最低档位",
   "finding.pump_device_owned": "水泵未由主机控制",
   "finding.unknown_sensor": "未知传感器",
   "finding.unit_mismatch": "单位不符",

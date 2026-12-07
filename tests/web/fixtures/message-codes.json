@@ -276,6 +276,17 @@
       ],
       "action": true
     },
+    "level_below_minimum": {
+      "params": [
+        "source_kind",
+        "source",
+        "channel",
+        "level",
+        "min",
+        "max"
+      ],
+      "action": true
+    },
     "pump_device_owned": {
       "params": [],
       "action": true

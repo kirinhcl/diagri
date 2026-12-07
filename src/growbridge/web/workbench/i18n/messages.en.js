@@ -138,6 +138,10 @@ export default {
     "{source_kind} {source} sets a level the device does not accept. {channel}: {level}, outside the range {min} to {max}.",
   "msg.finding.level_range.action":
     "Change it to a level inside that range.",
+  "msg.finding.level_below_minimum":
+    "{source_kind} {source} sets a level the controller does not hold. {channel}: {level}, but it runs only from {min}, so it would run at {min} instead and the stage would pause.",
+  "msg.finding.level_below_minimum.action":
+    "Use 0 (off) or a level from {min} to {max}.",
   "msg.finding.pump_device_owned":
     "The run sheet leaves the pump to the device timer or leaves it out, but the pump must be host-controlled.",
   "msg.finding.pump_device_owned.action":

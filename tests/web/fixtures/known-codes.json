@@ -31,7 +31,7 @@
     "auto_resume_pending", "auto_resumed", "auto_resume_expired", "auto_irrigation_missed"
   ],
   "finding": [
-    "device_owned_write", "pump_action", "level_range", "pump_device_owned", "unknown_sensor", "unit_mismatch",
+    "device_owned_write", "pump_action", "level_range", "level_below_minimum", "pump_device_owned", "unknown_sensor", "unit_mismatch",
     "humidity_exhaust_only", "rule_conflict", "safety_conflict", "sampling", "duration", "wait",
     "missing_tolerance", "manual_task", "no_evidence", "unverified_source", "uncalibrated",
     "superseded_source", "retracted_source", "dependency_invalid_source", "contested_source", "pending_relation",

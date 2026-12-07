@@ -100,6 +100,10 @@ export default {
     "{source_kind}{source}把{channel}设为{level}，超出设备接受的范围（{min}到{max}）。",
   "msg.finding.level_range.action":
     "改成这个范围内的档位。",
+  "msg.finding.level_below_minimum":
+    "{source_kind}{source}把{channel}设为{level}，但控制器只从{min}起运行它：实际会以{min}运行，阶段会暂停。",
+  "msg.finding.level_below_minimum.action":
+    "改成 0（关）或{min}到{max}之间的档位。",
   "msg.finding.pump_device_owned":
     "运行单把水泵留给设备的定时器，或者没写水泵，但水泵必须由主机控制。",
   "msg.finding.pump_device_owned.action":

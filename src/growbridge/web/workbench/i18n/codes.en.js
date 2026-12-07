@@ -110,6 +110,7 @@ export default {
   "finding.device_owned_write": "Writes a device-run channel",
   "finding.pump_action": "Starts the pump automatically",
   "finding.level_range": "Level out of range",
+  "finding.level_below_minimum": "Below the controller's minimum",
   "finding.pump_device_owned": "Pump not host-controlled",
   "finding.unknown_sensor": "Unknown sensor",
   "finding.unit_mismatch": "Unit mismatch",

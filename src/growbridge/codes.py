@@ -78,6 +78,7 @@ CODES: dict[str, dict[str, Code]] = {
         "device_owned_write": Code(("source_kind", "source", "channel")),
         "pump_action": Code(("source_kind", "source")),
         "level_range": Code(("source_kind", "source", "channel", "level", "min", "max")),
+        "level_below_minimum": Code(("source_kind", "source", "channel", "level", "min", "max")),
         "pump_device_owned": Code(),
         "unknown_sensor": Code(("rule", "sensor")),
         "unit_mismatch": Code(("rule", "sensor", "device_unit", "rule_unit")),
