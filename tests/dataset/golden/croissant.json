@@ -237,7 +237,7 @@
       "contentUrl": "actions.csv",
       "encodingFormat": "text/csv",
       "name": "actions.csv",
-      "sha256": "1c970048720cfb435fac511dbab7eb36386575f03e665303cbe45d12f8cee084"
+      "sha256": "7afbb12ff95a96f145d96b6be0b085e31d3f28092dbbd17a15c48ebe3ec76784"
     },
     {
       "@id": "interventions.csv",
@@ -263,7 +263,7 @@
     "@type": "prov:Entity",
     "description": "DiAGRI snapshot; sha256 is the digest of its manifest.json.",
     "identifier": "snap_0004",
-    "sha256": "a28bb41acaca1545b9311ae1aa9b3f7b1890815a8ca8f15c08c93876f65c9d41"
+    "sha256": "953b0b517b4a1b3af5ed4d4ceb3b140d0e260abf7e9eb5ba7372caf919a792d0"
   },
   "prov:wasGeneratedBy": {
     "@type": "prov:Activity",
@@ -1643,6 +1643,21 @@
           }
         },
         {
+          "@id": "actions/outlet",
+          "@type": "cr:Field",
+          "dataType": "sc:Integer",
+          "description": "Power outlet this request switched; planned_level 1 is on, 0 is off. Empty for a level write.",
+          "name": "outlet",
+          "source": {
+            "extract": {
+              "column": "outlet"
+            },
+            "fileObject": {
+              "@id": "actions.csv"
+            }
+          }
+        },
+        {
           "@id": "actions/state",
           "@type": "cr:Field",
           "dataType": "sc:Text",
@@ -1676,7 +1691,7 @@
           "@id": "actions/planned_level",
           "@type": "cr:Field",
           "dataType": "sc:Integer",
-          "description": "Level the request asked for. Empty when not a level.",
+          "description": "Level the request asked for (1 on, 0 off for an outlet switch). Empty when not a level.",
           "name": "planned_level",
           "source": {
             "extract": {
