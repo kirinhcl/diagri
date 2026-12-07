@@ -676,6 +676,18 @@
         "mode"
       ],
       "action": true
+    },
+    "outlet_settled_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": false
+    },
+    "outlet_settled_not_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": true
     }
   },
   "task_end": {
@@ -696,6 +708,10 @@
     "pump_off_watchdog": {
       "params": [],
       "action": true
+    },
+    "pump_off_command": {
+      "params": [],
+      "action": false
     },
     "edge_pump_off": {
       "params": [

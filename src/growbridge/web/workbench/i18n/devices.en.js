@@ -34,6 +34,8 @@ export default {
   "devices.outlet.none": "Not in use",
   "devices.outlet.offTitle": "Switch off {outlet}?",
   "devices.outlet.offLine": "The device on this outlet has no power until you switch it on again.",
+  "devices.outlet.offSafety": "While it is off, safety rules cannot run it either.",
+  "devices.outlet.offWarning": "{outlet}: the power outlet is off. Safety rules cannot run it until it is switched on.",
   "devices.pump": "Pump",
   "devices.pump.seconds": "Seconds (at most {max})",
   "devices.pump.secondsFirst": "Enter a number of seconds above 0 and at most {max}.",

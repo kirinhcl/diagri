@@ -32,6 +32,32 @@ async def test_switching_the_exhaust_outlet_on(rig):
     assert rig.sim.config["outlet"]["O2"]["modeType"] == 0
 
 
+async def settle_lost_switch(rig, on, after=None):
+    """Switch O2 with every reply lost, optionally change the device, then settle by read-back."""
+    rig.sim.lose_replies = True
+    await rig.service.submit(rig.request(hand_right(rig), Channel.EXHAUST, int(on), "o", outlet=2))
+    rig.sim.lose_replies = False
+    if after is not None:
+        rig.sim.external_change("outlet", "O2", mOnOff=after)
+    await rig.service.reconcile_unsettled()
+    return rig.service.receipt("o")
+
+
+async def test_a_lost_outlet_switch_is_settled_by_the_outlet_not_the_module_level(rig):
+    rig.sim.external_change("outlet", "O2", mOnOff=0)  # the exhaust module stays at level 25
+
+    record = await settle_lost_switch(rig, on=True)
+
+    assert record.settled_at is not None
+    assert (record.error_code, record.error_params) == ("outlet_settled_applied", {"outlet": 2})
+
+
+async def test_a_lost_outlet_switch_the_device_did_not_keep_is_settled_not_applied(rig):
+    record = await settle_lost_switch(rig, on=False, after=1)
+
+    assert (record.error_code, record.error_params) == ("outlet_settled_not_applied", {"outlet": 2})
+
+
 async def test_switching_an_outlet_off_leaves_the_module_alone(rig):
     blower = dict(rig.sim.config["device"]["blower"])
     right = hand_right(rig)

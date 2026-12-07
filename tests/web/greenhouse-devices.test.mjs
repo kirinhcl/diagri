@@ -7,7 +7,7 @@ import en from "../../src/growbridge/web/workbench/i18n/devices.en.js";
 import zh from "../../src/growbridge/web/workbench/i18n/devices.zh.js";
 import { devicesSection, hasDevices } from "../../src/growbridge/web/workbench/pages/greenhouse-devices.js";
 import { hrefFor } from "../../src/growbridge/web/workbench/router.js";
-import { answerNextDialog, assertNoPendingDialogAnswers, resetDialogs } from "./support/dialogs.mjs";
+import { answerNextDialog, assertNoPendingDialogAnswers, openDialogs, resetDialogs } from "./support/dialogs.mjs";
 import { visibleText } from "./support/leaks.mjs";
 import { FIXTURES, renderPage, testCtx } from "./support/render-page.mjs";
 
@@ -54,6 +54,24 @@ test("closed reason replaces the controls", async () => {
   assert.match(visibleText(running), /A stage is running in this greenhouse/);
   const link = descendants(running).find((el) => el.nodeName === "A");
   assert.equal(link.getAttribute("href"), hrefFor("stage", { stageId: "stage-1" }));
+});
+
+test("a closed panel still says which power outlets are off", () => {
+  const ctx = testCtx({ lang: "en" });
+  for (const view of [closed("hand_not_taken"), closed("devices_stage_running", { stage_id: "stage-1" })]) {
+    const text = visibleText(devicesSection(ctx, ROW, view));
+    assert.match(text, /O3 Fan: the power outlet is off\. Safety rules cannot run it until it is switched on\./);
+    assert.doesNotMatch(text, /O2 Exhaust: the power outlet is off/);
+  }
+});
+
+test("an outlet whose state was not read offers to switch it on, the direction that keeps air moving", () => {
+  const ctx = testCtx({ lang: "en" });
+  const unread = { ...VIEW, outlets: VIEW.outlets.map((outlet) => (outlet.number === 2 ? { ...outlet, on: null } : outlet)) };
+  const element = devicesSection(ctx, ROW, unread);
+
+  const labels = buttons(element).map((el) => el.getAttribute("aria-label")).filter(Boolean);
+  assert.ok(labels.includes("O2 Exhaust: switch on"), labels.join(", "));
 });
 
 test("taking and handing back read the whole page again, so the device tests follow", async () => {
@@ -111,8 +129,12 @@ test("switching an outlet off asks first", async () => {
   const element = devicesSection(ctx, ROW, VIEW);
   const off = button(element, "Switch off");
 
-  answerNextDialog(false);
   off.dispatchEvent(new Event("click"));
+  await flush();
+  const [dialog] = openDialogs();
+  assert.match(dialog.textContent, /Switch off O2 Exhaust\?/);
+  assert.match(dialog.textContent, /safety rules cannot run it either/);
+  answerNextDialog(false);
   await flush();
   assert.equal(posts(ctx).length, 0);
 

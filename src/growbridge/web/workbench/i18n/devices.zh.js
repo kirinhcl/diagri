@@ -34,6 +34,8 @@ export default {
   "devices.outlet.none": "未使用",
   "devices.outlet.offTitle": "关闭 {outlet}？",
   "devices.outlet.offLine": "这个插座上的设备会断电，直到你再次打开。",
+  "devices.outlet.offSafety": "插座关着时，安全规则也无法启动这个设备。",
+  "devices.outlet.offWarning": "{outlet}：电源插座关着。打开之前，安全规则无法启动这个设备。",
   "devices.pump": "水泵",
   "devices.pump.seconds": "秒数（最多 {max}）",
   "devices.pump.secondsFirst": "请输入大于 0、不超过 {max} 的秒数。",

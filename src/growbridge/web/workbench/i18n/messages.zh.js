@@ -300,6 +300,9 @@ export default {
   "msg.receipt.settled_not_applied":
     "读回发现{channel}在{level}，模式是 {mode}，指令没有生效。",
   "msg.receipt.settled_not_applied.action": "需要的话重新提交。",
+  "msg.receipt.outlet_settled_applied": "读回确认电源插座 O{outlet} 已按要求开关，指令已生效。",
+  "msg.receipt.outlet_settled_not_applied": "读回发现电源插座 O{outlet} 没有按要求开关，指令没有生效。",
+  "msg.receipt.outlet_settled_not_applied.action": "检查一下这个插座，需要的话再开关一次。",
   "msg.task_end.handover": "控制权交接了，浇水提前结束。",
   "msg.task_end.protection_write": "安全保护接管了{channel}，浇水提前结束。",
   "msg.task_end.protection_write.action": "查一下保护为什么动作。",
@@ -307,6 +310,7 @@ export default {
   "msg.task_end.pump_off_interlock.action": "查一下联锁为什么动作。",
   "msg.task_end.pump_off_watchdog": "水泵看门狗关了水泵，浇水提前结束。",
   "msg.task_end.pump_off_watchdog.action": "查一下看门狗为什么动作。",
+  "msg.task_end.pump_off_command": "一条关闭水泵的指令让浇水提前结束了。",
   "msg.task_end.edge_pump_off": "边缘设备与服务器断开时，于 {off_at}（边缘设备的时钟）关了水泵，浇水提前结束。",
   "msg.task_end.edge_pump_off.action": "检查到边缘设备的连接；植物需要的话手动补浇。",
   "msg.task_end.pump_off_unconfirmed": "没有确认水泵已关，水泵可能还开着；联锁已锁住水泵。",

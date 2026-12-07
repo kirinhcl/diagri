@@ -352,6 +352,11 @@ export default {
   "msg.receipt.settled_not_applied":
     "{channel}: a read-back found it at {level} in mode {mode}, so the command did not take effect.",
   "msg.receipt.settled_not_applied.action": "Submit it again if it is still needed.",
+  "msg.receipt.outlet_settled_applied":
+    "Power outlet O{outlet}: a read-back found it switched as asked, so the command took effect.",
+  "msg.receipt.outlet_settled_not_applied":
+    "Power outlet O{outlet}: a read-back did not find it switched as asked, so the command did not take effect.",
+  "msg.receipt.outlet_settled_not_applied.action": "Look at the outlet, and switch it again if it is still needed.",
   "msg.task_end.handover": "Control was handed over, so the irrigation ended early.",
   "msg.task_end.protection_write":
     "{channel}: a safety protection took over, so the irrigation ended early.",
@@ -360,6 +365,7 @@ export default {
   "msg.task_end.pump_off_interlock.action": "Find out why the interlock acted.",
   "msg.task_end.pump_off_watchdog": "The pump watchdog switched the pump off, so the irrigation ended early.",
   "msg.task_end.pump_off_watchdog.action": "Find out why the watchdog acted.",
+  "msg.task_end.pump_off_command": "A pump-off command ended the irrigation early.",
   "msg.task_end.edge_pump_off":
     "The edge switched the pump off at {off_at} (edge clock) when it lost the server, so the irrigation ended early.",
   "msg.task_end.edge_pump_off.action": "Check the link to the edge; water by hand if the plants need it.",

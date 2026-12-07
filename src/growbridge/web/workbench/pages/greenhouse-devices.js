@@ -173,12 +173,12 @@ function outletState(ctx, on) {
 
 function switchButton(panel, view, outlet, name) {
   const { ctx } = panel;
-  const turnOn = outlet.on === false;
+  const turnOn = outlet.on !== true; // unread too: off would cut the device's air and its safety rules
   const label = ctx.t(turnOn ? "devices.outlet.switchOn" : "devices.outlet.switchOff");
   const aria = ctx.t(turnOn ? "devices.outlet.switchOnLabel" : "devices.outlet.switchOffLabel", { outlet: name });
   const send = async () => {
     if (!turnOn) {
-      const lines = [ctx.t("devices.outlet.offLine")];
+      const lines = [ctx.t("devices.outlet.offLine"), ctx.t("devices.outlet.offSafety")];
       if (!(await confirmAction(ctx.t, { title: ctx.t("devices.outlet.offTitle", { outlet: name }), lines, confirmLabel: label }))) return;
     }
     await panel.run(() => panel.post(`/devices/outlet/${outlet.number}`, { on: turnOn }, aria));
@@ -254,10 +254,17 @@ function actionsList(ctx, view) {
   return h("div", {}, h("h4", { text: ctx.t("devices.recent") }), list);
 }
 
+// A switch outlet read as off, shown however the panel is open: its device cannot run, not even
+// for a safety rule, and no other page shows the outlets.
+function offWarnings(ctx, view) {
+  const off = (view.outlets || []).filter((outlet) => outlet.role === "switch" && outlet.on === false);
+  return off.map((outlet) => note(ctx.t("devices.outlet.offWarning", { outlet: outletName(ctx, outlet.number, outlet.channel) })));
+}
+
 function content(panel, view) {
   const { ctx } = panel;
   if (!view) return [note(ctx.t("devices.unavailable")), refreshButton(panel)];
-  if (view.mode === "closed") return closedBody(panel, view);
+  if (view.mode === "closed") return [...offWarnings(ctx, view), ...closedBody(panel, view)];
   return [modeLine(panel, view), ...controls(panel, view), actionsList(ctx, view), refreshButton(panel)];
 }
 

@@ -39,6 +39,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
 from growbridge.ports import (
     ActionRequest,
@@ -396,6 +397,9 @@ class ControlService:
                 params={"channel": request.channel.value},
             )
             self._supersede_queued(request.channel)
+        elif request.channel is Channel.PUMP and request.level == 0:
+            # the pump goes off now, so the run it interrupts must not count the rest as run
+            self._end_cycle(f"pump off: {request.trigger}", code="pump_off_command")
         record = rights.intent(request, right, request.level, self.clock.now())
         self._save(record, fingerprint)
         urgent = right.kind is RightKind.PROTECTION
@@ -750,20 +754,10 @@ class ControlService:
             for record in self.ledger.unsettled():
                 if record.channel is Channel.PUMP:
                     continue
-                level, mode = state.levels.get(record.channel), state.modes.get(record.channel)
-                applied = level == record.planned_level and mode == 0
-                verdict = "applied" if applied else "not applied"
-                params = {"channel": record.channel.value, "level": level}
-                if not applied:
-                    params["mode"] = mode
-                note = f"settled by read-back: {verdict} (level {level}, mode {mode})"
+                applied, coded, seen = readback_verdict(record, state)
+                note = f"settled by read-back: {'applied' if applied else 'not applied'} ({seen})"
                 error = f"{record.error}; {note}" if record.error else note
-                update = {
-                    "settled_at": self.clock.now(),
-                    "error": error,
-                    "error_code": "settled_applied" if applied else "settled_not_applied",
-                    "error_params": params,
-                }
+                update = {"settled_at": self.clock.now(), "error": error, **coded}
                 settled.append(record.model_copy(update=update))
                 self.ledger.update_action(settled[-1])
         self._publish(settled)
