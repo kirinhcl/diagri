@@ -25,7 +25,7 @@ COLUMNS = {
         "position layout_version variable_id value method operator"
     ).split(),
     "actions.csv": (
-        "request_id channel state trigger planned_level confirmed_level created_at sent_at "
+        "request_id channel outlet state trigger planned_level confirmed_level created_at sent_at "
         "confirmed_at ran_seconds error_code ended_early_code supersedes operator"
     ).split(),
     "interventions.csv": "id time stage_id kind detail operator".split(),

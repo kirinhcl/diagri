@@ -1,5 +1,6 @@
 import codes from "./codes.en.js";
 import denials from "./denials.en.js";
+import devices from "./devices.en.js";
 import evidence from "./evidence.en.js";
 import forms from "./forms.en.js";
 import guide from "./guide.en.js";
@@ -12,6 +13,7 @@ export default {
   ...forms,
   ...guide,
   ...evidence,
+  ...devices,
   "app.title": "DiAGRI Workbench",
   "app.subtitle": "Workbench",
   "common.hello": "Hello, {name}",

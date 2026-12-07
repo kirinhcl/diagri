@@ -47,6 +47,7 @@ READ_RULES: dict[str, str] = {
     "/wb/stages/{stage_id}/run-sheet": "stage",
     "/wb/greenhouses": "self",
     "/wb/greenhouses/{greenhouse_id}/tests": "device",  # that greenhouse's holder
+    "/wb/greenhouses/{greenhouse_id}/devices": "device",  # that greenhouse's holder
     "/wb/admin/operators": "admin",
     "/wb/admin/locks": "admin",
 }

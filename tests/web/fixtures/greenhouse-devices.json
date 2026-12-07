@@ -1,0 +1,137 @@
+{
+ "greenhouse_id": "gh-01",
+ "mode": "hand",
+ "refusal": null,
+ "session": {
+  "session_id": "hand_5f2c0d9e",
+  "greenhouse_id": "gh-01",
+  "device_id": "SIMULATED",
+  "operator": "dev",
+  "right_number": 1,
+  "started_at": 1794821400.0,
+  "ended_at": null,
+  "end_reason": null,
+  "ended_by": null
+ },
+ "stage_id": null,
+ "state": {
+  "levels": {
+   "light": 60,
+   "exhaust": 30,
+   "fan": 4
+  },
+  "modes": {},
+  "at": 1794821470.0,
+  "outlets": {
+   "1": true,
+   "2": true,
+   "3": false,
+   "4": false,
+   "5": false
+  }
+ },
+ "state_error": null,
+ "outlets": [
+  {
+   "number": 1,
+   "role": "with_light",
+   "channel": "light",
+   "on": true
+  },
+  {
+   "number": 2,
+   "role": "switch",
+   "channel": "exhaust",
+   "on": true
+  },
+  {
+   "number": 3,
+   "role": "switch",
+   "channel": "fan",
+   "on": false
+  },
+  {
+   "number": 4,
+   "role": "pump",
+   "channel": "pump",
+   "on": false
+  },
+  {
+   "number": 5,
+   "role": "none",
+   "channel": null,
+   "on": false
+  }
+ ],
+ "ranges": {
+  "light": [
+   0,
+   100
+  ],
+  "exhaust": [
+   0,
+   100
+  ],
+  "fan": [
+   0,
+   10
+  ]
+ },
+ "max_pump_seconds": 5,
+ "pump_cooldown_seconds": 60,
+ "protected": [],
+ "actions": [
+  {
+   "request_id": "hand-req-002",
+   "state": "confirmed",
+   "channel": "fan",
+   "planned_level": 0,
+   "right_number": 1,
+   "right_kind": "hand",
+   "trigger": "hand:hand_5f2c0d9e",
+   "created_at": 1794821460.0,
+   "operator": "dev",
+   "experiment_id": null,
+   "stage_id": null,
+   "sent_at": 1794821460.0,
+   "confirmed_at": 1794821462.0,
+   "confirmed_level": 0,
+   "error": null,
+   "error_code": null,
+   "error_params": {},
+   "supersedes": null,
+   "settled_at": 1794821462.0,
+   "ran_seconds": null,
+   "ended_early": null,
+   "ended_early_code": null,
+   "ended_early_params": {},
+   "outlet": 3
+  },
+  {
+   "request_id": "hand-req-001",
+   "state": "confirmed",
+   "channel": "light",
+   "planned_level": 60,
+   "right_number": 1,
+   "right_kind": "hand",
+   "trigger": "hand:hand_5f2c0d9e: brighter",
+   "created_at": 1794821430.0,
+   "operator": "dev",
+   "experiment_id": null,
+   "stage_id": null,
+   "sent_at": 1794821430.0,
+   "confirmed_at": 1794821432.0,
+   "confirmed_level": 60,
+   "error": null,
+   "error_code": null,
+   "error_params": {},
+   "supersedes": null,
+   "settled_at": 1794821432.0,
+   "ran_seconds": null,
+   "ended_early": null,
+   "ended_early_code": null,
+   "ended_early_params": {},
+   "outlet": null
+  }
+ ]
+}

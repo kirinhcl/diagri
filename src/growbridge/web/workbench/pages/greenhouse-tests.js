@@ -137,6 +137,7 @@ function unsettledBlock(ctx, row) {
 
 function body(ctx, row) {
   if (row.test_unsettled) return unsettledBlock(ctx, row);
+  if (row.test_by_hand) return [note(ctx.t("devices.testsByHand"))];
   if (!row.testable) return [note(ctx.t("greenhouses.tests.busy"))];
   return [note(ctx.t("greenhouses.tests.lead")), ...testButtons(ctx, row)];
 }

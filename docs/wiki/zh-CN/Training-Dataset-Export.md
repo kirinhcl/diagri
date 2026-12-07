@@ -111,7 +111,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 ### `actions.csv` 和 `interventions.csv`
 
-`actions.csv`：`request_id`、`channel`、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
+`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
 
 `interventions.csv`：`id`、`time`、`stage_id`、`kind`、`detail`（系统记录的内容，JSON，键有序）和 `operator`。
 

@@ -702,6 +702,18 @@
         "mode"
       ],
       "action": true
+    },
+    "outlet_settled_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": false
+    },
+    "outlet_settled_not_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": true
     }
   },
   "task_end": {
@@ -722,6 +734,10 @@
     "pump_off_watchdog": {
       "params": [],
       "action": true
+    },
+    "pump_off_command": {
+      "params": [],
+      "action": false
     },
     "edge_pump_off": {
       "params": [
@@ -1425,6 +1441,14 @@
     "restore_invalid": {
       "params": [
         "detail"
+      ],
+      "action": true,
+      "of": "param"
+    },
+    "outlet_not_switchable": {
+      "params": [
+        "outlet",
+        "role"
       ],
       "action": true,
       "of": "param"
@@ -2616,6 +2640,57 @@
       "params": [
         "greenhouse_id",
         "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_not_local": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_stage_running": {
+      "params": [
+        "greenhouse_id",
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_not_idle": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_not_taken": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_taken": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_protected": {
+      "params": [
+        "greenhouse_id",
+        "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_open": {
+      "params": [
+        "greenhouse_id"
       ],
       "action": true,
       "of": "state"

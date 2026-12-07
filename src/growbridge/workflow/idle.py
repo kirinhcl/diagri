@@ -32,6 +32,7 @@ class IdleCare:
         self._right: int | None = None
         self._starts = 0  # stage starts handing rights back right now
         self._tests = 0  # device tests running right now
+        self._held = False  # a hand session has the device (design 2026-12-07)
 
     @property
     def right(self) -> int | None:
@@ -81,8 +82,20 @@ class IdleCare:
         finally:
             self._tests -= 1
 
+    async def hold(self) -> None:
+        """A hand session takes the device: the idle right is handed back and none is granted or
+        used until ``unhold``. Not stored: a restart ends the session and its hold."""
+        self._held = True
+        if self._valid():
+            assert self._right is not None
+            await self.control.handover(self._right, "hand control")
+
+    def unhold(self) -> None:
+        """The hand session ended; ``restore`` grants a fresh right on the next tick."""
+        self._held = False
+
     def _due(self) -> bool:
-        if self._starts or self._tests or not self.levels:
+        if self._starts or self._tests or self._held or not self.levels:
             return False
         last = self.store.last_started_on(self.device_id)
         return last is None or last.care_released

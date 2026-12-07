@@ -1,5 +1,6 @@
 import codes from "./codes.zh.js";
 import denials from "./denials.zh.js";
+import devices from "./devices.zh.js";
 import evidence from "./evidence.zh.js";
 import forms from "./forms.zh.js";
 import guide from "./guide.zh.js";
@@ -12,6 +13,7 @@ export default {
   ...forms,
   ...guide,
   ...evidence,
+  ...devices,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",

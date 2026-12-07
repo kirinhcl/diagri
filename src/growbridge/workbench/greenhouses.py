@@ -15,6 +15,7 @@ from pydantic import Field, StringConstraints
 from growbridge.archive.models import Channel
 from growbridge.ports import Actor
 from growbridge.workbench.common import Body
+from growbridge.workbench.devices import DeviceParts, add_device_routes
 from growbridge.workbench.rounds import PathId
 from growbridge.workflow import device_test_denials
 from growbridge.workflow.access import Access
@@ -45,6 +46,7 @@ def test_fields(tests: DeviceTests | None, row: dict, actor: Actor) -> dict[str,
     if tests is None or row["holder"] != actor.id:
         return {
             "testable": False,
+            "test_by_hand": False,
             "test_running": None,
             "test_unsettled": None,
             "test_seconds": None,
@@ -56,6 +58,7 @@ def test_fields(tests: DeviceTests | None, row: dict, actor: Actor) -> dict[str,
         shown["state"] = unsettled.state
     return {
         "testable": tests.testable(row, actor),
+        "test_by_hand": tests.by_hand(row["device_id"]),
         "test_running": None if running is None else running.channel.value,
         "test_unsettled": shown,
         "test_seconds": tests.seconds(),
@@ -92,6 +95,7 @@ def add_greenhouse_routes(
     locks: GreenhouseLocks,
     access: Access,
     tests: DeviceTests | None = None,
+    devices: DeviceParts | None = None,
 ) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     Fresh = Annotated[Actor, Depends(fresh)]  # noqa: N806
@@ -112,6 +116,8 @@ def add_greenhouse_routes(
 
     if tests is not None:
         add_device_test_routes(router, Operator, locks, access, tests)
+    if devices is not None:
+        add_device_routes(router, operator, fresh, locks, access, devices)
 
 
 def add_device_test_routes(

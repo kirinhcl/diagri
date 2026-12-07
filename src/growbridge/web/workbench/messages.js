@@ -128,7 +128,7 @@ const LEVEL_NAMES = ["level", "min", "max", "expected", "protection_level"];
 const QUOTED_NAMES = ["source", "rule", "rule_a", "rule_b", "protection", "treatment", "control", "block", "metric", "name",
   "reason", "rule_variable", "card_variable", "card_taxon", "protocol_taxon"];
 // counts: these names, every name ending in "_count" (e.g. file_count, limit_count), and max_*/min_*
-const COUNT_NAMES = ["version", "current_version", "attempts", "depth", "count", "blocks", "min_blocks", "flips", "failed", "priority", "round", "mode", "top_rowid", "cursor"];
+const COUNT_NAMES = ["version", "current_version", "attempts", "depth", "count", "blocks", "min_blocks", "flips", "failed", "priority", "round", "mode", "top_rowid", "cursor", "outlet"];
 const BYTE_NAMES = ["bytes", "limit", "limit_bytes"];
 const TIME_NAMES = ["window_start", "window_end"];
 

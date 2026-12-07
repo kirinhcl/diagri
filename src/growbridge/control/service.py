@@ -40,6 +40,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
 from growbridge.ports import (
     ActionRequest,
@@ -402,6 +403,9 @@ class ControlService:
                 params={"channel": request.channel.value},
             )
             self._supersede_queued(request.channel)
+        elif request.channel is Channel.PUMP and request.level == 0:
+            # the pump goes off now, so the run it interrupts must not count the rest as run
+            self._end_cycle(f"pump off: {request.trigger}", code="pump_off_command")
         record = rights.intent(request, right, request.level, self.clock.now())
         self._save(record, fingerprint)
         urgent = right.kind is RightKind.PROTECTION
@@ -528,6 +532,8 @@ class ControlService:
         if starts_pump and not rights.may_irrigate(right, request, planned):
             raise refusals.right_wrong_kind(right.number)
         rights.check_scope(right, request)
+        if request.outlet is not None:
+            rights.check_outlet(right, request, self.device.capabilities())
         if not restoring:
             self._check_minimum(request)
         if not starts_pump:
@@ -537,7 +543,10 @@ class ControlService:
         return right
 
     def _check_minimum(self, request: ActionRequest) -> None:
-        """Refuse a level the controller would not hold (design 2026-12-07-exhaust-minimum)."""
+        """Refuse a level the controller would not hold (design 2026-12-07-exhaust-minimum). An
+        outlet switch's 1 is the mains power on, not a running level, so it is not held to it."""
+        if request.outlet is not None:
+            return
         minimum = self.device.min_running_levels().get(request.channel, 0)
         if below_minimum(request.level, minimum):
             raise refusals.level_below_minimum(request.channel.value, request.level, minimum)
@@ -594,9 +603,11 @@ class ControlService:
     async def _send(self, record: ActionRecord) -> ActionRecord:
         update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
         sent = self._save(record.model_copy(update=update))
-        return self._settle(sent, await self._write(sent.channel, sent.planned_level))
+        return self._settle(sent, await self._write(sent.channel, sent.planned_level, sent.outlet))
 
-    async def _write(self, channel: Channel, level: int) -> Outcome:
+    async def _write(self, channel: Channel, level: int, outlet: int | None = None) -> Outcome:
+        if outlet is not None:  # a power outlet switched by hand
+            return await guarded(self.device.write_outlet(channel, outlet, level == 1))
         return await guarded(self.device.write(channel, level))
 
     def _settle(self, record: ActionRecord, outcome: Outcome) -> ActionRecord:
@@ -766,20 +777,10 @@ class ControlService:
             for record in self.ledger.unsettled():
                 if record.channel is Channel.PUMP:
                     continue
-                level, mode = state.levels.get(record.channel), state.modes.get(record.channel)
-                applied = level == record.planned_level and mode == 0
-                verdict = "applied" if applied else "not applied"
-                params = {"channel": record.channel.value, "level": level}
-                if not applied:
-                    params["mode"] = mode
-                note = f"settled by read-back: {verdict} (level {level}, mode {mode})"
+                applied, coded, seen = readback_verdict(record, state)
+                note = f"settled by read-back: {'applied' if applied else 'not applied'} ({seen})"
                 error = f"{record.error}; {note}" if record.error else note
-                update = {
-                    "settled_at": self.clock.now(),
-                    "error": error,
-                    "error_code": "settled_applied" if applied else "settled_not_applied",
-                    "error_params": params,
-                }
+                update = {"settled_at": self.clock.now(), "error": error, **coded}
                 settled.append(record.model_copy(update=update))
                 self.ledger.update_action(settled[-1])
         self._publish(settled)

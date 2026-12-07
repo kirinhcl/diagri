@@ -154,12 +154,15 @@ CODES: dict[str, dict[str, Code]] = {
         "pump_off_unconfirmed": Code(),
         "settled_applied": Code(("channel", "level"), action=False),
         "settled_not_applied": Code(("channel", "level", "mode")),
+        "outlet_settled_applied": Code(("outlet",), action=False),
+        "outlet_settled_not_applied": Code(("outlet",)),
     },
     "task_end": {
         "handover": Code(action=False),
         "protection_write": Code(("channel",)),
         "pump_off_interlock": Code(),
         "pump_off_watchdog": Code(),
+        "pump_off_command": Code(action=False),  # a pump-off write ended the run
         "edge_pump_off": Code(("off_at",)),  # the edge's pump-off when its session ended
         "pump_off_unconfirmed": Code(),  # the pump may still be on; the interlock holds it
         "not_confirmed": Code(("action_state",)),

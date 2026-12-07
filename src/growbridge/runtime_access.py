@@ -13,6 +13,7 @@ from growbridge.config import Settings
 from growbridge.ports import ControlPort
 from growbridge.workflow.access import Access
 from growbridge.workflow.device_test import DeviceTests
+from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.service import WorkflowService
 
@@ -21,6 +22,7 @@ class AccessParts(NamedTuple):
     locks: GreenhouseLocks
     access: Access
     tests: DeviceTests  # device tests before a round (design 2026-11-27)
+    hand: HandControl  # devices by hand on an idle greenhouse (design 2026-12-07)
 
 
 def build_access(
@@ -44,15 +46,21 @@ def build_access(
         max_pump_seconds=settings.max_pump_seconds,
     )
     locks.tests = workflow.device_tests = tests
-    return AccessParts(locks, access, tests)
+    idle = workflow.idle_care
+    hand = HandControl(db, clock, control, locks, access, workflow.store, idle)
+    hand.tests = tests
+    locks.hand = tests.hand = workflow.hand_control = hand
+    return AccessParts(locks, access, tests, hand)
 
 
 def device_test_step(parts: AccessParts | None) -> Callable[[], Awaitable[None]]:
-    """The runtime tick's step: a test a restart cut off is restored once the link allows."""
+    """The runtime tick's step: a test a restart cut off is restored once the link allows, and a
+    hand session whose right a restart revoked ends (``right_lost``)."""
 
     async def step() -> None:
         if parts is not None:
             await parts.tests.resume()
+            await parts.hand.resume()
 
     return step
 
@@ -61,7 +69,7 @@ def wire_device_tests(parts: AccessParts | None, executor: Any, runtime: Any) ->
     """Once the executor and the runtime exist: protected channels, alerts and their resolve."""
     if parts is None:
         return
-    parts.tests.protected = executor.protected_channels
+    parts.tests.protected = parts.hand.protected = executor.protected_channels
     parts.tests.alert = runtime.alert
     parts.tests.resolve = runtime.resolve_alert
 
@@ -70,4 +78,4 @@ def workbench_access(parts: AccessParts | None) -> dict[str, Any]:
     """The keyword arguments ``create_workbench`` takes for the multi-user rules."""
     if parts is None:
         return {}
-    return {"access": parts.access, "locks": parts.locks, "tests": parts.tests}
+    return {"access": parts.access, "locks": parts.locks, "tests": parts.tests, "hand": parts.hand}
