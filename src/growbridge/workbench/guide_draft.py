@@ -294,7 +294,7 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
         run.guide.append_many(session.session_id, rows, actor.id)
     finally:
         run.drafting.discard(session.session_id)
-    return run.view(session)
+    return run.view(session, actor)
 
 
 # --- accepting the draft ---------------------------------------------------------------------
@@ -343,7 +343,7 @@ def _accept(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str, Any
         with run.guide.db.transaction():
             run.guide.append_many(session.session_id, rows, actor.id)
             run._keep_lookups(crop_ids, tuple(events), actor)
-    return run.view(session)
+    return run.view(session, actor)
 
 
 # --- the lookup the researcher asks for ------------------------------------------------------

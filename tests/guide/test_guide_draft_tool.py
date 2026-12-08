@@ -6,6 +6,7 @@ import pytest
 from growbridge.guide.draft_tool import (
     DRAFT_TOOL,
     DRAFTED,
+    MAX_DRAFTED_ENTRIES,
     RAW_CHARS,
     CropDraft,
     DraftBlock,
@@ -238,3 +239,77 @@ def test_a_name_at_the_bound_is_read():
 def test_a_crop_draft_refuses_a_name_over_the_bound():
     with pytest.raises(ValueError):
         CropDraft(scientific_names=(AT_BOUND + "a",))
+
+
+GOOD = {
+    "id": "leaf_spad",
+    "label_en": "Leaf SPAD",
+    "label_zh": "叶片 SPAD",
+    "quantity": "score",
+    "unit": "1",
+    "method": "SPAD-502, three readings",
+    "min": 0,
+    "max": 80,
+}
+
+
+def measures_gap(entries):
+    return variant(measures={"gap": {"wanted": "w", "reason": "r", "entries": entries}})
+
+
+def test_a_measures_gap_carries_its_checked_entries(catalog):
+    raw = variant(measures={"gap": {"wanted": "叶绿素", "reason": "r", "entries": [GOOD]}})
+    blocks, _ = read(raw, catalog)
+    assert blocks["measures"].gap == "叶绿素" and blocks["measures"].entries[0]["id"] == "leaf_spad"
+    assert blocks["measures"].entries[0]["kind"] == "manual"
+
+
+def test_a_bad_entry_is_dropped_alone(catalog):
+    block = read(measures_gap([GOOD, {**GOOD, "id": "Bad Id"}, {**GOOD}]), catalog)[0]["measures"]
+    assert [e["id"] for e in block.entries] == ["leaf_spad"]
+    assert [d["problem"] for d in block.entries_dropped] == ["id: id_format", "id: duplicate"]
+
+
+def test_a_treatments_gap_has_no_entries(catalog):
+    raw = variant(treatments={"gap": {"wanted": "EC", "reason": "r", "entries": [GOOD]}})
+    assert read(raw, catalog)[0]["treatments"].entries == ()
+
+
+def test_the_measures_gap_schema_lists_quantities_not_catalog_ids():
+    text = json.dumps(DRAFT_TOOL)
+    assert '"score"' in text and "canopy_area_growth" not in text
+
+
+def test_entries_beyond_the_limit_are_dropped(catalog):
+    many = [{**GOOD, "id": f"v{n}"} for n in range(MAX_DRAFTED_ENTRIES + 1)]
+    block = read(measures_gap(many), catalog)[0]["measures"]
+    assert len(block.entries) == MAX_DRAFTED_ENTRIES
+    assert [d["problem"] for d in block.entries_dropped] == ["too_many"]
+
+
+def test_entries_that_are_not_a_list_leave_the_gap(catalog):
+    block = read(measures_gap("leaf_spad"), catalog)[0]["measures"]
+    assert block.gap == "w" and block.entries == ()
+    assert block.entries_dropped == ({"id": "", "problem": "entries: not_a_list"},)
+
+
+@pytest.mark.parametrize(
+    ("item", "problem"),
+    [
+        ("leaf_spad", "entry: not_an_object"),
+        ({**GOOD, "unit": 1}, "unit: wrong_type"),
+        ({**GOOD, "id": 7}, "id: wrong_type"),
+        ({**GOOD, "min": "0"}, "min: wrong_type"),
+        ({**GOOD, "max": True}, "max: wrong_type"),
+    ],
+)
+def test_a_wrongly_typed_entry_is_dropped_alone(catalog, item, problem):
+    block = read(measures_gap([item, GOOD]), catalog)[0]["measures"]
+    assert block.gap == "w" and [e["id"] for e in block.entries] == ["leaf_spad"]
+    assert [d["problem"] for d in block.entries_dropped] == [problem]
+
+
+def test_entries_are_kept_stripped_and_null_bounds_stay(catalog):
+    entry = {**GOOD, "label_en": "  Leaf SPAD ", "min": None, "max": None}
+    kept = read(measures_gap([entry]), catalog)[0]["measures"].entries[0]
+    assert kept["label_en"] == "Leaf SPAD" and kept["min"] is None

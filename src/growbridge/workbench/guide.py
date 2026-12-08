@@ -50,6 +50,7 @@ from growbridge.guide.steps import (
 from growbridge.guide.store import EventKind, GuideEvent, GuideSession
 from growbridge.planning.design import estimate_sample_size
 from growbridge.ports import Actor, Denied
+from growbridge.workbench.catalog import proposal_view
 from growbridge.workbench.common import Body, rejected
 from growbridge.workbench.guide_draft import add_guide_draft_routes
 from growbridge.workbench.rounds import Ident, PathId
@@ -179,7 +180,7 @@ class _Guide:
 
     # --- what the routes answer ----------------------------------------------------------------
 
-    def view(self, session: GuideSession) -> dict[str, Any]:
+    def view(self, session: GuideSession, actor: Actor) -> dict[str, Any]:
         events = self.guide.events(session.session_id)
         return {
             "session": session.model_dump(mode="json"),
@@ -196,10 +197,12 @@ class _Guide:
                 for e in events
                 if e.kind == "saved"
             ],
-            "sheet": self._sheet(session, events),
+            "sheet": self._sheet(session, events, actor),
         }
 
-    def _sheet(self, session: GuideSession, events: tuple[GuideEvent, ...]) -> dict[str, Any]:
+    def _sheet(
+        self, session: GuideSession, events: tuple[GuideEvent, ...], actor: Actor
+    ) -> dict[str, Any]:
         """The one-page draft: whether a model and NCBI are on, whether a draft is being made,
         the latest draft call, and what each block shows."""
         draft = latest_draft(events)
@@ -209,7 +212,18 @@ class _Guide:
             "drafting": session.session_id in self.drafting,
             "draft": None if draft is None else draft.model_dump(mode="json"),
             "blocks": [shown.model_dump(mode="json") for shown in shown_blocks(events)],
+            "proposals": self._proposals(session.session_id, actor),
         }
+
+    def _proposals(self, session_id: str, actor: Actor) -> list[dict[str, Any]]:
+        """The catalog proposals made from this session, as the actor sees them."""
+        desk = self.workflow.catalog_desk
+        merge = desk.merged()
+        return [
+            proposal_view(r, desk.shown_state(r, merge), actor, self.access)
+            for r in desk.proposals.records()
+            if r.proposal.origin.guide_session_id == session_id
+        ]
 
     def start(self, project_id: str, lang: Literal["en", "zh"], actor: Actor) -> str:
         unknown = denials.unknown("project", project_id)
@@ -280,7 +294,7 @@ class _Guide:
             self.guide.append_many(session.session_id, rows, actor.id)
             if step == "crop":
                 self._keep_lookups(body.option_ids, events, actor)
-        return self.view(session)
+        return self.view(session, actor)
 
     @staticmethod
     def _provenance(
@@ -384,7 +398,7 @@ class _Guide:
             "edited": self.edited(session, events, protocol),
         }
         self.guide.append(session.session_id, "review", "saved", payload, actor.id)
-        return self.view(session)
+        return self.view(session, actor)
 
 
 def add_guide_routes(
@@ -404,7 +418,7 @@ def add_guide_routes(
 
     @router.get("/guide/sessions/{session_id}")
     async def read_session(session_id: PathId, actor: Operator):
-        return run.view(run.session(session_id, actor, write=False))
+        return run.view(run.session(session_id, actor, write=False), actor)
 
     @router.get("/guide/sessions/{session_id}/steps/{step}")
     async def step_options(session_id: PathId, step: StepId, actor: Operator):
@@ -420,7 +434,7 @@ def add_guide_routes(
     async def reopen_step(session_id: PathId, step: StepId, actor: Operator):
         found = run.session(session_id, actor, write=True)
         guide.append(session_id, step, "reopened", {}, actor.id)
-        return run.view(found)
+        return run.view(found, actor)
 
     @router.get("/guide/sessions/{session_id}/review")
     async def review_session(session_id: PathId, actor: Operator):

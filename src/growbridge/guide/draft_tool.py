@@ -15,7 +15,8 @@ from growbridge.archive.models import Model
 from growbridge.guide.ncbi import MAX_NAME_LENGTH, MAX_NAMES, ScientificName
 from growbridge.guide.options import DEFAULT_ANALYSIS, DEFAULT_EXPERIMENTAL_UNIT
 from growbridge.guide.steps import MAX_UNITS, StepId, answer_problems, parse_answer
-from growbridge.vocab.catalog import Catalog
+from growbridge.vocab.catalog import QUANTITIES, Catalog
+from growbridge.vocab.proposal_checks import ENTRY_FIELDS, proposal_problems
 
 TOOL_NAME = "draft"
 GAP_CHARS = 200
@@ -25,6 +26,10 @@ RAW_CHARS = 4000  # what is kept of the model's own input, for tracing a failure
 LEFT_OUT = "the draft left this block out"
 NO_HYPOTHESIS = "the draft has no hypothesis"
 BLANK_GAP = "the draft gave a gap without saying what is missing"
+
+MAX_DRAFTED_ENTRIES = 3
+_TEXT_ENTRY_FIELDS = ("id", "label_en", "label_zh", "quantity", "unit", "method")
+_NUMBER_ENTRY_FIELDS = ("min", "max")
 
 DRAFTED: tuple[StepId, ...] = ("question", "treatments", "measures", "analysis", "scale")
 
@@ -43,6 +48,42 @@ _GAP = {
 }
 
 
+_MEASURES_GAP = {
+    "type": "object",
+    "description": "Use instead of an answer when the catalog cannot express what is wanted.",
+    "properties": {
+        "gap": {
+            "type": "object",
+            "properties": {
+                "wanted": {"type": "string"},
+                "reason": {"type": "string"},
+                "entries": {
+                    "type": "array",
+                    "maxItems": MAX_DRAFTED_ENTRIES,
+                    "description": "Drafts of the missing manual variables.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "label_en": {"type": "string"},
+                            "label_zh": {"type": "string"},
+                            "quantity": {"type": "string", "enum": sorted(QUANTITIES)},
+                            "unit": {"type": "string"},
+                            "method": {"type": "string"},
+                            "min": {"type": ["number", "null"]},
+                            "max": {"type": ["number", "null"]},
+                        },
+                        "required": list(_TEXT_ENTRY_FIELDS),
+                    },
+                },
+            },
+            "required": ["wanted", "reason"],
+        }
+    },
+    "required": ["gap"],
+}
+
+
 def _block(description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {
         "description": description,
@@ -53,10 +94,10 @@ def _block(description: str, properties: dict[str, Any], required: list[str]) ->
     }
 
 
-def _with_gap(block: dict[str, Any]) -> dict[str, Any]:
+def _with_gap(block: dict[str, Any], gap: dict[str, Any] = _GAP) -> dict[str, Any]:
     return {
         "description": block["description"],
-        "anyOf": [*block["anyOf"][:1], _GAP, {"type": "null"}],
+        "anyOf": [*block["anyOf"][:1], gap, {"type": "null"}],
     }
 
 
@@ -121,7 +162,7 @@ DRAFT_TOOL: dict[str, Any] = {
                 ["scientific_names"],
             ),
             "treatments": _with_gap(_TREATMENTS),
-            "measures": _with_gap(_MEASURES),
+            "measures": _with_gap(_MEASURES, _MEASURES_GAP),
             "analysis": _block(
                 "How the treatments are compared.",
                 {
@@ -163,6 +204,8 @@ class DraftBlock(Model):
     kept: bool = False
     option_ids: tuple[str, ...] = ()
     raw: Any = None  # a dropped block: what the model sent for it, bounded (``bounded_raw``)
+    entries: tuple[dict[str, Any], ...] = ()  # a measures gap: checked catalog entry drafts
+    entries_dropped: tuple[dict[str, str], ...] = ()  # each {"id", "problem"}
 
 
 class CropDraft(Model):
@@ -184,6 +227,7 @@ class _Raw(BaseModel):
 class _Gap(_Raw):
     wanted: str
     reason: str = ""
+    entries: Any = ()  # read item by item in ``_gap_block``; one bad entry drops only itself
 
 
 class _RawCrop(_Raw):
@@ -263,11 +307,73 @@ def _checked(
     return DraftBlock(answer=parsed.model_dump(mode="json"), reason=_cut(reason, REASON_CHARS))
 
 
-def _gap_block(gap: _Gap) -> DraftBlock:
-    """A gap says what the catalog lacks; one that does not would leave a silently empty block."""
+def _entry_type_problem(item: Any) -> str | None:
+    """The first wrong type in a drafted entry, as ``field: code``, or None."""
+    if not isinstance(item, dict):
+        return "entry: not_an_object"
+    for name in _TEXT_ENTRY_FIELDS:
+        if name in item and not isinstance(item[name], str):
+            return f"{name}: wrong_type"
+    for name in _NUMBER_ENTRY_FIELDS:
+        value = item.get(name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
+            return f"{name}: wrong_type"
+    return None
+
+
+def _read_entries(
+    raw: Any, catalog: Catalog
+) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, str], ...]]:
+    """The entries of a measures gap that pass the proposal checks, and why each other was
+    dropped."""
+    if raw is None or (isinstance(raw, tuple) and not raw):
+        return (), ()
+    if not isinstance(raw, list | tuple):
+        return (), ({"id": "", "problem": "entries: not_a_list"},)
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        entry_id = item.get("id", "") if isinstance(item, dict) else ""
+        entry_id = entry_id.strip() if isinstance(entry_id, str) else ""
+        problem = _entry_type_problem(item)
+        if problem is None and len(kept) >= MAX_DRAFTED_ENTRIES:
+            problem = "too_many"
+        if problem is None and entry_id in seen:
+            problem = "id: duplicate"
+        if problem is None:
+            fields = {**item, "kind": "manual"}
+            found = proposal_problems(fields, catalog)
+            if found:
+                problem = f"{found[0].field}: {found[0].code}"
+        if problem is not None:
+            dropped.append({"id": entry_id, "problem": problem})
+            continue
+        seen.add(entry_id)
+        kept.append(
+            {
+                name: fields[name].strip()
+                if isinstance(fields.get(name), str)
+                else fields.get(name)
+                for name in ENTRY_FIELDS
+                if name in fields
+            }
+        )
+    return tuple(kept), tuple(dropped)
+
+
+def _gap_block(gap: _Gap, catalog: Catalog | None = None) -> DraftBlock:
+    """A gap says what the catalog lacks; one that does not would leave a silently empty block.
+    Given a ``catalog`` (the measures block only), it also keeps the entry drafts that pass."""
     if not gap.wanted.strip():
         return DraftBlock(dropped=BLANK_GAP)
-    return DraftBlock(gap=_cut(gap.wanted, GAP_CHARS), reason=_cut(gap.reason, REASON_CHARS))
+    entries, dropped = _read_entries(gap.entries, catalog) if catalog is not None else ((), ())
+    return DraftBlock(
+        gap=_cut(gap.wanted, GAP_CHARS),
+        reason=_cut(gap.reason, REASON_CHARS),
+        entries=entries,
+        entries_dropped=dropped,
+    )
 
 
 def _treatments(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
@@ -292,7 +398,7 @@ def _catalog_order(ids: Sequence[str], catalog: Catalog) -> tuple[str, ...]:
 def _measures(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
     read = _RawMeasures.model_validate(raw)
     if read.gap is not None:
-        return _gap_block(read.gap)
+        return _gap_block(read.gap, catalog)
     variables = _catalog_order(read.variables, catalog)
     answer = {"variables": variables, "primary_endpoint": read.primary_endpoint}
     return _checked("measures", answer, read.reason, catalog, declared)

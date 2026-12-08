@@ -679,3 +679,25 @@ def test_a_draft_that_breaks_after_the_call_does_not_leave_the_session_drafting(
 
     assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["drafting"] is False
     assert post_draft(bench, operator, sid).status_code == 200
+
+
+def test_the_session_view_lists_proposals_made_from_it(bench, operator, pid, sid):
+    other = start(bench, operator, pid)
+    body = {
+        "id": "leaf_spad",
+        "label_en": "Leaf SPAD",
+        "label_zh": "叶片 SPAD",
+        "quantity": "score",
+        "unit": "1",
+        "method": "SPAD-502, three readings",
+        "min": 0,
+        "max": 80,
+        "guide_session_id": sid,
+    }
+    made = bench.post(operator, "/wb/catalog/proposals", body).json()
+
+    listed = operator.get(f"{GUIDE}/{sid}").json()["sheet"]["proposals"]
+    elsewhere = operator.get(f"{GUIDE}/{other}").json()["sheet"]["proposals"]
+
+    assert [p["id"] for p in listed] == [made["id"]] and listed[0]["state"] == "pending"
+    assert elsewhere == []

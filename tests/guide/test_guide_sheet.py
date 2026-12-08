@@ -201,3 +201,26 @@ def test_draft_events_round_trip():
     shown = by_step(events)
     assert shown["scale"].answer == SCALE and shown["scale"].origin == "draft"
     assert shown["measures"].answer == MEASURES
+
+
+def test_an_old_gap_event_without_entries_still_shows():
+    old = {"gap": "EC", "reason": "r", "answer": None, "dropped": None, "unverified": []}
+    base = {"draft": "d-1", "based_on": 1, "question": "Q?"}
+    events = [
+        Q,
+        ev(2, "question", "suggested", {**base, "call": OK}, "model"),
+        ev(3, "measures", "suggested", {**base, "block": old}, "model"),
+    ]
+    shown = by_step(events)
+    assert shown["measures"].gap == "EC" and shown["measures"].entries == ()
+
+
+def test_entries_reach_the_shown_block():
+    entry = {"id": "leaf_spad", "kind": "manual"}
+    dropped = ({"id": "x", "problem": "id: duplicate"},)
+    events = [
+        Q,
+        *draft(2, 1, {"measures": block(gap="g", entries=(entry,), entries_dropped=dropped)}),
+    ]
+    shown = by_step(events)["measures"]
+    assert shown.entries == (entry,) and shown.entries_dropped == dropped

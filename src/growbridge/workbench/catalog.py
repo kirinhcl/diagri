@@ -142,7 +142,9 @@ class CatalogRoutes:
         guard_project(self.access, actor, session.project_id, lambda: unknown)
         if body.from_draft and draft is None:
             raise denials.unknown("guide_draft", "")
-        if draft is not None and not self._has_draft(session.session_id, draft):
+        if draft is not None and not self._has_draft(
+            session.session_id, draft, gap=body.from_draft
+        ):
             raise denials.unknown("guide_draft", draft)
         return ProposalOrigin(
             drafted_by=DRAFTED_BY if body.from_draft else None,
@@ -151,9 +153,16 @@ class CatalogRoutes:
             project_id=session.project_id,
         )
 
-    def _has_draft(self, session_id: str, draft_id: str) -> bool:
+    def _has_draft(self, session_id: str, draft_id: str, *, gap: bool = False) -> bool:
+        """The session has this draft; with ``gap``, its measures block is also a gap, the only
+        block that drafts catalog entries."""
         events = () if self.guide is None else self.guide.events(session_id)
-        return any(e.kind == "suggested" and e.payload.get("draft") == draft_id for e in events)
+        return any(
+            e.kind == "suggested"
+            and e.payload.get("draft") == draft_id
+            and (not gap or (e.step == "measures" and (e.payload.get("block") or {}).get("gap")))
+            for e in events
+        )
 
     def propose(self, body: ProposalIn, actor: Actor) -> dict:
         origin = self._origin(body, actor)

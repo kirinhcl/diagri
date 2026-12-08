@@ -75,3 +75,8 @@ def test_prompt_asks_for_a_gap_rather_than_a_wrong_entry():
     assert "never use `light` for the concentration of a nutrient solution" in SYSTEM_PROMPT
     # the gap is shown to the researcher, so it is written in the page's language
     assert "each gap's `wanted`, in the language named by `lang`" in SYSTEM_PROMPT
+
+
+def test_prompt_asks_for_drafted_entries_and_no_factors():
+    assert "also draft each missing manual variable under the gap's `entries`" in SYSTEM_PROMPT
+    assert "Never draft a treatment factor." in SYSTEM_PROMPT

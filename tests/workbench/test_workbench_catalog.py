@@ -127,9 +127,11 @@ def guide_session(multi, owner="alice") -> tuple[str, str]:
     return multi.guide.start(project_id, owner, "en").session_id, project_id
 
 
-def draft_in(multi, sid, draft_id="d1"):
-    block = {"draft": draft_id, "block": {"answer": None}}
-    multi.guide.append(sid, "question", "suggested", block, "model:guide")
+def draft_in(multi, sid, draft_id="d1", measures=None):
+    """A draft whose measures block is a gap unless ``measures`` says otherwise."""
+    block = {"gap": "SPAD"} if measures is None else measures
+    event = {"draft": draft_id, "block": block}
+    multi.guide.append(sid, "measures", "suggested", event, "model:guide")
 
 
 def test_a_proposal_from_a_guide_session_records_its_origin(multi):
@@ -158,6 +160,20 @@ def test_a_real_draft_id_records_the_draft_origin(multi):
     assert made["drafted_by"] == "model:guide"
     stored = multi.workflow.catalog_proposals.record(made["id"]).proposal.origin
     assert stored.draft_id == "d1"
+
+
+def test_from_draft_needs_a_draft_whose_measures_block_is_a_gap(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid, measures={"answer": {"variables": ["height"]}})
+    body = {**OK, "guide_session_id": sid, "draft_id": "d1"}
+
+    refused = propose(multi, alice, {**body, "from_draft": True})
+
+    assert detail(refused)["reason"] == "record_not_found"
+    assert detail(refused)["params"]["record_kind"] == "guide_draft"
+    assert multi.workflow.catalog_proposals.records() == ()
+    assert propose(multi, alice, body).json()["drafted_by"] is None
 
 
 def test_an_unknown_or_missing_draft_is_refused_and_records_nothing(multi):
