@@ -41,14 +41,21 @@ function rangeText(ctx, entry) {
   return ctx.t("vocab.entry.rangeText", { min: present(entry.min) ? entry.min : "—", max: present(entry.max) ? entry.max : "—" });
 }
 
-// The ID, both names, the quantity, unit, range and method of an entry, as the catalog would hold it.
+// The ID, both names, the quantity, unit, range and method of an entry, as the catalog would hold it; a factor's
+// device channel and the measure it is applied by follow.
 export function entrySummary(ctx, entry) {
+  // The server's proposal carries the link nested as `applies`; a form's own values carry it flat.
+  const channel = entry.applies?.channel ?? entry.applies_channel;
+  const measure = entry.applies?.measure ?? entry.applies_measure;
   const names = ctx.t("vocab.entry.names", { zh: entry.label_zh || "—", en: entry.label_en || "—" });
   const facts = keyValues([
+    [ctx.t("vocab.field.kind"), present(entry.kind) ? labelOr(ctx.t, "vocab.kind", entry.kind) : null],
     [ctx.t("vocab.entry.quantity"), present(entry.quantity) ? labelOr(ctx.t, "vocab.quantity", entry.quantity) : null],
     [ctx.t("vocab.entry.unit"), entry.unit],
     [ctx.t("vocab.entry.range"), rangeText(ctx, entry)],
     [ctx.t("vocab.entry.method"), entry.method],
+    [ctx.t("vocab.field.applies_channel"), present(channel) ? labelOr(ctx.t, "channel", channel) : null],
+    [ctx.t("vocab.field.applies_measure"), present(measure) ? labelOr(ctx.t, "vocab.measure", measure) : null],
   ]);
   return h("div", { class: "catalog-entry" }, h("p", { class: "catalog-entry-head" }, h("code", { text: entry.id || "—" }), h("span", { text: ` · ${names}` })), facts);
 }
@@ -79,15 +86,37 @@ function entryFields(ctx, quantities) {
   ];
 }
 
+// The pump is left out: any automatic pump start is blocked on a run sheet (planning/validate.py), so a
+// pump factor could never be applied.
+const CHANNELS = ["light", "exhaust", "fan"];
+const MEASURES = ["level", "daily_hours"];
+const KINDS = ["manual", "factor"];
+
+// A required select over fixed values, each named by `${prefix}.${value}` (this page's words, never the value).
+function chooseField(ctx, { name, label, values, prefix }) {
+  const options = [{ value: "", label: ctx.t("form.choose") }, ...values.map((value) => ({ value, label: labelOr(ctx.t, prefix, value) }))];
+  return { name, label, type: "select", required: true, options };
+}
+
+// What a treatment factor adds to an entry: the device channel and the way it applies the factor.
+const appliesFields = (ctx) => [
+  chooseField(ctx, { name: "applies_channel", label: ctx.t("vocab.field.applies_channel"), values: CHANNELS, prefix: "channel" }),
+  chooseField(ctx, { name: "applies_measure", label: ctx.t("vocab.field.applies_measure"), values: MEASURES, prefix: "vocab.measure" }),
+];
+
 const numberOrNull = (text) => (text === "" || Number.isNaN(Number(text)) ? null : Number(text));
 const readText = (entry) => entry.input.value;
 
 // The entry as the fields hold it now, for the preview (nothing is checked here).
 function previewOf(entries) {
-  const at = (name) => readText(entries.find((entry) => entry.field.name === name));
+  const at = (name) => {
+    const found = entries.find((entry) => entry.field.name === name);
+    return found ? readText(found) : "";
+  };
   return {
     id: at("id"), label_zh: at("label_zh"), label_en: at("label_en"), quantity: at("quantity"),
     unit: at("unit"), method: at("method"), min: numberOrNull(at("min")), max: numberOrNull(at("max")),
+    applies_channel: at("applies_channel"), applies_measure: at("applies_measure"),
   };
 }
 
@@ -112,31 +141,56 @@ function placeProblems(ctx, entries, problems) {
 
 const problemsOf = (error) => (error instanceof ApiError && error.reason === INVALID && Array.isArray(error.params && error.params.problems) ? error.params.problems : null);
 
-// The proposal form: the fields of an entry (the kind is always "manual", never shown), the entry as it will
-// read, and a send button. `initial` fills the fields (a drafted entry); `onSubmit(values)` sends them and may
-// throw a refusal, which is shown here; `onCancel` adds a cancel button. With no quantities to choose from, the
-// form says the catalog could not be read (the server still checks whatever is sent).
-export function entryForm(ctx, { initial = {}, quantities, onSubmit, onCancel = null }) {
+// The proposal form: the fields of an entry, the entry as it will read, and a send button. `kind` is what the
+// entry is: "manual" (a measurement, the default) or "factor" (a treatment a device applies, which adds the
+// channel and the measure it is applied by); null asks first, and the two device fields show for a factor only.
+// The values sent carry the kind. `initial` fills the fields (a drafted entry); `onSubmit(values)` sends them
+// and may throw a refusal, which is shown here; `onCancel` adds a cancel button. With no quantities to choose
+// from, the form says the catalog could not be read (the server still checks whatever is sent).
+export function entryForm(ctx, { initial = {}, quantities, onSubmit, onCancel = null, kind = "manual" }) {
   const unread = quantities.length ? null : h("p", { class: "block-note warn", attrs: { role: "status" }, text: ctx.t("catalog.loadFailed") });
-  const entries = entryFields(ctx, quantities).map((field) => fieldRow(field, present(initial[field.name]) ? String(initial[field.name]) : "", "UTC"));
+  const row = (field) => fieldRow(field, present(initial[field.name]) ? String(initial[field.name]) : "", "UTC");
+  const entries = entryFields(ctx, quantities).map(row);
+  const asked = kind === null ? row(chooseField(ctx, { name: "kind", label: ctx.t("vocab.field.kind"), values: KINDS, prefix: "vocab.kind" })) : null;
+  const applies = kind === "manual" ? [] : appliesFields(ctx).map(row);
+  const kindNow = () => (asked ? readText(asked) : kind);
+  const active = () => [...(asked ? [asked] : []), ...entries, ...(kindNow() === "factor" ? applies : [])];
+  // The device fields count for a factor only: hidden otherwise, and then neither required nor enabled, so the
+  // browser's own check never stops a measurement over a field nobody can see.
+  const showApplies = () => {
+    const on = kindNow() === "factor";
+    for (const entry of applies) {
+      if (on) entry.row.removeAttribute("hidden");
+      else entry.row.setAttribute("hidden", "");
+      if (on) entry.input.setAttribute("required", "");
+      else entry.input.removeAttribute("required");
+      if (on) entry.input.removeAttribute("disabled");
+      else entry.input.setAttribute("disabled", "");
+    }
+  };
   const preview = h("div", { class: "catalog-preview", attrs: { "aria-live": "polite" } });
   const status = errorBox();
-  const drawPreview = () => preview.replaceChildren(h("p", { class: "cell-sub", text: ctx.t("vocab.form.preview") }), entrySummary(ctx, previewOf(entries)));
-  for (const entry of entries) for (const event of ["input", "change"]) entry.input.addEventListener(event, drawPreview);
-  drawPreview();
+  const drawPreview = () => preview.replaceChildren(h("p", { class: "cell-sub", text: ctx.t("vocab.form.preview") }), entrySummary(ctx, previewOf(active())));
+  for (const entry of [...entries, ...applies]) for (const event of ["input", "change"]) entry.input.addEventListener(event, drawPreview);
   const send = h("button", { class: ["button", "button-primary"], attrs: { type: "submit" }, text: ctx.t("vocab.propose") });
   const cancel = onCancel ? h("button", { class: ["button", "button-quiet"], attrs: { type: "button" }, text: ctx.t("vocab.form.cancel"), on: { click: onCancel } }) : null;
-  const form = h("form", { class: "form catalog-form" }, unread, entries.map((entry) => entry.row), preview, status, h("div", { class: "form-actions" }, send, cancel));
+  if (asked) for (const event of ["input", "change"]) asked.input.addEventListener(event, () => {
+    showApplies();
+    drawPreview();
+  });
+  showApplies();
+  drawPreview();
+  const form = h("form", { class: "form catalog-form" }, unread, asked && asked.row, entries.map((entry) => entry.row), applies.map((entry) => entry.row), preview, status, h("div", { class: "form-actions" }, send, cancel));
   const attempt = async () => {
     status.hidden = true;
-    for (const entry of entries) setFieldError(entry, "");
-    const values = convert(entries, "UTC", ctx.t);
+    for (const entry of [...(asked ? [asked] : []), ...entries, ...applies]) setFieldError(entry, "");
+    const values = convert(active(), "UTC", ctx.t);
     if (!values) return;
     try {
-      await onSubmit({ min: null, max: null, ...values });
+      await onSubmit({ min: null, max: null, ...values, kind: kindNow() });
     } catch (error) {
       const problems = problemsOf(error);
-      const rest = problems ? placeProblems(ctx, entries, problems) : null;
+      const rest = problems ? placeProblems(ctx, active(), problems) : null;
       if (rest && rest.length === 0) return;
       if (rest) status.replaceChildren(...rest.map((line) => h("p", { text: line })));
       else showErrors(status, error, ctx);

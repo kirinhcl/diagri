@@ -694,13 +694,50 @@ test("a field problem from the server shows under that field in the page's words
   assert.equal(unit.textContent, "Write the unit in its standard form: Cel");
 });
 
-test("a treatments gap explains that factors must wait and has no propose button", async () => {
-  const { element } = await openSheet({ view: DRAFTED });
+const PHOTOPERIOD = { id: "photoperiod", kind: "factor", label_zh: "光周期", label_en: "Photoperiod", quantity: "duration", unit: "h/d", min: 0, max: 24, method: "灯每天开的小时数", applies_channel: "light", applies_measure: "daily_hours" };
+const FACTOR_QUANTITIES = { "GET /catalog": () => ({ quantities: ["duration", "level", "score"] }) };
+const factorView = (extra = {}, proposals = []) => {
+  const view = withBlock(DRAFTED, "treatments", { ...emptyBlock("treatments"), gap: "光周期", entries: [PHOTOPERIOD], draft: GAP_DRAFT, ...extra });
+  return { ...view, sheet: { ...view.sheet, proposals } };
+};
+
+test("a treatments gap lists the drafted factors with a propose button", async () => {
+  const { element, ctx } = await openSheet({ view: factorView(), answers: FACTOR_QUANTITIES });
   const treatments = block(element, "treatments");
-  assert.match(text(treatments), /新的处理因子要等“人工施加的处理”上线后才能提议/);
-  assert.equal(byTag(treatments, "button").filter((el) => /提议/.test(el.textContent)).length, 0);
-  const en = await openSheet({ view: DRAFTED, lang: "en" });
-  assert.match(text(block(en.element, "treatments")), /New treatment factors can be proposed once manually applied treatments are available/);
+  assert.match(text(treatments), /photoperiod/);
+  assert.match(text(treatments), /光周期 \/ Photoperiod/);
+  assert.match(text(treatments), /每天小时数/, "the measure is named on its own");
+  assert.match(text(treatments), /灯光/, "and so is the channel");
+  assert.doesNotMatch(text(treatments), /要等“人工施加的处理”/);
+  await click(buttonNamed(treatments, "提议"));
+  const form = byTag(treatments, "form")[0];
+  assert.equal(named(form, "applies_channel")[0].value, "light");
+  assert.equal(named(form, "applies_measure")[0].value, "daily_hours");
+  await submit(treatments);
+  const [call] = catalogCalls(ctx);
+  assert.equal(call.body.kind, "factor");
+  assert.equal(call.body.applies_channel, "light");
+  assert.equal(call.body.applies_measure, "daily_hours");
+  assert.equal(call.body.from_draft, true);
+  assert.equal(call.body.draft_id, GAP_DRAFT);
+  const en = await openSheet({ view: factorView(), lang: "en" });
+  assert.match(text(block(en.element, "treatments")), /Hours per day/);
+  assert.match(text(block(en.element, "treatments")), /Light/);
+});
+
+test("a treatments gap shows only the factor proposals and picks its own step", async () => {
+  const manual = proposalOf("confirmed", { id: "cprop_m" });
+  const factor = proposalOf("confirmed", { id: "cprop_f", entry: PHOTOPERIOD });
+  const { element, ctx } = await openSheet({ view: factorView({}, [manual, factor]) });
+  const treatments = block(element, "treatments");
+  const rows = byClass(treatments, "guide-gap-proposal").map((el) => el.getAttribute("data-proposal"));
+  assert.deepEqual(rows, ["cprop_f"]);
+  assert.ok(buttonNamed(treatments, "重新起草处理"));
+  assert.equal(buttonNamed(treatments, "重新起草测量"), undefined);
+  await click(buttonNamed(treatments, "自己选"));
+  const reads = ctx.api.calls.filter((call) => call.method === "GET" && call.path.startsWith(`${SESSION_PATH}/steps/`)).map((call) => call.path);
+  assert.deepEqual(reads, [`${SESSION_PATH}/steps/treatments`], "the treatments step was opened, not the measures");
+  assert.deepEqual(byClass(block(element, "measures"), "guide-gap-proposal").map((el) => el.getAttribute("data-proposal")), ["cprop_m"], "a factor proposal is not a measure");
 });
 
 test("a confirmed proposal offers to draft the measures again or to pick them", async () => {

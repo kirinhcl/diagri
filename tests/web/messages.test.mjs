@@ -278,3 +278,12 @@ test("the startup write_refused alert names every channel, not a star", () => {
     assert.ok(!parts.text.includes("*") && !parts.text.includes(ctx.t("common.unknown")), parts.text);
   }
 });
+
+test("a daily-hours problem shows its hours rounded, never as raw placeholders", () => {
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const text = formatterFor("problems")(ctx, [{ kind: "daily_hours", channel: "light", hours: 545 / 60, wanted: 9 }], {});
+    assert.ok(text.includes("9.08") && text.includes("9"), text);
+    assert.ok(!text.includes("{") && !text.includes("9.0833"), text);
+  }
+});

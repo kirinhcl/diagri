@@ -89,3 +89,22 @@ def test_the_shown_state_follows_the_merge(db, clock):
     assert d.shown_state(d.proposals.record(pid), d.merged()) == "pending"
     d.confirm(pid, "operator:root")
     assert d.shown_state(d.proposals.record(pid), d.merged()) == "confirmed"
+
+
+def test_confirming_a_photoperiod_installs_a_factor_with_applies(db, clock):
+    installed = []
+    d = desk(db, clock, installed)
+    fields = {
+        "id": "photoperiod",
+        "kind": "factor",
+        "label_en": "Photoperiod",
+        "label_zh": "光周期",
+        "quantity": "duration",
+        "unit": "h/d",
+        "min": 0,
+        "max": 24,
+        "applies_channel": "light",
+        "applies_measure": "daily_hours",
+    }
+    d.confirm(propose(d, fields), "operator:root")
+    assert installed[-1].get("photoperiod").applies.measure == "daily_hours"

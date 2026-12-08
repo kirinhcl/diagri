@@ -133,11 +133,11 @@ def guide_session(multi, owner="alice") -> tuple[str, str]:
     return multi.guide.start(project_id, owner, "en").session_id, project_id
 
 
-def draft_in(multi, sid, draft_id="d1", measures=None):
-    """A draft whose measures block is a gap unless ``measures`` says otherwise."""
+def draft_in(multi, sid, draft_id="d1", measures=None, step="measures"):
+    """A draft whose ``step`` block is a gap unless ``measures`` says otherwise."""
     block = {"gap": "SPAD"} if measures is None else measures
     event = {"draft": draft_id, "block": block}
-    multi.guide.append(sid, "measures", "suggested", event, "model:guide")
+    multi.guide.append(sid, step, "suggested", event, "model:guide")
 
 
 def test_a_proposal_from_a_guide_session_records_its_origin(multi):
@@ -336,3 +336,61 @@ def test_a_unit_alias_refusal_names_the_standard_unit(bench, operator):
 
     [problem] = detail(reply)["params"]["problems"]
     assert (problem["field"], problem["code"], problem["expected"]) == ("unit", "unit_alias", "Cel")
+
+
+PHOTOPERIOD = {
+    "id": "photoperiod",
+    "kind": "factor",
+    "label_en": "Photoperiod",
+    "label_zh": "光周期",
+    "quantity": "duration",
+    "unit": "h/d",
+    "min": 0,
+    "max": 24,
+    "applies_channel": "light",
+    "applies_measure": "daily_hours",
+}
+
+
+def test_a_drafted_factor_needs_a_draft_whose_treatments_block_is_a_gap(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid, "t1", step="treatments")
+    draft_in(multi, sid, "m1")
+    body = {**PHOTOPERIOD, "from_draft": True, "guide_session_id": sid}
+
+    refused = propose(multi, alice, {**body, "draft_id": "m1"})
+    made = propose(multi, alice, {**body, "draft_id": "t1"})
+
+    assert detail(refused)["reason"] == "record_not_found"
+    assert made.json()["drafted_by"] == "model:guide"
+
+
+def test_a_drafted_manual_entry_from_a_treatments_gap_is_refused(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid, "t1", step="treatments")
+
+    refused = propose(
+        multi, alice, {**OK, "from_draft": True, "guide_session_id": sid, "draft_id": "t1"}
+    )
+
+    assert detail(refused)["reason"] == "record_not_found"
+    assert detail(refused)["params"]["record_kind"] == "guide_draft"
+
+
+def test_a_padded_factor_kind_is_gated_by_the_treatments_gap(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid, "m1")
+    draft_in(multi, sid, "t1", step="treatments")
+    body = {**PHOTOPERIOD, "kind": " factor ", "from_draft": True, "guide_session_id": sid}
+
+    refused = propose(multi, alice, {**body, "draft_id": "m1"})
+    made = propose(multi, alice, {**body, "draft_id": "t1"})
+
+    assert detail(refused)["reason"] == "record_not_found"
+    assert detail(refused)["params"]["record_kind"] == "guide_draft"
+    assert made.json()["drafted_by"] == "model:guide"
+    stored = multi.workflow.catalog_proposals.record(made.json()["id"]).proposal
+    assert stored.entry.kind == "factor"

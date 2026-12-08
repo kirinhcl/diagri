@@ -91,3 +91,42 @@ def test_unresolved_metrics_note_has_both_languages():
 
     for language in LANGUAGES:
         assert "2" in item.text(language)
+
+
+def test_a_day_whose_light_hours_were_off_reads_in_both_languages():
+    problems = [
+        {
+            "channel": "light",
+            "kind": "daily_hours",
+            "hours": 9.0,
+            "days": [{"date": "2026-12-10", "hours": 9.5}, {"date": "2026-12-11", "hours": 12.0}],
+        }
+    ]
+    item = note("treatment_not_applied", round=1, treatment="Short", problems=problems)
+
+    assert item.text("en") == (
+        "Round 1 did not run its allocated treatment Short: light was wanted on 9 h a day; "
+        "it differed on 2026-12-10 (9.5 h), 2026-12-11 (12 h)"
+    )
+    zh = item.text("zh")
+    assert "{" not in zh and "daily_hours" not in zh
+    assert "光照" in zh and "2026-12-10（9.5 小时）" in zh and "要求每天 9 小时" in zh
+
+
+def test_a_clock_change_day_and_rounded_hours_are_named_in_the_note():
+    problems = [
+        {
+            "channel": "light",
+            "kind": "daily_hours",
+            "hours": 12.0,
+            "days": [
+                {"date": "2026-03-29", "hours": 11.0, "clock_change": True},
+                {"date": "2026-03-30", "hours": 9.083333333333334},
+            ],
+        }
+    ]
+    item = note("treatment_not_applied", round=1, treatment="Night", problems=problems)
+
+    assert "2026-03-29 (11 h, clock change), 2026-03-30 (9.08 h)" in item.text("en")
+    assert "2026-03-29（11 小时，时钟调整日）" in item.text("zh")
+    assert "2026-03-30（9.08 小时）" in item.text("zh")

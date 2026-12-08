@@ -313,6 +313,7 @@ export default {
   "findingSource.protection_rule": "Protection rule",
   "findingProblem.not_host": "{channel} is not host-controlled",
   "findingProblem.no_action": "no timed action sets {channel} to {level}",
+  "findingProblem.daily_hours": "{channel} is on {hours} h a day; the treatment wants {wanted} h",
   "findingProblem.other_levels": "{channel} is also set to {other}",
   "recordKind.project": "project",
   "recordKind.round": "round",

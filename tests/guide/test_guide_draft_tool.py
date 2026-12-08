@@ -258,11 +258,49 @@ def test_a_draft_that_is_not_an_object_raises(catalog):
         read([], catalog)
 
 
+def _without_channel_enum(node):
+    """A copy of the schema with every ``applies_channel`` enum removed."""
+    if isinstance(node, dict):
+        return {
+            k: (
+                {kk: vv for kk, vv in v.items() if kk != "enum"}
+                if k == "applies_channel" and isinstance(v, dict)
+                else _without_channel_enum(v)
+            )
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_without_channel_enum(v) for v in node]
+    return node
+
+
 def test_the_tool_is_fixed_and_not_strict():
     assert json.dumps(DRAFT_TOOL, sort_keys=True) == json.dumps(DRAFT_TOOL, sort_keys=True)
     assert "strict" not in DRAFT_TOOL
     text = json.dumps(DRAFT_TOOL)
-    assert "light" not in text and "canopy_area_growth" not in text
+    assert "canopy_area_growth" not in text
+    # catalog ids come only from the message; "light" is the catalog's one factor id and is also
+    # a Channel value, so probe a copy of the schema without the applies_channel enum
+    assert "light" not in json.dumps(_without_channel_enum(DRAFT_TOOL))
+
+
+def test_the_guide_offers_no_pump_channel_for_a_factor():
+    # any automatic pump start is blocked on a run sheet (planning/validate.py pump_action)
+    enums = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "applies_channel" in node:
+                enums.append(node["applies_channel"]["enum"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(DRAFT_TOOL)
+
+    assert enums and all(e == ["light", "exhaust", "fan"] for e in enums)
 
 
 @pytest.mark.parametrize("absent", [False, True])
@@ -355,9 +393,47 @@ def test_a_bad_entry_is_dropped_alone(catalog):
     assert [d["problem"] for d in block.entries_dropped] == ["id: id_format", "id: duplicate"]
 
 
-def test_a_treatments_gap_has_no_entries(catalog):
-    raw = variant(treatments={"gap": {"wanted": "EC", "reason": "r", "entries": [GOOD]}})
-    assert read(raw, catalog)[0]["treatments"].entries == ()
+PHOTOPERIOD = {
+    "id": "photoperiod",
+    "label_en": "Photoperiod",
+    "label_zh": "光周期",
+    "quantity": "duration",
+    "unit": "h/d",
+    "min": 0,
+    "max": 24,
+    "applies_channel": "light",
+    "applies_measure": "daily_hours",
+}
+
+
+def treatments_gap(entries):
+    return variant(treatments={"gap": {"wanted": "photoperiod", "reason": "r", "entries": entries}})
+
+
+def test_a_treatments_gap_keeps_drafted_factor_entries(catalog):
+    block = read(treatments_gap([PHOTOPERIOD]), catalog)[0]["treatments"]
+    entry = block.entries[0]
+    assert entry["applies_measure"] == "daily_hours" and entry["kind"] == "factor"
+    assert entry["applies_channel"] == "light" and block.entries_dropped == ()
+
+
+def test_a_treatments_gap_drops_a_factor_without_applies(catalog):
+    bare = {k: v for k, v in PHOTOPERIOD.items() if not k.startswith("applies_")}
+    block = read(treatments_gap([bare]), catalog)[0]["treatments"]
+    assert block.entries == ()
+    assert block.entries_dropped == ({"id": "photoperiod", "problem": "kind: factor_deferred"},)
+
+
+def test_a_treatments_gap_drops_a_manual_entry(catalog):
+    block = read(treatments_gap([{**GOOD, "kind": "manual"}]), catalog)[0]["treatments"]
+    assert block.entries == ()
+    assert block.entries_dropped == ({"id": "leaf_spad", "problem": "kind: kind_not_allowed"},)
+
+
+def test_a_measures_gap_entry_never_keeps_applies_keys(catalog):
+    entry = {**GOOD, "applies_channel": "light"}
+    kept = read(measures_gap([entry]), catalog)[0]["measures"].entries[0]
+    assert "applies_channel" not in kept and "applies_measure" not in kept
 
 
 def test_the_measures_gap_schema_lists_quantities_not_catalog_ids():

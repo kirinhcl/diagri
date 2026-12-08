@@ -52,12 +52,22 @@ function sensorValue(ctx, v, params) {
 const ALL_CHANNELS = "*";
 const channelText = guarded(isText, (ctx, v) => (v === ALL_CHANNELS ? ctx.t("writeRefused.allChannels") : labelOr(ctx.t, "channel", v)));
 
+// Hours to at most two decimals (9, 9.5, 9.08), as the research notes print them.
+function hoursText(ctx, v) {
+  if (!isNum(v)) return DASH;
+  const rounded = Math.round(v * 100) / 100;
+  const decimals = rounded === Math.round(rounded) ? 0 : Math.round(rounded * 10) / 10 === rounded ? 1 : 2;
+  return formatNumber(rounded, decimals, ctx.lang);
+}
+
 function problem(ctx, p) {
   if (!p) return DASH;
   const vars = {
     channel: labelOr(ctx.t, "channel", p.channel),
     level: level(ctx, p.level, p),
     other: level(ctx, p.other, p),
+    hours: hoursText(ctx, p.hours),
+    wanted: hoursText(ctx, p.wanted),
   };
   return textOr(ctx.t, "findingProblem", p.kind, vars) ?? DASH;
 }

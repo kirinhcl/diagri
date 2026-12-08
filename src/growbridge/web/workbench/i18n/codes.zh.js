@@ -313,6 +313,7 @@ export default {
   "findingSource.protection_rule": "保护规则",
   "findingProblem.not_host": "{channel}不由主机控制",
   "findingProblem.no_action": "没有定时动作把{channel}设为{level}",
+  "findingProblem.daily_hours": "{channel}每天开 {hours} 小时，处理要求 {wanted} 小时",
   "findingProblem.other_levels": "{channel}还会被设为{other}",
   "recordKind.project": "项目",
   "recordKind.round": "轮次",

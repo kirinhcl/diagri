@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
+from growbridge.archive.models import Channel
 from growbridge.vocab.catalog import (
     ID_PATTERN,
+    MEASURES,
+    Applies,
     Catalog,
     EntryProblem,
     Variable,
     variable_problems,
 )
 
-ENTRY_FIELDS = ("id", "kind", "label_en", "label_zh", "quantity", "unit", "method", "min", "max")
-PROPOSABLE_KINDS = frozenset({"manual"})
+ENTRY_FIELDS = (
+    "id",
+    "kind",
+    "label_en",
+    "label_zh",
+    "quantity",
+    "unit",
+    "method",
+    "min",
+    "max",
+    "applies_channel",
+    "applies_measure",
+)
+PROPOSABLE_KINDS = frozenset({"manual", "factor"})
 LABEL_CHARS = 80
 METHOD_CHARS = 500
 UNIT_CHARS = 32
@@ -49,6 +64,14 @@ def _number(fields: Mapping[str, Any], name: str) -> tuple[float | None, bool]:
     return number, False
 
 
+def _applies(fields: Mapping[str, Any]) -> Applies | None:
+    """The device link the flat fields name, or None unless both are known values."""
+    channel, measure = _text(fields, "applies_channel"), _text(fields, "applies_measure")
+    if channel not in {c.value for c in Channel} or measure not in MEASURES:
+        return None
+    return Applies(channel=Channel(channel), measure=measure)  # type: ignore[arg-type]
+
+
 def _candidate(fields: Mapping[str, Any]) -> Variable:
     kind = _text(fields, "kind")
     return Variable(
@@ -61,12 +84,32 @@ def _candidate(fields: Mapping[str, Any]) -> Variable:
         method=_text(fields, "method"),
         min=_number(fields, "min")[0],
         max=_number(fields, "max")[0],
+        applies=_applies(fields),
     )
 
 
 def proposed_entry(fields: Mapping[str, Any]) -> Variable:
     """The entry a proposal describes. Call it only once ``proposal_problems`` is empty."""
     return _candidate(fields)
+
+
+def _factor_problems(fields: Mapping[str, Any], add: Callable[..., None]) -> None:
+    channel, measure = _text(fields, "applies_channel"), _text(fields, "applies_measure")
+    if not channel and not measure:
+        add(
+            "kind",
+            "factor_deferred",
+            "a factor entry needs the channel and the measure the device applies it by",
+        )
+        return
+    for name, value, known in (
+        ("applies_channel", channel, {c.value for c in Channel}),
+        ("applies_measure", measure, set(MEASURES)),
+    ):
+        if not value:
+            add(name, "required", f"{name} is required")
+        elif value not in known:
+            add(name, f"{name}_unknown", f"{value} is not a known {name.split('_')[1]}")
 
 
 def _own_problems(
@@ -90,7 +133,7 @@ def _own_problems(
         add("id", "id_taken", f"{entry_id} is already used")
     kind = _text(fields, "kind")
     if kind == "factor":
-        add("kind", "factor_deferred", "factor entries cannot be proposed yet")
+        _factor_problems(fields, add)
     elif kind and kind not in PROPOSABLE_KINDS:
         add("kind", "kind_not_allowed", f"only {', '.join(sorted(PROPOSABLE_KINDS))} entries")
     unit = _text(fields, "unit")

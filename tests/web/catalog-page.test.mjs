@@ -150,3 +150,16 @@ test("every catalog and gap class the pages set has a rule in pages.css", () => 
   const unstyled = names.filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(css));
   assert.deepEqual(unstyled, []);
 });
+
+test("a factor proposal shows its kind and the device link the server sends nested", async () => {
+  const entry = { ...PENDING_MINE.entry, kind: "factor", quantity: "duration", unit: "h/d", applies: { channel: "light", measure: "daily_hours" } };
+  const fixtures = withProposals([{ ...PENDING_MINE, entry }]);
+  const en = await renderPage("catalog", {}, { lang: "en", fixtures });
+  const text = visibleText(proposals(en.element)[0]);
+  assert.match(text, /Treatment factor/);
+  assert.match(text, /Device channel.*Light/s);
+  assert.match(text, /Applied as.*Hours per day/s);
+  const zh = await renderPage("catalog", {}, { lang: "zh", fixtures });
+  assert.match(visibleText(proposals(zh.element)[0]), /处理因子/);
+  assert.doesNotMatch(visibleText(proposals(zh.element)[0]), /daily_hours|applies/);
+});
