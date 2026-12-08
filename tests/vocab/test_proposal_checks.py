@@ -1,6 +1,7 @@
 import pytest
 
-from growbridge.vocab.catalog import CatalogError, load_catalog, packaged_catalog
+from growbridge.archive.models import Channel
+from growbridge.vocab.catalog import Applies, CatalogError, load_catalog, packaged_catalog
 from growbridge.vocab.proposal_checks import proposal_problems, proposed_entry
 
 OK = {
@@ -83,3 +84,41 @@ def test_a_unit_alias_names_the_standard_unit_and_no_other_problem_names_one():
 def test_load_catalog_messages_are_unchanged():
     with pytest.raises(CatalogError, match="x_var: a manual entry needs a method"):
         load_catalog(TOML_WITH_A_MANUAL_ENTRY_AND_NO_METHOD)
+
+
+PHOTOPERIOD = {
+    "id": "photoperiod",
+    "kind": "factor",
+    "label_en": "Photoperiod",
+    "label_zh": "光周期",
+    "quantity": "duration",
+    "unit": "h/d",
+    "min": 0,
+    "max": 24,
+    "applies_channel": "light",
+    "applies_measure": "daily_hours",
+}
+
+
+def test_a_photoperiod_factor_with_its_channel_and_measure_is_proposable():
+    assert proposal_problems(PHOTOPERIOD, packaged_catalog()) == ()
+    entry = proposed_entry(PHOTOPERIOD)
+    assert entry.applies == Applies(channel=Channel.LIGHT, measure="daily_hours")
+
+
+def test_a_factor_without_applies_is_still_deferred_with_its_new_text():
+    bare = {k: v for k, v in PHOTOPERIOD.items() if not k.startswith("applies_")}
+    assert codes(bare) == {("kind", "factor_deferred")}
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"applies_channel": "lamp"}, ("applies_channel", "applies_channel_unknown")),
+        ({"applies_measure": "lux"}, ("applies_measure", "applies_measure_unknown")),
+        ({"quantity": "level"}, ("quantity", "applies_quantity")),
+        ({"kind": "manual", "method": "by hand"}, ("applies_measure", "applies_not_factor")),
+    ],
+)
+def test_each_applies_problem_names_its_field(change, expected):
+    assert expected in codes({**PHOTOPERIOD, **change})

@@ -26,7 +26,9 @@ class ProposalRefused(Exception):
 
 def _entry_fields(entry: Variable) -> dict[str, Any]:
     dumped = entry.model_dump(mode="json")
-    return {name: dumped[name] for name in ENTRY_FIELDS if name in dumped}
+    applies = dumped.get("applies") or {}
+    flat = {**dumped, **{f"applies_{k}": v for k, v in applies.items()}}
+    return {name: flat[name] for name in ENTRY_FIELDS if name in flat}
 
 
 class CatalogDesk:

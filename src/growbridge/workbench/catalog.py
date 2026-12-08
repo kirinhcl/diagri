@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 
 from growbridge.archive.evidence_relations import Note, Reason
 from growbridge.denial_codes import DENIAL_CODES
+from growbridge.guide.steps import StepId
 from growbridge.guide.store import GuideStore
 from growbridge.ports import Actor, Denied
 from growbridge.vocab import QUANTITIES
@@ -43,6 +44,8 @@ class ProposalIn(Body):
     method: str | None = None
     min: float | None = None
     max: float | None = None
+    applies_channel: str | None = None
+    applies_measure: str | None = None
     from_draft: bool = False
     guide_session_id: Ident | None = None
     draft_id: Ident | None = None
@@ -161,9 +164,10 @@ class CatalogRoutes:
         guard_project(self.access, actor, session.project_id, lambda: unknown)
         if body.from_draft and draft is None:
             raise denials.unknown("guide_draft", "")
-        if draft is not None and not self._has_draft(
-            session.session_id, draft, gap=body.from_draft
-        ):
+        gap_step = (
+            ("treatments" if body.kind == "factor" else "measures") if body.from_draft else None
+        )
+        if draft is not None and not self._has_draft(session.session_id, draft, gap_step=gap_step):
             raise denials.unknown("guide_draft", draft)
         return ProposalOrigin(
             drafted_by=DRAFTED_BY if body.from_draft else None,
@@ -172,14 +176,17 @@ class CatalogRoutes:
             project_id=session.project_id,
         )
 
-    def _has_draft(self, session_id: str, draft_id: str, *, gap: bool = False) -> bool:
-        """The session has this draft; with ``gap``, its measures block is also a gap, the only
-        block that drafts catalog entries."""
+    def _has_draft(self, session_id: str, draft_id: str, *, gap_step: StepId | None = None) -> bool:
+        """The session has this draft; with ``gap_step``, that step's block is also a gap: the
+        treatments block drafts factors, the measures block manual entries."""
         events = () if self.guide is None else self.guide.events(session_id)
         return any(
             e.kind == "suggested"
             and e.payload.get("draft") == draft_id
-            and (not gap or (e.step == "measures" and (e.payload.get("block") or {}).get("gap")))
+            and (
+                gap_step is None
+                or (e.step == gap_step and (e.payload.get("block") or {}).get("gap"))
+            )
             for e in events
         )
 

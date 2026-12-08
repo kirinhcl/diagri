@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from photoperiod_support import photoperiod_catalog
 
 import growbridge.vocab
 from growbridge.archive.db import Database
@@ -162,3 +163,13 @@ def test_the_cli_exits_one_without_creating_a_missing_workflow_database(main_wit
         main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
     assert exit_info.value.code == 1
     assert str(path) in capsys.readouterr().err and not path.exists()
+
+
+def test_a_folded_factor_keeps_its_applies_and_digest():
+    entry = photoperiod_catalog().get("photoperiod")
+    result = fold_entries(packaged_text(), LOCK, (entry,))
+    folded = load_catalog(result.toml_text).get("photoperiod")
+    assert folded.applies == entry.applies and folded.applies is not None
+    assert folded.defining_digest() == entry.defining_digest()
+    assert result.lock["entries"]["photoperiod"] == entry.defining_digest()
+    assert lock_problems(load_catalog(result.toml_text), result.lock) == ()

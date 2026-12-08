@@ -62,6 +62,12 @@ def _block(variable: Variable) -> str:
         lines.append(f"min = {json.dumps(variable.min)}")
     if variable.max is not None:
         lines.append(f"max = {json.dumps(variable.max)}")
+    if variable.applies is not None:
+        applies = variable.applies
+        lines.append(
+            f"applies = {{ channel = {_string(applies.channel.value)}, "
+            f"measure = {_string(applies.measure)} }}"
+        )
     lines.append("refs = [" + ", ".join(_string(ref) for ref in variable.refs) + "]")
     return "\n".join(lines) + "\n"
 
