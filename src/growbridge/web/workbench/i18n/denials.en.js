@@ -86,6 +86,8 @@ export default {
   "msg.denial.task_transition_not_allowed.action": "Refresh the page to see where the task stands now.",
   "msg.denial.task_end_needs_reason": "A task cannot be ended without a reason.",
   "msg.denial.task_end_needs_reason.action": "Write down why it is ending, then end the task again.",
+  "msg.denial.task_not_needing_attention": "This task does not need attention (state: {state}), so it cannot be ended or retried here.",
+  "msg.denial.task_not_needing_attention.action": "Refresh the page to see where the task stands now.",
   "msg.denial.task_board_conflict": "The task board found a task that clashes with another one: a repeated task, or a parent in a different project.",
   "msg.denial.task_board_conflict.action": "Refresh the page; if it happens again, copy the technical details and pass them to whoever looks after the system.",
   "msg.denial.request_id_reused_for_other_goal": "This request was already used for a different goal.",

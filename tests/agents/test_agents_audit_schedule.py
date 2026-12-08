@@ -25,7 +25,7 @@ from growbridge.runtime_agents import (
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.fixtures import make_run_sheet
 from growbridge.workflow.states import StageState, TaskState
-from growbridge.workflow.tasks import TaskBoard
+from growbridge.workflow.tasks import RETRY_DEADLINE_SECONDS, TaskBoard
 
 STAGE = "st1"
 PROJECT = "p1"
@@ -544,6 +544,34 @@ async def test_a_failed_runs_alert_closes_once_a_later_run_finishes_the_task(db)
     assert open_alerts(runtime) == {}
 
 
+async def test_a_retry_closes_the_alert_and_its_new_task_really_runs(db):
+    runtime = rig(db, started=False)
+    dispatcher = Dispatcher(None, {}, {}, runtime.tasks, runtime.budget, runtime.clock, db)
+    task = runtime.tasks.create(make_task("planner", "ev-plan", project_id=PROJECT))
+    await run_agents(runtime, dispatcher)  # no model for the role: the run needs attention
+    assert set(open_alerts(runtime)) == {("agent_task", task.id)}
+
+    runtime.clock.wall += 60
+    _old, new = runtime.tasks.retry(task.id, "operator:alice:retry")  # what the route does
+    assert not dispatcher.claimed(new)
+    await run_agents(runtime, dispatcher)
+
+    assert dispatcher.claimed(new)  # the dispatcher ran it: the old trigger stays claimed
+    assert runtime.tasks.get(new.id).state is TaskState.NEEDS_ATTENTION  # still no model
+    assert set(open_alerts(runtime)) == {("agent_task", new.id)}
+
+
+async def test_ending_a_task_by_hand_closes_its_alert(db):
+    runtime = rig(db, started=False)
+    task = await needs_attention(runtime)
+
+    runtime.clock.wall += 60
+    runtime.tasks.end(task.id, "operator:alice:end", "keeping the partial results")
+    await run_agents(runtime, Claimed())
+
+    assert open_alerts(runtime) == {}
+
+
 async def test_only_the_agent_task_alert_of_an_ended_task_closes(db):
     runtime = rig(db, started=False)
     task = await needs_attention(runtime)
@@ -583,6 +611,11 @@ async def test_an_alert_whose_task_cannot_be_read_stays_open_and_the_runs_go_on(
 def test_an_audit_has_eight_model_calls_by_default():
     # raised from 6 after the final review, to leave slack for a refused or repeated call
     assert AUDIT_MAX_CALLS == 8
+
+
+def test_a_retried_audit_gets_as_long_as_a_new_one():
+    # only audits have a deadline; a retry gives the new task RETRY_DEADLINE_SECONDS
+    assert RETRY_DEADLINE_SECONDS == AUDIT_DEADLINE_SECONDS
 
 
 def test_an_audit_uses_the_projects_latest_goal_language_or_chinese(db):

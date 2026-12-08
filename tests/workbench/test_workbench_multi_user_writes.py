@@ -88,6 +88,8 @@ def writes(bench: Bench, event_id: str) -> list[tuple[str, dict]]:
         ),
         ("/wb/compute/tasks/task-alice/budget", {"cpu_hours": 1, "storage_gb": 1}),
         (f"/wb/alerts/{event_id}/read", {}),
+        ("/wb/tasks/task-alice/end", {"reason": "not needed"}),
+        ("/wb/tasks/task-alice/retry", {}),
     ]
 
 
@@ -99,7 +101,7 @@ def answer(response) -> tuple[int, object]:
     return response.status_code, response.json()
 
 
-@pytest.mark.parametrize("index", range(26))
+@pytest.mark.parametrize("index", range(28))
 def test_b_cannot_write_a(world, index):
     bench, event_id = world
     path, body = writes(bench, event_id)[index]

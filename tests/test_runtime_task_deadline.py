@@ -129,6 +129,31 @@ def test_a_deadline_alert_closes_once_a_person_ends_the_task(dbs):
     assert open_alerts(runtime) == set()
 
 
+def test_a_deadline_alert_closes_once_a_person_retries_the_task(dbs):
+    """``POST /wb/tasks/{id}/retry``: the overdue task ends and a copy that can run takes over."""
+    runtime = rig(dbs)
+    task = overdue(runtime)
+
+    runtime.clock.wall += 60
+    _ended, retry = runtime.tasks.retry(task.id, f"person-{next(_EVENTS)}")
+    expire_tasks(runtime)
+
+    assert open_alerts(runtime) == set()
+    assert runtime.tasks.get(retry.id).state is TaskState.IN_PROGRESS
+
+
+def test_a_retry_that_passes_its_own_deadline_raises_an_alert_of_its_own(dbs):
+    runtime = rig(dbs)
+    task = overdue(runtime)
+    _ended, retry = runtime.tasks.retry(task.id, f"person-{next(_EVENTS)}")
+
+    runtime.clock.wall = retry.deadline + 1
+    expire_tasks(runtime)
+
+    assert open_alerts(runtime) == {("task_deadline", retry.id)}
+    assert runtime.tasks.get(retry.id).state is TaskState.NEEDS_ATTENTION
+
+
 def test_a_deadline_alert_closes_once_a_person_moves_the_task_back_to_run(dbs):
     """Never claimed (model roles were off), so the dispatcher runs it once it is back in
     progress. No dispatcher ever ran on this host: the claims are read without one."""

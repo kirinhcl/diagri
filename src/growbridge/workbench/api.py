@@ -52,6 +52,7 @@ from growbridge.workbench.greenhouses import add_greenhouse_routes
 from growbridge.workbench.guide import add_guide_routes
 from growbridge.workbench.holdouts import add_holdout_routes
 from growbridge.workbench.manual_tasks import add_manual_task_routes
+from growbridge.workbench.model_tasks import add_model_task_routes
 from growbridge.workbench.reads import add_read_routes
 from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
@@ -316,6 +317,8 @@ class Workbench:
             add_holdout_routes(self.router, self.operator, self.fresh, workflow, holdout, access)
         if compute is not None and tasks is not None:
             add_compute_routes(self.router, self.operator, self.fresh, compute, tasks, access)
+        if tasks is not None and budget is not None:
+            add_model_task_routes(self.router, self.fresh, tasks, budget, access)
         if access is not None and locks is not None:
             devices = None if hand is None else DeviceParts(self.on_site, hand, control, settings)
             add_greenhouse_routes(

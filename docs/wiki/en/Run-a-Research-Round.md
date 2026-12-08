@@ -374,7 +374,18 @@ The request is refused before the sandbox starts, in this order:
 
 A report is analysed under the protocol version its data was collected under, read from the rounds of the snapshots it cites; snapshots of more than one version are refused with `param`. While a script is frozen for that version, the researcher's `publish_research_report` is refused with `state` as long as the run of any snapshot it cites is `none` or `running`. If every run has ended, the report is published: it can be confirmatory when all runs succeeded and nothing else lowers the label, and it is exploratory when one run failed. Without a frozen script nothing changes: the report is exploratory.
 
-There is **no route** to read the report, to read or list research tasks, or to settle a task in `needs_review` or `needs_attention`. An alert of kind `agent_task` in `GET /wb/alerts` tells you that a model task failed or needs attention; for an audit it is `audit_task`, a warning, one per stage.
+An alert of kind `agent_task` in `GET /wb/alerts` tells you that a model task failed or needs attention; for an audit it is `audit_task`, a warning, one per stage. The inbox lists the tasks in `needs_attention` and `needs_review`. Settle a task in `needs_attention` in one of two ways:
+
+```sh
+# end it, saying why
+curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
+  -H 'Content-Type: application/json' -d '{"reason": "keeping the partial results"}' \
+  "$BASE/wb/tasks/TASK_ID/end"
+# or run its question again, as a new task
+curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/wb/tasks/TASK_ID/retry"
+```
+
+Both need a recent re-authentication. The retry answers with `retry_task_id`: the new task, which the model loop runs on its next pass. The old task's `agent_task` alert closes on that pass too. There is **no route** to read or list research tasks, or to settle a task in `needs_review`.
 
 ## Export the results
 
@@ -402,6 +413,7 @@ The zip never holds the raw snapshot files, evidence cards, the conversation wit
 - List projects or rounds, or read a saved research protocol.
 - Read the call budget without setting it.
 - Read a research task or list the tasks of a project.
+- Settle a task in `needs_review`: publish its report as it is, or downgrade its claims.
 - Read the stage history or the reason for a pause.
 - Revoke an approval, or switch the run sheet of a live stage.
 - Register a model for a holdout, or score one.
