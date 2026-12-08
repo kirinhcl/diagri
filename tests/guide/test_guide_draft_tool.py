@@ -10,10 +10,12 @@ from growbridge.guide.draft_tool import (
     RAW_CHARS,
     CropDraft,
     DraftBlock,
+    ScaleSizing,
     bounded_raw,
     read_draft,
 )
 from growbridge.guide.ncbi import MAX_NAME_LENGTH
+from growbridge.guide.steps import MAX_BLOCKS, PILOT_COUNT
 from growbridge.vocab import load_catalog, packaged_text
 
 FULL = {
@@ -40,10 +42,10 @@ FULL = {
     },
     "scale": {
         "layout": "series",
-        "blocks": 6,
-        "rounds": 6,
         "unit_count": None,
         "stages": ["vegetative"],
+        "sd": 1.0,
+        "sd_basis": "Typical spread in lettuce trials.",
         "reason": "r",
     },
 }
@@ -119,7 +121,7 @@ def test_a_dropped_block_keeps_what_the_model_sent_for_it(catalog):
 
 
 def test_one_bad_block_leaves_the_others(catalog):
-    raw = variant(scale={"blocks": 10_000})
+    raw = variant(scale={"layout": "tents", "unit_count": 10_000})
     blocks, _ = read(raw, catalog)
     assert blocks["scale"].dropped
     for step in ("question", "treatments", "measures", "analysis"):
@@ -149,10 +151,93 @@ def test_fields_the_model_must_not_give_are_ignored(catalog):
     assert read(raw, catalog) == read(FULL, catalog)
 
 
-def test_tents_get_numbered_units(catalog):
-    raw = variant(scale={"layout": "tents", "rounds": 3, "unit_count": 2, "blocks": None})
-    blocks, _ = read(raw, catalog)
-    assert blocks["scale"].answer["units"] == ["tent-1", "tent-2"]
+def test_tents_get_numbered_units_and_take_the_count_as_rounds(catalog):
+    raw = variant(scale={"layout": "tents", "unit_count": 2})
+    scale = read(raw, catalog)[0]["scale"]
+    assert scale.answer["units"] == ["tent-1", "tent-2"]
+    assert scale.answer["rounds"] == 34 and scale.answer["blocks"] is None
+
+
+def test_the_drafted_scale_is_sized_by_code_from_the_sd_the_model_estimates(catalog):
+    scale = read(FULL, catalog)[0]["scale"]
+    # paired blocks, effect 0.5, sd 1.0, alpha 0.05, power 0.8: estimate_sample_size gives 34
+    assert scale.answer["blocks"] == 34 and scale.answer["rounds"] is None
+    assert scale.sizing == ScaleSizing(
+        sd=1.0,
+        sd_basis="Typical spread in lettuce trials.",
+        effect=0.5,
+        design="paired_block",
+        count=34,
+        pilot=False,
+    )
+
+
+def test_counts_the_model_gives_are_ignored(catalog):
+    raw = variant(scale={"blocks": 3, "rounds": 7})
+    assert read(raw, catalog) == read(FULL, catalog)
+
+
+@pytest.mark.parametrize("sd", [None, "<absent>"])
+def test_a_scale_without_an_sd_is_a_pilot(catalog, sd):
+    raw = variant(scale={"sd": sd, "sd_basis": None})
+    if sd == "<absent>":
+        del raw["scale"]["sd"]
+    scale = read(raw, catalog)[0]["scale"]
+    assert scale.answer["blocks"] == PILOT_COUNT
+    assert scale.sizing == ScaleSizing(
+        sd=None, sd_basis="", effect=0.5, design="paired_block", count=PILOT_COUNT, pilot=True
+    )
+
+
+def test_a_kept_analysis_sizes_the_drafted_scale(catalog):
+    kept = {"method": "two_group", "target_effect": 1.0}
+    scale = read(FULL, catalog, kept=frozenset({"analysis"}), kept_analysis=kept)[0]["scale"]
+    # two groups, effect 1.0, sd 1.0: 2 * 2.8016^2 = 15.7, so 16 units per group
+    assert scale.answer["blocks"] == 16
+    assert (scale.sizing.effect, scale.sizing.design) == (1.0, "two_group")
+
+
+def test_the_direction_of_the_target_effect_does_not_change_the_size(catalog):
+    kept = {"method": "paired_block", "target_effect": -0.5}
+    scale = read(FULL, catalog, kept=frozenset({"analysis"}), kept_analysis=kept)[0]["scale"]
+    assert scale.answer["blocks"] == 34
+
+
+def test_a_zero_target_effect_drops_the_scale(catalog):
+    kept = {"method": "paired_block", "target_effect": 0.0}
+    scale = read(FULL, catalog, kept=frozenset({"analysis"}), kept_analysis=kept)[0]["scale"]
+    assert scale.dropped.startswith("no sample size for these numbers")
+
+
+def test_without_a_usable_analysis_the_scale_is_a_pilot(catalog):
+    blocks, _ = read(variant(analysis={"method": "anova"}), catalog)
+    assert blocks["analysis"].dropped
+    assert blocks["scale"].sizing.pilot
+    assert blocks["scale"].answer["blocks"] == PILOT_COUNT
+
+
+def test_an_estimate_over_the_limit_drops_the_scale_and_says_why(catalog):
+    scale = read(variant(scale={"sd": 100.0}), catalog)[0]["scale"]
+    assert scale.answer is None
+    assert f"more than the guide allows ({MAX_BLOCKS})" in scale.dropped
+
+
+@pytest.mark.parametrize("sd", [0, -1.0, "wide"])
+def test_an_sd_that_is_not_a_positive_number_drops_the_scale(catalog, sd):
+    assert read(variant(scale={"sd": sd}), catalog)[0]["scale"].dropped
+
+
+def test_the_sd_basis_is_cut_to_the_reason_limit(catalog):
+    scale = read(variant(scale={"sd_basis": "x" * 600}), catalog)[0]["scale"]
+    assert len(scale.sizing.sd_basis) == 500
+
+
+def test_the_tool_asks_for_an_sd_and_for_no_counts():
+    scale = DRAFT_TOOL["input_schema"]["properties"]["scale"]["anyOf"][0]
+    assert {"sd", "sd_basis"} <= set(scale["properties"])
+    assert not {"blocks", "rounds"} & set(scale["properties"])
+    assert "sd" in scale["required"]
+    assert "not between plants inside one tent" in scale["properties"]["sd"]["description"]
 
 
 def test_texts_are_cut_to_their_limits(catalog):

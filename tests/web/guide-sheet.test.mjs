@@ -131,15 +131,50 @@ test("a chosen question keeps the AI mark on a hypothesis still as drafted, and 
   assert.equal(byClass(block(plain.element, "question"), "pill-source-model").length, 0);
 });
 
-test("a drafted scale says it is a pilot with an unknown spread, and a chosen one does not", async () => {
+test("a drafted scale names the AI's standard deviation and its basis, and a chosen one does not", async () => {
   const { element } = await openSheet({ view: DRAFTED });
-  assert.match(text(block(element, "scale")), /标准差未知，按先导实验处理，结论可能是“不确定”/);
+  const scale = text(block(element, "scale"));
+  assert.match(scale, /按 AI 估计的标准差 0\.05 和目标效应 0\.15 算出/);
+  assert.match(scale, /AI 的依据：以前生菜试验里/);
+  assert.doesNotMatch(scale, /先导/);
   const en = await openSheet({ view: DRAFTED, lang: "en" });
-  assert.match(text(block(en.element, "scale")), /treated as a pilot experiment/);
-  const chosen = withBlock(DRAFTED, "scale", { origin: "chosen", source: "own", reason: "", suggestion: null });
+  assert.match(text(block(en.element, "scale")), /the AI's estimate of the standard deviation, 0\.05, and the target effect 0\.15/);
+  const chosen = withBlock(DRAFTED, "scale", { origin: "chosen", source: "own", reason: "", suggestion: null, sizing: null });
   const own = await openSheet({ view: chosen });
-  assert.doesNotMatch(text(block(own.element, "scale")), /先导/);
-  assert.doesNotMatch(text(block(own.element, "analysis")), /先导/);
+  assert.doesNotMatch(text(block(own.element, "scale")), /标准差|先导/);
+  assert.doesNotMatch(text(block(own.element, "analysis")), /标准差|先导/);
+});
+
+test("a drafted scale without a standard deviation, or from before sizing was recorded, says it is a pilot", async () => {
+  const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
+  const pilot = { ...sized, sd: null, sd_basis: "", count: 2, pilot: true };
+  for (const sizing of [pilot, null, undefined]) {
+    const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing }) });
+    const scale = text(block(element, "scale"));
+    assert.match(scale, /标准差未知，按先导实验处理，结论可能是“不确定”/);
+    assert.doesNotMatch(scale, /AI 的依据/);
+  }
+  const en = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: pilot }), lang: "en" });
+  assert.match(text(block(en.element, "scale")), /treated as a pilot experiment/);
+});
+
+test("a drafted scale with a standard deviation but no usable target effect says that, not that the spread is unknown", async () => {
+  const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
+  const noEffect = { ...sized, effect: null, design: null, count: 2, pilot: true };
+  const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: noEffect }) });
+  const scale = text(block(element, "scale"));
+  assert.match(scale, /还没有可用的目标效应，按先导实验处理，结论可能是“不确定”。AI 估计的标准差是 0\.05。/);
+  assert.doesNotMatch(scale, /标准差未知/);
+  const en = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: noEffect }), lang: "en" });
+  assert.match(text(block(en.element, "scale")), /There is no usable target effect yet/);
+});
+
+test("a sized scale whose estimate has no basis leaves the basis out", async () => {
+  const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
+  const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: { ...sized, sd_basis: "" } }) });
+  const scale = text(block(element, "scale"));
+  assert.match(scale, /按 AI 估计的标准差 0\.05/);
+  assert.doesNotMatch(scale, /AI 的依据/);
 });
 
 test("a gap says what the catalog lacks and offers to fill it in", async () => {

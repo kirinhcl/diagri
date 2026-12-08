@@ -15,7 +15,7 @@ from growbridge.guide.advisor import GuideAdvisor
 from growbridge.guide.draft import latest_chosen
 from growbridge.guide.ncbi import NcbiTaxonomy
 from growbridge.guide.services import GuideServices
-from growbridge.guide.steps import ANSWERED
+from growbridge.guide.steps import ANSWERED, PILOT_COUNT
 from growbridge.sim.fixtures import make_protocol
 from growbridge.sim.llm import ScriptedClient, tool_reply
 from growbridge.workbench import guide_draft
@@ -444,6 +444,43 @@ def test_the_user_message_has_nothing_of_another_project(bench, operator, sid, s
 # --- where a hypothesis came from --------------------------------------------------------------
 
 SECOND = {**DRAFT, "hypothesis": "A hypothesis drafted for the new question."}
+
+
+def with_sd(sd: float) -> dict:
+    return {**DRAFT, "scale": {**DRAFT["scale"], "sd": sd, "sd_basis": "Earlier lettuce runs."}}
+
+
+@pytest.mark.parametrize("raw", [with_sd(1.0)])
+def test_a_kept_analysis_sizes_the_drafted_scale(bench, operator, sid, raw):
+    questioned(bench, operator, sid)
+    analysis = {**ANSWERS["analysis"], "method": "two_group", "target_effect": 1.0}
+    assert choose(bench, operator, sid, "analysis", analysis).status_code == 200
+
+    view = post_draft(bench, operator, sid).json()
+
+    sizing = {
+        "sd": 1.0,
+        "sd_basis": "Earlier lettuce runs.",
+        "effect": 1.0,
+        "design": "two_group",
+        "count": 16,  # two groups, effect 1.0, sd 1.0: estimate_sample_size gives 16 per group
+        "pilot": False,
+    }
+    scale = blocks_of(view)["scale"]
+    assert scale["origin"] == "draft" and scale["answer"]["blocks"] == 16
+    assert scale["sizing"] == sizing
+    assert block_events(bench, sid)["scale"]["sizing"] == sizing  # recorded for provenance
+
+
+def test_a_drafted_scale_without_an_sd_is_a_pilot(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    scale = blocks_of(view)["scale"]
+    assert scale["answer"]["blocks"] == PILOT_COUNT  # the 3 blocks the model sent are not read
+    assert scale["sizing"]["pilot"] is True and scale["sizing"]["effect"] == 0.15
+    assert blocks_of(view)["crop"]["sizing"] is None
 
 
 def confirm(bench: Bench, client, sid: str, step: str, answer: dict, view: dict, option_ids=()):

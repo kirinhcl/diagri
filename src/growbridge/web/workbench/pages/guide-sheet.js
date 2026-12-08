@@ -66,9 +66,20 @@ function hypothesisLine(ctx, block) {
 // Only a drafted value has the draft's reason; a chosen one is the person's own.
 const reasonLine = (ctx, block) => (block.origin === "draft" && block.reason ? labelled("guide-block-reason", ctx.t("guide.sheet.reason"), block.reason) : null);
 
-// A drafted scale was sized without knowing the endpoint's spread, so the page says it is a pilot (the scale
-// editor's sample-size helper can still estimate the blocks once the spread is known).
-const pilotLine = (ctx, block) => (block.step === "scale" && block.origin === "draft" ? h("p", { class: "block-note guide-block-note guide-block-pilot", text: ctx.t("guide.sheet.pilot") }) : null);
+// How the program counted a drafted scale. From the AI's estimate of the endpoint's spread the page names that
+// estimate and its basis, since it is an assumption to check. A pilot says why it is one: no estimate (or a draft
+// made before sizing was recorded), or an estimate with no usable target effect; the scale editor's sample-size
+// helper can still count it once both are known.
+function sizingLine(ctx, block) {
+  if (block.step !== "scale" || block.origin !== "draft") return null;
+  const note = (cls, text) => h("p", { class: ["block-note", "guide-block-note", cls], text });
+  const sizing = block.sizing;
+  if (sizing && sizing.pilot && sizing.sd != null) return note("guide-block-pilot", ctx.t("guide.sheet.pilotNoEffect", { sd: sizing.sd }));
+  if (!sizing || sizing.pilot) return note("guide-block-pilot", ctx.t("guide.sheet.pilot"));
+  const counted = ctx.t("guide.sheet.sized", { sd: sizing.sd, effect: sizing.effect });
+  const basis = sizing.sd_basis ? ctx.t("guide.sheet.sdBasis", { basis: sizing.sd_basis }) : "";
+  return note("guide-block-sized", [counted, basis].filter(Boolean).join(" "));
+}
 
 // Why a block is empty and what to look at again. The server's words for a dropped block stay in the details.
 function blockNotes(ctx, block) {
@@ -98,7 +109,7 @@ export function blockCard(ctx, { block, onEdit, waiting = false, gap = null }) {
   const value = has ? h("p", { class: "guide-block-value" }, block.source ? sourcePill(ctx, block.source) : null, h("span", { text: summaryOf(ctx, block.step, block.answer) })) : null;
   const catalog = block.step === "measures" && gap ? measuresGapParts(ctx, block, gap) : [];
   const factors = block.step === "treatments" && block.gap ? factorWait(ctx) : null;
-  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), pilotLine(ctx, block), blockNotes(ctx, block), factors, catalog, waiting ? waitingNote(ctx) : null);
+  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), sizingLine(ctx, block), blockNotes(ctx, block), factors, catalog, waiting ? waitingNote(ctx) : null);
   const attrs = { "data-step": block.step, "aria-labelledby": id, "aria-busy": waiting ? "true" : null };
   return h("section", { class: ["guide-block", waiting ? "guide-block-waiting" : null], attrs }, title, edit, body);
 }

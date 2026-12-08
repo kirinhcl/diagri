@@ -34,10 +34,16 @@ has bounds. Never draft a treatment factor.
 - The primary endpoint must be a manual variable (kind "manual").
 - Name the crop by scientific name only, spelled as NCBI Taxonomy spells it, at most 3 species. \
 Give no identifiers, no random seed and no allocation of units to treatments.
+- For the scale, estimate `sd`: the standard deviation of the primary endpoint in its unit (for \
+paired blocks, of the differences within a block), from published work or similar experiments, \
+and say in `sd_basis` where it comes from. It must describe how much whole rounds differ from \
+each other, not how much plants inside one tent differ. If you only know the spread between \
+plants, give null. Give null when you cannot estimate it. Do not count the experiment's blocks \
+or rounds: the program computes them from `sd` and the target effect, or sizes a pilot.
 - Blocks under `kept` were chosen by the researcher. Draft the other blocks around them and do \
 not change them.
-- Give each block one sentence of reason. Write each reason, and each gap's `wanted`, in the \
-language named by `lang`.
+- Give each block one sentence of reason. Write each reason, each gap's `wanted` and `sd_basis` in \
+the language named by `lang`.
 """
 
 
