@@ -25,6 +25,7 @@ from pathlib import Path
 RPC_SECONDS = 12.0
 CONNECT_SECONDS = 50.0
 HEARTBEAT_SECONDS = 3.0
+CLOSE_SECONDS = 5.0  # at close, the SSH process gets this long to exit, then again after SIGTERM
 EDGE_IDLE_SECONDS = 15.0
 EDGE_SEND_SECONDS = RPC_SECONDS - 2
 EDGE_PROTOCOL = 2  # 2: connect replies carry "protocol" and "fired"; arm, disarm and ack exist
@@ -134,8 +135,12 @@ class SSHTransport:
                 raise ConnectionError("Edge SSH process is unavailable")
             data = json.dumps({"id": ident, "op": op, **fields}).encode() + b"\n"
             self.process.stdin.write(data)
-            await asyncio.wait_for(self.process.stdin.drain(), timeout)
-            return await asyncio.wait_for(future, timeout)
+            # not wait_for: on 3.11 it drops a stop that lands as a step ends, and the caller
+            # runs on (a stopped pump run to its hold, a cancelled heartbeat on forever)
+            async with asyncio.timeout(timeout):
+                await self.process.stdin.drain()
+            async with asyncio.timeout(timeout):
+                return await future
         finally:
             self.pending.pop(ident, None)
 
@@ -234,13 +239,17 @@ class SSHTransport:
         if self.process:
             await self.halt()
             self.process.stdin.close()
+            # not wait_for (twice): on 3.11 it drops a stop that lands as the process exits, and
+            # the bridge, closing before it reconnects, would then reconnect after the stop
             try:
-                await asyncio.wait_for(self.process.wait(), 5)
+                async with asyncio.timeout(CLOSE_SECONDS):
+                    await self.process.wait()
             except TimeoutError:
                 with contextlib.suppress(ProcessLookupError):
                     self.process.terminate()
                 try:
-                    await asyncio.wait_for(self.process.wait(), 5)
+                    async with asyncio.timeout(CLOSE_SECONDS):
+                        await self.process.wait()
                 except TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         self.process.kill()
