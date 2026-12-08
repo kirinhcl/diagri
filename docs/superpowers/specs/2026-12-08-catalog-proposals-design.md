@@ -176,7 +176,7 @@ catalog_proposal_withdrawals(proposal_id TEXT PRIMARY KEY, actor TEXT NOT NULL,
 - 处理块是缺口时，只加一行说明："新的处理因子要等'人工施加的处理'上线后才能提议"，没有按钮。
 
 新页面 `#/catalog`（目录）：
-- 列出本部署的提议，待确认的在最上面；每条显示条目字段、状态（待确认、已确认、已发布、冲突、已驳回、已撤回）、提议人、是否 AI 起草、确认人和时间；引导会话链接只对能看到那个项目的人显示。
+- 列出本部署的提议，待确认的在最上面；每条显示条目字段、状态（待确认、已确认、已发布、冲突、已驳回、已撤回）、提议人、是否 AI 起草、确认人和时间；引导会话链接只对提议人和管理员显示（实现时定，2026-12-08：原写“能看到那个项目的人”。提议记录不带项目权限的判断，照提议人和管理员这条更窄的规则给；同项目的其他人从引导页本身就能看到这个会话的提议）。
 - 管理员在这里确认、驳回；提议人在这里撤回。也能"自己填一个"提议（不经引导）。
 - 随包条目只读列出，方便查重。
 
@@ -185,8 +185,10 @@ catalog_proposal_withdrawals(proposal_id TEXT PRIMARY KEY, actor TEXT NOT NULL,
 ### 5.9 并入随包目录：`growbridge catalog fold`
 
 ```
-growbridge catalog fold --vocab-dir <仓库>/src/growbridge/vocab [--data-dir ...]
+growbridge [--config ...] catalog fold --vocab-dir <仓库>/src/growbridge/vocab
 ```
+
+（实现时定，2026-12-08：没有 `--data-dir`。部署的数据目录和其他命令一样，从 `--config` 指定的配置读出；`data_dir` 里没有 `workflow.sqlite3` 时，命令说出路径、以 1 退出，不创建任何文件。）
 
 - 读部署数据库里已确认、未发布的本地条目，和 `<vocab-dir>` 里的 `catalog.toml`、`catalog.lock.json`。
 - 某个 ID 在那份 `catalog.toml` 里已有（作 ID 或别名）、定义不同 → 跳过这个，列出来；其余照常并入（作者决定：全部拒绝会让这个部署以后再也并不进任何条目）。全都跳过时不写文件。
@@ -205,7 +207,7 @@ growbridge catalog fold --vocab-dir <仓库>/src/growbridge/vocab [--data-dir ..
 | `GET /guide/sessions/{id}` | 改：缺口块带 `entries`、`entries_dropped`，以及从这个会话提出的提议和状态 |
 | `GET /inbox` | 改：管理员看到 `catalog_proposal` 项 |
 
-新的拒绝码在 `denial_codes.py` 登记，带中英文说明：`catalog_proposal_invalid`、`catalog_id_taken`、`catalog_factor_deferred`、`catalog_proposal_not_pending`。
+新的拒绝码在 `denial_codes.py` 登记，带中英文说明：`catalog_proposal_invalid`、`catalog_id_taken`、`catalog_proposal_not_pending`。（实现时定，2026-12-08：`catalog_factor_deferred` 不单独登记。提议处理因子时按 `catalog_proposal_invalid` 拒绝，`params.problems` 里 `kind` 字段的问题码是 `factor_deferred`（5.3 已经这样命名）：一个表单只有一种拒绝，问题写在对应字段下。）
 
 ### 5.11 文档
 
