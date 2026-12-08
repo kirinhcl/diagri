@@ -27,6 +27,14 @@ An entry's defining fields never change: `id`, `kind`, `quantity`, `unit`, `meth
 
 After an addition, add the new version's digest and the new entries' digests to the lock. The failing lock tests print the exact lines to add. A changed defining field, or a released version whose file differs, fails the same tests.
 
+## Local entries and folding
+
+An administrator can confirm a local entry (a catalog proposal) at runtime. The confirmed entries live in the append-only ledger in `workflow.sqlite3` of the deployment and take effect on confirmation: the deployment's catalog is the packaged catalog plus the confirmed, not withdrawn local entries. The training export marks them in the `local` column of `variables.csv`.
+
+A local entry can clash with the packaged catalog, for example after a release adds the same ID with another definition, or an alias equal to the ID. The local entry then still wins on that deployment and the clash is reported as a conflict. A local entry identical to its packaged namesake counts as released: the merge skips it.
+
+To release local entries, run `growbridge catalog fold --vocab-dir src/growbridge/vocab` on the machine that holds the database. It appends the entries that are not yet in `catalog.toml`, raises `version` by one and updates `catalog.lock.json`, then checks the result against the catalog and lock rules before it writes anything. Entries with the same ID or alias and another definition are skipped and named, and the command exits with 1. Do not change the defining fields of a folded entry before you commit; labels and refs may change. See [CLI reference](CLI-Reference.md).
+
 ## Aliases are device keys only
 
 Only sensor entries have aliases, and they are the device's own sensor keys: `temp`, `humi`, `vpd`, `co2`, `ppfd`, `tempSoil`. An alias lets the bridge's readings resolve to a standard ID. A protocol or a measurement must use the standard ID; an alias there is refused, and the message names the standard ID.
@@ -75,7 +83,7 @@ So a new experiment's variables must be in the catalog before its protocol is sa
 
 - **Measurements.** A manual measurement may only name a variable the experiment's protocols declare, with that variable's unit and inside its range. See [Run a research round](Run-a-Research-Round.md#record-a-measurement).
 - **Holdouts.** Outcome names are resolved through the catalog; a name it cannot resolve counts as a held-out outcome. See [Research methodology](Research-Methodology.md#holdout-data-for-prediction-models).
-- **Training dataset.** The export writes the catalog's entries, terms and units into `variables.csv`, and the catalog `version` into `croissant.json`.
+- **Training dataset.** The export writes the catalog's entries, terms and units into `variables.csv` (with a `local` column that marks the entries that are only local), and the catalog `version` into `croissant.json`.
 - **Snapshots.** Each data snapshot contains `catalog.json` with the catalog `version`, its `digest`, the `variables` the data uses and the names that are `unresolved`.
 
 ## See also
