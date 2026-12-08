@@ -85,8 +85,18 @@ def _table_names(path):
         connection.close()
 
 
+def _ledger_steps(path):
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute(
+            "SELECT COUNT(*) FROM schema_steps WHERE namespace = 'catalog_proposals'"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+
 def _make_old(path):
-    """A workflow database from before the catalog ledger: none of its tables exist."""
+    """A workflow database from before the catalog ledger: neither tables nor migration rows."""
     connection = sqlite3.connect(path)
     try:
         for name in (
@@ -95,6 +105,7 @@ def _make_old(path):
             "catalog_proposals",
         ):
             connection.execute(f"DROP TABLE {name}")
+        connection.execute("DELETE FROM schema_steps WHERE namespace = 'catalog_proposals'")
         connection.commit()
     finally:
         connection.close()
@@ -104,6 +115,7 @@ def test_an_old_database_exports_with_no_local_entries(tmp_path, world):  # noqa
     path = world.data_dir / "workflow.sqlite3"
     _make_old(path)
     assert "catalog_proposals" not in _table_names(path)
+    assert _ledger_steps(path) == 0
     out = tmp_path / "out"
     export_dataset(world.data_dir, world.snapshot_id, out, *ARGS)
     props = _props(out)
@@ -112,3 +124,4 @@ def test_an_old_database_exports_with_no_local_entries(tmp_path, world):  # noqa
     rows = read_rows((out / "variables.csv").read_bytes())
     assert {r["local"] for r in rows} == {"false"}
     assert "catalog_proposals" not in _table_names(path)
+    assert _ledger_steps(path) == 0
