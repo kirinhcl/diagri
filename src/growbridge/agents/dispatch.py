@@ -336,6 +336,14 @@ class Dispatcher:
             return None
         return task if self._claim_trigger(task) else None
 
+    def claimed(self, task: ResearchTask) -> bool:
+        """Whether a run already claimed this task's trigger. Such a task is never run here
+        again, also when it is moved back to in progress."""
+        row = self.db.one(
+            "SELECT 1 FROM dispatch_claims WHERE trigger_event_id = ?", (task.trigger_event_id,)
+        )
+        return row is not None
+
     def _claim_trigger(self, task: ResearchTask) -> bool:
         """Record the trigger before the model runs; a crash afterwards is never re-run here
         (``TaskBoard.expire`` hands the open task to the user at its deadline)."""
