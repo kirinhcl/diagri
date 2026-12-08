@@ -7,7 +7,7 @@ import { ApiError } from "../api.js";
 import { labelOr, textOr } from "../i18n.js";
 import { h } from "../ui/dom.js";
 import { confirmOrCancel, convert, fieldRow, setFieldError, simpleForm } from "../ui/forms.js";
-import { afterWrite, confirmedButton, errorBox, keyValues, showErrors, timeText } from "../ui/section.js";
+import { afterWrite, confirmedButton, errorBox, keyValues, showErrors, techDetails, timeText } from "../ui/section.js";
 
 const LABEL_CHARS = 80;
 const METHOD_CHARS = 500;
@@ -16,11 +16,23 @@ const REASON_CHARS = 500;
 const INVALID = "catalog_proposal_invalid";
 const STATE_PILL = { pending: "pill-waiting", confirmed: "pill-active", released: "pill-active", conflict: "pill-onsite", rejected: "pill-onsite", withdrawn: "pill-onsite" };
 const REVIEW_KEYS = {
-  confirmed: { label: "vocab.confirm", title: "vocab.confirmTitle", line: "vocab.confirmLine", done: "vocab.confirmed" },
-  rejected: { label: "vocab.reject", title: "vocab.rejectTitle", line: "vocab.rejectLine", done: "vocab.rejected" },
+  confirmed: { label: "vocab.confirm", title: "vocab.confirmTitle", line: "vocab.confirmLine", done: "vocab.confirmed", by: "vocab.confirmedBy" },
+  rejected: { label: "vocab.reject", title: "vocab.rejectTitle", line: "vocab.rejectLine", done: "vocab.rejected", by: "vocab.rejectedBy" },
 };
+const IN_EFFECT = new Set(["confirmed", "released"]);
+const OPERATOR = "operator:";
 const base = (id) => `/catalog/proposals/${encodeURIComponent(id)}`;
 const present = (value) => value !== null && value !== undefined && value !== "";
+
+// Who proposed, reviewed or withdrew: the ledger records an operator as `operator:<id>`; the page shows the id.
+export const operatorName = (source) => (typeof source === "string" && source.startsWith(OPERATOR) ? source.slice(OPERATOR.length) : source || "—");
+
+// Whether a proposal's entry is in the catalog of this deployment now: confirmed, released, or in a conflict that
+// kept the local entry (an ID or alias clash). An entry left out of the catalog (an `invalid` clash) is not.
+export function inEffect(proposal) {
+  if (IN_EFFECT.has(proposal.state)) return true;
+  return proposal.state === "conflict" && Boolean(proposal.conflict) && ["id", "alias"].includes(proposal.conflict.clash);
+}
 
 // --- one entry -----------------------------------------------------------------------------------------
 
@@ -43,7 +55,8 @@ export function entrySummary(ctx, entry) {
 
 // --- the quantities ------------------------------------------------------------------------------------
 
-// The quantities the server accepts, read when a form opens; [] when they cannot be read (the form then says so).
+// The quantities the server accepts, read when a form opens; [] when the answer holds none (the form then says the
+// catalog could not be read). A request that fails throws, and the caller shows why.
 export async function loadQuantities(ctx) {
   const data = await ctx.api.get("/catalog");
   return Array.isArray(data && data.quantities) ? data.quantities : [];
@@ -78,8 +91,12 @@ function previewOf(entries) {
   };
 }
 
-// A problem's text: this page's words for its code, else the server's own message.
-const problemText = (ctx, problem) => textOr(ctx.t, "vocab.problem", problem.code) || problem.message || ctx.t("common.unknown");
+// A problem's text: this page's words for its code (with the form the server expects, when it names one), else the
+// server's own message.
+function problemText(ctx, problem) {
+  const vars = { expected: present(problem.expected) ? problem.expected : "—" };
+  return textOr(ctx.t, "vocab.problem", problem.code, vars) || problem.message || ctx.t("common.unknown");
+}
 
 // Each server problem under its field; those for a field the form lacks (the kind, say) are returned as lines.
 function placeProblems(ctx, entries, problems) {
@@ -97,8 +114,10 @@ const problemsOf = (error) => (error instanceof ApiError && error.reason === INV
 
 // The proposal form: the fields of an entry (the kind is always "manual", never shown), the entry as it will
 // read, and a send button. `initial` fills the fields (a drafted entry); `onSubmit(values)` sends them and may
-// throw a refusal, which is shown here; `onCancel` adds a cancel button.
+// throw a refusal, which is shown here; `onCancel` adds a cancel button. With no quantities to choose from, the
+// form says the catalog could not be read (the server still checks whatever is sent).
 export function entryForm(ctx, { initial = {}, quantities, onSubmit, onCancel = null }) {
+  const unread = quantities.length ? null : h("p", { class: "block-note warn", attrs: { role: "status" }, text: ctx.t("catalog.loadFailed") });
   const entries = entryFields(ctx, quantities).map((field) => fieldRow(field, present(initial[field.name]) ? String(initial[field.name]) : "", "UTC"));
   const preview = h("div", { class: "catalog-preview", attrs: { "aria-live": "polite" } });
   const status = errorBox();
@@ -107,7 +126,7 @@ export function entryForm(ctx, { initial = {}, quantities, onSubmit, onCancel = 
   drawPreview();
   const send = h("button", { class: ["button", "button-primary"], attrs: { type: "submit" }, text: ctx.t("vocab.propose") });
   const cancel = onCancel ? h("button", { class: ["button", "button-quiet"], attrs: { type: "button" }, text: ctx.t("vocab.form.cancel"), on: { click: onCancel } }) : null;
-  const form = h("form", { class: "form catalog-form" }, entries.map((entry) => entry.row), preview, status, h("div", { class: "form-actions" }, send, cancel));
+  const form = h("form", { class: "form catalog-form" }, unread, entries.map((entry) => entry.row), preview, status, h("div", { class: "form-actions" }, send, cancel));
   const attempt = async () => {
     status.hidden = true;
     for (const entry of entries) setFieldError(entry, "");
@@ -171,14 +190,33 @@ function withdrawForm(ctx, proposal, onChange) {
   return simpleForm({ fields, submitLabel, onSubmit, draftKey: `catalog-withdraw:${proposal.id}`, ctx });
 }
 
+function reviewLine(ctx, review) {
+  const keys = Object.hasOwn(REVIEW_KEYS, review.decision) ? REVIEW_KEYS[review.decision] : null;
+  const vars = { name: operatorName(review.reviewer), time: timeText(ctx, review.at) };
+  return keys ? ctx.t(keys.by, vars) : ctx.t("vocab.reviewedBy", vars);
+}
+
 function historyLines(ctx, proposal) {
   const { review, withdrawal } = proposal;
-  const decision = review ? labelOr(ctx.t, "vocab.state", review.decision) : null;
   return [
-    review ? ctx.t("vocab.reviewed", { decision, name: review.reviewer, time: timeText(ctx, review.at) }) : null,
+    review ? reviewLine(ctx, review) : null,
     review && review.note ? ctx.t("vocab.note", { note: review.note }) : null,
-    withdrawal ? ctx.t("vocab.withdrawnBy", { name: withdrawal.actor, reason: withdrawal.reason }) : null,
+    withdrawal ? ctx.t("vocab.withdrawnBy", { name: operatorName(withdrawal.actor), reason: withdrawal.reason }) : null,
   ].filter(Boolean);
+}
+
+// A conflict with the packaged catalog: whether the entry is still in effect here, and both definition digests
+// with what the check said, in the technical details (they are for whoever folds the entry in).
+function conflictParts(ctx, proposal) {
+  const conflict = proposal.state === "conflict" ? proposal.conflict : null;
+  if (!conflict) return [];
+  const line = h("p", { class: ["block-note", "warn", "catalog-conflict"], text: labelOr(ctx.t, "vocab.clash", conflict.clash) });
+  const rows = [
+    [ctx.t("vocab.conflict.local"), conflict.local_digest],
+    [ctx.t("vocab.conflict.packaged"), present(conflict.packaged_digest) ? conflict.packaged_digest : ctx.t("vocab.conflict.none")],
+    [ctx.t("vocab.conflict.detail"), conflict.detail],
+  ];
+  return [line, techDetails(ctx.t, rows, { summary: ctx.t("vocab.conflict.digests") })];
 }
 
 // The state of a proposal as a label with its review or withdrawal, and, when the viewer may, the buttons to
@@ -188,7 +226,7 @@ export function proposalStatus(ctx, proposal, { onChange }) {
   const pill = h("span", { class: ["pill", STATE_PILL[proposal.state]], text: labelOr(ctx.t, "vocab.state", proposal.state) });
   const lines = historyLines(ctx, proposal).map((line) => h("p", { class: "cell-sub", text: line }));
   const withdraw = proposal.can_withdraw ? h("details", { class: "row-form" }, h("summary", { text: ctx.t("vocab.withdraw") }), withdrawForm(ctx, proposal, onChange)) : null;
-  return h("div", { class: "catalog-status" }, pill, lines, proposal.can_review ? reviewRow(ctx, proposal, onChange) : null, withdraw);
+  return h("div", { class: "catalog-status" }, pill, lines, conflictParts(ctx, proposal), proposal.can_review ? reviewRow(ctx, proposal, onChange) : null, withdraw);
 }
 
 // The usual onChange of a page: say it was done and read the page again.

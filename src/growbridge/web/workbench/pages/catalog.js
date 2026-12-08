@@ -3,14 +3,14 @@
 // withdrawing are the server's to allow; each proposal shows only the buttons the server says its viewer has.
 import { h } from "../ui/dom.js";
 import { errorParts, note, pageHead, section, timeText } from "../ui/section.js";
-import { entryForm, entrySummary, loadQuantities, noticeAndReload, proposalStatus } from "./catalog-entry.js";
+import { entryForm, entrySummary, loadQuantities, noticeAndReload, operatorName, proposalStatus } from "./catalog-entry.js";
 import { hrefFor } from "../router.js";
 
 const array = (value) => (Array.isArray(value) ? value : []);
 const byPending = (list) => [...list.filter((p) => p.state === "pending"), ...list.filter((p) => p.state !== "pending")];
 
 function proposerLine(ctx, proposal) {
-  const parts = [ctx.t("vocab.by", { name: proposal.proposed_by }), proposal.drafted_by ? ctx.t("vocab.byAi") : null, timeText(ctx, proposal.at)];
+  const parts = [ctx.t("vocab.by", { name: operatorName(proposal.proposed_by) }), proposal.drafted_by ? ctx.t("vocab.byAi") : null, timeText(ctx, proposal.at)];
   return h("p", { class: "cell-sub", text: parts.filter(Boolean).join(" · ") });
 }
 

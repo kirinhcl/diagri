@@ -56,10 +56,11 @@
         "replaced_by": null,
         "refs": []
       },
-      "proposed_by": "alice",
+      "proposed_by": "operator:alice",
       "drafted_by": "model:guide",
       "at": 1800000000.0,
       "state": "pending",
+      "conflict": null,
       "review": null,
       "withdrawal": null,
       "can_review": true,
@@ -84,10 +85,11 @@
         "replaced_by": null,
         "refs": []
       },
-      "proposed_by": "bob",
+      "proposed_by": "operator:bob",
       "drafted_by": null,
       "at": 1800000000.0,
       "state": "pending",
+      "conflict": null,
       "review": null,
       "withdrawal": null,
       "can_review": false,
@@ -112,13 +114,14 @@
         "replaced_by": null,
         "refs": []
       },
-      "proposed_by": "alice",
+      "proposed_by": "operator:alice",
       "drafted_by": null,
       "at": 1800000000.0,
       "state": "confirmed",
+      "conflict": null,
       "review": {
         "decision": "confirmed",
-        "reviewer": "admin",
+        "reviewer": "operator:admin",
         "note": "checked",
         "at": 1800000500.0
       },

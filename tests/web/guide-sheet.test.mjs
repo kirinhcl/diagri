@@ -590,7 +590,7 @@ const gapView = (extra = {}, proposals = []) => {
   const view = withBlock(DRAFTED, "measures", gap);
   return { ...view, sheet: { ...view.sheet, proposals } };
 };
-const proposalOf = (state, extra = {}) => ({ id: "cprop_1", entry: SPAD, proposed_by: "alice", drafted_by: "model:guide", at: 1800000400, state, review: null, withdrawal: null, can_review: false, can_withdraw: false, guide_session_id: "guide-1", project_id: "p", ...extra });
+const proposalOf = (state, extra = {}) => ({ id: "cprop_1", entry: SPAD, proposed_by: "operator:alice", drafted_by: "model:guide", at: 1800000400, state, conflict: null, review: null, withdrawal: null, can_review: false, can_withdraw: false, guide_session_id: "guide-1", project_id: "p", ...extra });
 const catalogCalls = (ctx) => posts(ctx).filter((call) => call.path === "/catalog/proposals");
 const buttonNamed = (root, label) => byTag(root, "button").find((el) => el.textContent === label);
 
@@ -642,7 +642,7 @@ test("filling one in yourself starts empty and is not marked as drafted", async 
 });
 
 test("a field problem from the server shows under that field in the page's words", async () => {
-  const problems = [{ field: "unit", code: "unit_alias", message: "use 1" }, { field: "id", code: "brand_new_code", message: "the server's own words" }];
+  const problems = [{ field: "unit", code: "unit_alias", message: "use Cel", expected: "Cel" }, { field: "id", code: "brand_new_code", message: "the server's own words" }];
   const refuse = () => {
     throw new ApiError(422, "denied", "refused", [], { reason: "catalog_proposal_invalid", params: { problems } });
   };
@@ -650,8 +650,13 @@ test("a field problem from the server shows under that field in the page's words
   await click(buttonNamed(block(element, "measures"), "提议"));
   await submit(block(element, "measures"));
   const errors = byClass(block(element, "measures"), "field-error").filter((el) => el.textContent);
-  assert.deepEqual(errors.map((el) => el.textContent), ["the server's own words", "请写成标准的单位写法。"]);
+  assert.deepEqual(errors.map((el) => el.textContent), ["the server's own words", "请写成标准的单位写法：Cel"]);
   assert.doesNotMatch(text(block(element, "measures")), /unit_alias|brand_new_code/);
+  const en = await openSheet({ view: gapView(), answers: { "/catalog/proposals": refuse }, lang: "en" });
+  await click(buttonNamed(block(en.element, "measures"), "Propose"));
+  await submit(block(en.element, "measures"));
+  const unit = byClass(block(en.element, "measures"), "field-error").find((el) => /unit/.test(el.textContent));
+  assert.equal(unit.textContent, "Write the unit in its standard form: Cel");
 });
 
 test("a treatments gap explains that factors must wait and has no propose button", async () => {
@@ -681,3 +686,4 @@ test("a released proposal offers them too, and a withdrawable one offers withdra
   assert.ok(buttonNamed(block(open.element, "measures"), "Withdraw"));
   assert.equal(buttonNamed(block(open.element, "measures"), "Confirm"), undefined);
 });
+

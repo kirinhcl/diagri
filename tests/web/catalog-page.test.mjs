@@ -77,8 +77,41 @@ test("each proposal says who proposed it, whether the AI drafted it, and who con
   assert.match(second, /Proposed by bob/);
   assert.doesNotMatch(second, /drafted by the AI/);
   assert.match(third, /In effect/);
-  assert.match(third, /by admin/);
+  assert.match(third, /Confirmed by admin/);
+  assert.doesNotMatch(third, /In effect by|operator:/);
   assert.match(third, /Note: checked/);
+  const zh = await renderPage("catalog", {}, { lang: "zh" });
+  assert.match(visibleText(proposals(zh.element)[2]), /admin 确认/);
+});
+
+const LOCAL = "a".repeat(64);
+const PACKAGED = "b".repeat(64);
+const inConflict = (clash, extra = {}) => ({ ...CONFIRMED, id: "cprop_c1", state: "conflict", conflict: { clash, local_digest: LOCAL, packaged_digest: PACKAGED, detail: "", ...extra } });
+const techText = (root) => walk(root).filter((el) => el.localName === "details" && el.getAttribute("class") === "tech-details").map((el) => el.textContent).join(" ");
+
+test("a conflict says the local entry stays in effect and gives both definition digests", async () => {
+  const { element } = await renderPage("catalog", {}, { lang: "en", fixtures: withProposals([inConflict("id")]) });
+  const [card] = proposals(element);
+  assert.match(visibleText(card), /Conflict/);
+  assert.match(visibleText(card), /defines this ID differently\. The local definition stays in effect/);
+  assert.doesNotMatch(visibleText(card), /Not in effect/);
+  assert.match(techText(card), new RegExp(`Local definition.*${LOCAL}`));
+  assert.match(techText(card), new RegExp(`Packaged definition.*${PACKAGED}`));
+  const zh = await renderPage("catalog", {}, { lang: "zh", fixtures: withProposals([inConflict("alias", { packaged_digest: null })]) });
+  assert.match(visibleText(proposals(zh.element)[0]), /用作另一个条目的别名。本部署仍按本地条目生效/);
+  assert.match(techText(proposals(zh.element)[0]), /随包定义.*无/);
+});
+
+test("an entry left out of the catalog is a conflict that is not in effect, with what the check said", async () => {
+  const conflict = inConflict("invalid", { packaged_digest: null, detail: "duplicate id: canopy_color" });
+  const { element } = await renderPage("catalog", {}, { lang: "en", fixtures: withProposals([conflict]) });
+  const [card] = proposals(element);
+  assert.match(visibleText(card), /Not in effect: this entry no longer fits the catalog/);
+  assert.doesNotMatch(visibleText(card), /stays in effect/);
+  assert.match(techText(card), new RegExp(LOCAL));
+  assert.match(techText(card), /duplicate id: canopy_color/);
+  const zh = await renderPage("catalog", {}, { lang: "zh", fixtures: withProposals([conflict]) });
+  assert.match(visibleText(proposals(zh.element)[0]), /未生效/);
 });
 
 test("the packaged entries are listed read only", async () => {

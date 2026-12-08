@@ -143,4 +143,5 @@ fake records leave them empty).
 catalog-page.json is synthetic, written by hand to the shape of `GET /catalog` (`src/growbridge/workbench/catalog.py`
 `listing` and `proposal_view`): two packaged entries, two waiting proposals (one the viewer may review and
 withdraw, drafted by the guide model with a session link; one by another operator with no buttons) and one
-confirmed proposal with its review. It is not a captured answer.
+confirmed proposal with its review. Proposers and reviewers are named `operator:<id>`, as the ledger
+stores them; no proposal is in conflict (`conflict` is null). It is not a captured answer.
