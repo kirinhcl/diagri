@@ -224,31 +224,55 @@ def _recorded(data: dict, channel: Channel, light_outlet: int | None = None) -> 
     return int(level)
 
 
-def unread(
-    samples: Iterable[dict], treatment: Treatment, light_outlet: int | None = None
-) -> list[str]:
-    """The treatment's level channels for which no sample recorded a level."""
-    rows = list(samples)
+def _level_requirements(
+    treatment: Treatment, catalog: Catalog | None
+) -> list[tuple[Channel, int, bool]]:
+    """The (channel, level, readable) pairs a treatment fixes. Without a catalog these are the
+    treatment's channel-named keys that the device reads back; with one, a factor the catalog
+    applies through a channel too, and such a factor on a channel the device cannot read is
+    listed as not readable rather than dropped."""
+    if catalog is None:
+        return [(c, v, True) for c, v in levels(treatment).items() if c in DEVICE_FIELDS]
     return [
-        channel.value
-        for channel in levels(treatment)
-        if channel in DEVICE_FIELDS
-        and all(_recorded(row, channel, light_outlet) is None for row in rows)
+        (r.channel, int(r.value), r.channel in DEVICE_FIELDS)
+        for r in requirements(treatment, catalog)
+        if r.measure == "level" and (r.channel in DEVICE_FIELDS or r.factor not in CHANNELS)
     ]
 
 
+def unread(
+    samples: Iterable[dict],
+    treatment: Treatment,
+    light_outlet: int | None = None,
+    catalog: Catalog | None = None,
+) -> list[str]:
+    """The treatment's level channels for which no sample recorded a level."""
+    rows = list(samples)
+    found: list[str] = []
+    for channel, _, readable in _level_requirements(treatment, catalog):
+        if channel.value in found:
+            continue
+        if not readable or all(_recorded(row, channel, light_outlet) is None for row in rows):
+            found.append(channel.value)
+    return found
+
+
 def delivered(
-    samples: Iterable[dict], treatment: Treatment, light_outlet: int | None = None
+    samples: Iterable[dict],
+    treatment: Treatment,
+    light_outlet: int | None = None,
+    catalog: Catalog | None = None,
 ) -> list[dict]:
     """Where the recorded readings (sample ``data`` dicts) contradict ``treatment``, as
     ``{channel, kind, level, recorded, share}``: ``never_at`` (the level never showed; ``share``
     is 0) or ``other_share`` (``share`` is the share of readings at other non-zero levels);
     empty when they agree or show nothing (see ``unread``). Off (0) is allowed: a light
-    schedule has nights. ``light_outlet`` is the outlet switched with the light, if any."""
+    schedule has nights. ``light_outlet`` is the outlet switched with the light, if any; with a
+    ``catalog``, factors it applies through a channel are checked like channel-named keys."""
     rows = list(samples)
     problems: list[dict] = []
-    for channel, level in levels(treatment).items():
-        if channel not in DEVICE_FIELDS:
+    for channel, level, readable in _level_requirements(treatment, catalog):
+        if not readable:
             continue
         recorded = (_recorded(row, channel, light_outlet) for row in rows)
         seen = [r for r in recorded if r is not None]
@@ -276,11 +300,7 @@ def _recorded_days(
 
 
 def _hour_requirements(treatment: Treatment, catalog: Catalog | None) -> list:
-    return [
-        r
-        for r in requirements(treatment, catalog)
-        if r.measure == "daily_hours" and r.channel in DEVICE_FIELDS
-    ]
+    return [r for r in requirements(treatment, catalog) if r.measure == "daily_hours"]
 
 
 def unread_hours(
@@ -294,7 +314,9 @@ def unread_hours(
     samples shows."""
     found: list[str] = []
     for req in _hour_requirements(treatment, catalog):
-        if req.channel.value not in found and not _recorded_days(
+        if req.channel.value in found:
+            continue
+        if req.channel not in DEVICE_FIELDS or not _recorded_days(
             samples, req.channel, light_outlet, timezone
         ):
             found.append(req.channel.value)
@@ -314,6 +336,8 @@ def delivered_hours(
     day is complete (see ``unread_hours``)."""
     problems: list[dict] = []
     for req in _hour_requirements(treatment, catalog):
+        if req.channel not in DEVICE_FIELDS:
+            continue
         recorded = _recorded_days(samples, req.channel, light_outlet, timezone)
         off = [
             {"date": day.isoformat(), "hours": hours}

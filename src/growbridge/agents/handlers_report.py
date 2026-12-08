@@ -316,11 +316,12 @@ def _treatment_check(deps: Deps, protocol: ResearchProtocol, frozen: Frozen) -> 
         timed = _samples(deps, snap)
         rows = [data for _, data in timed]
         hour_problems, hour_unread = _hours_check(deps, snap, treatment, timed, outlet)
-        problems = delivered(rows, treatment, light_outlet=outlet) + hour_problems
+        catalog = deps.workflow.catalog
+        problems = delivered(rows, treatment, outlet, catalog) + hour_problems
         if problems:
             failed.add(snap.experiment_id)
             details.append({**_identified(number, treatment), "problems": problems})
-        channels = list(dict.fromkeys(unread(rows, treatment, light_outlet=outlet) + hour_unread))
+        channels = list(dict.fromkeys(unread(rows, treatment, outlet, catalog) + hour_unread))
         if channels:
             unverified.append({**_identified(number, treatment), "channels": channels})
     return TreatmentCheck(frozenset(failed), tuple(details), tuple(unverified))
