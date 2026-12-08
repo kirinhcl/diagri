@@ -19,12 +19,13 @@ import sys
 import tempfile
 import textwrap
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn, Protocol
 
 from growbridge.ports import Denied
+from growbridge.research.links import link_hops
 
 LOG = logging.getLogger(__name__)
 
@@ -231,6 +232,21 @@ def _interpreter_roots() -> list[Path]:
         *_package_manager_roots(real_python),
     }
     return sorted(roots)
+
+
+def _interpreter_links(read_only: Sequence[Path], skip: Collection[str] = ()) -> list[str]:
+    """``--symlink`` options for the links on the way to ``sys.executable`` that no mount carries,
+    such as a uv venv's ``.python/cpython-3.12-<platform>``, which points at the mounted versioned
+    folder: without them the interpreter cannot even be started inside the sandbox. A link the
+    system layout already makes (``skip``) or one inside a mount is left out."""
+    options: list[str] = []
+    for where, target in link_hops(Path(sys.executable)):
+        name = str(where)
+        if name in skip or any(where.is_relative_to(root) for root in read_only):
+            continue
+        options += ["--symlink", target, name]
+        skip = {*skip, name}
+    return options
 
 
 class _Capped:
@@ -556,8 +572,10 @@ class BubblewrapSandbox:
         out = out_dir.resolve()
         script = script.resolve()
         system, links = _system_layout()
+        mounts = [*system, *_interpreter_roots()]
+        links = [*links, *_interpreter_links(mounts, skip=set(links[2::3]))]  # --symlink, to, name
         options = bubblewrap_args(
-            read_only=[*system, *_interpreter_roots()],
+            read_only=mounts,
             deny_read=self.deny_read,
             script=script,
             snapshot=snapshot,

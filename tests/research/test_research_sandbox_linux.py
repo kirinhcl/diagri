@@ -962,6 +962,25 @@ def test_standard_library_imports_still_work(tmp_path, dirs):
     assert "2.0" in result.stdout
 
 
+@needs_bwrap
+def test_an_interpreter_reached_through_a_linked_folder_outside_every_mount_starts(
+    tmp_path, dirs, monkeypatch
+):
+    # the production layout: a uv venv's python goes through .python/cpython-3.12-<platform>, a
+    # link to the versioned folder; only the versioned folder is mounted
+    snapshot, out = dirs
+    real = Path(sys.executable).resolve()
+    alias = tmp_path / "python-alias"
+    alias.symlink_to(real.parents[1], target_is_directory=True)
+    monkeypatch.setattr(sys, "executable", str(alias / "bin" / real.name))
+    script = write_script(tmp_path, "print('started')")
+
+    result = BubblewrapSandbox().run(script, snapshot, out, TIMEOUT)
+
+    assert result.exit_code == 0, result.stderr
+    assert "started" in result.stdout
+
+
 # --- the factory: Linux refuses unless bwrap is present and proves it isolates ---------------
 
 
