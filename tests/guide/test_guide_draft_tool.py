@@ -313,3 +313,32 @@ def test_entries_are_kept_stripped_and_null_bounds_stay(catalog):
     entry = {**GOOD, "label_en": "  Leaf SPAD ", "min": None, "max": None}
     kept = read(measures_gap([entry]), catalog)[0]["measures"].entries[0]
     assert kept["label_en"] == "Leaf SPAD" and kept["min"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "problem"),
+    [
+        ("factor", "kind: factor_deferred"),
+        ("sensor", "kind: kind_not_allowed"),
+        ("anything", "kind: kind_not_allowed"),
+        (7, "kind: kind_not_allowed"),
+    ],
+)
+def test_an_entry_drafted_as_another_kind_is_dropped_not_made_manual(catalog, kind, problem):
+    block = read(measures_gap([{**GOOD, "id": "nutrient_ec", "kind": kind}, GOOD]), catalog)
+    measures = block[0]["measures"]
+    assert [e["id"] for e in measures.entries] == ["leaf_spad"]
+    assert measures.entries_dropped == ({"id": "nutrient_ec", "problem": problem},)
+
+
+@pytest.mark.parametrize("kind", ["manual", None])
+def test_an_entry_drafted_as_manual_or_with_no_kind_is_kept(catalog, kind):
+    entry = {**GOOD, "kind": kind} if kind else GOOD
+    kept = read(measures_gap([entry]), catalog)[0]["measures"].entries
+    assert [(e["id"], e["kind"]) for e in kept] == [("leaf_spad", "manual")]
+
+
+def test_the_id_of_a_dropped_entry_is_cut_to_64_characters(catalog):
+    long_id = "x" * 5000
+    dropped = read(measures_gap([{**GOOD, "id": long_id}]), catalog)[0]["measures"].entries_dropped
+    assert dropped == ({"id": "x" * 64, "problem": "id: id_format"},)

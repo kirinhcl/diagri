@@ -22,6 +22,7 @@ TOOL_NAME = "draft"
 GAP_CHARS = 200
 REASON_CHARS = 500
 DROPPED_CHARS = 500
+DROPPED_ID_CHARS = 64  # what is kept of a dropped entry's id (a valid id is shorter)
 RAW_CHARS = 4000  # what is kept of the model's own input, for tracing a failure
 LEFT_OUT = "the draft left this block out"
 NO_HYPOTHESIS = "the draft has no hypothesis"
@@ -321,6 +322,16 @@ def _entry_type_problem(item: Any) -> str | None:
     return None
 
 
+def _kind_problem(item: dict[str, Any]) -> str | None:
+    """A drafted entry may leave out its kind or say "manual"; any other kind (a factor above
+    all) is not drafted here, so the entry is dropped with the code ``proposal_problems`` uses."""
+    kind = item.get("kind")
+    kind = kind.strip() if isinstance(kind, str) else kind
+    if kind is None or kind == "manual":
+        return None
+    return "kind: factor_deferred" if kind == "factor" else "kind: kind_not_allowed"
+
+
 def _read_entries(
     raw: Any, catalog: Catalog
 ) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, str], ...]]:
@@ -335,12 +346,14 @@ def _read_entries(
     seen: set[str] = set()
     for item in raw:
         entry_id = item.get("id", "") if isinstance(item, dict) else ""
-        entry_id = entry_id.strip() if isinstance(entry_id, str) else ""
+        entry_id = _cut(entry_id.strip(), DROPPED_ID_CHARS) if isinstance(entry_id, str) else ""
         problem = _entry_type_problem(item)
         if problem is None and len(kept) >= MAX_DRAFTED_ENTRIES:
             problem = "too_many"
         if problem is None and entry_id in seen:
             problem = "id: duplicate"
+        if problem is None:
+            problem = _kind_problem(item)
         if problem is None:
             fields = {**item, "kind": "manual"}
             found = proposal_problems(fields, catalog)
