@@ -66,7 +66,7 @@
   "report.conclusions": ["supported", "not_supported", "uncertain"],
   "analysis.runState": ["none", "running", "succeeded", "failed"],
   "inbox.kind": [
-    "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task"
+    "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task", "catalog_proposal"
   ],
   "tickStep": [
     "archive", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "report", "backup", "health"
@@ -116,6 +116,6 @@
     "writeRefused.reason": "runtime_refusals.py PERSISTENT_CODES: the refusal param of a write_refused alert (the lasting reason a write is refused; tests/test_runtime_refusals.py checks the list).",
     "findingSource": "planning/findings.py SOURCE_ENGLISH: the source kinds of a run sheet finding (validate.py _actions and _evidence_refs yield them); the finding's source param is the entry's own name, shown quoted.",
     "findingProblem": "planning/treatment.py _problem(kind, ...): why a sheet does not apply a treatment (not_host, no_action, other_levels); the console words each item of a treatment_not_applied finding's problems param with findingProblem.<kind>.",
-    "inbox.kind": "workbench/reads.py: STAGE_KINDS values, and _item(\"alert\" / \"compute_stuck\" / \"round_choice\" / \"task\", ...) (grep -n '_item(' workbench/reads.py)."
+    "inbox.kind": "workbench/reads.py: STAGE_KINDS values, and _item(\"alert\" / \"compute_stuck\" / \"round_choice\" / \"task\" / \"catalog_proposal\", ...) (grep -n '_item(' workbench/reads.py)."
   }
 }
