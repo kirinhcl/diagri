@@ -1,9 +1,10 @@
 """Workbench routes of the variable catalog: list it, and propose, review and withdraw entries.
 
 Any operator may propose a manual-measurement or treatment-factor entry; only an administrator
-(or the one operator of a single-user bench) confirms or rejects it, after a fresh sign-in. A proposer may withdraw their
-own proposal, anyone else needs an administrator. A confirmed entry takes effect at once. The guide
-session and project a proposal came from are shown only to the proposer and administrators.
+(or the one operator of a single-user bench) confirms or rejects it, after a fresh sign-in. A
+proposer may withdraw their own proposal, anyone else needs an administrator. A confirmed entry
+takes effect at once. The guide session and project a proposal came from are shown only to the
+proposer and administrators.
 """
 
 from collections.abc import Awaitable, Callable
