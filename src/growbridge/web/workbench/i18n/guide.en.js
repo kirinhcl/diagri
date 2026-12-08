@@ -81,6 +81,7 @@ export default {
   "guide.treatments.idTwice": "Two treatments use this ID.",
   "guide.treatments.noControl": "Choose which treatment is the control.",
   "guide.treatments.noFactor": "Choose the factor you change.",
+  "guide.treatments.noLevel": "Treatment “{treatment}” has no number for {factor}: choose {factor} again and fill it in.",
   "guide.measures.lead": "What will you measure?",
   "guide.measures.variables": "Variables",
   "guide.measures.gone": "No longer offered in the catalog",

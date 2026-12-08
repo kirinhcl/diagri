@@ -219,11 +219,13 @@ async def _rows(
     kept: frozenset[StepId],
     hypothesis: str,
     kept_analysis: Mapping[str, Any] | None,
+    kept_treatments: Mapping[str, Any] | None = None,
 ) -> Rows:
     """What one call comes to: only its record when it failed, drafted nothing or a save landed
     while it ran; otherwise the NCBI lookup (if one was made), the record and one event per
     block. A failed record has no blocks, so the page keeps showing the last good draft.
-    ``kept_analysis`` sizes the drafted scale when the analysis is kept."""
+    ``kept_analysis`` sizes the drafted scale when the analysis is kept, and the drafted tents
+    are checked against ``kept_treatments`` when the treatments are kept."""
     events = run.guide.events(session.session_id)
     call = _call(asked)
     if _saved_after(events, head.based_on):
@@ -240,6 +242,7 @@ async def _rows(
             catalog=run.workflow.catalog,
             declared_before=run.base(session, events).declared_before,
             kept_analysis=kept_analysis,
+            kept_treatments=kept_treatments,
         )
     except ValueError as exc:
         return draft_events(head, _invalid(call, sent, str(exc)), {})
@@ -293,7 +296,16 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
     run.drafting.add(session.session_id)
     try:
         asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
-        rows = await _rows(run, session, head, asked, kept, hypothesis, answers.get("analysis"))
+        rows = await _rows(
+            run,
+            session,
+            head,
+            asked,
+            kept,
+            hypothesis,
+            answers.get("analysis"),
+            answers.get("treatments"),
+        )
         run.guide.append_many(session.session_id, rows, actor.id)
     finally:
         run.drafting.discard(session.session_id)

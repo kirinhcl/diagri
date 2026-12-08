@@ -46,6 +46,9 @@ and say in `sd_basis` where it comes from. It must describe how much whole round
 each other, not how much plants inside one tent differ. If you only know the spread between \
 plants, give null. Give null when you cannot estimate it. Do not count the experiment's blocks \
 or rounds: the program computes them from `sd` and the target effect, or sizes a pilot.
+- For the scale's `layout`: `series` runs the treatments in turn in one tent; `tents` runs them \
+side by side in the same rounds and needs `unit_count` a multiple of the number of treatments, \
+so that every round holds each treatment equally often. With one tent, use `series`.
 - Blocks under `kept` were chosen by the researcher. Draft the other blocks around them and do \
 not change them.
 - Give each block one sentence of reason. Write each reason, each gap's `wanted` and `sd_basis` in \
