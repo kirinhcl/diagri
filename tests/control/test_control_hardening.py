@@ -218,3 +218,16 @@ async def test_control_failed_pump_off_is_recorded_too(rig):
     record = [r for r in rig.sink.actions if r.trigger == "interlock"][-1]
     assert record.trigger == "interlock" and record.state is ActionState.UNKNOWN
     assert record.supersedes == "pump-1"
+
+
+async def test_control_a_stop_that_meets_the_end_of_a_pump_hold_still_cancels_it(rig):
+    # a person ends the pump cycle in the same loop pass as the runtime stop cancels the run:
+    # the run must still end with the stop, not carry on as a run that finished
+    cycle = asyncio.Event()
+    hold = asyncio.create_task(rig.service._hold(cycle, 30))
+    for _ in range(5):
+        await asyncio.sleep(0)  # the hold is now waiting on the cycle
+    cycle.set()  # the cycle ends ...
+    hold.cancel()  # ... in the same pass as the stop
+    (outcome,) = await asyncio.gather(hold, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError), outcome
