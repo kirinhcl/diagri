@@ -41,7 +41,8 @@ function rangeText(ctx, entry) {
   return ctx.t("vocab.entry.rangeText", { min: present(entry.min) ? entry.min : "—", max: present(entry.max) ? entry.max : "—" });
 }
 
-// The ID, both names, the quantity, unit, range and method of an entry, as the catalog would hold it.
+// The ID, both names, the quantity, unit, range and method of an entry, as the catalog would hold it; a factor's
+// device channel and the measure it is applied by follow.
 export function entrySummary(ctx, entry) {
   const names = ctx.t("vocab.entry.names", { zh: entry.label_zh || "—", en: entry.label_en || "—" });
   const facts = keyValues([
@@ -49,6 +50,8 @@ export function entrySummary(ctx, entry) {
     [ctx.t("vocab.entry.unit"), entry.unit],
     [ctx.t("vocab.entry.range"), rangeText(ctx, entry)],
     [ctx.t("vocab.entry.method"), entry.method],
+    [ctx.t("vocab.field.applies_channel"), present(entry.applies_channel) ? labelOr(ctx.t, "channel", entry.applies_channel) : null],
+    [ctx.t("vocab.field.applies_measure"), present(entry.applies_measure) ? labelOr(ctx.t, "vocab.measure", entry.applies_measure) : null],
   ]);
   return h("div", { class: "catalog-entry" }, h("p", { class: "catalog-entry-head" }, h("code", { text: entry.id || "—" }), h("span", { text: ` · ${names}` })), facts);
 }
@@ -100,10 +103,14 @@ const readText = (entry) => entry.input.value;
 
 // The entry as the fields hold it now, for the preview (nothing is checked here).
 function previewOf(entries) {
-  const at = (name) => readText(entries.find((entry) => entry.field.name === name));
+  const at = (name) => {
+    const found = entries.find((entry) => entry.field.name === name);
+    return found ? readText(found) : "";
+  };
   return {
     id: at("id"), label_zh: at("label_zh"), label_en: at("label_en"), quantity: at("quantity"),
     unit: at("unit"), method: at("method"), min: numberOrNull(at("min")), max: numberOrNull(at("max")),
+    applies_channel: at("applies_channel"), applies_measure: at("applies_measure"),
   };
 }
 
@@ -142,21 +149,31 @@ export function entryForm(ctx, { initial = {}, quantities, onSubmit, onCancel = 
   const applies = kind === "manual" ? [] : appliesFields(ctx).map(row);
   const kindNow = () => (asked ? readText(asked) : kind);
   const active = () => [...(asked ? [asked] : []), ...entries, ...(kindNow() === "factor" ? applies : [])];
+  // The device fields count for a factor only: hidden otherwise, and then neither required nor enabled, so the
+  // browser's own check never stops a measurement over a field nobody can see.
   const showApplies = () => {
+    const on = kindNow() === "factor";
     for (const entry of applies) {
-      if (kindNow() === "factor") entry.row.removeAttribute("hidden");
+      if (on) entry.row.removeAttribute("hidden");
       else entry.row.setAttribute("hidden", "");
+      if (on) entry.input.setAttribute("required", "");
+      else entry.input.removeAttribute("required");
+      if (on) entry.input.removeAttribute("disabled");
+      else entry.input.setAttribute("disabled", "");
     }
   };
   const preview = h("div", { class: "catalog-preview", attrs: { "aria-live": "polite" } });
   const status = errorBox();
-  const drawPreview = () => preview.replaceChildren(h("p", { class: "cell-sub", text: ctx.t("vocab.form.preview") }), entrySummary(ctx, previewOf(entries)));
-  for (const entry of entries) for (const event of ["input", "change"]) entry.input.addEventListener(event, drawPreview);
-  drawPreview();
+  const drawPreview = () => preview.replaceChildren(h("p", { class: "cell-sub", text: ctx.t("vocab.form.preview") }), entrySummary(ctx, previewOf(active())));
+  for (const entry of [...entries, ...applies]) for (const event of ["input", "change"]) entry.input.addEventListener(event, drawPreview);
   const send = h("button", { class: ["button", "button-primary"], attrs: { type: "submit" }, text: ctx.t("vocab.propose") });
   const cancel = onCancel ? h("button", { class: ["button", "button-quiet"], attrs: { type: "button" }, text: ctx.t("vocab.form.cancel"), on: { click: onCancel } }) : null;
-  if (asked) for (const event of ["input", "change"]) asked.input.addEventListener(event, showApplies);
+  if (asked) for (const event of ["input", "change"]) asked.input.addEventListener(event, () => {
+    showApplies();
+    drawPreview();
+  });
   showApplies();
+  drawPreview();
   const form = h("form", { class: "form catalog-form" }, unread, asked && asked.row, entries.map((entry) => entry.row), applies.map((entry) => entry.row), preview, status, h("div", { class: "form-actions" }, send, cancel));
   const attempt = async () => {
     status.hidden = true;

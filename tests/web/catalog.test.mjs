@@ -175,6 +175,25 @@ test("a form with no kind given asks for it first, and shows the device fields f
     await settle();
     assert.equal(sent[0].kind, "factor");
     assert.equal(sent[0].applies_channel, "light");
+    for (const name of ["applies_channel", "applies_measure"]) {
+      assert.ok(field(form, name).hasAttribute("required"), `${name} is required for a factor`);
+      assert.ok(!field(form, name).hasAttribute("disabled"), `${name} is enabled for a factor`);
+    }
+    assert.match(visibleText(form), /每天小时数|Hours per day/, "the preview names the measure");
+    type(kind, "manual");
+    for (const name of ["applies_channel", "applies_measure"]) {
+      assert.ok(!field(form, name).hasAttribute("required"), `${name} is not required while hidden`);
+      assert.ok(field(form, name).hasAttribute("disabled"), `${name} is disabled while hidden`);
+    }
+    sent.length = 0;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    assert.equal(sent.length, 1, "a manual proposal goes through");
+    assert.equal(sent[0].kind, "manual");
+    assert.equal(sent[0].applies_channel, undefined);
+    type(kind, "factor");
+    assert.ok(field(form, "applies_channel").hasAttribute("required"));
+    assert.ok(!field(form, "applies_channel").hasAttribute("disabled"));
   } finally {
     dom.restore();
   }

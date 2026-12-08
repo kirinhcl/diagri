@@ -706,7 +706,8 @@ test("a treatments gap lists the drafted factors with a propose button", async (
   const treatments = block(element, "treatments");
   assert.match(text(treatments), /photoperiod/);
   assert.match(text(treatments), /光周期 \/ Photoperiod/);
-  assert.match(text(treatments), /每天小时数|时长/);
+  assert.match(text(treatments), /每天小时数/, "the measure is named on its own");
+  assert.match(text(treatments), /灯光/, "and so is the channel");
   assert.doesNotMatch(text(treatments), /要等“人工施加的处理”/);
   await click(buttonNamed(treatments, "提议"));
   const form = byTag(treatments, "form")[0];
@@ -720,7 +721,8 @@ test("a treatments gap lists the drafted factors with a propose button", async (
   assert.equal(call.body.from_draft, true);
   assert.equal(call.body.draft_id, GAP_DRAFT);
   const en = await openSheet({ view: factorView(), lang: "en" });
-  assert.match(text(block(en.element, "treatments")), /Hours per day|Duration/);
+  assert.match(text(block(en.element, "treatments")), /Hours per day/);
+  assert.match(text(block(en.element, "treatments")), /Light/);
 });
 
 test("a treatments gap shows only the factor proposals and picks its own step", async () => {
