@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from growbridge.archive.models import Model
 from growbridge.guide.draft import Chosen, Source, latest_chosen, step_states
-from growbridge.guide.draft_tool import DraftBlock
+from growbridge.guide.draft_tool import DraftBlock, ScaleSizing
 from growbridge.guide.steps import ANSWERED, DEPENDS_ON, StepId
 from growbridge.guide.store import EventKind, GuideEvent
 
@@ -45,6 +45,7 @@ class Shown(Model):
     stale: bool = False
     needs_review: bool = False
     suggestion: dict[str, Any] | None = None
+    sizing: ScaleSizing | None = None  # how a drafted scale was sized; the page names its sd
 
 
 def new_head(events: Sequence[GuideEvent], question: str) -> DraftHead:
@@ -136,6 +137,7 @@ def _drafted(step: StepId, info: DraftInfo, block: DraftBlock, seq: int, picked:
         reason=block.reason,
         stale=info.stale,
         suggestion={"draft": info.draft_id, "seq": seq, "fields": fields},
+        sizing=block.sizing,
     )
 
 
