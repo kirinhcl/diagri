@@ -86,6 +86,8 @@ export default {
   "msg.denial.task_transition_not_allowed.action": "请刷新页面，看任务现在的状态。",
   "msg.denial.task_end_needs_reason": "结束任务必须写明理由。",
   "msg.denial.task_end_needs_reason.action": "请写下结束的原因，再结束任务。",
+  "msg.denial.task_not_needing_attention": "这个任务现在是“{state}”，不在待处理，不能在这里结束或重试。",
+  "msg.denial.task_not_needing_attention.action": "请刷新页面，看任务现在的状态。",
   "msg.denial.task_board_conflict": "任务板发现这个任务和别的任务冲突：任务重复，或父任务属于另一个项目。",
   "msg.denial.task_board_conflict.action": "请刷新页面；如果再次出现，请复制技术详情交给维护系统的人。",
   "msg.denial.request_id_reused_for_other_goal": "这个请求已经用于另一个目标。",

@@ -77,6 +77,7 @@ _register(
     "state",
     ("task_transition_not_allowed", ("task_id", "from_status", "to_status")),
     ("task_end_needs_reason", ("task_id",)),
+    ("task_not_needing_attention", ("task_id", "state")),
     ("task_board_conflict", ("task_id", "parent_task_id")),
     ("request_id_reused_for_other_goal", ("task_id", "request_id")),
     ("report_not_published", ("round_id",)),

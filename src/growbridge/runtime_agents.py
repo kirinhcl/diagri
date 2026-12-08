@@ -25,6 +25,7 @@ from growbridge.config import RoleModel
 from growbridge.observer.stage_checks import AUDIT_TASK, audit_task_key
 from growbridge.planning.window import data_window
 from growbridge.ports import Denied, StageRuntime
+from growbridge.runtime_alerts import close_answered_task_alerts
 from growbridge.workflow.states import StageState, TaskState
 
 log = logging.getLogger(__name__)
@@ -34,6 +35,7 @@ AUDIT_DAY_SECONDS = 86400.0
 AUDIT_DEADLINE_SECONDS = 86400.0
 AUDIT_ROLE = "auditor"
 STAGE_REF = "stage:"  # an audit task's input reference to its stage
+AGENT_TASK = "agent_task"  # the alert of a top-level model task that failed or needs attention
 
 
 def role_tools(runtime: Any, work_root: Path) -> dict[str, list[Tool]]:
@@ -197,7 +199,7 @@ def _report_failure(runtime: Any, task: ResearchTask, message: str, *, failed: b
         code = f"agent_task_{outcome}"  # agent_task_failed / agent_task_attention
         params = {"task_id": task.id, "project_id": task.project_id, "role": task.owner_role}
         scope = ("project", task.project_id)
-        runtime.alert("agent_task", task.id, message, "critical", scope, code=code, params=params)
+        runtime.alert(AGENT_TASK, task.id, message, "critical", scope, code=code, params=params)
         return
     code = f"audit_task_{outcome}"  # audit_task_failed / audit_task_attention
     params = {"stage_id": _audit_stage(task), "task_id": task.id}
@@ -233,6 +235,10 @@ async def run_agents(runtime: Any, dispatcher: Any) -> int:
         runtime.alert("audit_schedule", "schedule", message, code="audit_schedule")
     else:
         runtime.resolve_alert("audit_schedule", "schedule")
+    # before any task runs: a person whose retry needs attention again hears it (a new alert,
+    # unread, notified), instead of a count added to the alert they already read. The claim is
+    # asked only of a task moved back to in progress.
+    close_answered_task_alerts(runtime, AGENT_TASK, lambda task: dispatcher.claimed(task))
     finished = 0
     for task in runtime.tasks.open_tasks(ROLE_TOOLS):
         try:

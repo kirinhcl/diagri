@@ -173,6 +173,15 @@ def follow_up(task: ResearchTask, state: TaskState, outcome: str) -> ResearchTas
     )
 
 
+def trigger_claimed(db: Database, trigger_event_id: str) -> bool:
+    """Whether a run already claimed this trigger. Its task is never run here again, also when
+    it is moved back to in progress. Readable without a dispatcher (the tick has none): on a
+    database no dispatcher used yet, the claims table is made here, empty."""
+    db.migrate(NAMESPACE, STEPS)
+    row = db.one("SELECT 1 FROM dispatch_claims WHERE trigger_event_id = ?", (trigger_event_id,))
+    return row is not None
+
+
 class Dispatcher:
     def __init__(
         self,
@@ -335,6 +344,10 @@ class Dispatcher:
         if task.state is not TaskState.IN_PROGRESS or task.owner_role not in ROLE_TOOLS:
             return None
         return task if self._claim_trigger(task) else None
+
+    def claimed(self, task: ResearchTask) -> bool:
+        """Whether a run already claimed this task's trigger (``trigger_claimed``)."""
+        return trigger_claimed(self.db, task.trigger_event_id)
 
     def _claim_trigger(self, task: ResearchTask) -> bool:
         """Record the trigger before the model runs; a crash afterwards is never re-run here
