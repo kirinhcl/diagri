@@ -1,4 +1,5 @@
 import inspect
+import logging
 
 from growbridge.archive.db import Database
 from growbridge.vocab import proposals as proposals_module
@@ -89,3 +90,42 @@ def test_reading_an_old_database_creates_nothing(tmp_path):
     db = Database(tmp_path / "workflow.sqlite3")
     assert read_confirmed_entries(db) == ()
     assert db.one("SELECT name FROM sqlite_master WHERE name = 'catalog_proposals'") is None
+
+
+def unreadable_rows(db) -> tuple[str, str]:
+    """Two confirmed proposals written around the ledger whose entries cannot be read: one is not
+    JSON, the other is JSON that is not a catalog entry."""
+    for seq, (pid, entry) in enumerate(
+        (("cprop_text", "{not json"), ("cprop_shape", '{"id": 7}')), 90
+    ):
+        db.execute(
+            "INSERT INTO catalog_proposals(id, seq, entry, proposed_by, at) VALUES (?, ?, ?, ?, ?)",
+            (pid, seq, entry, "operator:alice", 1.0),
+        )
+        db.execute(
+            "INSERT INTO catalog_proposal_reviews VALUES (?, ?, ?, ?, ?)",
+            (pid, "confirmed", "operator:root", "", 2.0),
+        )
+    return "cprop_text", "cprop_shape"
+
+
+def warned(caplog) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+def test_an_unreadable_row_is_skipped_with_a_warning_naming_it(db, clock, caplog):
+    ledger = CatalogProposals(db, clock)
+    good = ledger.propose(SPAD, "operator:alice").proposal.id
+    ledger.review(good, "confirmed", "operator:root")
+    bad = unreadable_rows(db)
+
+    with caplog.at_level(logging.WARNING):
+        records = ledger.records()
+        confirmed = ledger.confirmed_entries()
+        read = read_confirmed_entries(db)
+        single = ledger.record(bad[0])
+
+    assert [r.proposal.id for r in records] == [good]
+    assert confirmed == read == (SPAD,)
+    assert single is None
+    assert all(pid in warned(caplog) for pid in bad)

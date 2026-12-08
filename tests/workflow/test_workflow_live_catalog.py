@@ -82,3 +82,21 @@ def test_an_invalid_local_entry_is_left_out_and_logged_with_its_reason(db, clock
 
 def test_without_local_entries_the_catalog_is_the_base_object(db, clock):
     assert service(db, clock).catalog is TEST_CATALOG
+
+
+def test_an_unreadable_confirmed_row_does_not_stop_the_service(db, clock, caplog):
+    confirm_spad(service(db, clock))
+    db.execute(
+        "INSERT INTO catalog_proposals(id, seq, entry, proposed_by, at) VALUES (?, ?, ?, ?, ?)",
+        ("cprop_bad", 99, "{not json", "operator:alice", 1.0),
+    )
+    db.execute(
+        "INSERT INTO catalog_proposal_reviews VALUES (?, ?, ?, ?, ?)",
+        ("cprop_bad", "confirmed", "operator:root", "", 2.0),
+    )
+    with caplog.at_level(logging.WARNING):
+        flow = service(db, clock)
+    assert flow.catalog.get("leaf_spad") is not None
+    assert [r.proposal.id for r in flow.catalog_proposals.records()] != []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("cprop_bad" in w for w in warnings)

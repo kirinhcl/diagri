@@ -4,9 +4,14 @@ A proposed catalog entry is never edited: the review that confirms or rejects it
 withdrawal that ends it are each their own appended row. The first review and the first
 withdrawal stay (``INSERT OR IGNORE``). Which transitions are allowed is the desk's business,
 not the ledger's. Times are epoch seconds.
+
+A row that cannot be read (its entry is not a catalog entry any more, say) is skipped with a
+warning naming the proposal: the service starts, lists and exports without it (spec 5.6: local
+entries never stop the start).
 """
 
 import json
+import logging
 from typing import Literal
 
 from pydantic import Field
@@ -33,6 +38,16 @@ Decision = Literal["confirmed", "rejected"]
 ProposalState = Literal["pending", "confirmed", "rejected", "withdrawn"]
 
 _COLUMNS = "id, seq, entry, proposed_by, drafted_by, guide_session_id, draft_id, project_id, at"
+_UNREADABLE = (ValueError, TypeError)  # bad JSON, a failed model check, JSON of the wrong shape
+_log = logging.getLogger(__name__)
+
+
+def _skipped(proposal_id: str, error: Exception) -> None:
+    _log.warning("catalog proposal %s cannot be read and is skipped: %s", proposal_id, error)
+
+
+def _entry_of(text: str) -> Variable:
+    return Variable(**json.loads(text))
 
 
 class ProposalOrigin(Model):
@@ -143,12 +158,14 @@ class CatalogProposals:
         return self._required(proposal_id)
 
     def record(self, proposal_id: str) -> ProposalRecord | None:
+        """The proposal, or None when there is none or its row cannot be read."""
         row = self.db.one(f"SELECT {_COLUMNS} FROM catalog_proposals WHERE id = ?", (proposal_id,))
-        return self._assemble(row) if row else None
+        return self._readable(row) if row else None
 
     def records(self) -> tuple[ProposalRecord, ...]:
+        """Every proposal in order; a row that cannot be read is left out, with a warning."""
         rows = self.db.query(f"SELECT {_COLUMNS} FROM catalog_proposals ORDER BY seq")
-        return tuple(self._assemble(row) for row in rows)
+        return tuple(r for r in (self._readable(row) for row in rows) if r is not None)
 
     def confirmed_entries(self) -> tuple[Variable, ...]:
         return _confirmed_entries(self.db)
@@ -159,11 +176,18 @@ class CatalogProposals:
             raise KeyError(proposal_id)
         return found
 
+    def _readable(self, row) -> ProposalRecord | None:
+        try:
+            return self._assemble(row)
+        except _UNREADABLE as error:
+            _skipped(row["id"], error)
+            return None
+
     def _assemble(self, row) -> ProposalRecord:
         proposal = CatalogProposal(
             id=row["id"],
             seq=row["seq"],
-            entry=Variable(**json.loads(row["entry"])),
+            entry=_entry_of(row["entry"]),
             proposed_by=row["proposed_by"],
             origin=ProposalOrigin(
                 drafted_by=row["drafted_by"],
@@ -196,10 +220,16 @@ def read_confirmed_entries(db: Database) -> tuple[Variable, ...]:
 
 def _confirmed_entries(db: Database) -> tuple[Variable, ...]:
     rows = db.query(
-        "SELECT p.entry FROM catalog_proposals p"
+        "SELECT p.id, p.entry FROM catalog_proposals p"
         " JOIN catalog_proposal_reviews r ON r.proposal_id = p.id"
         " WHERE r.decision = 'confirmed'"
         " AND NOT EXISTS (SELECT 1 FROM catalog_proposal_withdrawals w WHERE w.proposal_id = p.id)"
         " ORDER BY p.seq"
     )
-    return tuple(Variable(**json.loads(row["entry"])) for row in rows)
+    entries: list[Variable] = []
+    for row in rows:
+        try:
+            entries.append(_entry_of(row["entry"]))
+        except _UNREADABLE as error:
+            _skipped(row["id"], error)
+    return tuple(entries)
