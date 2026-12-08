@@ -220,7 +220,7 @@ class _Guide:
         desk = self.workflow.catalog_desk
         merge = desk.merged()
         return [
-            proposal_view(r, desk.shown_state(r, merge), actor, self.access)
+            proposal_view(r, merge, actor, self.access)
             for r in desk.proposals.records()
             if r.proposal.origin.guide_session_id == session_id
         ]

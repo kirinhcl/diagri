@@ -1,7 +1,10 @@
 """The workbench routes that propose, confirm, reject and withdraw catalog entries."""
 
 import pytest
+from vocab_support import TEST_CATALOG
 from workbench_support import Bench
+
+from growbridge.vocab.catalog import Variable
 
 CATALOG = "/wb/catalog"
 PROPOSALS = "/wb/catalog/proposals"
@@ -51,6 +54,7 @@ def test_single_user_proposes_and_confirms(bench, operator):
     done = review(bench, operator, made["id"]).json()
 
     assert done["state"] == "confirmed" and done["review"]["decision"] == "confirmed"
+    assert made["proposed_by"] == done["review"]["reviewer"] == "operator:alice"
     assert bench.workflow.catalog.get("leaf_spad") is not None
     listed = operator.get(CATALOG).json()
     assert [p["id"] for p in listed["proposals"]] == [made["id"]]
@@ -114,10 +118,12 @@ def test_only_the_proposer_or_an_admin_withdraws(multi):
 
     refused = withdraw(multi, bob, first)
     assert detail(refused)["code"] == "admin_only"
-    assert withdraw(multi, alice, first).json()["state"] == "withdrawn"
+    mine = withdraw(multi, alice, first).json()
+    assert mine["state"] == "withdrawn" and mine["withdrawal"]["actor"] == "operator:alice"
 
     second = propose(multi, alice).json()["id"]
-    assert withdraw(multi, root, second).json()["state"] == "withdrawn"
+    theirs = withdraw(multi, root, second).json()
+    assert theirs["state"] == "withdrawn" and theirs["withdrawal"]["actor"] == "operator:root"
     again = withdraw(multi, alice, second)
     assert detail(again)["reason"] == "catalog_proposal_not_pending"
 
@@ -142,7 +148,7 @@ def test_a_proposal_from_a_guide_session_records_its_origin(multi):
     body = {**OK, "from_draft": True, "guide_session_id": sid, "draft_id": "d1"}
     made = propose(multi, alice, body).json()
 
-    assert made["drafted_by"] == "model:guide" and made["proposed_by"] == "alice"
+    assert made["drafted_by"] == "model:guide" and made["proposed_by"] == "operator:alice"
     assert (made["guide_session_id"], made["project_id"]) == (sid, project_id)
 
     typed = propose(multi, alice, {**OK, "id": "leaf_n", "guide_session_id": sid}).json()
@@ -277,3 +283,56 @@ def test_a_confirmed_entry_is_taken_by_evidence_and_offered_by_the_guide_at_once
     assert card.status_code == 200, card.text
     assert bench.archive.evidence_entries()[0].card.variable == "leaf_spad"
     assert "leaf_spad" in measures_options(bench, operator)
+
+
+def confirmed_around_the_desk(bench, entry: Variable) -> str:
+    """A confirmed entry written straight into the ledger, as a deployment whose packaged catalog
+    changed after the confirm would hold it (the desk itself refuses a taken ID)."""
+    ledger = bench.workflow.catalog_proposals
+    pid = ledger.propose(entry, "operator:alice").proposal.id
+    ledger.review(pid, "confirmed", "operator:alice")
+    return pid
+
+
+def listed(client) -> dict[str, dict]:
+    return {p["id"]: p for p in client.get(CATALOG).json()["proposals"]}
+
+
+def test_an_id_conflict_shows_both_digests_and_stays_in_effect(bench, operator):
+    packaged = TEST_CATALOG.get("yield")
+    clashing = Variable(**{**packaged.model_dump(mode="json"), "method": "a different method"})
+    pid = confirmed_around_the_desk(bench, clashing)
+    plain = propose(bench, operator).json()
+
+    seen = listed(operator)
+
+    assert seen[pid]["state"] == "conflict"
+    assert seen[pid]["conflict"] == {
+        "clash": "id",
+        "local_digest": clashing.defining_digest(),
+        "packaged_digest": packaged.defining_digest(),
+        "detail": "",
+    }
+    assert plain["conflict"] is None and seen[plain["id"]]["conflict"] is None
+    assert bench.workflow.catalog_desk.merged().catalog.get("yield").method == "a different method"
+
+
+def test_an_entry_left_out_of_the_catalog_is_an_invalid_conflict(bench, operator):
+    first = Variable(**{**OK, "kind": "manual"})
+    second = Variable(**{**OK, "kind": "manual", "method": "another method"})
+    kept, left_out = (confirmed_around_the_desk(bench, e) for e in (first, second))
+
+    seen = listed(operator)
+
+    assert seen[kept]["state"] == "confirmed" and seen[kept]["conflict"] is None
+    conflict = seen[left_out]["conflict"]
+    assert seen[left_out]["state"] == "conflict" and conflict["clash"] == "invalid"
+    assert conflict["local_digest"] == second.defining_digest()
+    assert conflict["packaged_digest"] is None and "leaf_spad" in conflict["detail"]
+
+
+def test_a_unit_alias_refusal_names_the_standard_unit(bench, operator):
+    reply = propose(bench, operator, {**OK, "unit": "C", "quantity": "temperature"})
+
+    [problem] = detail(reply)["params"]["problems"]
+    assert (problem["field"], problem["code"], problem["expected"]) == ("unit", "unit_alias", "Cel")

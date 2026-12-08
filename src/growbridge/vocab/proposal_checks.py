@@ -74,8 +74,8 @@ def _own_problems(
 ) -> list[EntryProblem]:
     found: list[EntryProblem] = []
 
-    def add(field: str, code: str, message: str) -> None:
-        found.append(EntryProblem(field=field, code=code, message=message))
+    def add(field: str, code: str, message: str, expected: str | None = None) -> None:
+        found.append(EntryProblem(field=field, code=code, message=message, expected=expected))
 
     for name in _REQUIRED:
         if not _text(fields, name):
@@ -97,7 +97,8 @@ def _own_problems(
     if any(ch.isspace() for ch in unit):
         add("unit", "unit_spaces", "a unit has no spaces")
     if unit in catalog.unit_aliases:
-        add("unit", "unit_alias", f"use {catalog.unit_aliases[unit]}")
+        standard = catalog.unit_aliases[unit]
+        add("unit", "unit_alias", f"use {standard}", expected=standard)
     for name in ("min", "max"):
         if _number(fields, name)[1]:
             add(name, "not_a_number", f"{name} must be a number")

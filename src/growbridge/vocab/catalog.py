@@ -176,11 +176,14 @@ def check_entries(variables: Sequence[Variable]) -> None:
 
 
 class EntryProblem(Model):
-    """One broken rule: the field it belongs under, a stable code, and the catalog's wording."""
+    """One broken rule: the field it belongs under, a stable code, and the catalog's wording.
+    ``expected`` is the value the rule wants instead, when there is exactly one (the standard
+    spelling of a unit written as an alias)."""
 
     field: str
     code: str
     message: str
+    expected: str | None = None
 
 
 def variable_problems(variable: Variable, ids: Collection[str]) -> tuple[EntryProblem, ...]:

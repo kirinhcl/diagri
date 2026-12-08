@@ -72,6 +72,14 @@ def test_problems_come_in_field_order():
     assert found[0].code == "id_format"
 
 
+def test_a_unit_alias_names_the_standard_unit_and_no_other_problem_names_one():
+    found = proposal_problems({**OK, "unit": "C", "id": "Bad Id"}, packaged_catalog())
+    unit = next(p for p in found if p.code == "unit_alias")
+    assert unit.expected == packaged_catalog().unit_aliases["C"] == "Cel"
+    assert unit.model_dump()["expected"] == "Cel"
+    assert [p.expected for p in found if p.code != "unit_alias"] == [None]
+
+
 def test_load_catalog_messages_are_unchanged():
     with pytest.raises(CatalogError, match="x_var: a manual entry needs a method"):
         load_catalog(TOML_WITH_A_MANUAL_ENTRY_AND_NO_METHOD)

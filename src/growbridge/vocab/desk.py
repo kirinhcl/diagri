@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 from growbridge.vocab.catalog import Catalog, Variable
-from growbridge.vocab.merge import MergeResult, merged_catalog
+from growbridge.vocab.merge import CatalogConflict, MergeResult, merged_catalog
 from growbridge.vocab.proposal_checks import ENTRY_FIELDS, proposal_problems, proposed_entry
 from growbridge.vocab.proposals import CatalogProposals, ProposalOrigin, ProposalRecord
 
@@ -106,9 +106,19 @@ class CatalogDesk:
         entry_id = record.proposal.entry.id
         if entry_id in merge.released:
             return "released"
-        if any(c.variable_id == entry_id for c in merge.conflicts):
+        if CatalogDesk.conflict_of(record, merge) is not None:
             return "conflict"
         return "confirmed"
+
+    @staticmethod
+    def conflict_of(record: ProposalRecord, merge: MergeResult) -> CatalogConflict | None:
+        """The merge's conflict for a confirmed proposal's entry, or None. An ``invalid`` clash
+        left the entry out of the catalog; an ``id`` or ``alias`` clash kept it in effect."""
+        if record.state != "confirmed":
+            return None
+        entry = record.proposal.entry
+        mine = (entry.id, entry.defining_digest())
+        return next((c for c in merge.conflicts if (c.variable_id, c.local_digest) == mine), None)
 
     def _confirmed_ids(self) -> frozenset[str]:
         return frozenset(e.id for e in self.proposals.confirmed_entries())

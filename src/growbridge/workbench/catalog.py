@@ -16,7 +16,8 @@ from growbridge.denial_codes import DENIAL_CODES
 from growbridge.guide.store import GuideStore
 from growbridge.ports import Actor, Denied
 from growbridge.vocab import QUANTITIES
-from growbridge.vocab.desk import CatalogDesk, ProposalRefused, ShownState
+from growbridge.vocab.desk import CatalogDesk, ProposalRefused
+from growbridge.vocab.merge import MergeResult
 from growbridge.vocab.proposal_checks import ENTRY_FIELDS
 from growbridge.vocab.proposals import ProposalOrigin, ProposalRecord
 from growbridge.workbench.common import Body
@@ -29,6 +30,7 @@ from growbridge.workflow.service import WorkflowService
 Dependency = Callable[..., Awaitable[Actor]]
 DRAFTED_BY = "model:guide"
 _OPEN = ("min", "max")  # these two may be sent as null
+_CONFLICT_KEYS = {"clash", "local_digest", "packaged_digest", "detail"}
 
 
 class ProposalIn(Body):
@@ -67,18 +69,35 @@ def as_denied(error: ProposalRefused) -> Denied:
     )
 
 
+def recorded_as(actor: Actor) -> str:
+    """How the ledger names an operator, as the evidence ledger does: ``operator:<id>``."""
+    return f"operator:{actor.id}"
+
+
 def _sees_origin(record: ProposalRecord, actor: Actor, access: Access | None) -> bool:
-    return access is None or Access.is_admin(actor) or record.proposal.proposed_by == actor.id
+    mine = record.proposal.proposed_by == recorded_as(actor)
+    return access is None or Access.is_admin(actor) or mine
+
+
+def _conflict(record: ProposalRecord, merge: MergeResult) -> dict | None:
+    """How a conflicting entry clashes, with both definition digests (None when it does not)."""
+    found = CatalogDesk.conflict_of(record, merge)
+    if found is None:
+        return None
+    return found.model_dump(mode="json", include=_CONFLICT_KEYS)
 
 
 def proposal_view(
-    record: ProposalRecord, state: ShownState, actor: Actor, access: Access | None
+    record: ProposalRecord, merge: MergeResult, actor: Actor, access: Access | None
 ) -> dict:
-    """The proposal as ``actor`` sees it (the session and project only for those who may)."""
+    """The proposal as ``actor`` sees it (the session and project only for those who may).
+    A confirmed entry shows as released, in conflict or confirmed against ``merge``; a conflict
+    carries how it clashes and both definition digests."""
     proposal = record.proposal
+    state = CatalogDesk.shown_state(record, merge)
     pending = state == "pending"
     admin = access is None or Access.is_admin(actor)
-    mine = proposal.proposed_by == actor.id
+    mine = proposal.proposed_by == recorded_as(actor)
     shown = _sees_origin(record, actor, access)
     return {
         "id": proposal.id,
@@ -87,6 +106,7 @@ def proposal_view(
         "drafted_by": proposal.origin.drafted_by,
         "at": proposal.at,
         "state": state,
+        "conflict": _conflict(record, merge) if state == "conflict" else None,
         "review": None if record.review is None else record.review.model_dump(mode="json"),
         "withdrawal": (
             None if record.withdrawal is None else record.withdrawal.model_dump(mode="json")
@@ -114,18 +134,17 @@ class CatalogRoutes:
         return self.workflow.catalog_desk
 
     def _view(self, record: ProposalRecord, actor: Actor) -> dict:
-        state = self.desk.shown_state(record, self.desk.merged())
-        return proposal_view(record, state, actor, self.access)
+        return proposal_view(record, self.desk.merged(), actor, self.access)
 
     def listing(self, actor: Actor) -> dict:
         merge = self.desk.merged()
-        records = self.desk.proposals.records()
-        shown = [(r, self.desk.shown_state(r, merge)) for r in records]
-        shown.sort(key=lambda pair: (pair[1] != "pending", -pair[0].proposal.seq))
+        newest = sorted(self.desk.proposals.records(), key=lambda r: -r.proposal.seq)
+        views = [proposal_view(r, merge, actor, self.access) for r in newest]
+        views.sort(key=lambda view: view["state"] != "pending")  # stable: the waiting ones first
         return {
             "packaged": [v.model_dump(mode="json") for v in self.workflow.base_catalog.variables],
             "quantities": sorted(QUANTITIES),
-            "proposals": [proposal_view(r, s, actor, self.access) for r, s in shown],
+            "proposals": views,
         }
 
     def _origin(self, body: ProposalIn, actor: Actor) -> ProposalOrigin:
@@ -167,7 +186,9 @@ class CatalogRoutes:
     def propose(self, body: ProposalIn, actor: Actor) -> dict:
         origin = self._origin(body, actor)
         try:
-            record = self.desk.propose(body.fields(), actor.id, origin, self.workflow.catalog)
+            record = self.desk.propose(
+                body.fields(), recorded_as(actor), origin, self.workflow.catalog
+            )
         except ProposalRefused as error:
             raise as_denied(error) from None
         return self._view(record, actor)
@@ -176,17 +197,17 @@ class CatalogRoutes:
         admin_only(self.access, actor)
         act = self.desk.confirm if body.decision == "confirmed" else self.desk.reject
         try:
-            record = act(proposal_id, actor.id, body.note)
+            record = act(proposal_id, recorded_as(actor), body.note)
         except ProposalRefused as error:
             raise as_denied(error) from None
         return self._view(record, actor)
 
     def withdraw(self, proposal_id: str, body: WithdrawIn, actor: Actor) -> dict:
         found = self.desk.proposals.record(proposal_id)
-        if found is not None and found.proposal.proposed_by != actor.id:
+        if found is not None and found.proposal.proposed_by != recorded_as(actor):
             admin_only(self.access, actor)
         try:
-            record = self.desk.withdraw(proposal_id, actor.id, body.reason)
+            record = self.desk.withdraw(proposal_id, recorded_as(actor), body.reason)
         except ProposalRefused as error:
             raise as_denied(error) from None
         return self._view(record, actor)
