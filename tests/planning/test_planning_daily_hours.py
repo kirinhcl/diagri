@@ -1,6 +1,15 @@
 """A treatment factor applied as hours a day (a photoperiod) is counted on the run sheet."""
 
-from photoperiod_support import LONG, SHORT, photoperiod_catalog, photoperiod_protocol
+from photoperiod_support import (
+    HEL,
+    LONG,
+    SHORT,
+    epoch,
+    light_points,
+    photoperiod_catalog,
+    photoperiod_protocol,
+    timed,
+)
 
 from growbridge.archive.models import Channel, ChannelPlan, Ownership, TimedAction
 from growbridge.planning.daily_hours import TOLERANCE_MINUTES, minutes_on
@@ -90,37 +99,10 @@ def test_requirements_follow_the_factor_order_and_the_catalog():
 
 # --- what the device recorded ------------------------------------------------------------------
 
-from datetime import date, datetime  # noqa: E402
-from zoneinfo import ZoneInfo  # noqa: E402
+from datetime import date  # noqa: E402
 
 from growbridge.planning.daily_hours import hours_by_day  # noqa: E402
 from growbridge.planning.treatment import delivered_hours, unread_hours  # noqa: E402
-
-HEL = "Europe/Helsinki"
-STEP = 600  # a sample every ten minutes
-
-
-def epoch(text: str) -> float:
-    return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo(HEL)).timestamp()
-
-
-def light_points(start, end, on=("06:00", "15:00"), skip=None, extra=None):
-    """(time, level) every ten minutes from ``start`` to ``end`` (Helsinki); the light is 80
-    between ``on`` hours of each day (``extra`` maps a date to other on-hours)."""
-    points = []
-    t = epoch(start)
-    while t < epoch(end):
-        local = datetime.fromtimestamp(t, ZoneInfo(HEL))
-        lo, hi = (extra or {}).get(local.date(), on)
-        clock = local.strftime("%H:%M")
-        if not (skip and skip[0] <= t < skip[1]):
-            points.append((t, 80 if lo <= clock < hi else 0))
-        t += STEP
-    return points
-
-
-def timed(points):
-    return [(t, {"light": {"level": level}, "outlet": {}}) for t, level in points]
 
 
 def test_recorded_hours_count_complete_days_only():
