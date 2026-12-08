@@ -1,5 +1,7 @@
 import logging
 
+from vocab_support import TEST_CATALOG
+
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.sim.control import FakeControl
 from growbridge.sim.fixtures import make_protocol
@@ -8,7 +10,6 @@ from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.proposals import CatalogProposals, ProposalOrigin
 from growbridge.workbench.evidence import EvidenceRoutes
 from growbridge.workflow.service import WorkflowService
-from tests.vocab_support import TEST_CATALOG
 
 OK = {
     "id": "leaf_spad",
