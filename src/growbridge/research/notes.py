@@ -156,6 +156,10 @@ _PROBLEMS = {
         "en": "{channel} was at other levels in {share} of the readings",
         "zh": "{channel}在 {share} 的读数中处于其他档位",
     },
+    "daily_hours": {
+        "en": "{channel} was wanted on {hours} h a day; it differed on {days}",
+        "zh": "{channel}要求每天 {hours} 小时；偏离的日子：{days}",
+    },
 }
 
 
@@ -172,13 +176,30 @@ def _kind_count(kind: Any, count: Any, language: str) -> str:
     return f"{name} {count}" if language == "en" else f"{name} {count} 次"
 
 
+def _hours(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, int | float) else str(value)
+
+
+def _day_hours(day: Any, language: str) -> str:
+    date, hours = (day.get("date"), day.get("hours")) if isinstance(day, dict) else (day, None)
+    return f"{date} ({_hours(hours)} h)" if language == "en" else f"{date}（{_hours(hours)} 小时）"
+
+
+def _problem_params(item: dict, language: str) -> dict[str, str]:
+    channel = _channel(item.get("channel"), language)
+    if item.get("kind") == "daily_hours":
+        days = ", ".join(_day_hours(d, language) for d in item.get("days") or ())
+        return {"channel": channel, "hours": _hours(item.get("hours")), "days": days}
+    return {
+        "channel": channel,
+        "level": item.get("level"),
+        "recorded": ", ".join(str(level) for level in item.get("recorded") or ()),
+        "share": _percent(item.get("share") or 0),
+    }
+
+
 def _problem_text(item: Any, language: str) -> str:
     template = _PROBLEMS.get(item.get("kind")) if isinstance(item, dict) else None
     if template is None:
         return str(item)
-    return template[language].format(
-        channel=_channel(item.get("channel"), language),
-        level=item.get("level"),
-        recorded=", ".join(str(level) for level in item.get("recorded") or ()),
-        share=_percent(item.get("share") or 0),
-    )
+    return template[language].format(**_problem_params(item, language))
