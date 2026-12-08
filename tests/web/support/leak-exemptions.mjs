@@ -16,4 +16,6 @@ export const EXEMPTIONS = [
   { page: "alerts", fixture: "alerts.json", path: "alerts[kind=audit_finding].params.summary", batch: 3, why: "模型写的监察备注（C5，ALT-11）" },
   { page: "alerts", fixture: "alerts.json", path: "alerts[kind=audit_finding].params.evidence[*]", batch: 3, why: "模型写的监察备注（C5，ALT-11）" },
   { page: "guide", fixture: "guide-session.json", path: "steps[step=measures].chosen.answer.variables[*]", batch: "keep", why: "引导的测量步骤把人以前选过、但目录里已不再提供的变量按其编号原样放在已勾选的一行里（R11），这是此人自己选过的值，与协议表单按编号列出变量一致" },
+  { page: "catalog", fixture: "catalog-page.json", path: "proposals[*].entry.id", batch: "keep", why: "目录条目的编号由提议人自己起，是目录里的键；目录页照原样显示，好让人查重和对上协议里的变量编号" },
+  { page: "catalog", fixture: "catalog-page.json", path: "packaged[*].id", batch: "keep", why: "随包条目的编号是目录里的键，只读列出是为了让人提议前查重" },
 ];

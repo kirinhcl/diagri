@@ -224,3 +224,16 @@ def test_entries_reach_the_shown_block():
     ]
     shown = by_step(events)["measures"]
     assert shown.entries == (entry,) and shown.entries_dropped == dropped
+
+
+def test_a_gap_block_names_the_ok_draft_it_came_from_after_a_failed_redraft():
+    entry = {"id": "leaf_spad", "kind": "manual"}
+    good = draft(2, 1, {"measures": block(gap="g", entries=(entry,))}, draft_id="d-good")
+    bad = draft(
+        7, 5, {}, call={"ok": False, "reason": "budget", "superseded": False}, draft_id="d-bad"
+    )
+    events = [Q, *good, *bad]
+    shown = by_step(events)["measures"]
+    assert shown.entries == (entry,)
+    assert shown.draft == "d-good"
+    assert latest_draft(events).draft_id == "d-bad"

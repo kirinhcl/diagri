@@ -12,6 +12,7 @@ export default {
   "inbox.kind.alert": "Unread alerts",
   "inbox.kind.compute_stuck": "Stuck compute attempts",
   "inbox.kind.task": "Research tasks that need you",
+  "inbox.kind.catalog_proposal": "Catalog entries waiting for confirmation",
   "state.pending_review": "Waiting for review",
   "state.running": "Running",
   "state.paused": "Paused",

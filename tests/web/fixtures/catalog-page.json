@@ -1,0 +1,132 @@
+{
+  "packaged": [
+    {
+      "id": "leaf_area",
+      "kind": "manual",
+      "label_en": "Leaf area",
+      "label_zh": "叶面积",
+      "quantity": "area_growth_rate",
+      "unit": "cm2",
+      "method": "扫描",
+      "min": 0,
+      "max": null,
+      "aliases": [],
+      "deprecated": false,
+      "replaced_by": null,
+      "refs": []
+    },
+    {
+      "id": "plant_height",
+      "kind": "manual",
+      "label_en": "Plant height",
+      "label_zh": "株高",
+      "quantity": "length",
+      "unit": "cm",
+      "method": "尺量",
+      "min": 0,
+      "max": 100,
+      "aliases": [],
+      "deprecated": false,
+      "replaced_by": null,
+      "refs": []
+    }
+  ],
+  "quantities": [
+    "area_growth_rate",
+    "length",
+    "mass",
+    "score",
+    "temperature"
+  ],
+  "proposals": [
+    {
+      "id": "cprop_a1",
+      "entry": {
+        "id": "leaf_spad",
+        "kind": "manual",
+        "label_en": "Leaf chlorophyll (SPAD)",
+        "label_zh": "叶绿素相对含量",
+        "quantity": "score",
+        "unit": "1",
+        "method": "SPAD-502 在每株第三片展开叶中部读三次取平均",
+        "min": 0,
+        "max": 80,
+        "aliases": [],
+        "deprecated": false,
+        "replaced_by": null,
+        "refs": []
+      },
+      "proposed_by": "alice",
+      "drafted_by": "model:guide",
+      "at": 1800000000.0,
+      "state": "pending",
+      "review": null,
+      "withdrawal": null,
+      "can_review": true,
+      "can_withdraw": true,
+      "guide_session_id": "guide-1",
+      "project_id": "p1"
+    },
+    {
+      "id": "cprop_a2",
+      "entry": {
+        "id": "fresh_weight_x",
+        "kind": "manual",
+        "label_en": "Fresh weight",
+        "label_zh": "鲜重",
+        "quantity": "mass",
+        "unit": "g",
+        "method": "天平称量地上部",
+        "min": null,
+        "max": null,
+        "aliases": [],
+        "deprecated": false,
+        "replaced_by": null,
+        "refs": []
+      },
+      "proposed_by": "bob",
+      "drafted_by": null,
+      "at": 1800000000.0,
+      "state": "pending",
+      "review": null,
+      "withdrawal": null,
+      "can_review": false,
+      "can_withdraw": false,
+      "guide_session_id": null,
+      "project_id": null
+    },
+    {
+      "id": "cprop_b1",
+      "entry": {
+        "id": "canopy_color",
+        "kind": "manual",
+        "label_en": "Canopy colour score",
+        "label_zh": "冠层颜色评分",
+        "quantity": "score",
+        "unit": "1",
+        "method": "对照色卡打分",
+        "min": 1,
+        "max": 5,
+        "aliases": [],
+        "deprecated": false,
+        "replaced_by": null,
+        "refs": []
+      },
+      "proposed_by": "alice",
+      "drafted_by": null,
+      "at": 1800000000.0,
+      "state": "confirmed",
+      "review": {
+        "decision": "confirmed",
+        "reviewer": "admin",
+        "note": "checked",
+        "at": 1800000500.0
+      },
+      "withdrawal": null,
+      "can_review": false,
+      "can_withdraw": false,
+      "guide_session_id": null,
+      "project_id": null
+    }
+  ]
+}

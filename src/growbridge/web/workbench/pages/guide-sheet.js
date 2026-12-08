@@ -9,6 +9,7 @@ import { h } from "../ui/dom.js";
 import { formChanged } from "../ui/forms.js";
 import { protocolName } from "../ui/names.js";
 import { errorBox, errorParts, showErrors, techDetails } from "../ui/section.js";
+import { factorWait, measuresGapParts } from "./guide-gap.js";
 import { reviewParts, savedUnchanged } from "./guide-review.js";
 import { stepCard } from "./guide-steps.js";
 
@@ -34,7 +35,7 @@ export function summaryOf(ctx, step, answer) {
   return [textOr(t, "guide.layout", a.layout), `${t(count[0])} ${count[1]}`].filter(Boolean).join(" · ");
 }
 
-const blankBlock = (step) => ({ step, answer: null, source: null, origin: null, option_ids: [], reason: "", gap: null, dropped: null, unverified: [], stale: false, needs_review: false, suggestion: null });
+const blankBlock = (step) => ({ step, answer: null, source: null, origin: null, option_ids: [], reason: "", gap: null, dropped: null, entries: [], entries_dropped: [], draft: null, unverified: [], stale: false, needs_review: false, suggestion: null });
 const blockOf = (session, step) => array(session.sheet && session.sheet.blocks).find((entry) => entry.step === step) || blankBlock(step);
 const hasAnswer = (block) => block.answer !== null && block.answer !== undefined;
 
@@ -88,14 +89,16 @@ const waitingNote = (ctx) => h("p", { class: "guide-waiting", text: ctx.t("guide
 
 // One block: the step's name, what it shows with where it came from, the draft's reason, the notes, and a
 // button that opens the step in its place ("change" when something is shown, "fill in" when nothing is).
-export function blockCard(ctx, { block, onEdit, waiting = false }) {
+export function blockCard(ctx, { block, onEdit, waiting = false, gap = null }) {
   const id = `guide-block-${++counter}`;
   const has = hasAnswer(block);
   const title = h("h2", { class: "guide-block-title", attrs: { id }, text: ctx.t(`guide.step.${block.step}`) });
   const label = ctx.t(has ? "guide.sheet.edit" : "guide.sheet.fill");
   const edit = h("button", { class: ["button", "button-quiet", "guide-block-edit"], attrs: { type: "button", "aria-describedby": id }, text: label, on: { click: () => onEdit(block) } });
   const value = has ? h("p", { class: "guide-block-value" }, block.source ? sourcePill(ctx, block.source) : null, h("span", { text: summaryOf(ctx, block.step, block.answer) })) : null;
-  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), pilotLine(ctx, block), blockNotes(ctx, block), waiting ? waitingNote(ctx) : null);
+  const catalog = block.step === "measures" && gap ? measuresGapParts(ctx, block, gap) : [];
+  const factors = block.step === "treatments" && block.gap ? factorWait(ctx) : null;
+  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), pilotLine(ctx, block), blockNotes(ctx, block), factors, catalog, waiting ? waitingNote(ctx) : null);
   const attrs = { "data-step": block.step, "aria-labelledby": id, "aria-busy": waiting ? "true" : null };
   return h("section", { class: ["guide-block", waiting ? "guide-block-waiting" : null], attrs }, title, edit, body);
 }
@@ -250,9 +253,32 @@ function focusBlock(sheet, step) {
   if (button) button.focus();
 }
 
+// After a proposal, a review or a withdrawal the server took: say so and read the session again, so the sheet's
+// proposals are what the server holds. A session that cannot be read is said so; the request itself went through.
+async function afterCatalogChange(ctx, sheet, message) {
+  ctx.notify(message, "ok");
+  try {
+    const view = await ctx.api.get(sheet.base);
+    if (isView(view)) await sheet.onView(view);
+  } catch {
+    ctx.notify(ctx.t("vocab.guide.reloadFailed"), "error");
+  }
+}
+
+function gapOf(ctx, sheet) {
+  return {
+    sessionId: sheet.session.session.session_id,
+    proposals: array(sheet.session.sheet && sheet.session.sheet.proposals),
+    canDraft: Boolean(sheet.session.sheet && sheet.session.sheet.model === true),
+    onChange: (message) => afterCatalogChange(ctx, sheet, message),
+    onRedraft: () => startDraft(ctx, sheet),
+    onPick: () => openEditor(ctx, sheet, "measures", { focus: true }),
+  };
+}
+
 function cardFor(ctx, sheet, step) {
   const waiting = isWaiting(sheet) && step !== "question";
-  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step, { focus: true }), waiting });
+  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step, { focus: true }), waiting, gap: gapOf(ctx, sheet) });
 }
 
 // The step whose block button has the keyboard (an open editor is not drawn again, so it keeps it anyway).

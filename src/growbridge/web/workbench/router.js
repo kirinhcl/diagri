@@ -1,5 +1,5 @@
 // Hash routes of the console.
-const FLAT = ["login", "environment", "projects", "alerts", "evidence", "compute", "safety", "greenhouses", "admin"];
+const FLAT = ["login", "environment", "projects", "alerts", "evidence", "compute", "safety", "greenhouses", "admin", "catalog"];
 const WITH_ID = new Map([
   ["projects", ["project", "projectId"]],
   ["rounds", ["round", "roundId"]],
@@ -30,7 +30,7 @@ const GUIDE_CHANGING = "1";
 const guideParams = (page, query) => (page === "guide" && new URLSearchParams(query).get("change") === GUIDE_CHANGING ? { change: GUIDE_CHANGING } : {});
 
 // Every page a signed-in operator can open; the sign-in page is separate.
-export const PAGES = new Set(["inbox", "environment", "projects", "project", "round", "stage", "alerts", "evidence", "compute", "safety", "greenhouses", "admin", "guide"]);
+export const PAGES = new Set(["inbox", "environment", "projects", "project", "round", "stage", "alerts", "evidence", "compute", "safety", "greenhouses", "admin", "guide", "catalog"]);
 
 export function parseHash(hash) {
   const [path, query = ""] = String(hash || "").replace(/^#/, "").split("?");

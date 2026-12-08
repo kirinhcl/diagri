@@ -115,6 +115,7 @@ const PAGES_CHECKED = [
   { page: "evidence" },
   { page: "evidence", fixtures: { "evidence.json": { cards: EVIDENCE_CARDS } } },
   { page: "compute" },
+  { page: "catalog" },
   { page: "login" },
 ];
 
