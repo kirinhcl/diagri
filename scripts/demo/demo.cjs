@@ -4,7 +4,8 @@
 //   node demo.cjs record     the real run: model roles on, fast-forwarded stage, full video
 // Writes $DEMO_OUT/<mode>/raw.mp4 and timeline.json (time-lapse segments, chapters) for edit.py.
 // Environment: GROWBRIDGE_DEV_SECRET (required), FFMPEG (required, an ffmpeg with libx264),
-// DEMO_OUT (default: <system temp>/diagri-demo), PW_PATH (default: the `playwright` package).
+// DEMO_OUT (default: <system temp>/diagri-demo), PW_PATH (default: the `playwright` package),
+// DEMO_BASE (default: http://localhost:8770), DEMO_KICKER (the intro card's first line).
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
@@ -12,8 +13,11 @@ const { chromium } = require(process.env.PW_PATH || 'playwright');
 
 const MODE = process.argv[2] === 'record' ? 'record' : 'rehearse';
 const RECORD = MODE === 'record';
-const BASE = 'http://localhost:8770';
+// The workbench as the browser opens it. Its Origin must name this very address, so a workbench
+// behind a tunnel on another port is reached with DEMO_BASE, not by rewriting the port.
+const BASE = (process.env.DEMO_BASE || 'http://localhost:8770').replace(/\/+$/, '');
 const WB = `${BASE}/workbench`;
+const KICKER = process.env.DEMO_KICKER || 'Local demo · simulated grow tent'; // the intro card's first line
 const OUT = path.join(process.env.DEMO_OUT || path.join(os.tmpdir(), 'diagri-demo'), MODE);
 const SECRET = process.env.GROWBRIDGE_DEV_SECRET || '';
 if (SECRET.length < 12) throw new Error('GROWBRIDGE_DEV_SECRET must hold the dev operator’s secret');
@@ -27,9 +31,9 @@ const TIMEOUT = { reply: 8 * MINUTE, planner: 25 * MINUTE, stage: 25 * MINUTE, a
 const BUSY = new Set(['in_progress', 'remote_queued', 'computing', 'fetching', 'reconcile']);
 const REHEARSAL_STAGE = 'stage-dev';
 
-const PROJECT_NAME = RECORD ? 'Lettuce light response' : `Rehearsal ${Date.now() % 100000}`;
-const QUESTION = 'Does raising the grow light from 40 % to 70 % speed up lettuce canopy growth?';
-const HYPOTHESIS = 'Canopy area grows at least 15 % faster under 70 % light than under 40 % light.';
+const PROJECT_NAME = RECORD ? 'Strawberry light levels' : `Rehearsal ${Date.now() % 100000}`;
+const QUESTION = 'Which of three light levels (40 %, 60 % or 80 %) best supports the vegetative growth of strawberry?';
+const HYPOTHESIS = 'Canopy area grows at least 15 % faster under 60 % or 80 % light than under 40 % light.';
 const ASK_PLAN = `${QUESTION} Please design the run sheet for round 1.`;
 const ASK_REPORT = 'The stage of round 1 has ended and the daily canopy measurements are recorded. '
   + 'Please verify the data, freeze the dataset and write the report for round 1.';
@@ -362,7 +366,7 @@ async function goHash(page, hash, settleMs = 2000) {
 }
 
 module.exports = {
-  RECORD, WB, SECRET, PROJECT_NAME, QUESTION, HYPOTHESIS, ASK_PLAN, ASK_REPORT, TIMEOUT, REHEARSAL_STAGE,
+  RECORD, WB, KICKER, SECRET, PROJECT_NAME, QUESTION, HYPOTHESIS, ASK_PLAN, ASK_REPORT, TIMEOUT, REHEARSAL_STAGE,
   log, pause, overlay, sub, chapter, lapseStart, lapseEnd, section, find, point, click, typeInto, choose,
   readThrough, followChat, readLatestReply, handleDialogs, api, waitFor, stable, agentsIdle,
   conversationLength, agentReplied, sendChat, goHash,
