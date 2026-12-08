@@ -33,7 +33,7 @@ def merged_catalog(base: Catalog, local: Sequence[Variable]) -> MergeResult:
     released: set[str] = set()
     variables = {v.id: v for v in base.variables}
     for entry in local:
-        packaged = base.get(entry.id)
+        packaged = variables.get(entry.id)
         if packaged is not None and packaged.defining_digest() == entry.defining_digest():
             released.add(entry.id)
             continue

@@ -62,3 +62,22 @@ def test_snapshot_record_names_local_entries_only_when_used():
     assert merged.snapshot_record(["leaf_spad", "temp"])["local"] == ["leaf_spad"]
     assert "local" not in merged.snapshot_record(["temp"])
     assert "local" not in packaged_catalog().snapshot_record(["temp"])
+
+
+def test_a_repeated_packaged_id_ends_as_an_invalid_conflict_instead_of_a_crash():
+    base = packaged_catalog()
+    first = base.get("canopy_area_growth").model_copy(update={"method": "by hand"})
+    second = first.model_copy(update={"method": "by eye"})
+    result = merged_catalog(base, (first, second))
+    assert result.catalog.get("canopy_area_growth").method == "by hand"
+    assert [(c.variable_id, c.clash) for c in result.conflicts] == [
+        ("canopy_area_growth", "id"),
+        ("canopy_area_growth", "invalid"),
+    ]
+
+
+def test_a_repeated_new_id_ends_as_an_invalid_conflict():
+    second = SPAD.model_copy(update={"method": "SPAD-502, five readings"})
+    result = merged_catalog(packaged_catalog(), (SPAD, second))
+    assert result.catalog.get("leaf_spad") == SPAD
+    assert [(c.variable_id, c.clash) for c in result.conflicts] == [("leaf_spad", "invalid")]
