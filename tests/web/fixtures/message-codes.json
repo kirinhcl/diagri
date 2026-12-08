@@ -2432,6 +2432,28 @@
       "action": true,
       "of": "state"
     },
+    "catalog_proposal_invalid": {
+      "params": [
+        "problems"
+      ],
+      "action": true,
+      "of": "param"
+    },
+    "catalog_id_taken": {
+      "params": [
+        "variable_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "catalog_proposal_not_pending": {
+      "params": [
+        "proposal_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "round_card_not_delivered": {
       "params": [
         "round_id",

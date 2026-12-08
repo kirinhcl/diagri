@@ -1,0 +1,193 @@
+"""The workbench routes that propose, confirm, reject and withdraw catalog entries."""
+
+import pytest
+from workbench_support import Bench
+
+CATALOG = "/wb/catalog"
+PROPOSALS = "/wb/catalog/proposals"
+INBOX = "/wb/inbox"
+
+OK = {
+    "id": "leaf_spad",
+    "label_en": "Leaf SPAD",
+    "label_zh": "叶片 SPAD",
+    "quantity": "score",
+    "unit": "1",
+    "method": "SPAD-502, three readings",
+    "min": 0,
+    "max": 80,
+}
+
+
+@pytest.fixture
+def multi(tmp_path):
+    bench = Bench(tmp_path, multi_user=True)
+    for name, role in (("alice", "user"), ("bob", "user"), ("root", "admin")):
+        bench.user(name, role)
+    yield bench
+    bench.db.close()
+
+
+def detail(response) -> dict:
+    return response.json()["detail"]
+
+
+def propose(bench, client, body=None, **kwargs):
+    return bench.post(client, PROPOSALS, OK if body is None else body, **kwargs)
+
+
+def review(bench, client, proposal_id, decision="confirmed"):
+    return bench.post(client, f"{PROPOSALS}/{proposal_id}/review", {"decision": decision})
+
+
+def withdraw(bench, client, proposal_id, reason="mistake"):
+    return bench.post(client, f"{PROPOSALS}/{proposal_id}/withdraw", {"reason": reason})
+
+
+def test_single_user_proposes_and_confirms(bench, operator):
+    made = propose(bench, operator).json()
+    assert made["state"] == "pending" and made["can_review"] is True
+
+    done = review(bench, operator, made["id"]).json()
+
+    assert done["state"] == "confirmed" and done["review"]["decision"] == "confirmed"
+    assert bench.workflow.catalog.get("leaf_spad") is not None
+    listed = operator.get(CATALOG).json()
+    assert [p["id"] for p in listed["proposals"]] == [made["id"]]
+    assert "score" in listed["quantities"] and listed["packaged"]
+
+
+def test_confirm_needs_a_fresh_sign_in(bench, operator):
+    pid = propose(bench, operator).json()["id"]
+    bench.clock.advance(301)
+
+    reply = review(bench, operator, pid)
+
+    assert reply.status_code == 403 and detail(reply)["code"] == "reauth_required"
+    assert bench.workflow.catalog.get("leaf_spad") is None
+
+
+def test_multi_user_only_an_admin_confirms(multi):
+    root, alice = multi.user("root", "admin"), multi.user("alice")
+    pid = propose(multi, alice).json()["id"]
+
+    refused = review(multi, alice, pid)
+    assert refused.status_code == 403 and detail(refused)["code"] == "admin_only"
+    assert review(multi, root, pid).status_code == 200
+
+
+def test_a_model_cannot_propose_or_confirm(bench, operator):
+    pid = propose(bench, operator).json()["id"]
+
+    made = propose(bench, bench.lan, headers=Bench.model("planner"))
+    assert detail(made)["reason"] == "model_no_controls"
+    reviewed = bench.post(
+        bench.lan,
+        f"{PROPOSALS}/{pid}/review",
+        {"decision": "confirmed"},
+        headers=Bench.model("planner"),
+    )
+    assert detail(reviewed)["reason"] == "model_no_controls"
+
+
+def test_confirming_twice_is_refused_the_second_time(bench, operator):
+    pid = propose(bench, operator).json()["id"]
+    assert review(bench, operator, pid).status_code == 200
+
+    again = review(bench, operator, pid, "rejected")
+
+    assert detail(again)["reason"] == "catalog_proposal_not_pending"
+    assert detail(again)["params"]["state"] == "confirmed"
+
+
+def test_a_factor_is_refused_with_a_field_problem(bench, operator):
+    reply = propose(bench, operator, {**OK, "kind": "factor"})
+
+    assert detail(reply)["reason"] == "catalog_proposal_invalid"
+    assert detail(reply)["params"]["problems"][0]["field"] == "kind"
+
+
+def test_only_the_proposer_or_an_admin_withdraws(multi):
+    root, alice, bob = multi.user("root", "admin"), multi.user("alice"), multi.user("bob")
+    first = propose(multi, alice).json()["id"]
+
+    refused = withdraw(multi, bob, first)
+    assert detail(refused)["code"] == "admin_only"
+    assert withdraw(multi, alice, first).json()["state"] == "withdrawn"
+
+    second = propose(multi, alice).json()["id"]
+    assert withdraw(multi, root, second).json()["state"] == "withdrawn"
+    again = withdraw(multi, alice, second)
+    assert detail(again)["reason"] == "catalog_proposal_not_pending"
+
+
+def guide_session(multi, owner="alice") -> tuple[str, str]:
+    project_id = multi.workflow.create_project(f"{owner}'s", multi.actor(owner))
+    return multi.guide.start(project_id, owner, "en").session_id, project_id
+
+
+def test_a_proposal_from_a_guide_session_records_its_origin(multi):
+    alice = multi.user("alice")
+    sid, project_id = guide_session(multi)
+
+    body = {**OK, "from_draft": True, "guide_session_id": sid, "draft_id": "d1"}
+    made = propose(multi, alice, body).json()
+
+    assert made["drafted_by"] == "model:guide" and made["proposed_by"] == "alice"
+    assert (made["guide_session_id"], made["project_id"]) == (sid, project_id)
+
+    typed = propose(multi, alice, {**OK, "id": "leaf_n", "guide_session_id": sid}).json()
+    assert typed["drafted_by"] is None and typed["guide_session_id"] == sid
+
+
+def test_a_session_of_another_project_is_refused_as_unknown(multi):
+    bob = multi.user("bob")
+    sid, _ = guide_session(multi)
+
+    reply = propose(multi, bob, {**OK, "guide_session_id": sid})
+    missing = propose(multi, bob, {**OK, "guide_session_id": "guide-nope"})
+
+    assert detail(reply)["reason"] == "record_not_found"
+    assert detail(reply)["params"]["record_kind"] == "guide_session"
+    assert detail(missing)["reason"] == "record_not_found"
+
+
+def test_another_user_does_not_see_the_session_of_a_proposal(multi):
+    root, alice, bob = multi.user("root", "admin"), multi.user("alice"), multi.user("bob")
+    sid, project_id = guide_session(multi)
+    pid = propose(multi, alice, {**OK, "guide_session_id": sid}).json()["id"]
+
+    seen = {
+        name: {p["id"]: p for p in c.get(CATALOG).json()["proposals"]}[pid]
+        for name, c in (("alice", alice), ("bob", bob), ("root", root))
+    }
+
+    assert seen["alice"]["guide_session_id"] == sid and seen["root"]["project_id"] == project_id
+    assert seen["bob"]["guide_session_id"] is None and seen["bob"]["project_id"] is None
+    assert seen["bob"]["can_review"] is False and seen["bob"]["can_withdraw"] is False
+    assert seen["alice"]["can_withdraw"] is True and seen["root"]["can_review"] is True
+
+
+def test_pending_proposals_reach_the_admin_inbox_only(multi):
+    root, alice = multi.user("root", "admin"), multi.user("alice")
+    pid = propose(multi, alice).json()["id"]
+
+    def kinds(client):
+        return [i for i in client.get(INBOX).json()["items"] if i["kind"] == "catalog_proposal"]
+
+    assert kinds(alice) == []
+    [item] = kinds(root)
+    assert item["id"] == pid and item["detail"]["variable_id"] == "leaf_spad"
+    assert item["detail"]["label_zh"] == "叶片 SPAD"
+    review(multi, root, pid)
+    assert kinds(root) == []
+
+
+def test_pending_proposals_come_first_in_the_listing(bench, operator):
+    first = propose(bench, operator).json()["id"]
+    review(bench, operator, first)
+    second = propose(bench, operator, {**OK, "id": "leaf_n"}).json()["id"]
+
+    ids = [p["id"] for p in operator.get(CATALOG).json()["proposals"]]
+
+    assert ids == [second, first]

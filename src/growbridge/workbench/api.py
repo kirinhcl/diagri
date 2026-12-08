@@ -41,6 +41,7 @@ from growbridge.workbench.auth import (
     entry_for,
     host_only,
 )
+from growbridge.workbench.catalog import add_catalog_routes
 from growbridge.workbench.common import REQUEST_ID, Body, rejected
 from growbridge.workbench.compute import add_compute_routes
 from growbridge.workbench.devices import DeviceParts, checked_level
@@ -300,6 +301,8 @@ class Workbench:
         self._export_routes(archive, runner, holdout)
         add_evidence_routes(self.router, self.operator, archive, workflow, access)
         add_evidence_relation_routes(self.router, self.operator, archive, access)
+        store = None if guide is None else guide.store
+        add_catalog_routes(self.router, self.operator, self.fresh, workflow, store, access)
         add_round_card_routes(self.router, self.operator, archive, workflow, holdout, access)
         if guide is not None:
             add_guide_routes(self.router, self.operator, workflow, guide, access)
