@@ -8,7 +8,7 @@ import functools
 import hashlib
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from importlib import resources
 from types import MappingProxyType
 from typing import Any, Literal
@@ -68,6 +68,7 @@ class Catalog:
         "_by_alias",
         "_by_id",
         "digest",
+        "local_ids",
         "unit_aliases",
         "unit_refs",
         "variables",
@@ -82,11 +83,13 @@ class Catalog:
         variables: tuple[Variable, ...],
         *,
         unit_refs: Mapping[str, str] | None = None,
+        local_ids: frozenset[str] = frozenset(),
     ) -> None:
         object.__setattr__(self, "version", version)
         object.__setattr__(self, "digest", digest)
         object.__setattr__(self, "unit_aliases", MappingProxyType(dict(unit_aliases)))
         object.__setattr__(self, "unit_refs", MappingProxyType(dict(unit_refs or {})))
+        object.__setattr__(self, "local_ids", local_ids)
         object.__setattr__(self, "variables", variables)
         object.__setattr__(self, "_by_id", {v.id: v for v in variables})
         object.__setattr__(self, "_by_alias", {a: v for v in variables for a in v.aliases})
@@ -133,12 +136,16 @@ class Catalog:
                 unresolved.add(name)
             else:
                 found[variable.id] = variable
-        return {
+        record: dict[str, Any] = {
             "version": self.version,
             "digest": self.digest,
             "variables": [found[i].model_dump(mode="json") for i in sorted(found)],
             "unresolved": sorted(unresolved),
         }
+        local = sorted(found.keys() & self.local_ids)
+        if local:
+            record["local"] = local
+        return record
 
 
 def _entry(raw: Any, index: int) -> Variable:
@@ -149,7 +156,7 @@ def _entry(raw: Any, index: int) -> Variable:
         raise CatalogError(f"{label}: {exc}") from exc
 
 
-def _check_entries(variables: list[Variable]) -> None:
+def check_entries(variables: Sequence[Variable]) -> None:
     ids: set[str] = set()
     for variable in variables:
         if not ID_PATTERN.match(variable.id):
@@ -219,7 +226,7 @@ def load_catalog(text: str) -> Catalog:
     if not isinstance(entries, list):
         raise CatalogError("variable must be an array of tables")
     variables = [_entry(raw, index) for index, raw in enumerate(entries, start=1)]
-    _check_entries(variables)
+    check_entries(variables)
     unit_refs = _check_unit_refs(data.get("unit_refs", {}), variables)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return Catalog(
