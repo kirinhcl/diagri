@@ -284,6 +284,25 @@ def test_the_tool_is_fixed_and_not_strict():
     assert "light" not in json.dumps(_without_channel_enum(DRAFT_TOOL))
 
 
+def test_the_guide_offers_no_pump_channel_for_a_factor():
+    # any automatic pump start is blocked on a run sheet (planning/validate.py pump_action)
+    enums = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "applies_channel" in node:
+                enums.append(node["applies_channel"]["enum"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(DRAFT_TOOL)
+
+    assert enums and all(e == ["light", "exhaust", "fan"] for e in enums)
+
+
 @pytest.mark.parametrize("absent", [False, True])
 def test_a_left_out_block_is_dropped_with_a_reason(catalog, absent):
     raw = copy.deepcopy(FULL)

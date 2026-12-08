@@ -59,8 +59,11 @@ _GAP = {
 }
 
 
+# the pump is left out: a run sheet may not start it automatically (planning/validate.py
+# ``pump_action``), so a pump factor could never be applied
+_APPLIES_CHANNELS = [c.value for c in Channel if c is not Channel.PUMP]
 _APPLIES_PROPERTIES = {
-    "applies_channel": {"type": "string", "enum": [c.value for c in Channel]},
+    "applies_channel": {"type": "string", "enum": _APPLIES_CHANNELS},
     "applies_measure": {"type": "string", "enum": list(MEASURES)},
 }
 

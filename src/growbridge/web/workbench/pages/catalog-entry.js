@@ -44,14 +44,18 @@ function rangeText(ctx, entry) {
 // The ID, both names, the quantity, unit, range and method of an entry, as the catalog would hold it; a factor's
 // device channel and the measure it is applied by follow.
 export function entrySummary(ctx, entry) {
+  // The server's proposal carries the link nested as `applies`; a form's own values carry it flat.
+  const channel = entry.applies?.channel ?? entry.applies_channel;
+  const measure = entry.applies?.measure ?? entry.applies_measure;
   const names = ctx.t("vocab.entry.names", { zh: entry.label_zh || "—", en: entry.label_en || "—" });
   const facts = keyValues([
+    [ctx.t("vocab.field.kind"), present(entry.kind) ? labelOr(ctx.t, "vocab.kind", entry.kind) : null],
     [ctx.t("vocab.entry.quantity"), present(entry.quantity) ? labelOr(ctx.t, "vocab.quantity", entry.quantity) : null],
     [ctx.t("vocab.entry.unit"), entry.unit],
     [ctx.t("vocab.entry.range"), rangeText(ctx, entry)],
     [ctx.t("vocab.entry.method"), entry.method],
-    [ctx.t("vocab.field.applies_channel"), present(entry.applies_channel) ? labelOr(ctx.t, "channel", entry.applies_channel) : null],
-    [ctx.t("vocab.field.applies_measure"), present(entry.applies_measure) ? labelOr(ctx.t, "vocab.measure", entry.applies_measure) : null],
+    [ctx.t("vocab.field.applies_channel"), present(channel) ? labelOr(ctx.t, "channel", channel) : null],
+    [ctx.t("vocab.field.applies_measure"), present(measure) ? labelOr(ctx.t, "vocab.measure", measure) : null],
   ]);
   return h("div", { class: "catalog-entry" }, h("p", { class: "catalog-entry-head" }, h("code", { text: entry.id || "—" }), h("span", { text: ` · ${names}` })), facts);
 }
@@ -82,7 +86,9 @@ function entryFields(ctx, quantities) {
   ];
 }
 
-const CHANNELS = ["light", "exhaust", "fan", "pump"];
+// The pump is left out: any automatic pump start is blocked on a run sheet (planning/validate.py), so a
+// pump factor could never be applied.
+const CHANNELS = ["light", "exhaust", "fan"];
 const MEASURES = ["level", "daily_hours"];
 const KINDS = ["manual", "factor"];
 

@@ -146,6 +146,8 @@ test("a factor form asks for the channel and the measure", async () => {
     assert.equal(sent[0].kind, "factor");
     assert.equal(sent[0].applies_channel, "light");
     assert.equal(sent[0].applies_measure, "daily_hours");
+    const options = [...field(form, "applies_channel").children].map((o) => o.value).filter(Boolean);
+    assert.deepEqual(options, ["light", "exhaust", "fan"], "the pump cannot be started by a sheet, so it is not offered");
     const manual = entryForm(ctx, { quantities: ["duration"], initial: FACTOR, onSubmit: async () => {} });
     assert.equal(field(manual, "applies_channel"), undefined, "a measurement has no device fields");
   } finally {
