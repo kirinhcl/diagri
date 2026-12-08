@@ -31,7 +31,7 @@ After an addition, add the new version's digest and the new entries' digests to 
 
 An administrator can confirm a local entry (a catalog proposal) at runtime. The confirmed entries live in the append-only ledger in `workflow.sqlite3` of the deployment and take effect on confirmation: the deployment's catalog is the packaged catalog plus the confirmed, not withdrawn local entries. The training export marks them in the `local` column of `variables.csv`.
 
-A local entry can clash with the packaged catalog, for example after a release adds the same ID with another definition, or an alias equal to the ID. The local entry then still wins on that deployment and the clash is reported as a conflict. A local entry identical to its packaged namesake counts as released: the merge skips it.
+A local entry can clash with the packaged catalog, for example after a release adds the same ID with another definition, or an alias equal to the ID. The local entry then still wins on that deployment and the clash is reported as a conflict. A local entry that no longer fits the catalog at all (it would break a catalog rule) is left out of it instead and is not in effect. The **Catalog** page shows either as a conflict, says whether the entry is still in effect, and gives both definition digests in its technical details. A local entry identical to its packaged namesake counts as released: the merge skips it.
 
 To release local entries, run `growbridge catalog fold --vocab-dir src/growbridge/vocab` on the machine that holds the database. It appends the entries that are not yet in `catalog.toml`, raises `version` by one and updates `catalog.lock.json`, then checks the result against the catalog and lock rules before it writes anything. Entries with the same ID or alias and another definition are skipped and named, and the command exits with 1. Do not change the defining fields of a folded entry before you commit; labels and refs may change. See [CLI reference](CLI-Reference.md).
 
@@ -77,7 +77,7 @@ A research protocol must declare its `variables`, a list of catalog IDs. Saving 
 - the primary endpoint is not among the declared variables, or is not a manual variable (it is analysed from manual measurements only);
 - a treatment's factor key is not a catalog factor ID.
 
-So a new experiment's variables must be in the catalog before its protocol is saved. If one is missing, add it to the catalog first (append-only, new version, lock updated).
+So a new experiment's variables must be in the catalog before its protocol is saved. If a manual measurement is missing, propose an entry for it from the guide's measures gap or from the **Catalog** page; once an administrator confirms it, it is in this deployment's catalog at once (see [Guided setup](Guided-Setup.md)). To give every deployment the entry, it goes into the packaged catalog (append-only, new version, lock updated), for example with `growbridge catalog fold`.
 
 ## What it controls downstream
 
