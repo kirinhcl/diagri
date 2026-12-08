@@ -94,6 +94,7 @@ One row for each variable the exported rows refer to, plus every variable the pr
 | `min`, `max` | Plausible range in `unit_ucum`; empty when unbounded. |
 | `refs` | Ontology terms as space-separated CURIEs; empty until confirmed. |
 | `mapped` | True when `refs` holds at least one term. |
+| `local` | True when this variable is defined only in this deployment's local catalog, not in a released `catalog.toml`. |
 
 Unmapped variables are exported with `mapped=false` and counted in `unmapped_variables`. The terms are filled in by the researcher, one by one: see [Variable catalog](Variable-Catalog.md#ontology-terms).
 
@@ -148,7 +149,7 @@ The metadata follows Croissant 1.1 and conforms to `http://mlcommons.org/croissa
 - **Files.** One `FileObject` per CSV, with its SHA-256, and one `RecordSet` per table with a `Field` per column, its type and its description.
 - **References.** Only `variable_id` columns carry a Croissant `references`, to `variables.csv`, whose key it is. `treatment_id` and `unit` name their source in the field description instead: `treatments.csv` has one row per treatment and factor, and `units.csv` is keyed by `round` and `unit` together, so a join on either would multiply records.
 - **Provenance.** `prov:wasDerivedFrom` names the snapshot and the SHA-256 of its manifest; `prov:wasGeneratedBy` names `growbridge`, its version and the command.
-- **Counts.** `additionalProperty` holds the counts below, the `cultivar`, `facility_type`, the snapshot's coverage and gaps, `snapshot_catalog_version` and `current_catalog_version`, and `corrected_after_freeze_ids`.
+- **Counts.** `additionalProperty` holds the counts below, the `cultivar`, `facility_type`, the snapshot's coverage and gaps, `snapshot_catalog_version`, `current_catalog_version`, `current_catalog_digest` (the digest of the catalog the export resolved against, which includes the confirmed local entries), `local_variable_ids` (a JSON list of the `variables.csv` rows with `local=true`, `[]` when there are none), and `corrected_after_freeze_ids`.
 
 | Count | Meaning |
 | --- | --- |

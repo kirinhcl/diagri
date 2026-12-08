@@ -125,6 +125,11 @@ TABLES: tuple[Table, ...] = (
                 "declared in the @context. Empty when no term has been confirmed.",
             ),
             _b("mapped", "True when `refs` holds at least one confirmed ontology term."),
+            _b(
+                "local",
+                "True when this variable is defined only in this deployment's local catalog, "
+                "not in a released catalog.toml.",
+            ),
         ),
         ("variable_id",),
     ),

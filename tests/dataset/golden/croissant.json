@@ -95,6 +95,16 @@
     },
     {
       "@type": "sc:PropertyValue",
+      "name": "current_catalog_digest",
+      "value": "c6dc23796a53bab401656e356a5e0d4d25e4a241daa2efcdeda28a9abcdf8cce"
+    },
+    {
+      "@type": "sc:PropertyValue",
+      "name": "local_variable_ids",
+      "value": "[]"
+    },
+    {
+      "@type": "sc:PropertyValue",
       "name": "coverage",
       "value": 0.5975
     },
@@ -173,7 +183,7 @@
       "contentUrl": "variables.csv",
       "encodingFormat": "text/csv",
       "name": "variables.csv",
-      "sha256": "3114becc16dbb0dc726d9056a2691fd8f514981ef15efe1c6c452cbce7325139"
+      "sha256": "a420d10ecdd4a849b761da29eba4cff78dc1be8222a77e97f0c9d30ddfd727e1"
     },
     {
       "@id": "treatments.csv",
@@ -442,6 +452,21 @@
           "source": {
             "extract": {
               "column": "mapped"
+            },
+            "fileObject": {
+              "@id": "variables.csv"
+            }
+          }
+        },
+        {
+          "@id": "variables/local",
+          "@type": "cr:Field",
+          "dataType": "sc:Boolean",
+          "description": "True when this variable is defined only in this deployment's local catalog, not in a released catalog.toml.",
+          "name": "local",
+          "source": {
+            "extract": {
+              "column": "local"
             },
             "fileObject": {
               "@id": "variables.csv"
