@@ -20,7 +20,7 @@ from growbridge.vocab.desk import CatalogDesk, ProposalRefused, ShownState
 from growbridge.vocab.proposal_checks import ENTRY_FIELDS
 from growbridge.vocab.proposals import ProposalOrigin, ProposalRecord
 from growbridge.workbench.common import Body
-from growbridge.workbench.rounds import PathId
+from growbridge.workbench.rounds import Ident, PathId
 from growbridge.workbench.scope import admin_only
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access, guard_project
@@ -42,8 +42,8 @@ class ProposalIn(Body):
     min: float | None = None
     max: float | None = None
     from_draft: bool = False
-    guide_session_id: str | None = None
-    draft_id: str | None = None
+    guide_session_id: Ident | None = None
+    draft_id: Ident | None = None
 
     def fields(self) -> dict[str, Any]:
         """The entry fields as sent: a field left out stays out, so the checks report it."""
@@ -129,19 +129,31 @@ class CatalogRoutes:
         }
 
     def _origin(self, body: ProposalIn, actor: Actor) -> ProposalOrigin:
+        """The origin a proposal may claim: a draft must be one of the named session's."""
+        draft = body.draft_id
         if body.guide_session_id is None:
+            if draft is not None or body.from_draft:
+                raise denials.unknown("guide_draft", draft or "")
             return ProposalOrigin()
         unknown = denials.unknown("guide_session", body.guide_session_id)
         session = None if self.guide is None else self.guide.session(body.guide_session_id)
         if session is None:
             raise unknown
         guard_project(self.access, actor, session.project_id, lambda: unknown)
+        if body.from_draft and draft is None:
+            raise denials.unknown("guide_draft", "")
+        if draft is not None and not self._has_draft(session.session_id, draft):
+            raise denials.unknown("guide_draft", draft)
         return ProposalOrigin(
             drafted_by=DRAFTED_BY if body.from_draft else None,
             guide_session_id=session.session_id,
-            draft_id=body.draft_id,
+            draft_id=draft,
             project_id=session.project_id,
         )
+
+    def _has_draft(self, session_id: str, draft_id: str) -> bool:
+        events = () if self.guide is None else self.guide.events(session_id)
+        return any(e.kind == "suggested" and e.payload.get("draft") == draft_id for e in events)
 
     def propose(self, body: ProposalIn, actor: Actor) -> dict:
         origin = self._origin(body, actor)

@@ -94,10 +94,11 @@ def test_confirming_twice_is_refused_the_second_time(bench, operator):
     pid = propose(bench, operator).json()["id"]
     assert review(bench, operator, pid).status_code == 200
 
-    again = review(bench, operator, pid, "rejected")
+    again = review(bench, operator, pid)
 
     assert detail(again)["reason"] == "catalog_proposal_not_pending"
     assert detail(again)["params"]["state"] == "confirmed"
+    assert [v.id for v in bench.workflow.catalog.variables].count("leaf_spad") == 1
 
 
 def test_a_factor_is_refused_with_a_field_problem(bench, operator):
@@ -126,9 +127,15 @@ def guide_session(multi, owner="alice") -> tuple[str, str]:
     return multi.guide.start(project_id, owner, "en").session_id, project_id
 
 
+def draft_in(multi, sid, draft_id="d1"):
+    block = {"draft": draft_id, "block": {"answer": None}}
+    multi.guide.append(sid, "question", "suggested", block, "model:guide")
+
+
 def test_a_proposal_from_a_guide_session_records_its_origin(multi):
     alice = multi.user("alice")
     sid, project_id = guide_session(multi)
+    draft_in(multi, sid)
 
     body = {**OK, "from_draft": True, "guide_session_id": sid, "draft_id": "d1"}
     made = propose(multi, alice, body).json()
@@ -138,6 +145,39 @@ def test_a_proposal_from_a_guide_session_records_its_origin(multi):
 
     typed = propose(multi, alice, {**OK, "id": "leaf_n", "guide_session_id": sid}).json()
     assert typed["drafted_by"] is None and typed["guide_session_id"] == sid
+
+
+def test_a_real_draft_id_records_the_draft_origin(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid)
+
+    body = {**OK, "from_draft": True, "guide_session_id": sid, "draft_id": "d1"}
+    made = propose(multi, alice, body).json()
+
+    assert made["drafted_by"] == "model:guide"
+    stored = multi.workflow.catalog_proposals.record(made["id"]).proposal.origin
+    assert stored.draft_id == "d1"
+
+
+def test_an_unknown_or_missing_draft_is_refused_and_records_nothing(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid)
+    base = {**OK, "guide_session_id": sid}
+
+    refused = [
+        propose(multi, alice, {**base, "draft_id": "other"}),
+        propose(multi, alice, {**base, "from_draft": True}),
+        propose(multi, alice, {**OK, "draft_id": "d1"}),
+        propose(multi, alice, {**OK, "from_draft": True}),
+        propose(multi, alice, {**base, "draft_id": "x" * 101}),
+    ]
+
+    assert [detail(r)["reason"] for r in refused[:4]] == ["record_not_found"] * 4
+    assert detail(refused[0])["params"]["record_kind"] == "guide_draft"
+    assert refused[4].status_code == 422
+    assert multi.workflow.catalog_proposals.records() == ()
 
 
 def test_a_session_of_another_project_is_refused_as_unknown(multi):
