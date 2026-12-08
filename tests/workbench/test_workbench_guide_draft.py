@@ -701,3 +701,40 @@ def test_the_session_view_lists_proposals_made_from_it(bench, operator, pid, sid
 
     assert [p["id"] for p in listed] == [made["id"]] and listed[0]["state"] == "pending"
     assert elsewhere == []
+
+
+# --- drafted catalog entries are shown, never proposed -----------------------------------------
+
+DRAFTED_ENTRY = {
+    "id": "leaf_spad",
+    "label_en": "Leaf SPAD",
+    "label_zh": "叶片 SPAD",
+    "quantity": "score",
+    "unit": "1",
+    "method": "SPAD-502, three readings",
+    "min": 0,
+    "max": 80,
+}
+
+
+def measures_gap_with_entries() -> dict:
+    raw = copy.deepcopy(DRAFT)
+    raw["measures"] = {
+        "gap": {"wanted": "leaf chlorophyll", "reason": "r", "entries": [DRAFTED_ENTRY]}
+    }
+    return raw
+
+
+@pytest.mark.parametrize("raw", [measures_gap_with_entries()])
+def test_drafted_catalog_entries_are_shown_but_never_proposed(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    measures = blocks_of(view)["measures"]
+    assert measures["gap"] == "leaf chlorophyll"
+    assert [entry["id"] for entry in measures["entries"]] == ["leaf_spad"]
+    assert bench.workflow.catalog_proposals.records() == ()
+    assert operator.get("/wb/catalog").json()["proposals"] == []
+    assert view["sheet"]["proposals"] == []
+    assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["proposals"] == []
