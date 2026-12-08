@@ -258,11 +258,30 @@ def test_a_draft_that_is_not_an_object_raises(catalog):
         read([], catalog)
 
 
+def _without_channel_enum(node):
+    """A copy of the schema with every ``applies_channel`` enum removed."""
+    if isinstance(node, dict):
+        return {
+            k: (
+                {kk: vv for kk, vv in v.items() if kk != "enum"}
+                if k == "applies_channel" and isinstance(v, dict)
+                else _without_channel_enum(v)
+            )
+            for k, v in node.items()
+        }
+    if isinstance(node, list):
+        return [_without_channel_enum(v) for v in node]
+    return node
+
+
 def test_the_tool_is_fixed_and_not_strict():
     assert json.dumps(DRAFT_TOOL, sort_keys=True) == json.dumps(DRAFT_TOOL, sort_keys=True)
     assert "strict" not in DRAFT_TOOL
     text = json.dumps(DRAFT_TOOL)
     assert "canopy_area_growth" not in text
+    # catalog ids come only from the message; "light" is the catalog's one factor id and is also
+    # a Channel value, so probe a copy of the schema without the applies_channel enum
+    assert "light" not in json.dumps(_without_channel_enum(DRAFT_TOOL))
 
 
 @pytest.mark.parametrize("absent", [False, True])
