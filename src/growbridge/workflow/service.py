@@ -35,9 +35,11 @@ from growbridge.ports import (
     StageEventKind,
     StageRuntime,
 )
-from growbridge.vocab import Catalog, packaged_catalog
+from growbridge.vocab import Catalog, merged_catalog, packaged_catalog
 from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.curie import taxon_problems
+from growbridge.vocab.desk import CatalogDesk
+from growbridge.vocab.proposals import CatalogProposals
 from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
 from growbridge.workflow.auto_resume import auto_resume_reason, pause_cause, pause_gap_seconds
@@ -137,7 +139,31 @@ class WorkflowService(StageRecovery):
         self.check_treatments = check_treatments
         self.on_intervention = on_intervention  # hands each recorded intervention on, once saved
         self.store = WorkflowStore(db)
-        self.catalog = catalog or packaged_catalog()
+        self.base_catalog = catalog or packaged_catalog()
+        self.catalog_proposals = CatalogProposals(db, clock)
+        merge = merged_catalog(self.base_catalog, self.catalog_proposals.confirmed_entries())
+        for conflict in merge.conflicts:
+            used = (
+                "the local definition stays in effect"
+                if conflict.clash != "invalid"
+                else "the local entry is left out of the catalog"
+            )
+            logging.getLogger(__name__).warning(
+                "confirmed catalog entry %s: %s clash, %s (local digest %s, packaged digest %s)%s",
+                conflict.variable_id,
+                conflict.clash,
+                used,
+                conflict.local_digest,
+                conflict.packaged_digest or "none",
+                f": {conflict.detail}" if conflict.detail else "",
+            )
+        self.catalog = merge.catalog  # replaced whole when an entry is confirmed
+        # The desk installs a confirmed entry's catalog by rebinding self.catalog. Confirms run on
+        # the event loop (the workbench routes are async); never call one from a worker thread, or
+        # a reader on the loop could see the catalog change in the middle of its work.
+        self.catalog_desk = CatalogDesk(
+            self.catalog_proposals, self.base_catalog, lambda c: setattr(self, "catalog", c)
+        )
         self.access: Access | None = None  # multi-user rules; set once at assembly
         self.idle_care: IdleCare | None = None  # idle levels with no current stage; at assembly
         self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built

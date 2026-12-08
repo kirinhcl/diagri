@@ -16,6 +16,7 @@ const ICONS = {
   compute: ["M7 7h10v10H7z", "M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"],
   safety: ["M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"],
   greenhouses: ["M3 11l9-7 9 7", "M5 10v10h14V10", "M12 20v-6"],
+  catalog: ["M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z", "M5 17a3 3 0 0 1 3-3h11", "M9 8h6"],
   admin: ["M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8z", "M4 21c0-4 4-6 8-6s8 2 8 6"],
 };
 const NAV = [
@@ -24,6 +25,7 @@ const NAV = [
   { page: "projects", also: ["project", "round", "stage"] },
   { page: "alerts", countKey: "alerts" },
   { page: "evidence" },
+  { page: "catalog" },
   { page: "compute" },
   { page: "safety" },
   { page: "greenhouses", multiUser: true },

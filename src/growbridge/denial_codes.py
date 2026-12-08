@@ -362,6 +362,14 @@ _register(
     ("relation_note_required", ()),
 )
 
+# --- catalog proposals (vocab/desk.py, via workbench/catalog.py) -------------------------------
+_register("param", ("catalog_proposal_invalid", ("problems",)))
+_register(
+    "state",
+    ("catalog_id_taken", ("variable_id",)),
+    ("catalog_proposal_not_pending", ("proposal_id", "state")),
+)
+
 # --- a round's conclusion as a card (research/round_cards.py) ----------------------------------
 _register(
     "state",

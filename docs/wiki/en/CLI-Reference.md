@@ -10,7 +10,7 @@ The parser is `main()` in [`cli.py`](../../../src/growbridge/cli.py). The tables
 
 ```text
 growbridge [-h] [--version] [--config CONFIG]
-           {init,scan,serve,mcp,status,dashboard,operator,host,recovery,export-dataset,simulate,trace} ...
+           {init,scan,serve,mcp,status,dashboard,operator,host,recovery,export-dataset,catalog,simulate,trace} ...
 ```
 
 ## Global options
@@ -25,7 +25,7 @@ Global options go before the subcommand, for example `growbridge --config /absol
 
 ## Subcommands
 
-There are 12 subcommands. `operator`, `host`, `recovery` and `trace` each take one nested subcommand, which is required.
+There are 13 subcommands. `operator`, `host`, `recovery`, `catalog` and `trace` each take one nested subcommand, which is required.
 
 | Command | Arguments and options | Reads the configuration file | Needs a running daemon | DiAGRI mode |
 | --- | --- | --- | --- | --- |
@@ -39,6 +39,7 @@ There are 12 subcommands. `operator`, `host`, `recovery` and `trace` each take o
 | `host register` | none | yes | no | meant for it; the command does not check `auto_research` |
 | `recovery bump` | `--reason REASON` (required) | yes | no, it must be stopped | meant for it; the command does not check `auto_research` |
 | `export-dataset` | `--snapshot SNAPSHOT`, `--out OUT`, `--licence LICENCE`, `--creator CREATOR` (all required), `--url URL` | yes | no, it can run while the daemon runs | reads what DiAGRI recorded; the command does not check `auto_research` |
+| `catalog fold` | `--vocab-dir VOCAB_DIR` (required) | yes | no, it can run while the daemon runs | reads the confirmed local catalog entries; the command does not check `auto_research` |
 | `simulate` | none | no | no | builds its own DiAGRI runtime in a temporary directory |
 | `trace show` | `file` (positional, required), `--full` (do not cut long values) | no | no | reads a model trace file; needs no DiAGRI mode |
 | `trace replay` | `file` (positional, required), `--data-dir DIR` (replay on a copy of this data directory), `--keep-going` (go on after a mismatch), `--keep-copy` (keep the temporary copy) | only when it falls back to the configured `data_dir` (no `--data-dir` and no pre-run copy) or the trace records no settings | no | writes only a temporary copy of the data |
@@ -59,6 +60,7 @@ No command creates a project, a research protocol or a research round, sets a pr
 | `host register` | Reads or creates `host_id` in `data_dir` (mode `0600`) and registers this machine as the write host of `device` in `control.sqlite3`. It opens no Bluetooth connection. Running it again on the registered host succeeds. | `Write host registered: <host id>` |
 | `recovery bump` | Takes the daemon lock, builds the runtime without starting it, raises the recovery number by one, revokes every write right, voids queued actions, moves every stage that is not finished to `recovery_check` and voids its approvals. `REASON` is stored with the event. | `Recovery number is now <n>; confirm the safety config and review live stages` |
 | `export-dataset` | Writes the training dataset of one frozen snapshot into the new directory `OUT`: eleven CSV tables and `croissant.json`. It only reads the databases and the snapshot, and writes only the pseudonym key into `data_dir`. `--licence` and `--creator` are recorded in the metadata (the creator as an organization); `--url` is where the dataset is published, if anywhere. Spaces around `--licence`, `--creator` and `--url` are stripped; a blank `--url` counts as none. See [Training dataset export](Training-Dataset-Export.md). | A JSON object with `out`, `rows` (the data rows of each file) and `counts` (the ten counts of the metadata) |
+| `catalog fold` | Reads the confirmed, not withdrawn local catalog entries from `workflow.sqlite3` in `data_dir` (without migrating it) and appends those that are not yet in `catalog.toml` of `VOCAB_DIR`, in order. It raises the catalog `version` by one and adds the new version's digest and each new entry's defining digest to `catalog.lock.json`. An entry identical to one already there is left out silently; an entry that has the same ID or alias with another definition is skipped and named. Nothing is written when no entry is folded. See [Variable catalog](Variable-Catalog.md#local-entries-and-folding). | `folded: <id>` and `skipped: <id> (<clash>) <detail>` lines, then `Do not change the defining fields (id, kind, quantity, unit, method, min, max) of a folded entry before committing; labels and refs may change.` |
 | `simulate` | Runs one short stage on the simulated AC5 with a simulated clock, in a temporary directory: approve the safety configuration, create project, protocol and round, submit and approve a run sheet, start the stage, tick until it ends. No radio and no network. | A JSON object with `stage`, `round`, `beats`, `samples` and `writes` |
 | `trace show` | Lists one model trace file step by step: the run header, then each turn with its thinking, text, tool calls and results, then the end or the line `Record incomplete: the run has no end line.`. Values longer than 400 characters are cut unless `--full`; control and escape characters in the trace are removed. | The listing on standard output; exit 2 with a message on standard error when the file cannot be read or is cut off (the lines before the bad one are still listed) |
 | `trace replay` | Re-runs one model trace against the current code, with the recorded model replies, on a temporary copy of the data (mode 0700, removed afterwards unless `--keep-copy`). The source is the `--data-dir` option, else the run's pre-run copy next to the trace, else `data_dir`; the first output line names it, and anything but a pre-run copy adds `Replay from <kind>: results are for reference only (no pre-run copy).` The replay runs under the settings the trace records (all but the `token`; a fresh random one is used), not the current configuration; the configuration file is read only to find `data_dir` when the source falls back to it, or, with a warning, for a trace that records no settings. The database contents of the source are never modified, but SQLite may create its `-wal`/`-shm` side files next to a live database it reads; a pre-run copy is opened read-only as immutable and stays byte-identical. The replay never starts the device link and has no notification channel, heartbeat or compute service. It prints one line per tool call (`ok` or `DIFFERENT`), a line `unused model replies: <n> ... DIFFERENT` when recorded model replies were left over, for the first mismatch the tool name, input and a diff of the recorded and replayed results, and both end codes. Printed values have control characters removed. | Exit 0 when every step and the end match, 1 on a mismatch, 2 when the trace cannot be replayed (unreadable, cut off, no end line, no valid configuration where one is read, or any other error, reported in one line on standard error with its type) |
@@ -121,6 +123,9 @@ On success it exits 0 and prints the JSON summary. Any failure that is not one o
 | The configuration file is missing or does not pass `load`, when a replay reads it | `trace replay` | `cannot load the configuration: <reason>` | 2 |
 | The configuration file already exists | `init` | traceback ending in `FileExistsError` | 1 |
 | The export cannot proceed | `export-dataset` | `export refused: <message>`, see [`export-dataset`](#export-dataset) | 1 |
+| `data_dir` has no `workflow.sqlite3` | `catalog fold` | `no workflow database at <path>` (nothing is created) | 1 |
+| A catalog file cannot be read or the folded result breaks a catalog or lock rule | `catalog fold` | `catalog fold refused: <reason>` (nothing is written) | 1 |
+| At least one entry was skipped | `catalog fold` | the `skipped:` lines; the other entries are folded | 1 |
 | Another daemon holds the lock on `data_dir` | `serve` | `A daemon already owns this data directory` | 2 |
 | A model-role token is shorter than 32 characters | `serve` in DiAGRI mode | `growbridge: the token of role '<role>' is shorter than 32 characters` | 1 |
 | The daemon does not answer, or answers with an error | `status`, `dashboard` | traceback; for an error reply, `RuntimeError` with the daemon's `detail` | 1 |

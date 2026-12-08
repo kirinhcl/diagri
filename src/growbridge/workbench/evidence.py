@@ -104,9 +104,11 @@ def pickable_variables(catalog: Catalog) -> list[dict]:
 
 
 class EvidenceRoutes:
-    def __init__(self, archive: Archive, catalog: Catalog, access: Access | None = None):
+    def __init__(
+        self, archive: Archive, catalog: Callable[[], Catalog], access: Access | None = None
+    ):
         self.archive = archive
-        self.catalog = catalog
+        self.catalog = catalog  # called on each use: a confirmed entry shows at once
         self.access = access
 
     def enter(self, body: CardIn, actor: Actor) -> dict:
@@ -125,7 +127,7 @@ class EvidenceRoutes:
             growth_stage=body.growth_stage,
             conditions_note=body.conditions_note,
         )
-        card = checked_card(card, self.catalog)
+        card = checked_card(card, self.catalog())
         source = f"operator:{actor.id}"
         self.archive.add_evidence(card, source=source, verified_by=actor.id)
         return {"id": card.id, "verified": True, "source": source}
@@ -189,7 +191,7 @@ class EvidenceRoutes:
             if wanted is not None and self._key(entry.card.variable) != wanted:
                 continue
             cards.append(self._row(entry, state, origins.get(entry.card.id)))
-        return {"cards": cards, "variables": pickable_variables(self.catalog)}
+        return {"cards": cards, "variables": pickable_variables(self.catalog())}
 
     def _entries(self, project_id: str | None, as_of: float | None) -> list[EvidenceEntry]:
         """The cards visible in the scope that existed at ``as_of``. A card entered later is left
@@ -204,7 +206,7 @@ class EvidenceRoutes:
     def _key(self, name: str | None) -> str | None:
         if name is None:
             return None
-        current = self.catalog.current(name)
+        current = self.catalog().current(name)
         return current.id if current else name
 
     @staticmethod
@@ -228,7 +230,7 @@ def add_evidence_routes(
 ) -> None:
     """Mount the routes on ``router``; ``operator`` is the workbench's operator dependency."""
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
-    routes = EvidenceRoutes(archive, workflow.catalog, access)
+    routes = EvidenceRoutes(archive, lambda: workflow.catalog, access)
 
     @router.post("/evidence")
     async def enter_card(body: CardIn, actor: Operator):

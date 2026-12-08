@@ -114,14 +114,16 @@ def coded_http_reasons(root: Path) -> set[str]:
 
 
 def relation_refused_sites(root: Path) -> list[Site]:
-    """Each ``RelationRefused(reason, message, params)`` call under ``root`` with a literal
-    reason. The evidence-relation rules raise it and ``as_denied`` turns it into a ``Denied``
-    with the coarse code the registry gives the reason, so the site itself names no code."""
+    """Each ``RelationRefused`` or ``ProposalRefused`` (reason, message, params) call under
+    ``root`` with a literal reason. The evidence-relation rules and the catalog desk raise them
+    and ``as_denied`` turns each into a ``Denied`` with the coarse code the registry gives the
+    reason, so the site itself names no code."""
     found: list[Site] = []
     for path in sorted(root.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not (
-                isinstance(node, ast.Call) and getattr(node.func, "id", None) == "RelationRefused"
+                isinstance(node, ast.Call)
+                and getattr(node.func, "id", None) in ("RelationRefused", "ProposalRefused")
             ):
                 continue
             reason = _literal(node.args[0]) if node.args else None

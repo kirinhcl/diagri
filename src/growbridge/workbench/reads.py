@@ -136,6 +136,22 @@ def _round_items(workflow: WorkflowService, owner: str | None) -> list[dict[str,
     return items
 
 
+def _catalog_items(workflow: WorkflowService, owner: str | None) -> list[dict[str, Any]]:
+    """Each pending catalog proposal, for the one who confirms them (``owner`` None)."""
+    if owner is not None:
+        return []
+    items = []
+    for record in workflow.catalog_proposals.records():
+        if record.state != "pending":
+            continue
+        proposal = record.proposal
+        entry = proposal.entry
+        detail = {"variable_id": entry.id, "label_en": entry.label_en, "label_zh": entry.label_zh}
+        since, project_id = proposal.at, proposal.origin.project_id
+        items.append(_item("catalog_proposal", proposal.id, project_id, None, since, detail))
+    return items
+
+
 def _alert_items(
     alerts: AlertBook | None, now: float, trusted: bool, keep: Callable[[Alert], bool]
 ) -> list[dict[str, Any]]:
@@ -347,6 +363,7 @@ def _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, acc
             _stage_items(workflow, view.project)
             + _alert_items(alerts, clock.now(), clock.synced, view.alert)
             + _compute_items(compute, view.task)
+            + _catalog_items(workflow, view.owner)
         )
         fetched = {
             "round_choice": _round_items(workflow, view.owner),

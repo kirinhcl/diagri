@@ -26,6 +26,11 @@ Rules:
 the research needs, give a `gap` for that block saying what is missing. Never fill a block with \
 an entry that means something different: for example, never use `light` for the concentration \
 of a nutrient solution (EC); give a `gap` for the treatments instead.
+- When the measures block is a gap, also draft each missing manual variable under the gap's \
+`entries` (at most 3): an `id` of lower-case letters, digits and underscores; `label_en` and \
+`label_zh`; a `quantity` from the list; a `unit` written in UCUM (for example `cm`, `g`, `1`, \
+`[ppm]`); a `method` precise enough for another person to repeat; `min` and `max` when the value \
+has bounds. Never draft a treatment factor.
 - The primary endpoint must be a manual variable (kind "manual").
 - Name the crop by scientific name only, spelled as NCBI Taxonomy spells it, at most 3 species. \
 Give no identifiers, no random seed and no allocation of units to treatments.

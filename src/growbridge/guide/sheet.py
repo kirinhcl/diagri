@@ -41,6 +41,9 @@ class Shown(Model):
     reason: str = ""
     gap: str | None = None
     dropped: str | None = None
+    entries: tuple[dict[str, Any], ...] = ()
+    entries_dropped: tuple[dict[str, str], ...] = ()
+    draft: str | None = None
     unverified: tuple[str, ...] = ()
     stale: bool = False
     needs_review: bool = False
@@ -178,6 +181,9 @@ def shown_blocks(events: Sequence[GuideEvent]) -> tuple[Shown, ...]:
                 update={
                     "gap": block.gap or None,
                     "dropped": block.dropped,
+                    "entries": block.entries,
+                    "entries_dropped": block.entries_dropped,
+                    "draft": info.draft_id,
                     "unverified": block.unverified,
                 }
             )

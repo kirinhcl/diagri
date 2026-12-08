@@ -139,3 +139,9 @@ levels and outlet states were set to match before the read. By hand afterwards: 
 times on the other fixtures' day, and on each action `right_kind` `hand` with `sent_at`,
 `confirmed_at`, `settled_at` and `confirmed_level` as the real controller fills them (the bench's
 fake records leave them empty).
+
+catalog-page.json is synthetic, written by hand to the shape of `GET /catalog` (`src/growbridge/workbench/catalog.py`
+`listing` and `proposal_view`): two packaged entries, two waiting proposals (one the viewer may review and
+withdraw, drafted by the guide model with a session link; one by another operator with no buttons) and one
+confirmed proposal with its review. Proposers and reviewers are named `operator:<id>`, as the ledger
+stores them; no proposal is in conflict (`conflict` is null). It is not a captured answer.

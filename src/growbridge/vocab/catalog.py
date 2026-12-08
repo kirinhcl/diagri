@@ -8,7 +8,7 @@ import functools
 import hashlib
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from importlib import resources
 from types import MappingProxyType
 from typing import Any, Literal
@@ -68,6 +68,7 @@ class Catalog:
         "_by_alias",
         "_by_id",
         "digest",
+        "local_ids",
         "unit_aliases",
         "unit_refs",
         "variables",
@@ -82,11 +83,13 @@ class Catalog:
         variables: tuple[Variable, ...],
         *,
         unit_refs: Mapping[str, str] | None = None,
+        local_ids: frozenset[str] = frozenset(),
     ) -> None:
         object.__setattr__(self, "version", version)
         object.__setattr__(self, "digest", digest)
         object.__setattr__(self, "unit_aliases", MappingProxyType(dict(unit_aliases)))
         object.__setattr__(self, "unit_refs", MappingProxyType(dict(unit_refs or {})))
+        object.__setattr__(self, "local_ids", local_ids)
         object.__setattr__(self, "variables", variables)
         object.__setattr__(self, "_by_id", {v.id: v for v in variables})
         object.__setattr__(self, "_by_alias", {a: v for v in variables for a in v.aliases})
@@ -133,12 +136,16 @@ class Catalog:
                 unresolved.add(name)
             else:
                 found[variable.id] = variable
-        return {
+        record: dict[str, Any] = {
             "version": self.version,
             "digest": self.digest,
             "variables": [found[i].model_dump(mode="json") for i in sorted(found)],
             "unresolved": sorted(unresolved),
         }
+        local = sorted(found.keys() & self.local_ids)
+        if local:
+            record["local"] = local
+        return record
 
 
 def _entry(raw: Any, index: int) -> Variable:
@@ -149,7 +156,7 @@ def _entry(raw: Any, index: int) -> Variable:
         raise CatalogError(f"{label}: {exc}") from exc
 
 
-def _check_entries(variables: list[Variable]) -> None:
+def check_entries(variables: Sequence[Variable]) -> None:
     ids: set[str] = set()
     for variable in variables:
         if not ID_PATTERN.match(variable.id):
@@ -168,24 +175,53 @@ def _check_entries(variables: list[Variable]) -> None:
             aliases.add(alias)
 
 
-def _check_variable(variable: Variable, ids: set[str]) -> None:
-    name = variable.id
+class EntryProblem(Model):
+    """One broken rule: the field it belongs under, a stable code, and the catalog's wording.
+    ``expected`` is the value the rule wants instead, when there is exactly one (the standard
+    spelling of a unit written as an alias)."""
+
+    field: str
+    code: str
+    message: str
+    expected: str | None = None
+
+
+def variable_problems(variable: Variable, ids: Collection[str]) -> tuple[EntryProblem, ...]:
+    """Every per-entry rule the catalog holds, in the order ``load_catalog`` reports them."""
+    found: list[EntryProblem] = []
+
+    def add(field: str, code: str, message: str) -> None:
+        found.append(EntryProblem(field=field, code=code, message=message))
+
     if variable.quantity not in QUANTITIES:
-        raise CatalogError(f"{name}: unknown quantity {variable.quantity}")
+        add("quantity", "quantity_unknown", f"unknown quantity {variable.quantity}")
     if variable.kind == "manual" and not variable.method:
-        raise CatalogError(f"{name}: a manual entry needs a method")
+        add("method", "method_required", "a manual entry needs a method")
     if variable.aliases and variable.kind != "sensor":
-        raise CatalogError(f"{name}: only sensor entries have aliases")
+        add("aliases", "aliases_not_sensor", "only sensor entries have aliases")
     if variable.replaced_by is not None:
         if not variable.deprecated:
-            raise CatalogError(f"{name}: replaced_by needs deprecated = true")
+            add(
+                "replaced_by", "replaced_by_needs_deprecated", "replaced_by needs deprecated = true"
+            )
         if variable.replaced_by not in ids:
-            raise CatalogError(f"{name}: replaced_by {variable.replaced_by} is not in the catalog")
+            add(
+                "replaced_by",
+                "replaced_by_unknown",
+                f"replaced_by {variable.replaced_by} is not in the catalog",
+            )
     if variable.min is not None and variable.max is not None and variable.min > variable.max:
-        raise CatalogError(f"{name}: min is above max")
+        add("max", "min_above_max", "min is above max")
     for ref in variable.refs:
         if curie_prefix(ref) is None:
-            raise CatalogError(f"{name}: ref {ref} is not a CURIE with a known prefix")
+            add("refs", "ref_unknown", f"ref {ref} is not a CURIE with a known prefix")
+    return tuple(found)
+
+
+def _check_variable(variable: Variable, ids: Collection[str]) -> None:
+    problems = variable_problems(variable, ids)
+    if problems:
+        raise CatalogError(f"{variable.id}: {problems[0].message}")
 
 
 def _check_unit_refs(unit_refs: Any, variables: list[Variable]) -> dict[str, str]:
@@ -219,7 +255,7 @@ def load_catalog(text: str) -> Catalog:
     if not isinstance(entries, list):
         raise CatalogError("variable must be an array of tables")
     variables = [_entry(raw, index) for index, raw in enumerate(entries, start=1)]
-    _check_entries(variables)
+    check_entries(variables)
     unit_refs = _check_unit_refs(data.get("unit_refs", {}), variables)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return Catalog(

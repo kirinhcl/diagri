@@ -5,6 +5,7 @@ import evidence from "./evidence.zh.js";
 import forms from "./forms.zh.js";
 import guide from "./guide.zh.js";
 import messages from "./messages.zh.js";
+import vocab from "./vocab.zh.js";
 
 export default {
   ...codes,
@@ -14,6 +15,7 @@ export default {
   ...guide,
   ...evidence,
   ...devices,
+  ...vocab,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",

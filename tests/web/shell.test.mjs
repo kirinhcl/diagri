@@ -178,7 +178,7 @@ test("each item's ids go into its own technical details", () => {
 });
 
 test("DESCRIBERS is exported", () => {
-  assert.deepEqual(Object.keys(DESCRIBERS).sort(), ["alert", "compute_stuck", "round_choice", "stage", "task"]);
+  assert.deepEqual(Object.keys(DESCRIBERS).sort(), ["alert", "catalog_proposal", "compute_stuck", "round_choice", "stage", "task"]);
 });
 
 test("each alert row has an id and the focused one is highlighted", async () => {

@@ -12,6 +12,7 @@ export default {
   "inbox.kind.alert": "未读告警",
   "inbox.kind.compute_stuck": "卡住的计算尝试",
   "inbox.kind.task": "待处理的研究任务",
+  "inbox.kind.catalog_proposal": "等待确认的目录条目",
   "state.pending_review": "待审批",
   "state.running": "运行中",
   "state.paused": "已暂停",

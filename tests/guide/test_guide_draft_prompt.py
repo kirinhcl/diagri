@@ -77,6 +77,11 @@ def test_prompt_asks_for_a_gap_rather_than_a_wrong_entry():
     assert "each gap's `wanted` and `sd_basis` in the language named by `lang`" in SYSTEM_PROMPT
 
 
+def test_prompt_asks_for_drafted_entries_and_no_factors():
+    assert "also draft each missing manual variable under the gap's `entries`" in SYSTEM_PROMPT
+    assert "Never draft a treatment factor." in SYSTEM_PROMPT
+
+
 def test_prompt_asks_for_an_sd_with_its_basis_and_for_no_counts():
     assert "`sd`" in SYSTEM_PROMPT and "`sd_basis`" in SYSTEM_PROMPT
     assert "Give null when you cannot estimate it" in SYSTEM_PROMPT
