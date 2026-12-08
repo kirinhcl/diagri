@@ -1,5 +1,6 @@
 """Model roles on the simulator: scripted client, no network, no key (architecture doc §4, §5)."""
 
+import pytest
 from e2e_support import OPERATOR, STAGE
 
 from growbridge.agents.llm import ToolCall
@@ -311,3 +312,31 @@ async def test_a_task_past_its_deadline_raises_an_alert_with_its_ids(world):
     assert (alert.key, alert.severity) == ("task-ev-late", "warning")
     assert alert.code == "task_deadline"
     assert alert.params == {"task_id": "task-ev-late", "project_id": project, "role": "researcher"}
+
+
+class StopsDuringTheCall:
+    """The process stops during the model call, after the dispatcher claimed the trigger."""
+
+    async def create(self, **_request):
+        raise KeyboardInterrupt  # not an Exception: it escapes the run like a crash
+
+
+async def test_the_tick_closes_a_deadline_alert_unless_its_task_can_never_run_again(world):
+    runtime = await world.boot()
+    project, _protocol, _round = await design(world, runtime)
+    deadline = world.clock.now() + 10
+    runtime.tasks.create(task(project, "researcher", "ev-crashed", deadline=deadline))
+    runtime.tasks.create(task(project, "researcher", "ev-never-run", deadline=deadline))
+    with pytest.raises(KeyboardInterrupt):
+        await runtime.dispatcher(StopsDuringTheCall()).run_task("task-ev-crashed")
+    await world.beat(runtime, 60)
+    overdue = {a.key for a in runtime.book.open() if a.kind == "task_deadline"}
+    assert overdue == {"task-ev-crashed", "task-ev-never-run"}
+
+    world.clock.advance(60)  # a person moves both back to run again
+    for task_id in overdue:
+        runtime.tasks.transition(task_id, TaskState.IN_PROGRESS, f"retry:{task_id}", "retry")
+    await world.beat(runtime, 1)
+
+    # the dispatcher runs a task once per trigger: the crashed one would sit there silently
+    assert {a.key for a in runtime.book.open() if a.kind == "task_deadline"} == {"task-ev-crashed"}

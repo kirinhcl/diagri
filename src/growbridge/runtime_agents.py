@@ -22,10 +22,10 @@ from growbridge.agents.trace import TRACE_DIR
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Budget, ResearchTask
 from growbridge.config import RoleModel
-from growbridge.observer.alerts import Alert
 from growbridge.observer.stage_checks import AUDIT_TASK, audit_task_key
 from growbridge.planning.window import data_window
 from growbridge.ports import Denied, StageRuntime
+from growbridge.runtime_alerts import close_answered_task_alerts
 from growbridge.workflow.states import StageState, TaskState
 
 log = logging.getLogger(__name__)
@@ -225,47 +225,6 @@ def _audit_scope(task: ResearchTask) -> tuple[str, str]:
     return ("stage", stage) if stage is not None else ("project", task.project_id)
 
 
-def close_answered_task_alerts(runtime: Any, dispatcher: Any) -> None:
-    """Close the ``agent_task`` alert of every task that no longer waits on a person.
-
-    Called at the start of each pass, before any task runs: a person whose retry needs attention
-    again hears it (a new alert, unread, notified), instead of a count added to the alert they
-    already read. The check reads the alerts that are open, so one left open across a restart
-    closes on the first pass. A task that cannot be checked keeps its alert (the error is
-    logged)."""
-    try:
-        alerts = [alert for alert in runtime.book.open() if alert.kind == AGENT_TASK]
-    except Exception:
-        log.exception("the open alerts could not be read; no agent_task alert closes this pass")
-        return
-    for alert in alerts:
-        try:
-            task = runtime.tasks.get(alert.key)
-            since = runtime.tasks.state_since([task.id]).get(task.id)
-            if not _waits_on_person(task, alert, since, dispatcher):
-                runtime.resolve_alert(AGENT_TASK, task.id, ("project", task.project_id))
-        except Exception:
-            log.exception("task %s could not be checked; its alert stays open", alert.key)
-
-
-def _waits_on_person(
-    task: ResearchTask, alert: Alert, since: float | None, dispatcher: Any
-) -> bool:
-    """Whether the task still waits on a person for what its alert reported.
-
-    Only a person moves a task out of needs-attention (back to in progress, or ended). In
-    progress, it still waits while it has not moved since the alert (``since``: its last change
-    of state), as after a run that raised, and while the dispatcher will not run it: a claimed
-    trigger is never run again, so a task moved back with it would sit there silently."""
-    if task.state is TaskState.NEEDS_ATTENTION:
-        return True
-    if task.state is not TaskState.IN_PROGRESS:
-        return False
-    if since is None or since <= alert.last_at:
-        return True
-    return dispatcher.claimed(task)
-
-
 async def run_agents(runtime: Any, dispatcher: Any) -> int:
     """Run every open task owned by a model role once; returns how many runs finished."""
     try:
@@ -276,7 +235,10 @@ async def run_agents(runtime: Any, dispatcher: Any) -> int:
         runtime.alert("audit_schedule", "schedule", message, code="audit_schedule")
     else:
         runtime.resolve_alert("audit_schedule", "schedule")
-    close_answered_task_alerts(runtime, dispatcher)
+    # before any task runs: a person whose retry needs attention again hears it (a new alert,
+    # unread, notified), instead of a count added to the alert they already read. The claim is
+    # asked only of a task moved back to in progress.
+    close_answered_task_alerts(runtime, AGENT_TASK, lambda task: dispatcher.claimed(task))
     finished = 0
     for task in runtime.tasks.open_tasks(ROLE_TOOLS):
         try:
