@@ -451,6 +451,74 @@ test("a carried treatment with two factors keeps the other factor when re-saved"
   assert.deepEqual(chooseCalls(ctx, "treatments")[0].body.answer, two);
 });
 
+// --- switching the factor of a treatment with two factors ---------------------------------------------
+// Light held at 70 while the photoperiod changes, as a guide draft gives a photoperiod study since PR #56.
+// Switching the card's factor once wrote light's 70 into the photoperiod of both treatments.
+
+const PHOTOPERIOD = {
+  treatments: [
+    { id: "short_day", name: "Short day", description: "", factors: { light: 70, photoperiod: 12 } },
+    { id: "long_day", name: "Long day", description: "", factors: { light: 70, photoperiod: 20 } },
+  ],
+  control_treatment_id: "short_day",
+};
+const TWO_FACTORS = {
+  step: "treatments",
+  options: [option("light", "光照", "Light", { factor: "light", unit: "%" }), option("photoperiod", "光周期", "Photoperiod", { factor: "photoperiod", unit: "h/d" })],
+  defaults: {},
+};
+// A radio chosen as a browser chooses one: the others of its name are cleared (the fake DOM does not do it).
+const chooseRadio = (root, name, value) => {
+  for (const input of named(root, name)) input.checked = false;
+  pick(root, name, value);
+};
+const levels = (root) => named(root, "level").map((input) => input.value);
+async function openPhotoperiod() {
+  const view = session(ALL, { status: { treatments: "needs_review" }, answers: { treatments: PHOTOPERIOD } });
+  return open("treatments", { view, answers: answering("treatments", view), files: { "guide-options-treatments.json": TWO_FACTORS } });
+}
+
+test("choosing another factor shows that factor's levels", async () => {
+  const { element } = await openPhotoperiod();
+  assert.deepEqual(levels(element), ["70", "70"]);
+  chooseRadio(element, "factor", "photoperiod");
+  assert.deepEqual(levels(element), ["12", "20"]);
+});
+
+test("switching the factor and saving leaves every factor as it was", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  chooseRadio(element, "factor", "photoperiod");
+  await submit(element);
+  assert.deepEqual(chooseCalls(ctx, "treatments")[0].body, { answer: PHOTOPERIOD, option_ids: ["photoperiod"] });
+});
+
+test("levels typed before switching the factor are kept", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  change(named(element, "level")[1], "80");
+  chooseRadio(element, "factor", "photoperiod");
+  change(named(element, "level")[0], "10");
+  await submit(element);
+  const sent = chooseCalls(ctx, "treatments")[0].body.answer.treatments.map((row) => row.factors);
+  assert.deepEqual(sent, [{ light: 70, photoperiod: 10 }, { light: 80, photoperiod: 20 }]);
+});
+
+test("the other-factors line shows a level typed before switching", async () => {
+  const { element } = await openPhotoperiod();
+  change(named(element, "level")[1], "80");
+  chooseRadio(element, "factor", "photoperiod");
+  assert.match(text(element), /Long day: 光照 80/);
+});
+
+test("a factor left without a level is refused, not dropped", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  chooseRadio(element, "factor", "photoperiod");
+  change(named(element, "level")[1], "");
+  chooseRadio(element, "factor", "light");
+  await submit(element);
+  assert.equal(chooseCalls(ctx, "treatments").length, 0);
+  assert.match(text(element), /“Long day”的光周期没有数值/);
+});
+
 // --- the species lookup in the crop card ------------------------------------------------------------
 
 const LOOKUP_PATH = `${SESSION_PATH}/lookup`;

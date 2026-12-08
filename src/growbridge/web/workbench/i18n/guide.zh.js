@@ -81,6 +81,7 @@ export default {
   "guide.treatments.idTwice": "两个处理用了同一个编号。",
   "guide.treatments.noControl": "请选出哪个处理是对照。",
   "guide.treatments.noFactor": "请选出你改变的因子。",
+  "guide.treatments.noLevel": "处理“{treatment}”的{factor}没有数值：请选回{factor}，把它填上。",
   "guide.measures.lead": "你要测量什么？",
   "guide.measures.variables": "变量",
   "guide.measures.gone": "目录里已不再提供",
