@@ -39,6 +39,30 @@ To release local entries, run `growbridge catalog fold --vocab-dir src/growbridg
 
 Only sensor entries have aliases, and they are the device's own sensor keys: `temp`, `humi`, `vpd`, `co2`, `ppfd`, `tempSoil`. An alias lets the bridge's readings resolve to a standard ID. A protocol or a measurement must use the standard ID; an alias there is refused, and the message names the standard ID.
 
+## Applies: how the device carries a factor
+
+A `factor` entry may carry `applies = { channel = ..., measure = ... }` to say which device channel (`light`, `exhaust`, `fan`, `pump`) applies it and how. Two measures exist:
+
+- `level`: the channel is held at a level; the entry needs quantity `level` and unit `%`.
+- `daily_hours`: the channel runs for so many hours a day; the entry needs quantity `duration` and unit `h/d`, and its `min` and `max` must stay within 0 to 24.
+
+Only a factor can have `applies`. It is a defining field: changing it changes the entry's defining digest, so an existing entry cannot have it added or changed under the append-only rule. An entry without `applies` dumps and digests exactly as before. The rules report `applies_not_factor`, `applies_quantity`, `applies_unit` and `applies_range`.
+
+An example only, not in the packaged catalog:
+
+```toml
+[[variable]]
+id = "photoperiod"
+kind = "factor"
+label_en = "Photoperiod"
+label_zh = "光周期"
+quantity = "duration"
+unit = "h/d"
+min = 0
+max = 24
+applies = { channel = "light", measure = "daily_hours" }
+```
+
 ## Ontology terms
 
 The training dataset export ([Training dataset export](Training-Dataset-Export.md)) can describe each variable and unit with ontology terms. They are optional fields of the catalog and are not part of a variable's definition, so adding them does not change the lock digest of an entry.

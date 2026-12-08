@@ -13,10 +13,10 @@ from importlib import resources
 from types import MappingProxyType
 from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import SerializerFunctionWrapHandler, ValidationError, model_serializer
 
 from growbridge.archive.ids import content_digest
-from growbridge.archive.models import Model
+from growbridge.archive.models import Channel, Model
 from growbridge.vocab.curie import curie_prefix
 
 QUANTITIES = frozenset(
@@ -30,16 +30,25 @@ QUANTITIES = frozenset(
         "length",
         "mass",
         "level",
+        "duration",
         "count",
         "score",
     }
 )
+MEASURES = ("level", "daily_hours")
 DEFINING_FIELDS = ("id", "kind", "quantity", "unit", "method", "min", "max")
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
 
 class CatalogError(ValueError):
     pass
+
+
+class Applies(Model):
+    """How the device applies a factor: which channel carries it, and as what."""
+
+    channel: Channel
+    measure: Literal["level", "daily_hours"]
 
 
 class Variable(Model):
@@ -56,9 +65,21 @@ class Variable(Model):
     deprecated: bool = False
     replaced_by: str | None = None
     refs: tuple[str, ...] = ()
+    applies: Applies | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty_applies(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """An entry without ``applies`` dumps and digests exactly as it did before the field."""
+        dumped = handler(self)
+        if self.applies is None:
+            dumped.pop("applies", None)
+        return dumped
 
     def defining_digest(self) -> str:
-        return content_digest({name: getattr(self, name) for name in DEFINING_FIELDS})
+        defining: dict[str, Any] = {name: getattr(self, name) for name in DEFINING_FIELDS}
+        if self.applies is not None:
+            defining["applies"] = self.applies.model_dump(mode="json")
+        return content_digest(defining)
 
 
 class Catalog:
@@ -215,7 +236,55 @@ def variable_problems(variable: Variable, ids: Collection[str]) -> tuple[EntryPr
     for ref in variable.refs:
         if curie_prefix(ref) is None:
             add("refs", "ref_unknown", f"ref {ref} is not a CURIE with a known prefix")
+    _applies_problems(variable, found)
     return tuple(found)
+
+
+def _applies_problems(variable: Variable, found: list[EntryProblem]) -> None:
+    applies = variable.applies
+    if applies is None:
+        return
+    if variable.kind != "factor":
+        found.append(
+            EntryProblem(
+                field="applies_measure",
+                code="applies_not_factor",
+                message="only a factor entry can say how the device applies it",
+            )
+        )
+        return
+    quantity, unit = ("duration", "h/d") if applies.measure == "daily_hours" else ("level", "%")
+    if variable.quantity != quantity:
+        found.append(
+            EntryProblem(
+                field="quantity",
+                code="applies_quantity",
+                message=f"a {applies.measure} factor has quantity {quantity}",
+                expected=quantity,
+            )
+        )
+    if variable.unit != unit:
+        found.append(
+            EntryProblem(
+                field="unit",
+                code="applies_unit",
+                message=f"a {applies.measure} factor has unit {unit}",
+                expected=unit,
+            )
+        )
+    if applies.measure == "daily_hours":
+        if variable.min is not None and variable.min < 0:
+            found.append(
+                EntryProblem(
+                    field="min", code="applies_range", message="daily hours cannot be below 0"
+                )
+            )
+        if variable.max is not None and variable.max > 24:
+            found.append(
+                EntryProblem(
+                    field="max", code="applies_range", message="daily hours cannot be above 24"
+                )
+            )
 
 
 def _check_variable(variable: Variable, ids: Collection[str]) -> None:

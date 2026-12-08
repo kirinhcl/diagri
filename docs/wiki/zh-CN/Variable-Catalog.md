@@ -39,6 +39,30 @@
 
 只有 sensor 条目有别名，它们就是设备自己的传感器键：`temp`、`humi`、`vpd`、`co2`、`ppfd`、`tempSoil`。别名让桥接的读数能解析到标准 ID。协议或测量必须使用标准 ID；在那里写别名会被拒绝，提示里会给出标准 ID。
 
+## applies：设备怎么施加一个因子
+
+`factor` 条目可以带 `applies = { channel = ..., measure = ... }`，写明由哪个设备通道（`light`、`exhaust`、`fan`、`pump`）、以什么方式施加它。有两种方式：
+
+- `level`：通道保持在某个档位；条目的物理量要是 `level`，单位要是 `%`。
+- `daily_hours`：通道每天运行若干小时；条目的物理量要是 `duration`，单位要是 `h/d`，`min` 和 `max` 必须在 0 到 24 之内。
+
+只有 factor 条目能带 `applies`。它是定义字段：改它会改变条目的定义摘要，所以按只追加规则，已有条目不能事后加上或改动它。没有 `applies` 的条目转储和摘要都和以前完全一样。规则会报 `applies_not_factor`、`applies_quantity`、`applies_unit`、`applies_range`。
+
+下面只是例子，不在随包目录里：
+
+```toml
+[[variable]]
+id = "photoperiod"
+kind = "factor"
+label_en = "Photoperiod"
+label_zh = "光周期"
+quantity = "duration"
+unit = "h/d"
+min = 0
+max = 24
+applies = { channel = "light", measure = "daily_hours" }
+```
+
 ## 本体术语
 
 训练数据集导出（[训练数据集导出](Training-Dataset-Export.md)）可以用本体术语描述每个变量和单位。它们是目录的可选字段，不属于变量的定义，所以加上它们不会改变条目在锁文件里的摘要。
