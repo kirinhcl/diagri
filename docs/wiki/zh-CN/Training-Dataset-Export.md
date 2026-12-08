@@ -94,6 +94,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 | `min`、`max` | 以 `unit_ucum` 计的合理范围；没有界限时为空。 |
 | `refs` | 以空格分隔的本体术语 CURIE；确认前为空。 |
 | `mapped` | `refs` 里至少有一个术语时为真。 |
+| `local` | 该变量只定义在本部署的本地目录里、不在已发布的 `catalog.toml` 中时为真。 |
 
 未映射的变量照常导出，`mapped=false`，并计入 `unmapped_variables`。术语由研究者逐条确认后填入，见[变量目录](Variable-Catalog.md#本体术语)。
 
@@ -111,7 +112,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 ### `actions.csv` 和 `interventions.csv`
 
-`actions.csv`：`request_id`、`channel`、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
+`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
 
 `interventions.csv`：`id`、`time`、`stage_id`、`kind`、`detail`（系统记录的内容，JSON，键有序）和 `operator`。
 
@@ -148,7 +149,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 - **文件。** 每个 CSV 一个 `FileObject`，带它的 SHA-256；每张表一个 `RecordSet`，每列一个 `Field`，带类型和描述。
 - **引用。** 只有 `variable_id` 列带 Croissant 的 `references`，指向 `variables.csv`（`variable_id` 是它的键）。`treatment_id` 和 `unit` 改在字段描述里写明来源：`treatments.csv` 每个处理每个因子一行，`units.csv` 的键是 `round` 和 `unit` 合起来，按其中任何一个连接都会让记录成倍增加。
 - **溯源。** `prov:wasDerivedFrom` 指向快照和它清单的 SHA-256；`prov:wasGeneratedBy` 写明 `growbridge`、它的版本和命令名。
-- **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`，以及 `corrected_after_freeze_ids`。
+- **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`、`current_catalog_digest`（导出所用目录的摘要，包含已确认的本地条目）、`local_variable_ids`（`variables.csv` 里 `local=true` 的行的 JSON 列表，没有时为 `[]`），以及 `corrected_after_freeze_ids`。
 
 | 计数 | 含义 |
 | --- | --- |

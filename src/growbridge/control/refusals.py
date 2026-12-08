@@ -225,3 +225,27 @@ def right_voided(right_id: int) -> Denied:
         reason="right_voided",
         params={"right_id": right_id},
     )
+
+
+def safety_below_minimum(names: list[str], channel: str, minimum: int) -> Denied:
+    """Safety rules whose protection write the control layer would refuse (design
+    2026-12-07-exhaust-minimum): approving them would leave protection that does nothing."""
+    return Denied(
+        "approval_invalid",
+        f"safety rules {', '.join(names)} set {channel} below the controller's minimum "
+        f"{minimum}; use 0 (off) or {minimum} and above",
+        reason="safety_below_minimum",
+        params={"names": names, "channel": channel, "min": minimum},
+    )
+
+
+def level_below_minimum(channel: str, level: int, minimum: int) -> Denied:
+    """The controller would run the channel at its minimum instead (design
+    2026-12-07-exhaust-minimum), so the read-back would fail and a stage would pause."""
+    return Denied(
+        "scope",
+        f"{channel} runs only from {minimum}: {level} would run at {minimum}; use 0 (off) or "
+        f"{minimum} and above",
+        reason="level_below_minimum",
+        params={"channel": channel, "level": level, "min": minimum},
+    )

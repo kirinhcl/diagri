@@ -125,6 +125,11 @@ TABLES: tuple[Table, ...] = (
                 "declared in the @context. Empty when no term has been confirmed.",
             ),
             _b("mapped", "True when `refs` holds at least one confirmed ontology term."),
+            _b(
+                "local",
+                "True when this variable is defined only in this deployment's local catalog, "
+                "not in a released catalog.toml.",
+            ),
         ),
         ("variable_id",),
     ),
@@ -214,9 +219,18 @@ TABLES: tuple[Table, ...] = (
         (
             _t("request_id", "Identifier of the request."),
             _t("channel", "Actuator channel: light, exhaust, fan or pump."),
+            _i(
+                "outlet",
+                "Power outlet this request switched; planned_level 1 is on, 0 is off."
+                " Empty for a level write.",
+            ),
             _t("state", "Final state of the request."),
             _t("trigger", "Cleaned trigger category, with operators' notes removed."),
-            _i("planned_level", "Level the request asked for. Empty when not a level."),
+            _i(
+                "planned_level",
+                "Level the request asked for (1 on, 0 off for an outlet switch)."
+                " Empty when not a level.",
+            ),
             _i("confirmed_level", "Level the controller confirmed. Empty when unconfirmed."),
             _d("created_at", "When the request was created."),
             _d("sent_at", "When it was sent. Empty when never sent."),

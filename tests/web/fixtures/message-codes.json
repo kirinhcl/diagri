@@ -137,6 +137,14 @@
       ],
       "action": true
     },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
+      ],
+      "action": true
+    },
     "auto_resume_pending": {
       "params": [
         "stage_id",
@@ -274,6 +282,17 @@
       "action": true
     },
     "level_range": {
+      "params": [
+        "source_kind",
+        "source",
+        "channel",
+        "level",
+        "min",
+        "max"
+      ],
+      "action": true
+    },
+    "level_below_minimum": {
       "params": [
         "source_kind",
         "source",
@@ -592,6 +611,13 @@
         "treatment_ids"
       ],
       "action": true
+    },
+    "measurement_task_missing": {
+      "params": [
+        "variables",
+        "variable_ids"
+      ],
+      "action": true
     }
   },
   "receipt": {
@@ -684,6 +710,18 @@
         "mode"
       ],
       "action": true
+    },
+    "outlet_settled_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": false
+    },
+    "outlet_settled_not_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": true
     }
   },
   "task_end": {
@@ -704,6 +742,10 @@
     "pump_off_watchdog": {
       "params": [],
       "action": true
+    },
+    "pump_off_command": {
+      "params": [],
+      "action": false
     },
     "edge_pump_off": {
       "params": [
@@ -1411,6 +1453,14 @@
       "action": true,
       "of": "param"
     },
+    "outlet_not_switchable": {
+      "params": [
+        "outlet",
+        "role"
+      ],
+      "action": true,
+      "of": "param"
+    },
     "right_channel": {
       "params": [
         "right_id",
@@ -1424,6 +1474,15 @@
         "right_id",
         "channel",
         "level"
+      ],
+      "action": true,
+      "of": "scope"
+    },
+    "level_below_minimum": {
+      "params": [
+        "channel",
+        "level",
+        "min"
       ],
       "action": true,
       "of": "scope"
@@ -1538,6 +1597,15 @@
     "safety_unknown_sensors": {
       "params": [
         "sensors"
+      ],
+      "action": true,
+      "of": "approval_invalid"
+    },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
       ],
       "action": true,
       "of": "approval_invalid"
@@ -2372,6 +2440,28 @@
       "action": true,
       "of": "state"
     },
+    "catalog_proposal_invalid": {
+      "params": [
+        "problems"
+      ],
+      "action": true,
+      "of": "param"
+    },
+    "catalog_id_taken": {
+      "params": [
+        "variable_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "catalog_proposal_not_pending": {
+      "params": [
+        "proposal_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "round_card_not_delivered": {
       "params": [
         "round_id",
@@ -2580,6 +2670,57 @@
       "params": [
         "greenhouse_id",
         "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_not_local": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_stage_running": {
+      "params": [
+        "greenhouse_id",
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_not_idle": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_not_taken": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_taken": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_protected": {
+      "params": [
+        "greenhouse_id",
+        "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_open": {
+      "params": [
+        "greenhouse_id"
       ],
       "action": true,
       "of": "state"

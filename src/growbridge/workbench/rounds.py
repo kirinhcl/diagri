@@ -28,6 +28,7 @@ from growbridge.archive.models import (
 from growbridge.archive.store import Archive
 from growbridge.export.readiness import export_state
 from growbridge.planning.evidence_validity import GATE_CODES, evidence_review
+from growbridge.planning.measurement_tasks import check_measurement_tasks
 from growbridge.ports import Actor, Denied, Finding, StageRuntime
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.research.round_cards import round_card_sources, round_card_state
@@ -193,13 +194,17 @@ def report_json(
 def _review_findings(
     workflow: WorkflowService, stage: StageRuntime, archive: Archive | None
 ) -> tuple[Finding, ...]:
-    """The validator's findings plus, with an archive, the evidence review. Once the stage is
-    past review the three evidence-validity blockers only inform: it already runs."""
+    """The validator's findings plus, with an archive, the evidence review, and the hint when the
+    sheet has no measurement task for the protocol's hand-measured variables (where the workflow
+    checks sheets against their protocol). Once the stage is past review the three
+    evidence-validity blockers only inform: it already runs."""
     sheet = stage.run_sheet
     findings = tuple(workflow.validate(sheet)) if workflow.validate else ()
+    protocol = workflow.store.protocol(sheet.protocol_id, sheet.protocol_version)
     if archive is not None:
-        protocol = workflow.store.protocol(sheet.protocol_id, sheet.protocol_version)
         findings = (*findings, *evidence_review(sheet, archive, workflow.catalog, protocol))
+    if protocol is not None and workflow.check_treatments:
+        findings = (*findings, *check_measurement_tasks(sheet, protocol, workflow.catalog))
     if stage.state is StageState.PENDING_REVIEW:
         return findings
     return tuple(

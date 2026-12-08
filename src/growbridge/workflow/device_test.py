@@ -100,6 +100,7 @@ class DeviceTests:
         self.protected: Callable[[], frozenset[Channel]] = frozenset
         self.alert: Callable[..., None] = _ignore
         self.resolve: Callable[..., object] = _ignore
+        self.hand: Any = None  # HandControl: no test while devices are controlled by hand
         self._active: set[str] = set()  # tests this process is running now
         db.migrate(NAMESPACE, STEPS)
 
@@ -140,7 +141,12 @@ class DeviceTests:
         """``row`` is one of ``GreenhouseLocks.overview()``."""
         device = row["device_id"]
         mine = row["holder"] == actor.id and device == self.access.local_device
-        return mine and self.idle_device(device) and self.open_test(device) is None
+        free = self.open_test(device) is None and not self.by_hand(device)
+        return mine and self.idle_device(device) and free
+
+    def by_hand(self, device_id: str) -> bool:
+        """A hand session is open on the device: tests wait until it is handed back."""
+        return self.hand is not None and self.hand.open_session(device_id) is not None
 
     def seconds(self) -> dict[str, float]:
         """How long each channel's test runs, by channel name."""
@@ -190,6 +196,8 @@ class DeviceTests:
         starting = self.idle is not None and self.idle.stage_starting
         if starting or not self.idle_device(house.device_id):
             raise denials.not_idle(house.id)
+        if self.hand is not None:
+            self.hand.check_free(house.device_id)
         self._check_free(house)
         if channel in self.protected():
             raise denials.protected(house.id, channel.value)

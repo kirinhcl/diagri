@@ -98,6 +98,7 @@ class DeviceState(Model):
     levels: dict[Channel, int]
     modes: dict[Channel, int]  # AC5 modeType per channel; 0 means manual (host-controlled)
     at: float
+    outlets: dict[int, bool] = Field(default_factory=dict)  # O<n> on/off the status showed
 
 
 class ChannelSnapshot(Model):
@@ -118,6 +119,9 @@ class Capabilities(Model):
     level_ranges: dict[Channel, tuple[int, int]]
     outlets: dict[Channel, int]
     light_power_outlet: int | None = None  # the outlet switched with the light; None when not
+    # the lowest level each listed channel runs at; 1 up to it is never planned or sent, 0 (off)
+    # always is (design 2026-12-07-exhaust-minimum). Empty: no channel has a minimum.
+    min_running_levels: dict[Channel, int] = Field(default_factory=dict)
 
 
 class RightScope(Model):
@@ -139,6 +143,7 @@ class ActionRequest(Model):
     stage_id: str | None = None
     operator: str | None = None
     supersedes: str | None = None
+    outlet: int | None = None  # a power outlet switch: ``channel`` is what it powers, level 0/1
 
 
 class Difference(Model):

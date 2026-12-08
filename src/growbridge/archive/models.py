@@ -132,6 +132,7 @@ class RightKind(StrEnum):
     CARE = "care"
     TEST = "test"  # an operator's short on-site device test on an idle greenhouse
     PROTECTION = "protection"
+    HAND = "hand"  # an operator's hand control of an idle greenhouse (manual device panel)
 
 
 class ActionState(StrEnum):
@@ -161,6 +162,12 @@ def check_level(channel: Channel, level: int) -> int:
     if not low <= level <= high:
         raise ValueError(f"{channel.value} level {level} is outside {low}..{high}")
     return level
+
+
+def below_minimum(level: int, minimum: int) -> bool:
+    """A running level under the controller's minimum (design 2026-12-07-exhaust-minimum): the
+    controller would run the channel at its minimum instead. 0 is off, never below it."""
+    return 0 < level < minimum
 
 
 # --- run sheet --------------------------------------------------------------------------------
@@ -364,7 +371,13 @@ class ManualTask(Model):
     """
 
     id: str
-    kind: TaskKind
+    # the description reaches the planner through the run sheet tools' input schemas
+    kind: TaskKind = Field(
+        description='"irrigation": watering, by hand or as a pump run of "seconds". '
+        '"measurement": a person on site measures and enters a value; every protocol variable '
+        'recorded by hand needs one. "photo": a person takes a picture; it records no value, '
+        "so it never stands in for a measurement."
+    )
     at: str = Field(pattern=TIME_OF_DAY)
     make_up_allowed: bool = False
     seconds: float | None = Field(default=None, gt=0, le=MAX_PLANNED_IRRIGATION_SECONDS)
@@ -620,6 +633,8 @@ class ActionRecord(Model):
     ended_early: str | None = None  # an irrigation ended before its time: why
     ended_early_code: str | None = None  # the same as a message code (task_end family)
     ended_early_params: dict[str, Any] = Field(default_factory=dict)
+    # a power outlet switch: the outlet's number; ``channel`` is what it powers, level 1 on, 0 off
+    outlet: int | None = None
 
 
 class ManualMeasurement(Model):

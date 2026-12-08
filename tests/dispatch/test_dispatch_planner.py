@@ -5,7 +5,7 @@ from dispatch_helpers import call, result_blocks, script_calls
 
 from growbridge.agents.handlers_common import sheet_protocol
 from growbridge.archive.evidence_ledger import EvidenceOrigin, EvidenceRelation
-from growbridge.archive.models import EvidenceCard
+from growbridge.archive.models import Channel, EvidenceCard
 from growbridge.sim.llm import ScriptedClient
 from growbridge.workflow.states import StageState
 
@@ -82,6 +82,33 @@ async def test_validate_run_sheet_reports_without_saving(env):
 
     assert any(finding["blocking"] for finding in body["findings"])
     assert env.workflow.store.find_stage("stage-1") is None
+
+
+async def test_validate_run_sheet_asks_for_a_measurement_task_a_photo_cannot_replace(env):
+    photo = [{"id": "daily-canopy-image", "kind": "photo", "at": "10:00"}]  # the rehearsal's
+    measure = [{"id": "daily-canopy", "kind": "measurement", "at": "10:00"}]
+
+    without = _payload(
+        await env.invoke(
+            "planner",
+            "validate_run_sheet",
+            round_id=env.round_id,
+            run_sheet=env.sheet_json(manual_tasks=photo),
+        )
+    )
+    measured = _payload(
+        await env.invoke(
+            "planner",
+            "validate_run_sheet",
+            round_id=env.round_id,
+            run_sheet=env.sheet_json(manual_tasks=measure),
+        )
+    )
+
+    (finding,) = [f for f in without["findings"] if f["code"] == "measurement_task_missing"]
+    assert finding["blocking"] is False
+    assert finding["params"]["variable_ids"] == ["canopy_area_growth"]
+    assert "measurement_task_missing" not in [f["code"] for f in measured["findings"]]
 
 
 # what qwen3.6 filed: the light held by the device at a "retained" 70, no timed action on it
@@ -186,6 +213,15 @@ async def test_device_capabilities_come_from_the_control_service(env):
 
     assert body["version"] == env.control.capability_version
     assert "temp" in body["sensors"]
+    assert body["min_running_levels"] == {}
+
+
+async def test_device_capabilities_carry_the_controller_minimums(env):
+    env.control.min_running_levels = {Channel.EXHAUST: 25}
+
+    body = _payload(await env.invoke("planner", "get_device_capabilities"))
+
+    assert body["min_running_levels"] == {"exhaust": 25}
 
 
 async def test_check_experimental_design_uses_the_saved_protocol(env):

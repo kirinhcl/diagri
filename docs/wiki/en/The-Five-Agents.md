@@ -79,7 +79,7 @@ The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/rol
 
 **One owner per experiment.** A snapshot belongs to the project that owns its experiment, found through the stage that runs it. An experiment id belongs to one project: the workflow refuses a run sheet whose `experiment_id` is already used by a stage of another project (`Denied("scope")` in `WorkflowService.submit_run_sheet`), and a lookup on an experiment that stages of two projects claim is refused as well, so such an id can never make one project's data look like another's.
 
-**Can never.** Change a run sheet. Run code outside the sandbox: on macOS the sandbox has no network and cannot read the home or data directory; on other platforms there is no sandbox yet and the tool refuses with `sandbox_unavailable`. Decide that its own result is confirmatory: the flags it may pass can only make the label stricter.
+**Can never.** Change a run sheet. Run code outside the sandbox: on macOS, and on Linux with bubblewrap, the sandbox has no network and cannot read the home or data directory; where neither is usable the tool refuses with `sandbox_unavailable`. Decide that its own result is confirmatory: the flags it may pass can only make the label stricter.
 
 **Code.** [`agents/handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py), `agents/handlers_report.py`, [`research/`](../../../src/growbridge/research/). The method is explained on [Research methodology](Research-Methodology.md).
 

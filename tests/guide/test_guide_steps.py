@@ -1,6 +1,9 @@
+from pathlib import Path
+
 import pytest
 from vocab_support import TEST_CATALOG, WITH_OLD
 
+import growbridge
 from growbridge.guide.steps import (
     ANSWER_MODELS,
     ANSWERED,
@@ -10,6 +13,7 @@ from growbridge.guide.steps import (
     MAX_STAGES,
     MAX_TREATMENTS,
     MAX_UNITS,
+    PILOT_COUNT,
     STEPS,
     answer_problems,
     parse_answer,
@@ -199,3 +203,8 @@ def test_units_stages_and_treatments_are_capped():
     rows = [t(f"t{i}", {"light": i}) for i in range(MAX_TREATMENTS + 1)]
     with pytest.raises(ValueError):
         parse_answer("treatments", {"treatments": rows, "control_treatment_id": "t0"})
+
+
+def test_a_drafted_pilot_is_as_big_as_the_editors_dont_know_pilot():
+    steps = Path(growbridge.__file__).parent / "web" / "workbench" / "pages" / "guide-steps.js"
+    assert f"const PILOT_BLOCKS = {PILOT_COUNT};" in steps.read_text(encoding="utf-8")

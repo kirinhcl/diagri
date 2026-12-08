@@ -3,6 +3,7 @@ import { ApiError } from "../api.js";
 import { h } from "../ui/dom.js";
 import { table } from "../ui/table.js";
 import { confirmedButton, errorBox, note, pageHead, section, showErrors, timeText } from "../ui/section.js";
+import { devicesSection, hasDevices } from "./greenhouse-devices.js";
 import { hasTests, testSection } from "./greenhouse-tests.js";
 
 const STATE_KEYS = { free: "greenhouses.state.free", mine: "greenhouses.state.mine", taken: "greenhouses.state.taken" };
@@ -85,9 +86,18 @@ export async function render(ctx) {
   const data = await ctx.api.get("/greenhouses");
   const rows = data && Array.isArray(data.greenhouses) ? data.greenhouses : [];
   const body = rows.length ? [note(ctx.t("greenhouses.deviceNote")), lockForm(ctx, rows)] : note(ctx.t("greenhouses.none"));
-  const tests = await testSections(ctx, rows);
-  const element = h("div", { class: "page greenhouses" }, pageHead(ctx.t("nav.greenhouses"), ctx.t("greenhouses.lead")), section(ctx.t("greenhouses.list"), body), ...tests);
+  const [devices, tests] = await Promise.all([deviceSections(ctx, rows), testSections(ctx, rows)]);
+  const element = h("div", { class: "page greenhouses" }, pageHead(ctx.t("nav.greenhouses"), ctx.t("greenhouses.lead")), section(ctx.t("greenhouses.list"), body), ...devices, ...tests);
   return { element };
+}
+
+// One manual device panel per greenhouse of the caller's that this installation drives; a panel
+// whose read failed says so and offers to read again.
+async function deviceSections(ctx, rows) {
+  const own = rows.filter(hasDevices);
+  const read = (row) => ctx.api.get(`/greenhouses/${encodeURIComponent(row.id)}/devices`).catch(() => null);
+  const blocks = await Promise.all(own.map(async (row) => devicesSection(ctx, row, await read(row))));
+  return blocks.length ? [section(ctx.t("devices.section"), note(ctx.t("devices.lead")), ...blocks)] : [];
 }
 
 // One device test block per greenhouse of the caller's that this installation drives.

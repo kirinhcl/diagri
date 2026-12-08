@@ -62,16 +62,27 @@ class OutcomeSource(Protocol):
     ) -> tuple[str, ...]: ...
 
 
+CatalogSource = Catalog | Callable[[], Catalog]  # a catalog, or a function giving the live one
+
+
+def _current(source: CatalogSource) -> Catalog:
+    return source if isinstance(source, Catalog) else source()
+
+
 class _ProjectOutcomes:
     def __init__(
         self,
         matching: Callable[[Collection[str]], Iterable[tuple[str, str]]],
         owners_of: Callable[[str], Iterable[str]],
-        catalog: Catalog,
+        catalog: CatalogSource,
     ):
         self.matching = matching
         self.owners_of = owners_of
-        self.catalog = catalog
+        self._catalog = catalog
+
+    @property
+    def catalog(self) -> Catalog:
+        return _current(self._catalog)
 
     def existing_outcomes(
         self, project_id: str, batch_ids: Collection[str], outcome_fields: Collection[str]
@@ -103,7 +114,7 @@ class _ProjectOutcomes:
 def project_outcomes(
     matching: Callable[[Collection[str]], Iterable[tuple[str, str]]],
     owners_of: Callable[[str], Iterable[str]],
-    catalog: Catalog | None = None,
+    catalog: CatalogSource | None = None,
 ) -> OutcomeSource:
     """An ``OutcomeSource``. ``matching(batch_ids)`` lists the ``(experiment, metric)`` pairs
     recorded for those batches (the archive answers it in SQL); ``owners_of(experiment)`` lists
@@ -154,13 +165,17 @@ class HoldoutRegistry:
         db: Database,
         clock: Clock,
         outcomes: OutcomeSource | None = None,
-        catalog: Catalog | None = None,
+        catalog: CatalogSource | None = None,
     ):
         self.db = db
         self.clock = clock
         self.outcomes = outcomes
-        self.catalog = catalog or packaged_catalog()
+        self._catalog = catalog or packaged_catalog()
         db.migrate("research_holdout", STEPS)
+
+    @property
+    def catalog(self) -> Catalog:
+        return _current(self._catalog)
 
     def register(
         self,

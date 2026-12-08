@@ -15,7 +15,7 @@ from growbridge.guide.advisor import GuideAdvisor
 from growbridge.guide.draft import latest_chosen
 from growbridge.guide.ncbi import NcbiTaxonomy
 from growbridge.guide.services import GuideServices
-from growbridge.guide.steps import ANSWERED
+from growbridge.guide.steps import ANSWERED, PILOT_COUNT
 from growbridge.sim.fixtures import make_protocol
 from growbridge.sim.llm import ScriptedClient, tool_reply
 from growbridge.workbench import guide_draft
@@ -446,6 +446,43 @@ def test_the_user_message_has_nothing_of_another_project(bench, operator, sid, s
 SECOND = {**DRAFT, "hypothesis": "A hypothesis drafted for the new question."}
 
 
+def with_sd(sd: float) -> dict:
+    return {**DRAFT, "scale": {**DRAFT["scale"], "sd": sd, "sd_basis": "Earlier lettuce runs."}}
+
+
+@pytest.mark.parametrize("raw", [with_sd(1.0)])
+def test_a_kept_analysis_sizes_the_drafted_scale(bench, operator, sid, raw):
+    questioned(bench, operator, sid)
+    analysis = {**ANSWERS["analysis"], "method": "two_group", "target_effect": 1.0}
+    assert choose(bench, operator, sid, "analysis", analysis).status_code == 200
+
+    view = post_draft(bench, operator, sid).json()
+
+    sizing = {
+        "sd": 1.0,
+        "sd_basis": "Earlier lettuce runs.",
+        "effect": 1.0,
+        "design": "two_group",
+        "count": 16,  # two groups, effect 1.0, sd 1.0: estimate_sample_size gives 16 per group
+        "pilot": False,
+    }
+    scale = blocks_of(view)["scale"]
+    assert scale["origin"] == "draft" and scale["answer"]["blocks"] == 16
+    assert scale["sizing"] == sizing
+    assert block_events(bench, sid)["scale"]["sizing"] == sizing  # recorded for provenance
+
+
+def test_a_drafted_scale_without_an_sd_is_a_pilot(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    scale = blocks_of(view)["scale"]
+    assert scale["answer"]["blocks"] == PILOT_COUNT  # the 3 blocks the model sent are not read
+    assert scale["sizing"]["pilot"] is True and scale["sizing"]["effect"] == 0.15
+    assert blocks_of(view)["crop"]["sizing"] is None
+
+
 def confirm(bench: Bench, client, sid: str, step: str, answer: dict, view: dict, option_ids=()):
     """Choose ``step`` from its card opened on the drafted block, as the page does."""
     shown = blocks_of(view)[step]
@@ -679,3 +716,62 @@ def test_a_draft_that_breaks_after_the_call_does_not_leave_the_session_drafting(
 
     assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["drafting"] is False
     assert post_draft(bench, operator, sid).status_code == 200
+
+
+def test_the_session_view_lists_proposals_made_from_it(bench, operator, pid, sid):
+    other = start(bench, operator, pid)
+    body = {
+        "id": "leaf_spad",
+        "label_en": "Leaf SPAD",
+        "label_zh": "叶片 SPAD",
+        "quantity": "score",
+        "unit": "1",
+        "method": "SPAD-502, three readings",
+        "min": 0,
+        "max": 80,
+        "guide_session_id": sid,
+    }
+    made = bench.post(operator, "/wb/catalog/proposals", body).json()
+
+    listed = operator.get(f"{GUIDE}/{sid}").json()["sheet"]["proposals"]
+    elsewhere = operator.get(f"{GUIDE}/{other}").json()["sheet"]["proposals"]
+
+    assert [p["id"] for p in listed] == [made["id"]] and listed[0]["state"] == "pending"
+    assert elsewhere == []
+
+
+# --- drafted catalog entries are shown, never proposed -----------------------------------------
+
+DRAFTED_ENTRY = {
+    "id": "leaf_spad",
+    "label_en": "Leaf SPAD",
+    "label_zh": "叶片 SPAD",
+    "quantity": "score",
+    "unit": "1",
+    "method": "SPAD-502, three readings",
+    "min": 0,
+    "max": 80,
+}
+
+
+def measures_gap_with_entries() -> dict:
+    raw = copy.deepcopy(DRAFT)
+    raw["measures"] = {
+        "gap": {"wanted": "leaf chlorophyll", "reason": "r", "entries": [DRAFTED_ENTRY]}
+    }
+    return raw
+
+
+@pytest.mark.parametrize("raw", [measures_gap_with_entries()])
+def test_drafted_catalog_entries_are_shown_but_never_proposed(bench, operator, sid):
+    questioned(bench, operator, sid)
+
+    view = post_draft(bench, operator, sid).json()
+
+    measures = blocks_of(view)["measures"]
+    assert measures["gap"] == "leaf chlorophyll"
+    assert [entry["id"] for entry in measures["entries"]] == ["leaf_spad"]
+    assert bench.workflow.catalog_proposals.records() == ()
+    assert operator.get("/wb/catalog").json()["proposals"] == []
+    assert view["sheet"]["proposals"] == []
+    assert operator.get(f"{GUIDE}/{sid}").json()["sheet"]["proposals"] == []

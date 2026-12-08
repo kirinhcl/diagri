@@ -201,3 +201,39 @@ def test_draft_events_round_trip():
     shown = by_step(events)
     assert shown["scale"].answer == SCALE and shown["scale"].origin == "draft"
     assert shown["measures"].answer == MEASURES
+
+
+def test_an_old_gap_event_without_entries_still_shows():
+    old = {"gap": "EC", "reason": "r", "answer": None, "dropped": None, "unverified": []}
+    base = {"draft": "d-1", "based_on": 1, "question": "Q?"}
+    events = [
+        Q,
+        ev(2, "question", "suggested", {**base, "call": OK}, "model"),
+        ev(3, "measures", "suggested", {**base, "block": old}, "model"),
+    ]
+    shown = by_step(events)
+    assert shown["measures"].gap == "EC" and shown["measures"].entries == ()
+
+
+def test_entries_reach_the_shown_block():
+    entry = {"id": "leaf_spad", "kind": "manual"}
+    dropped = ({"id": "x", "problem": "id: duplicate"},)
+    events = [
+        Q,
+        *draft(2, 1, {"measures": block(gap="g", entries=(entry,), entries_dropped=dropped)}),
+    ]
+    shown = by_step(events)["measures"]
+    assert shown.entries == (entry,) and shown.entries_dropped == dropped
+
+
+def test_a_gap_block_names_the_ok_draft_it_came_from_after_a_failed_redraft():
+    entry = {"id": "leaf_spad", "kind": "manual"}
+    good = draft(2, 1, {"measures": block(gap="g", entries=(entry,))}, draft_id="d-good")
+    bad = draft(
+        7, 5, {}, call={"ok": False, "reason": "budget", "superseded": False}, draft_id="d-bad"
+    )
+    events = [Q, *good, *bad]
+    shown = by_step(events)["measures"]
+    assert shown.entries == (entry,)
+    assert shown.draft == "d-good"
+    assert latest_draft(events).draft_id == "d-bad"

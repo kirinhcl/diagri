@@ -131,15 +131,50 @@ test("a chosen question keeps the AI mark on a hypothesis still as drafted, and 
   assert.equal(byClass(block(plain.element, "question"), "pill-source-model").length, 0);
 });
 
-test("a drafted scale says it is a pilot with an unknown spread, and a chosen one does not", async () => {
+test("a drafted scale names the AI's standard deviation and its basis, and a chosen one does not", async () => {
   const { element } = await openSheet({ view: DRAFTED });
-  assert.match(text(block(element, "scale")), /标准差未知，按先导实验处理，结论可能是“不确定”/);
+  const scale = text(block(element, "scale"));
+  assert.match(scale, /按 AI 估计的标准差 0\.05 和目标效应 0\.15 算出/);
+  assert.match(scale, /AI 的依据：以前生菜试验里/);
+  assert.doesNotMatch(scale, /先导/);
   const en = await openSheet({ view: DRAFTED, lang: "en" });
-  assert.match(text(block(en.element, "scale")), /treated as a pilot experiment/);
-  const chosen = withBlock(DRAFTED, "scale", { origin: "chosen", source: "own", reason: "", suggestion: null });
+  assert.match(text(block(en.element, "scale")), /the AI's estimate of the standard deviation, 0\.05, and the target effect 0\.15/);
+  const chosen = withBlock(DRAFTED, "scale", { origin: "chosen", source: "own", reason: "", suggestion: null, sizing: null });
   const own = await openSheet({ view: chosen });
-  assert.doesNotMatch(text(block(own.element, "scale")), /先导/);
-  assert.doesNotMatch(text(block(own.element, "analysis")), /先导/);
+  assert.doesNotMatch(text(block(own.element, "scale")), /标准差|先导/);
+  assert.doesNotMatch(text(block(own.element, "analysis")), /标准差|先导/);
+});
+
+test("a drafted scale without a standard deviation, or from before sizing was recorded, says it is a pilot", async () => {
+  const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
+  const pilot = { ...sized, sd: null, sd_basis: "", count: 2, pilot: true };
+  for (const sizing of [pilot, null, undefined]) {
+    const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing }) });
+    const scale = text(block(element, "scale"));
+    assert.match(scale, /标准差未知，按先导实验处理，结论可能是“不确定”/);
+    assert.doesNotMatch(scale, /AI 的依据/);
+  }
+  const en = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: pilot }), lang: "en" });
+  assert.match(text(block(en.element, "scale")), /treated as a pilot experiment/);
+});
+
+test("a drafted scale with a standard deviation but no usable target effect says that, not that the spread is unknown", async () => {
+  const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
+  const noEffect = { ...sized, effect: null, design: null, count: 2, pilot: true };
+  const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: noEffect }) });
+  const scale = text(block(element, "scale"));
+  assert.match(scale, /还没有可用的目标效应，按先导实验处理，结论可能是“不确定”。AI 估计的标准差是 0\.05。/);
+  assert.doesNotMatch(scale, /标准差未知/);
+  const en = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: noEffect }), lang: "en" });
+  assert.match(text(block(en.element, "scale")), /There is no usable target effect yet/);
+});
+
+test("a sized scale whose estimate has no basis leaves the basis out", async () => {
+  const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
+  const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: { ...sized, sd_basis: "" } }) });
+  const scale = text(block(element, "scale"));
+  assert.match(scale, /按 AI 估计的标准差 0\.05/);
+  assert.doesNotMatch(scale, /AI 的依据/);
 });
 
 test("a gap says what the catalog lacks and offers to fill it in", async () => {
@@ -579,4 +614,189 @@ test("a saved protocol can be changed: the round step opens the sheet again and 
   assert.equal(byClass(element, "guide-make-round").length, 1, "the next version saved, the round step again");
   const en = await openSheet({ view: savedAt(30), lang: "en" });
   assert.equal(byClass(en.element, "guide-change-protocol")[0].textContent, "Change the protocol");
+});
+
+// --- the catalog gap ------------------------------------------------------------------------------------
+
+const SPAD = { id: "leaf_spad", kind: "manual", label_zh: "叶绿素相对含量", label_en: "Leaf chlorophyll (SPAD)", quantity: "score", unit: "1", method: "SPAD-502 读三次取平均", min: 0, max: 80 };
+const GAP_DRAFT = "d-ok";
+const gapView = (extra = {}, proposals = []) => {
+  const gap = { ...emptyBlock("measures"), gap: "叶绿素 SPAD", entries: [SPAD], entries_dropped: [{ id: "x", problem: "id: duplicate" }], draft: GAP_DRAFT, ...extra };
+  const view = withBlock(DRAFTED, "measures", gap);
+  return { ...view, sheet: { ...view.sheet, proposals } };
+};
+const proposalOf = (state, extra = {}) => ({ id: "cprop_1", entry: SPAD, proposed_by: "operator:alice", drafted_by: "model:guide", at: 1800000400, state, conflict: null, review: null, withdrawal: null, can_review: false, can_withdraw: false, guide_session_id: "guide-1", project_id: "p", ...extra });
+const catalogCalls = (ctx) => posts(ctx).filter((call) => call.path === "/catalog/proposals");
+const buttonNamed = (root, label) => byTag(root, "button").find((el) => el.textContent === label);
+
+test("a measures gap lists drafted entries with a propose button", async () => {
+  const { element } = await openSheet({ view: gapView() });
+  const measures = block(element, "measures");
+  assert.match(text(measures), /目录里没有“叶绿素 SPAD”/);
+  assert.match(text(measures), /leaf_spad/);
+  assert.match(text(measures), /叶绿素相对含量 \/ Leaf chlorophyll \(SPAD\)/);
+  assert.match(text(measures), /有 1 个起草的条目不能用/);
+  assert.ok(buttonNamed(measures, "提议"));
+  assert.ok(buttonNamed(measures, "自己填一个"));
+  assert.doesNotMatch(text(measures), /id: duplicate/);
+});
+
+test("proposing a drafted entry posts it with from_draft, the session and the draft it came from", async () => {
+  const { element, ctx } = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  const form = byTag(block(element, "measures"), "form")[0];
+  assert.equal(named(form, "id")[0].value, "leaf_spad");
+  assert.equal(named(form, "quantity")[0].value, "score");
+  assert.ok(ctx.api.calls.some((call) => call.method === "GET" && call.path === "/catalog"), "the quantities are read when the form opens");
+  await submit(block(element, "measures"));
+  const [call] = catalogCalls(ctx);
+  assert.equal(call.body.from_draft, true);
+  assert.equal(call.body.guide_session_id, "guide-1");
+  assert.equal(call.body.draft_id, GAP_DRAFT);
+  assert.equal(call.body.id, "leaf_spad");
+  assert.equal(call.body.max, 80);
+  assert.ok(ctx.api.calls.filter((c) => c.method === "GET" && c.path === SESSION_PATH).length >= 2, "the session is read again");
+});
+
+test("filling one in yourself starts empty and is not marked as drafted", async () => {
+  const { element, ctx } = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(element, "measures"), "自己填一个"));
+  const form = byTag(block(element, "measures"), "form")[0];
+  assert.equal(named(form, "id")[0].value, "");
+  change(named(form, "id")[0], "own_entry");
+  change(named(form, "label_zh")[0], "自测");
+  change(named(form, "label_en")[0], "Own");
+  change(named(form, "quantity")[0], "mass");
+  change(named(form, "unit")[0], "g");
+  change(named(form, "method")[0], "称重");
+  await submit(block(element, "measures"));
+  const [call] = catalogCalls(ctx);
+  assert.equal(call.body.from_draft, false);
+  assert.equal(call.body.draft_id, undefined, "no draft is named");
+  assert.equal(call.body.min, null);
+});
+
+test("a field problem from the server shows under that field in the page's words", async () => {
+  const problems = [{ field: "unit", code: "unit_alias", message: "use Cel", expected: "Cel" }, { field: "id", code: "brand_new_code", message: "the server's own words" }];
+  const refuse = () => {
+    throw new ApiError(422, "denied", "refused", [], { reason: "catalog_proposal_invalid", params: { problems } });
+  };
+  const { element } = await openSheet({ view: gapView(), answers: { "/catalog/proposals": refuse } });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  await submit(block(element, "measures"));
+  const errors = byClass(block(element, "measures"), "field-error").filter((el) => el.textContent);
+  assert.deepEqual(errors.map((el) => el.textContent), ["the server's own words", "请写成标准的单位写法：Cel"]);
+  assert.doesNotMatch(text(block(element, "measures")), /unit_alias|brand_new_code/);
+  const en = await openSheet({ view: gapView(), answers: { "/catalog/proposals": refuse }, lang: "en" });
+  await click(buttonNamed(block(en.element, "measures"), "Propose"));
+  await submit(block(en.element, "measures"));
+  const unit = byClass(block(en.element, "measures"), "field-error").find((el) => /unit/.test(el.textContent));
+  assert.equal(unit.textContent, "Write the unit in its standard form: Cel");
+});
+
+test("a treatments gap explains that factors must wait and has no propose button", async () => {
+  const { element } = await openSheet({ view: DRAFTED });
+  const treatments = block(element, "treatments");
+  assert.match(text(treatments), /新的处理因子要等“人工施加的处理”上线后才能提议/);
+  assert.equal(byTag(treatments, "button").filter((el) => /提议/.test(el.textContent)).length, 0);
+  const en = await openSheet({ view: DRAFTED, lang: "en" });
+  assert.match(text(block(en.element, "treatments")), /New treatment factors can be proposed once manually applied treatments are available/);
+});
+
+test("a confirmed proposal offers to draft the measures again or to pick them", async () => {
+  const pending = await openSheet({ view: gapView({}, [proposalOf("pending")]) });
+  assert.equal(buttonNamed(block(pending.element, "measures"), "重新起草测量"), undefined);
+  const { element, ctx } = await openSheet({ view: gapView({}, [proposalOf("confirmed", { review: { decision: "confirmed", reviewer: "admin", note: "", at: 1800000500 } })]) });
+  const measures = block(element, "measures");
+  assert.match(text(measures), /已生效/);
+  assert.ok(buttonNamed(measures, "自己选"));
+  await click(buttonNamed(measures, "重新起草测量"));
+  assert.ok(posts(ctx).some((call) => call.path === DRAFT_PATH));
+});
+
+test("a released proposal offers them too, and a withdrawable one offers withdraw", async () => {
+  const released = await openSheet({ view: gapView({}, [proposalOf("released")]) });
+  assert.ok(buttonNamed(block(released.element, "measures"), "自己选"));
+  const open = await openSheet({ view: gapView({}, [proposalOf("pending", { can_withdraw: true })]), lang: "en" });
+  assert.ok(buttonNamed(block(open.element, "measures"), "Withdraw"));
+  assert.equal(buttonNamed(block(open.element, "measures"), "Confirm"), undefined);
+});
+
+const statusLine = (root, id) => byClass(byClass(root, "guide-gap-entry").find((el) => el.getAttribute("data-entry") === id), "guide-gap-status")[0].textContent;
+const drafted = (root, id) => byClass(root, "guide-gap-entry").find((el) => el.getAttribute("data-entry") === id);
+
+test("an open propose form survives the sheet being drawn again, typing and all, until it is cancelled", async () => {
+  const { element } = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  change(named(block(element, "measures"), "method")[0], "SPAD-502 在第三片叶读五次");
+  await click(buttonNamed(block(element, "measures"), "自己填一个"));
+  change(named(byClass(block(element, "measures"), "guide-gap-form")[1], "id")[0], "own_entry");
+  await click(editButton(element, "crop"));
+  assert.equal(byClass(slotOf(element, "crop"), "guide-card").length, 1, "another block's card opened and the sheet was drawn again");
+  const [mine, own] = byClass(block(element, "measures"), "guide-gap-form").map((holder) => byTag(holder, "form")[0]);
+  assert.equal(named(mine, "method")[0].value, "SPAD-502 在第三片叶读五次");
+  assert.equal(named(mine, "id")[0].value, "leaf_spad");
+  assert.equal(named(own, "id")[0].value, "own_entry");
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  assert.equal(named(byTag(block(element, "measures"), "form")[0], "method")[0].value, "SPAD-502 在第三片叶读五次", "pressing Propose again keeps the open form");
+  await click(buttonNamed(mine, "取消"));
+  await click(byClass(slotOf(element, "crop"), "guide-editor-cancel")[0]);
+  assert.equal(byTag(drafted(element, "leaf_spad"), "form").length, 0, "a cancelled form stays closed when the sheet is drawn again");
+  assert.equal(byTag(block(element, "measures"), "form").length, 1, "the other form is still open");
+});
+
+test("a sent proposal closes its form for good", async () => {
+  const { element } = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  await submit(block(element, "measures"));
+  assert.equal(byTag(block(element, "measures"), "form").length, 0);
+  await click(editButton(element, "crop"));
+  assert.equal(byTag(block(element, "measures"), "form").length, 0);
+});
+
+test("each drafted entry shows the state of its proposal and cannot be proposed twice", async () => {
+  const none = await openSheet({ view: gapView() });
+  assert.equal(statusLine(none.element, "leaf_spad"), "状态：—");
+  assert.ok(buttonNamed(drafted(none.element, "leaf_spad"), "提议"));
+  const pending = await openSheet({ view: gapView({}, [proposalOf("pending")]) });
+  assert.equal(statusLine(pending.element, "leaf_spad"), "状态：待确认");
+  assert.equal(buttonNamed(drafted(pending.element, "leaf_spad"), "提议"), undefined, "no second proposal while one waits");
+  const confirmed = await openSheet({ view: gapView({}, [proposalOf("rejected", { id: "cprop_0" }), proposalOf("confirmed")]), lang: "en" });
+  assert.equal(statusLine(confirmed.element, "leaf_spad"), "Status: In effect");
+  assert.equal(buttonNamed(drafted(confirmed.element, "leaf_spad"), "Propose"), undefined);
+  const rejected = await openSheet({ view: gapView({}, [proposalOf("rejected")]) });
+  assert.equal(statusLine(rejected.element, "leaf_spad"), "状态：已驳回");
+  assert.ok(buttonNamed(drafted(rejected.element, "leaf_spad"), "提议"), "a rejected entry may be proposed again");
+});
+
+test("drafting the measures again is offered only when the draft button is", async () => {
+  const confirmed = [proposalOf("confirmed")];
+  const ready = await openSheet({ view: gapView({}, confirmed) });
+  assert.ok(buttonNamed(block(ready.element, "measures"), "重新起草测量"));
+  const running = gapView({}, confirmed);
+  const drafting = await openSheet({ view: { ...running, sheet: { ...running.sheet, drafting: true } } });
+  assert.equal(buttonNamed(block(drafting.element, "measures"), "重新起草测量"), undefined, "not while a draft is on its way");
+  assert.ok(buttonNamed(block(drafting.element, "measures"), "自己选"));
+  const noModel = await openSheet({ view: { ...running, sheet: { ...running.sheet, model: false } } });
+  assert.equal(buttonNamed(block(noModel.element, "measures"), "重新起草测量"), undefined);
+});
+
+test("a conflict that kept the local entry counts as in effect, one that left it out does not", async () => {
+  const conflict = (clash) => proposalOf("conflict", { conflict: { clash, local_digest: "a".repeat(64), packaged_digest: null, detail: "" } });
+  const kept = await openSheet({ view: gapView({}, [conflict("alias")]) });
+  assert.ok(buttonNamed(block(kept.element, "measures"), "自己选"));
+  assert.equal(buttonNamed(drafted(kept.element, "leaf_spad"), "提议"), undefined);
+  const left = await openSheet({ view: gapView({}, [conflict("invalid")]) });
+  assert.equal(buttonNamed(block(left.element, "measures"), "自己选"), undefined);
+  assert.match(text(block(left.element, "measures")), /未生效/);
+  assert.ok(buttonNamed(drafted(left.element, "leaf_spad"), "提议"));
+});
+
+test("a form with no quantities to choose from says the catalog could not be read", async () => {
+  const { element } = await openSheet({ view: gapView(), answers: { "GET /catalog": () => ({}) } });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  assert.match(text(byTag(block(element, "measures"), "form")[0]), /没能读取目录/);
+  const fine = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(fine.element, "measures"), "提议"));
+  assert.doesNotMatch(text(byTag(block(fine.element, "measures"), "form")[0]), /没能读取目录/);
 });

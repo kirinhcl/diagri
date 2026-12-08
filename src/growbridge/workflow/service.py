@@ -20,6 +20,7 @@ from growbridge.archive.models import (
     RightKind,
     RunSheet,
 )
+from growbridge.planning.measurement_tasks import check_measurement_tasks
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import safety_contradictions
 from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
@@ -34,9 +35,11 @@ from growbridge.ports import (
     StageEventKind,
     StageRuntime,
 )
-from growbridge.vocab import Catalog, packaged_catalog
+from growbridge.vocab import Catalog, merged_catalog, packaged_catalog
 from growbridge.vocab.checks import check_protocol
 from growbridge.vocab.curie import taxon_problems
+from growbridge.vocab.desk import CatalogDesk
+from growbridge.vocab.proposals import CatalogProposals
 from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
 from growbridge.workflow.auto_resume import auto_resume_reason, pause_cause, pause_gap_seconds
@@ -130,15 +133,41 @@ class WorkflowService(StageRecovery):
         self.clock = clock
         self.control = control
         self.validate = validate
-        # whether a sheet must apply its round's treatment; off only in tests whose fixture
+        # whether a sheet is checked against its round's protocol (it must apply the round's
+        # treatment; a missing measurement task is a hint); off only in tests whose fixture
         # sheets ignore the fixture protocol's treatments
         self.check_treatments = check_treatments
         self.on_intervention = on_intervention  # hands each recorded intervention on, once saved
         self.store = WorkflowStore(db)
-        self.catalog = catalog or packaged_catalog()
+        self.base_catalog = catalog or packaged_catalog()
+        self.catalog_proposals = CatalogProposals(db, clock)
+        merge = merged_catalog(self.base_catalog, self.catalog_proposals.confirmed_entries())
+        for conflict in merge.conflicts:
+            used = (
+                "the local definition stays in effect"
+                if conflict.clash != "invalid"
+                else "the local entry is left out of the catalog"
+            )
+            logging.getLogger(__name__).warning(
+                "confirmed catalog entry %s: %s clash, %s (local digest %s, packaged digest %s)%s",
+                conflict.variable_id,
+                conflict.clash,
+                used,
+                conflict.local_digest,
+                conflict.packaged_digest or "none",
+                f": {conflict.detail}" if conflict.detail else "",
+            )
+        self.catalog = merge.catalog  # replaced whole when an entry is confirmed
+        # The desk installs a confirmed entry's catalog by rebinding self.catalog. Confirms run on
+        # the event loop (the workbench routes are async); never call one from a worker thread, or
+        # a reader on the loop could see the catalog change in the middle of its work.
+        self.catalog_desk = CatalogDesk(
+            self.catalog_proposals, self.base_catalog, lambda c: setattr(self, "catalog", c)
+        )
         self.access: Access | None = None  # multi-user rules; set once at assembly
         self.idle_care: IdleCare | None = None  # idle levels with no current stage; at assembly
         self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built
+        self.hand_control: Any = None  # HandControl (multi-user), set at assembly when built
         self._unsent: list[dict] = []  # saved in a transaction, not yet handed on
 
     # --- design --------------------------------------------------------------------------------
@@ -232,7 +261,8 @@ class WorkflowService(StageRecovery):
                 raise denials.not_this_project(sheet.project_id, sheet.experiment_id)
 
     def _findings(self, run_sheet: RunSheet, round_id: str) -> tuple[Finding, ...]:
-        """The program checks, and whether the sheet applies the treatment of ``round_id``."""
+        """The program checks, whether the sheet applies the treatment of ``round_id``, and
+        whether it has a measurement task for the protocol's hand-measured variables (a hint)."""
         own = tuple(self.validate(run_sheet)) if self.validate else ()
         if not self.check_treatments:
             return own
@@ -241,7 +271,9 @@ class WorkflowService(StageRecovery):
         if protocol is None:  # a round is only created for a saved protocol
             message = f"protocol {rnd.protocol_id} is not saved"
             raise denials.record_not_found("protocol", rnd.protocol_id, message)
-        return (*own, *check_treatment(run_sheet, protocol, self.store.round_number(round_id)))
+        number = self.store.round_number(round_id)
+        measured = check_measurement_tasks(run_sheet, protocol, self.catalog)
+        return (*own, *check_treatment(run_sheet, protocol, number), *measured)
 
     def _add_stage(self, rnd: RoundRow, sheet: RunSheet) -> None:
         if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:
@@ -474,6 +506,8 @@ class WorkflowService(StageRecovery):
         busy = self.device_tests and self.device_tests.open_test(stage.device_id)
         if busy:
             raise device_test_denials.unsettled(busy.greenhouse_id, busy.test_id)
+        if self.hand_control is not None:
+            self.hand_control.check_free(stage.device_id)
         if conflicts := self.control.safety_conflicts(sheet):
             raise denials.safety_conflict(stage.stage_id, conflicts)
         # the safety configuration in force may be newer than the sheet's review (spec 7.5)

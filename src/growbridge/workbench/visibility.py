@@ -9,7 +9,9 @@ checks each rule's routes with two operators. A new read route needs an entry an
   administrators).
 - alerts, inbox, compute: filtered item by item.
 - public: every signed-in operator (evidence cards are literature, and the device's capabilities
-  are the hardware's fixed ranges the forms check against: neither is anyone's data).
+  are the hardware's fixed ranges the forms check against: neither is anyone's data). The catalog
+  is public too; it hides a proposal's guide session and project from all but its proposer and
+  administrators.
 - self: the caller's own session and locks. admin: administrators only.
 """
 
@@ -19,6 +21,7 @@ READ_RULES: dict[str, str] = {
     "/wb/devices/{device_id}/notes": "device",
     "/wb/environment": "device",
     "/wb/capabilities": "public",
+    "/wb/catalog": "public",
     "/wb/evidence": "public",
     "/wb/evidence/relations": "public",
     "/wb/experiments/{experiment_id}/variables": "project",
@@ -47,6 +50,7 @@ READ_RULES: dict[str, str] = {
     "/wb/stages/{stage_id}/run-sheet": "stage",
     "/wb/greenhouses": "self",
     "/wb/greenhouses/{greenhouse_id}/tests": "device",  # that greenhouse's holder
+    "/wb/greenhouses/{greenhouse_id}/devices": "device",  # that greenhouse's holder
     "/wb/admin/operators": "admin",
     "/wb/admin/locks": "admin",
 }

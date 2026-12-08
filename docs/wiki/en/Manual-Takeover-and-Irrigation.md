@@ -55,7 +55,7 @@ POST /wb/manual/light
 | Field | Rule |
 | --- | --- |
 | channel (in the path) | `light`, `exhaust`, `fan` or `pump` |
-| `level` | `light` and `exhaust` 0 to 100, `fan` 0 to 10, `pump` 0 only |
+| `level` | `light` and `exhaust` 0 to 100, `fan` 0 to 10, `pump` 0 only. With `exhaust_min_level` set, the exhaust is 0 (off) or that minimum and more; 1 up to below it is refused (`level_below_minimum`) and nothing is sent. |
 | `request_id` | 8 to 100 characters: letters, digits, `_` and `-`. Use a new one for every write. |
 | `note` | Optional, up to 200 characters. It is stored as the trigger of the action. |
 
@@ -160,12 +160,28 @@ With several users (`multi_user` on), whoever holds a greenhouse can check its d
 - The pump test lets water flow even in an empty chamber. Have something to catch it.
 - The server keeps time. Closing the page or losing the connection does not stop the device from being put back.
 - Tests are possible only before a round starts in that greenhouse. During a round, use the takeover above.
+- While you have the devices by hand (next section), tests wait until you hand them back.
 - A device a safety rule is controlling cannot be tested. If a safety rule takes over during a test, the device is left to the rule.
 - The page lists the last 20 tests with who ran them and what happened.
 
 If a test could not put the settings back, the block says so and the greenhouse is held back: no new test, no stage start, and you cannot release it. Check the device on site, then either press "Retry restore" or write what you did and press "I handled it on site". An administrator's forced release also clears it. If the daemon restarts in the middle of a test, it puts the settings back by itself once the device is reachable.
 
 The routes are listed under "Multi-user routes" in [API reference](API-Reference.md).
+
+## Devices by hand
+
+With several users (`multi_user` on), whoever holds a greenhouse can also set its devices by hand while no round is running there: to prepare the chamber, to check a device for longer than a test, or to water by hand. The "Devices by hand" block sits on the Greenhouses page above "Device test", one for each greenhouse you hold that this installation drives.
+
+1. Press "Take the devices by hand" and enter your password again. This works only on an idle greenhouse: no stage started since its last release, and no device test running or waiting to be settled. While a stage runs, the block links to the stage page instead; press "Take over by hand" there (see [Take over](#2-take-over)) and the block then writes under that takeover.
+2. While you have the devices by hand, the idle settings leave them alone, and no stage and no device test starts in this greenhouse.
+3. Drag the sliders for the light (0 to 100), the exhaust (0 to 100) and the fan (0 to 10). Letting go of a slider sends one write; while a write is on its way, only the latest value waits behind it. Next to each slider is what the controller read back.
+4. The exhaust and the fan have their own power outlets, O2 and O3. You can switch these two off and on; switching off asks first and reminds you that safety rules cannot run the device while it is off. When one is off, the block says "Power outlet is off" under its device, whatever its level, and keeps warning about it after you hand back, while the block is closed. The light's outlet (O1) switches with the light, O4 powers the pump and O5 is not used: they have no switch here.
+5. "Run the pump" runs it for a few seconds, at most `max_pump_seconds`, after asking you to confirm, and it then rests for `pump_cooldown_seconds`. Running it needs the on-site address. "Pump off" works from anywhere, even when the device cannot be read. It also ends a run in progress, and that run's record says how long the pump really ran.
+6. A channel a safety rule is holding cannot be set. Every write goes through the same checks as any other write against the approved safety configuration.
+7. Every change is recorded as an action with the controller's read-back; an outlet switch records the outlet's number. The block lists your latest writes and how each ended.
+8. Press "Hand back" when you are done. Nothing is written back: the devices stay as you set them until the idle settings align them again. Releasing the greenhouse also hands them back, and so does a daemon restart.
+
+Models never get this control: only an operator signed in to the console can use it. The routes are listed under "Multi-user routes" in [API reference](API-Reference.md).
 
 ## See also
 

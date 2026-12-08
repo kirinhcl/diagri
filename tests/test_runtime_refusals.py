@@ -5,11 +5,19 @@ from types import SimpleNamespace
 import pytest
 
 from growbridge.archive.db import Database
-from growbridge.archive.models import Channel
+from growbridge.archive.models import LEVEL_RANGES, Channel, Condition, ProtectionRule, RuleAction
 from growbridge.executor.engine import TickReport, WriteRefusal
 from growbridge.observer.alerts import AlertBook
-from growbridge.runtime_refusals import ALERT_KIND, PERSISTENT_CODES, execute_step, refusal_alerts
+from growbridge.ports import Capabilities
+from growbridge.runtime_refusals import (
+    ALERT_KIND,
+    PERSISTENT_CODES,
+    execute_step,
+    refusal_alerts,
+    safety_minimum_step,
+)
 from growbridge.sim.clock import FakeClock
+from growbridge.sim.fixtures import make_safety
 from growbridge.workflow.states import StageState
 
 STAGE = "stage-1"
@@ -23,6 +31,8 @@ class FakeRuntime:
         self.notified = 0
         self.report = TickReport(at=0.0)
         self.executor = SimpleNamespace(tick=self._tick)
+        no_minimum = SimpleNamespace(min_running_levels={})
+        self.control = SimpleNamespace(safety=lambda: None, capabilities=lambda: no_minimum)
 
     async def _tick(self):
         return self.report
@@ -172,3 +182,73 @@ def test_every_lasting_refusal_has_console_text():
     known = Path(__file__).resolve().parent / "web" / "fixtures" / "known-codes.json"
     reasons = set(json.loads(known.read_text(encoding="utf-8"))["writeRefused.reason"])
     assert reasons == PERSISTENT_CODES
+
+
+# --- an approved safety rule below the controller's minimum (design 2026-12-07-exhaust-minimum) ---
+
+
+def damp_vent(level):
+    return ProtectionRule(
+        id="damp-vent",
+        sensor="humi",
+        unit="%",
+        validity_seconds=20,
+        trigger=Condition(op=">", value=85),
+        duration_seconds=30,
+        action=RuleAction(channel=Channel.EXHAUST, level=level),
+    )
+
+
+def in_force(runtime, level, minimum=25):
+    safety = make_safety(rules=(damp_vent(level),))
+    minimums = {Channel.EXHAUST: minimum} if minimum else {}
+    caps = Capabilities(
+        version="v",
+        sensors={},
+        level_ranges=dict(LEVEL_RANGES),
+        outlets={},
+        min_running_levels=minimums,
+    )
+    runtime.control = SimpleNamespace(safety=lambda: safety, capabilities=lambda: caps)
+
+
+def minimum_alerts(runtime):
+    return [a for a in runtime.book.open() if a.kind == "safety_below_minimum"]
+
+
+def test_an_in_force_safety_rule_below_the_minimum_raises_one_critical_alert(runtime):
+    in_force(runtime, 20)
+
+    safety_minimum_step(runtime)
+    safety_minimum_step(runtime)
+
+    (alert,) = minimum_alerts(runtime)
+    assert alert.severity == "critical" and alert.code == "safety_below_minimum"
+    assert alert.params == {"names": ["damp-vent"], "channel": "exhaust", "min": 25}
+    assert alert.scope is None and runtime.notified == 1
+
+
+def test_the_safety_alert_closes_once_a_corrected_set_is_in_force(runtime):
+    in_force(runtime, 20)
+    safety_minimum_step(runtime)
+
+    in_force(runtime, 25)
+    safety_minimum_step(runtime)
+
+    assert minimum_alerts(runtime) == []
+
+
+async def test_execute_step_also_flags_safety_rules_below_the_minimum(runtime):
+    in_force(runtime, 20)
+
+    await execute_step(runtime)
+
+    assert len(minimum_alerts(runtime)) == 1
+
+
+def test_without_a_minimum_no_safety_alert_is_raised(runtime):
+    in_force(runtime, 20, minimum=0)
+
+    safety_minimum_step(runtime)
+
+    assert minimum_alerts(runtime) == []

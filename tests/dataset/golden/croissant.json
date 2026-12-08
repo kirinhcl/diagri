@@ -95,6 +95,16 @@
     },
     {
       "@type": "sc:PropertyValue",
+      "name": "current_catalog_digest",
+      "value": "c6dc23796a53bab401656e356a5e0d4d25e4a241daa2efcdeda28a9abcdf8cce"
+    },
+    {
+      "@type": "sc:PropertyValue",
+      "name": "local_variable_ids",
+      "value": "[]"
+    },
+    {
+      "@type": "sc:PropertyValue",
       "name": "coverage",
       "value": 0.5975
     },
@@ -173,7 +183,7 @@
       "contentUrl": "variables.csv",
       "encodingFormat": "text/csv",
       "name": "variables.csv",
-      "sha256": "3114becc16dbb0dc726d9056a2691fd8f514981ef15efe1c6c452cbce7325139"
+      "sha256": "a420d10ecdd4a849b761da29eba4cff78dc1be8222a77e97f0c9d30ddfd727e1"
     },
     {
       "@id": "treatments.csv",
@@ -237,7 +247,7 @@
       "contentUrl": "actions.csv",
       "encodingFormat": "text/csv",
       "name": "actions.csv",
-      "sha256": "1c970048720cfb435fac511dbab7eb36386575f03e665303cbe45d12f8cee084"
+      "sha256": "7afbb12ff95a96f145d96b6be0b085e31d3f28092dbbd17a15c48ebe3ec76784"
     },
     {
       "@id": "interventions.csv",
@@ -263,7 +273,7 @@
     "@type": "prov:Entity",
     "description": "DiAGRI snapshot; sha256 is the digest of its manifest.json.",
     "identifier": "snap_0004",
-    "sha256": "a28bb41acaca1545b9311ae1aa9b3f7b1890815a8ca8f15c08c93876f65c9d41"
+    "sha256": "953b0b517b4a1b3af5ed4d4ceb3b140d0e260abf7e9eb5ba7372caf919a792d0"
   },
   "prov:wasGeneratedBy": {
     "@type": "prov:Activity",
@@ -442,6 +452,21 @@
           "source": {
             "extract": {
               "column": "mapped"
+            },
+            "fileObject": {
+              "@id": "variables.csv"
+            }
+          }
+        },
+        {
+          "@id": "variables/local",
+          "@type": "cr:Field",
+          "dataType": "sc:Boolean",
+          "description": "True when this variable is defined only in this deployment's local catalog, not in a released catalog.toml.",
+          "name": "local",
+          "source": {
+            "extract": {
+              "column": "local"
             },
             "fileObject": {
               "@id": "variables.csv"
@@ -1643,6 +1668,21 @@
           }
         },
         {
+          "@id": "actions/outlet",
+          "@type": "cr:Field",
+          "dataType": "sc:Integer",
+          "description": "Power outlet this request switched; planned_level 1 is on, 0 is off. Empty for a level write.",
+          "name": "outlet",
+          "source": {
+            "extract": {
+              "column": "outlet"
+            },
+            "fileObject": {
+              "@id": "actions.csv"
+            }
+          }
+        },
+        {
           "@id": "actions/state",
           "@type": "cr:Field",
           "dataType": "sc:Text",
@@ -1676,7 +1716,7 @@
           "@id": "actions/planned_level",
           "@type": "cr:Field",
           "dataType": "sc:Integer",
-          "description": "Level the request asked for. Empty when not a level.",
+          "description": "Level the request asked for (1 on, 0 off for an outlet switch). Empty when not a level.",
           "name": "planned_level",
           "source": {
             "extract": {

@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 from growbridge.archive.models import Channel
+from growbridge.control.rights import rules_below_minimum
 from growbridge.executor.engine import TickReport, WriteRefusal
 from growbridge.planning.writes import needs_device_writes
 from growbridge.workflow.states import StageState
@@ -39,10 +40,40 @@ _CHANNELS = frozenset(channel.value for channel in Channel)
 _RESTART_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
 
 
+SAFETY_KIND = "safety_below_minimum"
+SAFETY_KEY = "safety"
+
+
+def safety_minimum_step(runtime: Any) -> None:
+    """One critical alert while the safety set in force has a rule the controller would not hold
+    (design 2026-12-07-exhaust-minimum): its protection write would be refused, with no stage to
+    raise ``write_refused`` for it. A set approved before the minimum was stated is the case;
+    approval refuses new ones. Closes once a corrected set is in force."""
+    minimums = runtime.control.capabilities().min_running_levels
+    low = rules_below_minimum(runtime.control.safety(), minimums)
+    already = any(alert.kind == SAFETY_KIND for alert in runtime.book.open())
+    if not low:
+        if already:
+            runtime.resolve_alert(SAFETY_KIND, SAFETY_KEY)
+        return
+    channel = low[0].action.channel
+    names = [rule.id for rule in low]
+    params = {"names": names, "channel": channel.value, "min": minimums[channel]}
+    message = (
+        f"Safety rules {', '.join(names)} set {channel.value} below the controller's "
+        f"minimum {params['min']}: their protection writes would be refused"
+    )
+    if not already:
+        log.warning("%s", message)
+    runtime.alert(SAFETY_KIND, SAFETY_KEY, message, "critical", code=SAFETY_KIND, params=params)
+
+
 async def execute_step(runtime: Any) -> TickReport:
-    """The runtime's executor step: tick, then turn lasting refusals into alerts."""
+    """The runtime's executor step: tick, then turn lasting refusals into alerts, and flag safety
+    rules whose protection writes would be refused (``safety_minimum_step``)."""
     report = await runtime.executor.tick()
     refusal_alerts(runtime, report)
+    safety_minimum_step(runtime)
     return report
 
 

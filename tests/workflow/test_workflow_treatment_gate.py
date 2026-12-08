@@ -3,7 +3,7 @@ the planner among the model roles may file a run sheet."""
 
 import pytest
 
-from growbridge.archive.models import Channel, TimedAction, Treatment
+from growbridge.archive.models import Channel, ManualTask, TimedAction, Treatment
 from growbridge.ports import Actor, Denied
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workflow.service import WorkflowService
@@ -32,6 +32,26 @@ async def test_a_sheet_that_skips_the_rounds_treatment_is_not_saved(checked):
 
     assert ("treatment_not_applied", True) in codes(findings)
     assert checked.svc.store.find_stage("stage-1") is None
+
+
+async def test_a_sheet_without_a_measurement_task_is_saved_with_a_hint(checked):
+    round_id = await checked.design()  # make_protocol's endpoint is measured by hand
+
+    findings = checked.svc.submit_run_sheet(round_id, checked.sheet(timed_actions=HIGH), checked.op)
+
+    assert ("measurement_task_missing", False) in codes(findings)
+    assert checked.svc.store.find_stage("stage-1") is not None
+    assert ("measurement_task_missing", False) in codes(checked.svc.revalidate("stage-1"))
+
+
+async def test_a_sheet_with_a_measurement_task_has_no_such_hint(checked):
+    round_id = await checked.design()
+    measure = (ManualTask(id="canopy", kind="measurement", at="10:00"),)
+    sheet = checked.sheet(timed_actions=HIGH, manual_tasks=measure)
+
+    findings = checked.svc.submit_run_sheet(round_id, sheet, checked.op)
+
+    assert "measurement_task_missing" not in [code for code, _ in codes(findings)]
 
 
 async def test_a_sheet_that_applies_the_rounds_treatment_is_saved(checked):

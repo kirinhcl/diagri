@@ -18,7 +18,7 @@ from growbridge.archive.readings import bucketed_samples
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook
 from growbridge.outlets import with_powered_light
-from growbridge.ports import Actor, ControlPort, Denied
+from growbridge.ports import Actor, Capabilities, ControlPort, Denied
 from growbridge.workbench.planned import planned_series
 from growbridge.workflow.access import Access
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
@@ -174,6 +174,11 @@ class EnvironmentView:
         return self.full or self.access.sees_alert(self.actor, alert)
 
 
+def _minimums(caps: Capabilities) -> dict[str, int]:
+    """The controller's minimum running level per channel (design 2026-12-07-exhaust-minimum)."""
+    return {channel.value: level for channel, level in caps.min_running_levels.items()}
+
+
 def add_environment_routes(
     router: APIRouter,
     operator,
@@ -194,6 +199,7 @@ def add_environment_routes(
         caps = control.capabilities()
         return {
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
+            "min_running_levels": _minimums(caps),
             "sensors": caps.sensors,
             "max_pump_seconds": max_pump_seconds,
         }
@@ -222,6 +228,7 @@ def add_environment_routes(
             "stage": view.stage(active_stage(workflow, now, window)),
             "sensors": caps.sensors,
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
+            "min_running_levels": _minimums(caps),
             "alerts": severities,
             "readings": powered_readings(
                 bucketed_samples(archive.db, None, since, now, points), caps.light_power_outlet

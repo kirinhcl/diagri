@@ -167,6 +167,16 @@ def test_triggers_lose_their_notes():
     assert rows.rows[0]["operator"] == P("alice") and rows.rows[0]["state"] == "confirmed"
 
 
+def test_an_outlet_switch_names_its_outlet():
+    switched = action("o1", channel="exhaust", planned_level=1, confirmed_level=1, outlet=2)
+    rows = action_rows([switched, action("a1")], P).rows
+
+    assert (rows[0]["channel"], rows[0]["outlet"], rows[0]["planned_level"]) == ("exhaust", 2, 1)
+    assert rows[1]["outlet"] is None
+    assert list(rows[0]).index("outlet") == list(rows[0]).index("channel") + 1
+    assert [c.name for c in table("actions.csv").columns][1:3] == ["channel", "outlet"]
+
+
 def test_intervention_detail_is_canonical_json():
     (row,) = intervention_rows(
         [

@@ -124,10 +124,12 @@ _register(
 )
 _register("right_held", ("right_held", ("device_id", "stage_id")))
 _register("param", ("restore_invalid", ("detail",)))
+_register("param", ("outlet_not_switchable", ("outlet", "role")))
 _register(
     "scope",
     ("right_channel", ("right_id", "channel")),
     ("right_value", ("right_id", "channel", "level")),
+    ("level_below_minimum", ("channel", "level", "min")),
     ("right_binding", ("right_id", "stage_id")),
     ("right_incomplete", ("right_id",)),
     ("irrigation_seconds_range", ("seconds", "max_seconds")),
@@ -157,6 +159,7 @@ _register(
     "approval_invalid",
     ("safety_needs_approver", ()),
     ("safety_unknown_sensors", ("sensors",)),
+    ("safety_below_minimum", ("names", "channel", "min")),
 )
 _register("state", ("safety_version_not_above", ("version", "current_version")))
 
@@ -359,6 +362,14 @@ _register(
     ("relation_note_required", ()),
 )
 
+# --- catalog proposals (vocab/desk.py, via workbench/catalog.py) -------------------------------
+_register("param", ("catalog_proposal_invalid", ("problems",)))
+_register(
+    "state",
+    ("catalog_id_taken", ("variable_id",)),
+    ("catalog_proposal_not_pending", ("proposal_id", "state")),
+)
+
 # --- a round's conclusion as a card (research/round_cards.py) ----------------------------------
 _register(
     "state",
@@ -402,6 +413,13 @@ _register(
     ("device_test_running", ("greenhouse_id", "channel")),
     ("device_test_unsettled", ("greenhouse_id", "test_id")),
     ("device_test_protected", ("greenhouse_id", "channel")),
+    ("devices_not_local", ("greenhouse_id",)),
+    ("devices_stage_running", ("greenhouse_id", "stage_id")),
+    ("devices_not_idle", ("greenhouse_id",)),
+    ("hand_not_taken", ("greenhouse_id",)),
+    ("hand_taken", ("greenhouse_id",)),
+    ("devices_protected", ("greenhouse_id", "channel")),
+    ("hand_open", ("greenhouse_id",)),
 )
 _register(
     "param",

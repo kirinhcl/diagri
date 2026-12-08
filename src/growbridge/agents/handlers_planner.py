@@ -145,7 +145,7 @@ def build_planner_tools(deps: Deps) -> list[Tool]:
     return [
         Tool(
             "get_device_capabilities",
-            "Read sensors, channels and level ranges.",
+            "Read sensors, channels, level ranges and the controller's minimum running levels.",
             NoInput,
             capabilities,
         ),

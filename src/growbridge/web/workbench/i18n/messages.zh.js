@@ -56,6 +56,8 @@ export default {
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
   "msg.alert.write_refused": "阶段的写入被拒绝：{refusal}。通道：{channel}。",
   "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制并重启服务）；该通道再次写入成功后告警会自动关闭。启动时针对所有通道产生的那条告警，在设备控制打开后的下一次启动时关闭。",
+  "msg.alert.safety_below_minimum": "已批准的安全规则把档位设在控制器不保持的范围：{names}。{channel}只从{min}起运行，所以这些保护写入会被拒绝。",
+  "msg.alert.safety_below_minimum.action": "批准一套规则档位为 0（关）或不低于{min}的安全设置；它生效后告警会自动关闭。",
   "msg.alert.auto_resume_pending": "阶段因断网、读数过期或重启而暂停；设备连续可达 {window_seconds} 后会自动恢复。",
   "msg.alert.auto_resume_pending.action": "如果要让它保持暂停，请在阶段页点“人工接管”。",
   "msg.alert.auto_resume_blocked": "阶段因断网、读数过期或重启而暂停；在满足这一条件之前不会自动恢复：{condition}。",
@@ -102,6 +104,10 @@ export default {
     "{source_kind}{source}把{channel}设为{level}，超出设备接受的范围（{min}到{max}）。",
   "msg.finding.level_range.action":
     "改成这个范围内的档位。",
+  "msg.finding.level_below_minimum":
+    "{source_kind}{source}把{channel}设为{level}，但控制器只从{min}起运行它：实际会以{min}运行，阶段会暂停。",
+  "msg.finding.level_below_minimum.action":
+    "改成 0（关）或{min}到{max}之间的档位。",
   "msg.finding.pump_device_owned":
     "运行单把水泵留给设备的定时器，或者没写水泵，但水泵必须由主机控制。",
   "msg.finding.pump_device_owned.action":
@@ -266,6 +272,10 @@ export default {
     "运行单没有实现协议里的任何一个处理（{treatments}）。",
   "msg.finding.treatment_not_applied.none.action":
     "为这一轮需要的处理的每个档位加上定时动作。",
+  "msg.finding.measurement_task_missing":
+    "协议要人工记录{variables}，但运行单里没有测量任务，所以这一阶段不会记录它的数值。",
+  "msg.finding.measurement_task_missing.action":
+    "在协议测量它的时间加一个测量任务；拍照任务不记录数值。",
   "msg.receipt.not_sent": "指令没有发出去，设备没有变化。",
   "msg.receipt.not_sent.action": "检查连接后重试。",
   "msg.receipt.device_rejected": "设备拒收了指令，设备没有变化。",
@@ -302,6 +312,9 @@ export default {
   "msg.receipt.settled_not_applied":
     "读回发现{channel}在{level}，模式是 {mode}，指令没有生效。",
   "msg.receipt.settled_not_applied.action": "需要的话重新提交。",
+  "msg.receipt.outlet_settled_applied": "读回确认电源插座 O{outlet} 已按要求开关，指令已生效。",
+  "msg.receipt.outlet_settled_not_applied": "读回发现电源插座 O{outlet} 没有按要求开关，指令没有生效。",
+  "msg.receipt.outlet_settled_not_applied.action": "检查一下这个插座，需要的话再开关一次。",
   "msg.task_end.handover": "控制权交接了，浇水提前结束。",
   "msg.task_end.protection_write": "安全保护接管了{channel}，浇水提前结束。",
   "msg.task_end.protection_write.action": "查一下保护为什么动作。",
@@ -309,6 +322,7 @@ export default {
   "msg.task_end.pump_off_interlock.action": "查一下联锁为什么动作。",
   "msg.task_end.pump_off_watchdog": "水泵看门狗关了水泵，浇水提前结束。",
   "msg.task_end.pump_off_watchdog.action": "查一下看门狗为什么动作。",
+  "msg.task_end.pump_off_command": "一条关闭水泵的指令让浇水提前结束了。",
   "msg.task_end.edge_pump_off": "边缘设备与服务器断开时，于 {off_at}（边缘设备的时钟）关了水泵，浇水提前结束。",
   "msg.task_end.edge_pump_off.action": "检查到边缘设备的连接；植物需要的话手动补浇。",
   "msg.task_end.pump_off_unconfirmed": "没有确认水泵已关，水泵可能还开着；联锁已锁住水泵。",

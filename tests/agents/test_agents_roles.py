@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
@@ -74,6 +75,13 @@ def test_the_auditor_prompt_points_to_the_tools_that_hold_history_and_interventi
     assert "get_stage_records for the run sheet, the manual tasks and their records" in lines
 
 
+def test_the_planner_plans_a_minimum_channel_off_or_at_its_minimum():
+    lines = " ".join(PLANNER.system.split())
+
+    assert "min_running_levels" in lines
+    assert "plan 0 (off) or a level at or above it" in lines
+
+
 @pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
 def test_every_role_carries_the_writing_rules(role):
     for phrase in ("language", "epoch seconds", "what the operator should do", "in your own words"):
@@ -90,3 +98,37 @@ def test_publish_and_finding_fields_describe_operator_text():
         assert "operator" in publish[name].get("description", "")
     for name in ("summary", "evidence"):
         assert "operator" in finding[name].get("description", "")
+
+
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
+def test_a_protocol_is_called_by_the_name_its_record_gives(role):
+    lines = " ".join(role.system.split())
+
+    # an example name in the prompt was copied as the name of a real protocol
+    assert re.search(r"protocol ['\u2018\u201c\"][A-Z]", lines) is None
+    assert 'a protocol by the "protocol_name" its round carries' in lines
+
+
+def test_the_planner_records_a_hand_measured_variable_with_a_measurement_task():
+    lines = " ".join(PLANNER.system.split())
+
+    assert 'context "variables"' in lines and 'kind "manual"' in lines
+    assert 'needs a manual task of kind "measurement"' in lines
+    assert "even when the value is worked out from images" in lines
+    assert "a photo task records no value" in lines
+
+
+@pytest.mark.parametrize("tool", ["validate_run_sheet", "save_plan_draft"])
+def test_the_run_sheet_schema_says_what_each_manual_task_kind_records(tool):
+    from growbridge.agents.handlers_common import DraftInput
+    from growbridge.agents.handlers_planner import ValidateInput
+    from growbridge.agents.tools import input_schema
+
+    model = {"validate_run_sheet": ValidateInput, "save_plan_draft": DraftInput}[tool]
+    sheet = input_schema(model)["properties"]["run_sheet"]
+    kind = sheet["properties"]["manual_tasks"]["items"]["properties"]["kind"]
+    text = " ".join(kind["description"].split())
+
+    assert kind["enum"] == ["irrigation", "measurement", "photo"]
+    assert '"measurement"' in text and "protocol variable" in text
+    assert '"photo"' in text and "records no value" in text

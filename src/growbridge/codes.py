@@ -56,6 +56,7 @@ CODES: dict[str, dict[str, Code]] = {
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
         "write_refused": Code(("stage_id", "channel", "refusal", "cause")),
+        "safety_below_minimum": Code(("names", "channel", "min")),
         "auto_resume_pending": Code(("stage_id", "reason", "window_seconds")),
         # a pause notice a local switch blocks; condition: readiness.switch_off's name
         "auto_resume_blocked": Code(("stage_id", "reason", "condition")),
@@ -80,6 +81,7 @@ CODES: dict[str, dict[str, Code]] = {
         "device_owned_write": Code(("source_kind", "source", "channel")),
         "pump_action": Code(("source_kind", "source")),
         "level_range": Code(("source_kind", "source", "channel", "level", "min", "max")),
+        "level_below_minimum": Code(("source_kind", "source", "channel", "level", "min", "max")),
         "pump_device_owned": Code(),
         "unknown_sensor": Code(("rule", "sensor")),
         "unit_mismatch": Code(("rule", "sensor", "device_unit", "rule_unit")),
@@ -130,6 +132,8 @@ CODES: dict[str, dict[str, Code]] = {
         "seed_mismatch.differs": Code(),
         "treatment_not_applied": Code(("round", "treatment", "treatment_id", "problems")),
         "treatment_not_applied.none": Code(("round", "treatments", "treatment_ids")),
+        # variables: {"label_en", "label_zh"} each, so the console names them in its language
+        "measurement_task_missing": Code(("variables", "variable_ids")),
     },
     "receipt": {
         "not_sent": Code(),
@@ -152,12 +156,15 @@ CODES: dict[str, dict[str, Code]] = {
         "pump_off_unconfirmed": Code(),
         "settled_applied": Code(("channel", "level"), action=False),
         "settled_not_applied": Code(("channel", "level", "mode")),
+        "outlet_settled_applied": Code(("outlet",), action=False),
+        "outlet_settled_not_applied": Code(("outlet",)),
     },
     "task_end": {
         "handover": Code(action=False),
         "protection_write": Code(("channel",)),
         "pump_off_interlock": Code(),
         "pump_off_watchdog": Code(),
+        "pump_off_command": Code(action=False),  # a pump-off write ended the run
         "edge_pump_off": Code(("off_at",)),  # the edge's pump-off when its session ended
         "pump_off_unconfirmed": Code(),  # the pump may still be on; the interlock holds it
         "not_confirmed": Code(("action_state",)),

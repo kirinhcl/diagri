@@ -25,6 +25,8 @@ from growbridge.dataset.source import ExportRefused, SnapshotData, read_snapshot
 from growbridge.research import holdout as holdout_module
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.vocab import Catalog, packaged_catalog
+from growbridge.vocab.merge import merged_catalog
+from growbridge.vocab.proposals import read_confirmed_entries
 from growbridge.workflow import store as workflow_store
 from growbridge.workflow.store import WorkflowStore
 
@@ -227,7 +229,8 @@ def _inputs(
     data_dir: Path, snapshot_id: str, dbs: Mapping[str, Database], extra: Mapping[str, object]
 ) -> ExportInputs:
     archive = Archive(dbs["archive"], data_dir / "archive", SystemClock())
-    holdouts = HoldoutRegistry(dbs["agents"], SystemClock(), None, packaged_catalog())
+    catalog = merged_catalog(packaged_catalog(), read_confirmed_entries(dbs["workflow"])).catalog
+    holdouts = HoldoutRegistry(dbs["agents"], SystemClock(), None, catalog)
     key = load_or_create_key(data_dir / "export" / "pseudonym.key")
     return assemble_inputs(
         archive,
@@ -235,6 +238,7 @@ def _inputs(
         holdouts,
         Pseudonymizer(key),
         snapshot_id,
+        catalog=catalog,
         **extra,  # type: ignore[arg-type]
     )
 
