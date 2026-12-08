@@ -1,0 +1,77 @@
+import pytest
+
+from growbridge.vocab.catalog import CatalogError, load_catalog, packaged_catalog
+from growbridge.vocab.proposal_checks import proposal_problems, proposed_entry
+
+OK = {
+    "id": "leaf_spad",
+    "kind": "manual",
+    "label_en": "Leaf SPAD",
+    "label_zh": "叶片 SPAD",
+    "quantity": "score",
+    "unit": "1",
+    "method": "SPAD-502, three readings",
+    "min": 0,
+    "max": 80,
+}
+
+TOML_WITH_A_MANUAL_ENTRY_AND_NO_METHOD = """
+version = 1
+
+[[variable]]
+id = "x_var"
+kind = "manual"
+label_en = "X"
+label_zh = "X"
+quantity = "score"
+unit = "1"
+"""
+
+
+def codes(fields, taken=()):
+    return {(p.field, p.code) for p in proposal_problems(fields, packaged_catalog(), taken)}
+
+
+def test_a_good_manual_entry_has_no_problems():
+    assert codes(OK) == set()
+    assert proposed_entry({**OK, "label_en": "  Leaf SPAD "}).label_en == "Leaf SPAD"
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"kind": "factor"}, ("kind", "factor_deferred")),
+        ({"kind": "sensor"}, ("kind", "kind_not_allowed")),
+        ({"id": "Leaf_SPAD"}, ("id", "id_format")),
+        ({"id": "叶绿素"}, ("id", "id_format")),
+        ({"id": "temp"}, ("id", "id_taken")),  # a sensor alias
+        ({"id": "canopy_area_growth"}, ("id", "id_taken")),
+        ({"quantity": "colour"}, ("quantity", "quantity_unknown")),
+        ({"method": "  "}, ("method", "method_required")),
+        ({"min": 90}, ("max", "min_above_max")),
+        ({"min": "low"}, ("min", "not_a_number")),
+        ({"unit": "cm 2"}, ("unit", "unit_spaces")),
+        ({"unit": "C"}, ("unit", "unit_alias")),
+        ({"label_zh": ""}, ("label_zh", "required")),
+        ({"label_en": "x" * 81}, ("label_en", "too_long")),
+        ({"method": "m" * 501}, ("method", "too_long")),
+        ({"unit": "u" * 33}, ("unit", "too_long")),
+    ],
+)
+def test_each_problem_names_its_field(change, expected):
+    assert expected in codes({**OK, **change})
+
+
+def test_an_id_a_confirmed_proposal_holds_is_taken():
+    assert ("id", "id_taken") in codes(OK, taken={"leaf_spad"})
+
+
+def test_problems_come_in_field_order():
+    found = proposal_problems({**OK, "unit": "C", "id": "Bad Id"}, packaged_catalog())
+    assert [p.field for p in found] == ["id", "unit"]
+    assert found[0].code == "id_format"
+
+
+def test_load_catalog_messages_are_unchanged():
+    with pytest.raises(CatalogError, match="x_var: a manual entry needs a method"):
+        load_catalog(TOML_WITH_A_MANUAL_ENTRY_AND_NO_METHOD)
