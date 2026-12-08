@@ -158,6 +158,9 @@ class WorkflowService(StageRecovery):
                 f": {conflict.detail}" if conflict.detail else "",
             )
         self.catalog = merge.catalog  # replaced whole when an entry is confirmed
+        # The desk installs a confirmed entry's catalog by rebinding self.catalog. Confirms run on
+        # the event loop (the workbench routes are async); never call one from a worker thread, or
+        # a reader on the loop could see the catalog change in the middle of its work.
         self.catalog_desk = CatalogDesk(
             self.catalog_proposals, self.base_catalog, lambda c: setattr(self, "catalog", c)
         )
