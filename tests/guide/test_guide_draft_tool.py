@@ -158,6 +158,37 @@ def test_tents_get_numbered_units_and_take_the_count_as_rounds(catalog):
     assert scale.answer["rounds"] == 34 and scale.answer["blocks"] is None
 
 
+def test_one_tent_side_by_side_for_two_treatments_is_dropped(catalog):
+    # a guide draft gave this on the server: tents with one tent for a 12 h vs 20 h study, which
+    # only failed when the sheet was saved ("a positive multiple of the treatments")
+    blocks, _ = read(variant(scale={"layout": "tents", "unit_count": 1}), catalog)
+    assert blocks["scale"].answer is None
+    assert "multiple of the 2 treatments" in blocks["scale"].dropped
+    assert "series" in blocks["scale"].dropped
+    for step in ("question", "treatments", "measures", "analysis"):
+        assert blocks[step].answer is not None
+
+
+def test_tents_are_checked_against_kept_treatments(catalog):
+    three = copy.deepcopy(FULL["treatments"])
+    top = {"id": "top", "name": "Top", "description": "", "factors": {"light": 450}}
+    three["treatments"].append(top)
+    del three["reason"]
+    kept = {"kept": frozenset({"treatments"}), "kept_treatments": three}
+    uneven = read(variant(scale={"layout": "tents", "unit_count": 2}), catalog, **kept)[0]["scale"]
+    assert uneven.answer is None and "multiple of the 3 treatments" in uneven.dropped
+    even = read(variant(scale={"layout": "tents", "unit_count": 3}), catalog, **kept)[0]["scale"]
+    assert even.answer["units"] == ["tent-1", "tent-2", "tent-3"]
+
+
+def test_tents_are_not_checked_against_dropped_treatments(catalog):
+    raw = variant(scale={"layout": "tents", "unit_count": 1})
+    raw["treatments"]["treatments"][0]["factors"] = {"nutrient_ec": 2.0}
+    blocks, _ = read(raw, catalog)
+    assert blocks["treatments"].dropped
+    assert blocks["scale"].answer["units"] == ["tent-1"]
+
+
 def test_the_drafted_scale_is_sized_by_code_from_the_sd_the_model_estimates(catalog):
     scale = read(FULL, catalog)[0]["scale"]
     # paired blocks, effect 0.5, sd 1.0, alpha 0.05, power 0.8: estimate_sample_size gives 34

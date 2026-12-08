@@ -472,6 +472,23 @@ def test_a_kept_analysis_sizes_the_drafted_scale(bench, operator, sid, raw):
     assert block_events(bench, sid)["scale"]["sizing"] == sizing  # recorded for provenance
 
 
+TWO_TENTS = {**DRAFT, "scale": {**DRAFT["scale"], "layout": "tents", "unit_count": 2}}
+
+
+@pytest.mark.parametrize("raw", [TWO_TENTS])
+def test_kept_treatments_check_the_drafted_tents(bench, operator, sid, raw):
+    questioned(bench, operator, sid)
+    third = {"id": "top", "name": "Light 90", "factors": {"light": 90}}
+    three = {**ANSWERS["treatments"], "treatments": [*ANSWERS["treatments"]["treatments"], third]}
+    assert choose(bench, operator, sid, "treatments", three).status_code == 200
+
+    view = post_draft(bench, operator, sid).json()
+
+    scale = blocks_of(view)["scale"]
+    assert scale["answer"] is None
+    assert "multiple of the 3 treatments" in scale["dropped"]
+
+
 def test_a_drafted_scale_without_an_sd_is_a_pilot(bench, operator, sid):
     questioned(bench, operator, sid)
 

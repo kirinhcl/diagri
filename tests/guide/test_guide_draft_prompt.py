@@ -85,6 +85,12 @@ def test_prompt_asks_for_drafted_entries_by_gap_kind():
     assert "`daily_hours`, quantity `duration`, unit `h/d`, range 0 to 24" in SYSTEM_PROMPT
 
 
+def test_prompt_says_when_tents_side_by_side_fit():
+    # a draft once gave tents with one tent for two treatments, which the sheet refuses
+    assert "`unit_count` a multiple of the number of treatments" in SYSTEM_PROMPT
+    assert "With one tent, use `series`" in SYSTEM_PROMPT
+
+
 def test_prompt_asks_for_an_sd_with_its_basis_and_for_no_counts():
     assert "`sd`" in SYSTEM_PROMPT and "`sd_basis`" in SYSTEM_PROMPT
     assert "Give null when you cannot estimate it" in SYSTEM_PROMPT

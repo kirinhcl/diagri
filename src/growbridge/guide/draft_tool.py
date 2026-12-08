@@ -535,15 +535,33 @@ def _sizing(read: _RawScale, analysis: Mapping[str, Any] | None) -> ScaleSizing:
     return ScaleSizing(**known, count=count, pilot=False)
 
 
+def _even_tents(units: tuple[str, ...], treatments: int | None) -> None:
+    """``ValueError`` when tents side by side cannot hold every treatment equally often in a
+    round, the check the sheet makes when it is saved (``randomize_tents``). Not checked without
+    a count."""
+    if treatments and len(units) % treatments != 0:
+        raise ValueError(
+            f"tents side by side must be a multiple of the {treatments} treatments, not "
+            f"{len(units)}; with one tent, run the treatments in series"
+        )
+
+
 def _scale(
-    raw: Any, catalog: Catalog, declared: frozenset[str], analysis: Mapping[str, Any] | None
+    raw: Any,
+    catalog: Catalog,
+    declared: frozenset[str],
+    analysis: Mapping[str, Any] | None,
+    treatments: int | None = None,
 ) -> DraftBlock:
     read = _RawScale.model_validate(raw)
     sizing = _sizing(read, analysis)
     series = read.layout == "series"
+    units = _units(read.layout, read.unit_count)
+    if not series:
+        _even_tents(units, treatments)
     answer = {
         "layout": read.layout,
-        "units": _units(read.layout, read.unit_count),
+        "units": units,
         "blocks": sizing.count if series else None,
         "rounds": None if series else sizing.count,
         "stages": read.stages,
@@ -566,13 +584,15 @@ def _read_block(
     catalog: Catalog,
     declared: frozenset[str],
     analysis: Mapping[str, Any] | None = None,
+    treatments: int | None = None,
 ) -> DraftBlock:
-    """One drafted block; ``analysis`` is the answer the scale is sized from."""
+    """One drafted block; ``analysis`` is the answer the scale is sized from and ``treatments``
+    the number of treatments its tents are checked against."""
     if raw is None:
         return DraftBlock(dropped=LEFT_OUT)
     try:
         if step == "scale":
-            return _scale(raw, catalog, declared, analysis)
+            return _scale(raw, catalog, declared, analysis, treatments)
         return _READERS[step](raw, catalog, declared)
     except ValueError as exc:
         return DraftBlock(dropped=_cut(str(exc), DROPPED_CHARS))
@@ -617,6 +637,19 @@ def _sized_from(
     return blocks["analysis"].answer
 
 
+def _treatment_count(
+    blocks: Mapping[StepId, DraftBlock],
+    kept: frozenset[StepId],
+    kept_treatments: Mapping[str, Any] | None,
+) -> int | None:
+    """The number of treatments a drafted scale's tents are checked against: the kept ones, else
+    the drafted ones when they passed their checks; ``None`` when neither is known. ``DRAFTED``
+    reads the treatments before the scale."""
+    answer = kept_treatments if "treatments" in kept else blocks["treatments"].answer
+    treatments = (answer or {}).get("treatments")
+    return len(treatments) if treatments else None
+
+
 def read_draft(
     raw: Mapping[str, Any],
     *,
@@ -626,11 +659,13 @@ def read_draft(
     catalog: Catalog,
     declared_before: frozenset[str],
     kept_analysis: Mapping[str, Any] | None = None,
+    kept_treatments: Mapping[str, Any] | None = None,
 ) -> tuple[dict[StepId, DraftBlock], CropDraft | None]:
     """One checked block per drafted step, and the crop the model proposed (``None`` when it
     gave none or an unreadable one). A dropped block keeps what the model sent for it. The scale
-    is sized from ``kept_analysis`` when the analysis is kept, else from the drafted analysis.
-    ``ValueError`` when ``raw`` is not an object."""
+    is sized from ``kept_analysis`` when the analysis is kept, else from the drafted analysis,
+    and its tents are checked against ``kept_treatments`` when the treatments are kept, else
+    against the drafted treatments. ``ValueError`` when ``raw`` is not an object."""
     if not isinstance(raw, Mapping):
         raise ValueError("a draft is an object")
     blocks: dict[StepId, DraftBlock] = {}
@@ -641,7 +676,9 @@ def read_draft(
         elif step in kept:
             blocks[step] = DraftBlock(kept=True)
         else:
-            analysis = _sized_from(blocks, kept, kept_analysis) if step == "scale" else None
-            read = _read_block(step, raw.get(step), catalog, declared_before, analysis)
+            scale = step == "scale"
+            analysis = _sized_from(blocks, kept, kept_analysis) if scale else None
+            count = _treatment_count(blocks, kept, kept_treatments) if scale else None
+            read = _read_block(step, raw.get(step), catalog, declared_before, analysis, count)
             blocks[step] = with_raw(read, raw.get(step))
     return blocks, _read_crop(raw.get("crop"))
