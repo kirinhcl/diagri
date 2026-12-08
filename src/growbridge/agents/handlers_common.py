@@ -115,7 +115,7 @@ def check_sheet(deps: Deps, sheet: RunSheet, round_id: str | None = None) -> tup
         return own  # the workflow refuses an unknown protocol on submission
     number = None if round_id is None else store.round_number(round_id)
     measured = check_measurement_tasks(sheet, protocol, deps.workflow.catalog)
-    return (*own, *check_treatment(sheet, protocol, number), *measured)
+    return (*own, *check_treatment(sheet, protocol, number, deps.workflow.catalog), *measured)
 
 
 def submit_draft(deps: Deps, role: str, data: DraftInput) -> dict:

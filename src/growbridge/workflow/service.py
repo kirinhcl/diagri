@@ -273,7 +273,7 @@ class WorkflowService(StageRecovery):
             raise denials.record_not_found("protocol", rnd.protocol_id, message)
         number = self.store.round_number(round_id)
         measured = check_measurement_tasks(run_sheet, protocol, self.catalog)
-        return (*own, *check_treatment(run_sheet, protocol, number), *measured)
+        return (*own, *check_treatment(run_sheet, protocol, number, self.catalog), *measured)
 
     def _add_stage(self, rnd: RoundRow, sheet: RunSheet) -> None:
         if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:

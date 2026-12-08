@@ -23,9 +23,12 @@ from growbridge.archive.models import (
     Treatment,
 )
 from growbridge.outlets import light_powered
+from growbridge.planning.daily_hours import TOLERANCE_MINUTES, minutes_on
 from growbridge.planning.findings import block as _block
 from growbridge.planning.findings import treatment_name
+from growbridge.planning.requirements import requirements
 from growbridge.ports import Finding
+from growbridge.vocab import Catalog
 
 OFF = 0
 CHANNELS = frozenset(c.value for c in Channel)
@@ -65,11 +68,25 @@ def unit_of(
     return next((a for a in in_round if a.unit == position), None)
 
 
-Problem = dict[str, object]  # {kind, channel, level, other}: what the console words per kind
+# {kind, channel, level, other}, plus {hours, wanted} for daily_hours: what the console words
+Problem = dict[str, object]
 
 
 def _problem(kind: str, channel: Channel, level: int | None, other: int | None = None) -> Problem:
     return {"kind": kind, "channel": channel.value, "level": level, "other": other}
+
+
+def _hours_problems(sheet: RunSheet, channel: Channel, wanted: float) -> list[Problem]:
+    """The sheet's hours a day for ``channel`` against ``wanted``. The light's power outlet is
+    not looked at here, as the level check does not either; only recorded samples show it."""
+    plan = sheet.plan(channel)
+    if plan is None or plan.ownership is not Ownership.HOST:
+        return [_problem("not_host", channel, None)]
+    on = minutes_on([t for t in sheet.timed_actions if t.channel is channel])
+    if abs(on - wanted * 60) <= TOLERANCE_MINUTES:
+        return []
+    problem = _problem("daily_hours", channel, None)
+    return [{**problem, "hours": on / 60, "wanted": float(wanted)}]
 
 
 def _problems(sheet: RunSheet, channel: Channel, level: int) -> list[Problem]:
@@ -83,11 +100,23 @@ def _problems(sheet: RunSheet, channel: Channel, level: int) -> list[Problem]:
     return [_problem("other_levels", channel, level, w) for w in other]
 
 
-def applies(sheet: RunSheet, treatment: Treatment) -> list[Problem]:
+def applies(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None = None) -> list[Problem]:
     """Why ``sheet`` does not apply ``treatment``; empty when it does."""
-    return [
-        p for channel, level in levels(treatment).items() for p in _problems(sheet, channel, level)
-    ]
+    found: list[Problem] = []
+    for need in requirements(treatment, catalog):
+        if need.measure == "level":
+            found += _problems(sheet, need.channel, int(need.value))
+        else:
+            found += _hours_problems(sheet, need.channel, need.value)
+    seen: set[str] = set()
+    unique: list[Problem] = []
+    for problem in found:  # one light that is not host-controlled is one problem, not two
+        if problem["kind"] == "not_host":
+            if problem["channel"] in seen:
+                continue
+            seen.add(str(problem["channel"]))
+        unique.append(problem)
+    return unique
 
 
 def _problem_texts(problems: list[Problem]) -> list[str]:
@@ -100,35 +129,45 @@ def _problem_texts(problems: list[Problem]) -> list[str]:
             texts.append(f"{channel} is not host-controlled")
         elif problem["kind"] == "no_action":
             texts.append(f"no timed action sets {channel} to {level}")
+        elif problem["kind"] == "daily_hours":
+            texts.append(
+                f"{channel} is on {problem['hours']:g} h a day, not {problem['wanted']:g} h"
+            )
         else:
             others.setdefault(channel, []).append(problem["other"])
     texts += [f"timed actions also set {channel} to {levels}" for channel, levels in others.items()]
     return texts
 
 
-def _describe(treatment: Treatment) -> str:
-    fixed = ", ".join(f"{c.value} {v}" for c, v in levels(treatment).items())
+def _describe(treatment: Treatment, catalog: Catalog | None = None) -> str:
+    fixed = ", ".join(
+        f"{n.factor} {int(n.value)}" if n.measure == "level" else f"{n.factor} {n.value:g} h/d"
+        for n in requirements(treatment, catalog)
+    )
     return f"{treatment.id} ({fixed})"
 
 
 def check_treatment(
-    sheet: RunSheet, protocol: ResearchProtocol, round_number: int | None
+    sheet: RunSheet,
+    protocol: ResearchProtocol,
+    round_number: int | None,
+    catalog: Catalog | None = None,
 ) -> tuple[Finding, ...]:
     """Blocking when the sheet does not apply the round's treatment, or, when the round has no
     single allocation, none of the protocol's treatments. Nothing to check (no treatment fixes a
     level, or the round's own treatment fixes none): no finding."""
-    checkable: Iterable[Treatment] = [t for t in protocol.treatments if levels(t)]
+    checkable: Iterable[Treatment] = [t for t in protocol.treatments if requirements(t, catalog)]
     if not checkable:
         return ()
     expected = allocated(protocol, round_number)
-    if expected is not None and not levels(expected):
+    if expected is not None and not requirements(expected, catalog):
         return ()
     if expected is not None:
-        problems = applies(sheet, expected)
+        problems = applies(sheet, expected, catalog)
         if not problems:
             return ()
         message = (
-            f"protocol round {round_number} is allocated treatment {_describe(expected)}: "
+            f"protocol round {round_number} is allocated treatment {_describe(expected, catalog)}: "
             + "; ".join(_problem_texts(problems))
         )
         finding = _block(
@@ -140,9 +179,9 @@ def check_treatment(
             problems=problems,
         )
         return (finding,)
-    if any(not applies(sheet, t) for t in checkable):
+    if any(not applies(sheet, t, catalog) for t in checkable):
         return ()
-    names = ", ".join(_describe(t) for t in checkable)
+    names = ", ".join(_describe(t, catalog) for t in checkable)
     message = f"the sheet applies none of the protocol's treatments: {names}"
     none = _block(
         "treatment_not_applied",
