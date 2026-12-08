@@ -664,7 +664,7 @@ def build_runtime(
         unreadable.append(settings.backup_dir)
     sandbox = make_runtime_sandbox(unreadable)
     outcomes = project_outcomes(  # a holdout may only be registered before its outcomes exist
-        archive.batch_metrics, flow.store.projects_of_experiment, flow.catalog
+        archive.batch_metrics, flow.store.projects_of_experiment, lambda: flow.catalog
     )
     backups = Backups(
         dict(zip(DATABASES, dbs.values(), strict=True)),
@@ -695,7 +695,7 @@ def build_runtime(
         notes=DeviceNotes(dbs["observer"], clock),
         guide=GuideStore(dbs["workflow"], clock),
         runner=ConfirmatoryRunner(dbs["agents"], clock, sandbox, data_dir / "analysis"),
-        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, flow.catalog),
+        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
         sandbox=sandbox,
         operators=Operators(dbs["workflow"], clock),
         compute=build_compute(
