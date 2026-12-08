@@ -3,11 +3,12 @@ as well as hours a day (final review of device-applied factors)."""
 
 from types import SimpleNamespace
 
+from photoperiod_support import HEL, light_points, photoperiod_catalog, timed
+
 from growbridge.agents import handlers_report
 from growbridge.archive.models import Treatment
 from growbridge.planning.treatment import delivered, delivered_hours, unread, unread_hours
 from growbridge.vocab import load_catalog, packaged_text
-from photoperiod_support import HEL, light_points, photoperiod_catalog, timed
 
 FACTORS_TOML = """
 [[variable]]
