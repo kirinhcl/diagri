@@ -245,7 +245,8 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `notify_unconfigured` | 没有配置任何通知渠道。告警会记录，但不会发出。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `monitor_unconfigured` | 两个心跳 URL 都没有设，主机或运行停了也没有人会被通知。 | 设置 `GROWBRIDGE_HEARTBEAT_HOST_URL` 和 `GROWBRIDGE_HEARTBEAT_RUN_URL`；见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `external_monitor`（键为 `host` 或 `run`） | 心跳或失败信号没有送达。 | 检查监控 URL 和网络；见同一页。 |
-| `model_client`、`task_deadline` | 模型角色没启用，或者某个模型任务超期（监察失败是上面的 `audit_task`）。阶段执行不受影响。 | 检查 SDK 和凭据。超期的任务处于 `needs_attention`：用 `POST /wb/tasks/TASK_ID/end`（写明理由）结束它，或用 `POST /wb/tasks/TASK_ID/retry` 再跑一次。`task_deadline` 告警不会自己关闭：带说明标为已读。 |
+| `model_client` | 模型角色没启用。阶段执行不受影响。 | 检查 SDK 和凭据。 |
+| `task_deadline`（键 = 任务 id） | 某个模型任务到截止时间还没结束，因此被移到 `needs_attention`。警告。只有监察有截止时间（开出后一天），所以这是一次没有跑完的监察：运行中进程停了，或者运行抛出了错误（这时上面的 `audit_task` 也会说）。阶段执行不受影响。 | 看日志和消息里点名的任务。任务不再等人处理时，下一次 tick（一秒内）告警解决：任务已 `ended` 或已完成，或者被移回 `in_progress` 且还能运行（模型角色启用时运行）。任务在 `needs_attention`、或者被移回却不会再运行（调度器每个触发只运行一次任务，一个任务也只会超期一次）时，告警一直开着。用 `POST /wb/tasks/TASK_ID/end`（写明理由）或 `POST /wb/tasks/TASK_ID/retry` 处置；重试会结束原任务，新建一个问题相同、截止时间重新算（一天）、由模型循环运行的任务。两种办法下，告警都在下一次 tick 关闭。重试后又超期，会以新任务的 id 另开一条告警。 |
 | `agent_task`（键 = 任务 id） | 某个监察以外的模型任务失败（代码 `agent_task_failed`），或者结束时需要处理（`agent_task_attention`）。严重。阶段执行不受影响。 | 看日志和消息里点名的任务，检查 SDK 和凭据。任务不再等人处理时，模型循环的下一轮告警解决：任务已 `ended` 或已完成，或者被移回 `in_progress` 且还会再运行。任务在 `needs_attention`、运行失败后仍是 `in_progress`、或者被移回却不会再运行（调度器每个触发只运行一次任务）时，告警一直开着。重试运行后又需要处理，会开一条新告警。`needs_attention` 的任务用 `POST /wb/tasks/TASK_ID/end`（写明理由）或 `POST /wb/tasks/TASK_ID/retry` 处置；重试会结束原任务，新建一个问题相同、由模型循环运行的任务。两种办法下，告警都在下一轮关闭。重试后又需要处理，会以新任务的 id 另开一条告警。 |
 
 **锁存的看门狗告警。** 只要原因还在，`pump_unreadable` 和 `pump_watchdog` 就每 5 分钟重新写入一次。已读标记会保留；但原因还在时手动关掉（在数据库里解决）的告警，会在 5 分钟内作为一条新告警回来，并再发一次通知。应当消除原因，告警随后会自行解决。见[控制与安全模型](Control-and-Safety-Model.md)。
