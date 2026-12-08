@@ -519,6 +519,27 @@ test("a factor left without a level is refused, not dropped", async () => {
   assert.match(text(element), /“Long day”的光周期没有数值/);
 });
 
+test("a treatment added after switching the factor is refused until it has every factor", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  chooseRadio(element, "factor", "photoperiod");
+  byTag(element, "button").find((button) => button.textContent === "加一个处理").dispatchEvent(new Event("click"));
+  const added = byClass(element, "row-group-row")[2];
+  change(named(added, "id")[0], "mid_day");
+  change(named(added, "name")[0], "Mid day");
+  change(named(added, "level")[0], "16");
+  await submit(element);
+  assert.equal(chooseCalls(ctx, "treatments").length, 0);
+  assert.match(text(element), /“Mid day”的光照没有数值/);
+});
+
+test("a treatment whose ID is changed is refused until it has every factor again", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  change(named(element, "id")[1], "long");
+  await submit(element);
+  assert.equal(chooseCalls(ctx, "treatments").length, 0);
+  assert.match(text(element), /“Long day”的光周期没有数值/);
+});
+
 // --- the species lookup in the crop card ------------------------------------------------------------
 
 const LOOKUP_PATH = `${SESSION_PATH}/lookup`;

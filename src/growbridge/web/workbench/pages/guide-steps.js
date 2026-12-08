@@ -309,10 +309,13 @@ function holdColumn(held, texts, factor) {
 
 const levelText = (level) => (level === undefined || level === null ? "" : String(level));
 
-// The first treatment with a factor that holds no number, with that factor; null when every level is a number.
+// The first treatment without a number for a factor, with that factor; null when none is missing. Every treatment
+// needs a number for every factor any treatment has, so a factor is never dropped from a treatment that was added
+// or whose ID was changed after the levels were held.
 function levelMissing(treatments) {
+  const keys = [...new Set(treatments.flatMap((treatment) => Object.keys(treatment.factors)))];
   for (const treatment of treatments) {
-    const key = Object.keys(treatment.factors).find((name) => typeof treatment.factors[name] !== "number");
+    const key = keys.find((name) => typeof treatment.factors[name] !== "number");
     if (key !== undefined) return { treatment, key };
   }
   return null;
