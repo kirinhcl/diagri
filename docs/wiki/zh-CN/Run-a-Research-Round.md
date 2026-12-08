@@ -374,7 +374,18 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 
 报告按它的数据被收集时所在的协议版本来分析，这个版本从它引用的快照所属的轮次读出；快照来自不止一个版本，就以 `param` 被拒绝。那个版本已经冻结脚本时，只要研究 Agent 的 `publish_research_report` 引用的快照里有任何一份的运行状态是 `none` 或 `running`，它就以 `state` 被拒绝。所有运行都结束后，报告才会发布：所有运行都成功、也没有别的原因压低标签时，它可以是确认性的；有一次运行失败，它就是探索性的。没有冻结脚本时一切照旧：报告是探索性的。
 
-读取报告、读取或列出研究任务、处理 `needs_review` 或 `needs_attention` 的任务，都**无路由**。`GET /wb/alerts` 里类型为 `agent_task` 的告警，说明某个模型任务失败了或者需要处理；监察任务对应的是 `audit_task`，警告级，每个阶段一条。
+`GET /wb/alerts` 里类型为 `agent_task` 的告警，说明某个模型任务失败了或者需要处理；监察任务对应的是 `audit_task`，警告级，每个阶段一条。收件箱列出 `needs_attention` 和 `needs_review` 的任务。`needs_attention` 的任务有两种处置办法：
+
+```sh
+# 结束它，写明理由
+curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
+  -H 'Content-Type: application/json' -d '{"reason": "keeping the partial results"}' \
+  "$BASE/wb/tasks/TASK_ID/end"
+# 或者把它的问题作为新任务再跑一次
+curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/wb/tasks/TASK_ID/retry"
+```
+
+两者都要求最近重新认证过。重试的回答里有 `retry_task_id`：新任务，模型循环下一轮就会运行它；原任务的 `agent_task` 告警也在这一轮关闭。读取或列出研究任务、处理 `needs_review` 的任务，都**无路由**。
 
 ## 导出结果
 
@@ -402,6 +413,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 - 列出项目或轮次，读取已保存的研究协议。
 - 只读取调用预算而不设置它。
 - 读取某个研究任务，或列出一个项目的任务。
+- 处置 `needs_review` 的任务：照原样发布报告，或者降低其结论的等级。
 - 读取阶段历史或暂停原因。
 - 撤销审批，给执行中的阶段切换运行单。
 - 给留出数据登记模型，或者给模型打分。

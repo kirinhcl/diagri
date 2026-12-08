@@ -1233,6 +1233,14 @@
       "action": true,
       "of": "state"
     },
+    "task_not_needing_attention": {
+      "params": [
+        "task_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "task_board_conflict": {
       "params": [
         "task_id",
