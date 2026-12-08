@@ -687,3 +687,81 @@ test("a released proposal offers them too, and a withdrawable one offers withdra
   assert.equal(buttonNamed(block(open.element, "measures"), "Confirm"), undefined);
 });
 
+const statusLine = (root, id) => byClass(byClass(root, "guide-gap-entry").find((el) => el.getAttribute("data-entry") === id), "guide-gap-status")[0].textContent;
+const drafted = (root, id) => byClass(root, "guide-gap-entry").find((el) => el.getAttribute("data-entry") === id);
+
+test("an open propose form survives the sheet being drawn again, typing and all, until it is cancelled", async () => {
+  const { element } = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  change(named(block(element, "measures"), "method")[0], "SPAD-502 在第三片叶读五次");
+  await click(buttonNamed(block(element, "measures"), "自己填一个"));
+  change(named(byClass(block(element, "measures"), "guide-gap-form")[1], "id")[0], "own_entry");
+  await click(editButton(element, "crop"));
+  assert.equal(byClass(slotOf(element, "crop"), "guide-card").length, 1, "another block's card opened and the sheet was drawn again");
+  const [mine, own] = byClass(block(element, "measures"), "guide-gap-form").map((holder) => byTag(holder, "form")[0]);
+  assert.equal(named(mine, "method")[0].value, "SPAD-502 在第三片叶读五次");
+  assert.equal(named(mine, "id")[0].value, "leaf_spad");
+  assert.equal(named(own, "id")[0].value, "own_entry");
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  assert.equal(named(byTag(block(element, "measures"), "form")[0], "method")[0].value, "SPAD-502 在第三片叶读五次", "pressing Propose again keeps the open form");
+  await click(buttonNamed(mine, "取消"));
+  await click(byClass(slotOf(element, "crop"), "guide-editor-cancel")[0]);
+  assert.equal(byTag(drafted(element, "leaf_spad"), "form").length, 0, "a cancelled form stays closed when the sheet is drawn again");
+  assert.equal(byTag(block(element, "measures"), "form").length, 1, "the other form is still open");
+});
+
+test("a sent proposal closes its form for good", async () => {
+  const { element } = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  await submit(block(element, "measures"));
+  assert.equal(byTag(block(element, "measures"), "form").length, 0);
+  await click(editButton(element, "crop"));
+  assert.equal(byTag(block(element, "measures"), "form").length, 0);
+});
+
+test("each drafted entry shows the state of its proposal and cannot be proposed twice", async () => {
+  const none = await openSheet({ view: gapView() });
+  assert.equal(statusLine(none.element, "leaf_spad"), "状态：—");
+  assert.ok(buttonNamed(drafted(none.element, "leaf_spad"), "提议"));
+  const pending = await openSheet({ view: gapView({}, [proposalOf("pending")]) });
+  assert.equal(statusLine(pending.element, "leaf_spad"), "状态：待确认");
+  assert.equal(buttonNamed(drafted(pending.element, "leaf_spad"), "提议"), undefined, "no second proposal while one waits");
+  const confirmed = await openSheet({ view: gapView({}, [proposalOf("rejected", { id: "cprop_0" }), proposalOf("confirmed")]), lang: "en" });
+  assert.equal(statusLine(confirmed.element, "leaf_spad"), "Status: In effect");
+  assert.equal(buttonNamed(drafted(confirmed.element, "leaf_spad"), "Propose"), undefined);
+  const rejected = await openSheet({ view: gapView({}, [proposalOf("rejected")]) });
+  assert.equal(statusLine(rejected.element, "leaf_spad"), "状态：已驳回");
+  assert.ok(buttonNamed(drafted(rejected.element, "leaf_spad"), "提议"), "a rejected entry may be proposed again");
+});
+
+test("drafting the measures again is offered only when the draft button is", async () => {
+  const confirmed = [proposalOf("confirmed")];
+  const ready = await openSheet({ view: gapView({}, confirmed) });
+  assert.ok(buttonNamed(block(ready.element, "measures"), "重新起草测量"));
+  const running = gapView({}, confirmed);
+  const drafting = await openSheet({ view: { ...running, sheet: { ...running.sheet, drafting: true } } });
+  assert.equal(buttonNamed(block(drafting.element, "measures"), "重新起草测量"), undefined, "not while a draft is on its way");
+  assert.ok(buttonNamed(block(drafting.element, "measures"), "自己选"));
+  const noModel = await openSheet({ view: { ...running, sheet: { ...running.sheet, model: false } } });
+  assert.equal(buttonNamed(block(noModel.element, "measures"), "重新起草测量"), undefined);
+});
+
+test("a conflict that kept the local entry counts as in effect, one that left it out does not", async () => {
+  const conflict = (clash) => proposalOf("conflict", { conflict: { clash, local_digest: "a".repeat(64), packaged_digest: null, detail: "" } });
+  const kept = await openSheet({ view: gapView({}, [conflict("alias")]) });
+  assert.ok(buttonNamed(block(kept.element, "measures"), "自己选"));
+  assert.equal(buttonNamed(drafted(kept.element, "leaf_spad"), "提议"), undefined);
+  const left = await openSheet({ view: gapView({}, [conflict("invalid")]) });
+  assert.equal(buttonNamed(block(left.element, "measures"), "自己选"), undefined);
+  assert.match(text(block(left.element, "measures")), /未生效/);
+  assert.ok(buttonNamed(drafted(left.element, "leaf_spad"), "提议"));
+});
+
+test("a form with no quantities to choose from says the catalog could not be read", async () => {
+  const { element } = await openSheet({ view: gapView(), answers: { "GET /catalog": () => ({}) } });
+  await click(buttonNamed(block(element, "measures"), "提议"));
+  assert.match(text(byTag(block(element, "measures"), "form")[0]), /没能读取目录/);
+  const fine = await openSheet({ view: gapView() });
+  await click(buttonNamed(block(fine.element, "measures"), "提议"));
+  assert.doesNotMatch(text(byTag(block(fine.element, "measures"), "form")[0]), /没能读取目录/);
+});

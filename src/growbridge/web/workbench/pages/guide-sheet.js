@@ -119,13 +119,19 @@ function draftLines(ctx, { draft, waiting }) {
   return draft.stale ? [warning(ctx.t("guide.sheet.stale"))] : [];
 }
 
+// Whether the page offers to draft (the top's button, and "draft the measures again" in a gap): a model is on, the
+// question is asked, and no draft is on its way.
+function mayDraft(sheet, waiting) {
+  const asked = hasAnswer(array(sheet && sheet.blocks).find((entry) => entry.step === "question") || {});
+  return Boolean(sheet && sheet.model === true) && asked && !waiting;
+}
+
 // The newest draft's state (on its way, failed, made for an older question), a refused request to draft and, when a
 // model is on and the question is asked, the button that drafts (again). A draft overtaken by a save never reaches
 // the page. The lines are told in the sheet's live region, the button sits beside it (so it is not read out).
 function statusParts(ctx, { sheet, waiting, failure, onDraft }) {
   const draft = (sheet && sheet.draft) || null;
-  const asked = hasAnswer(array(sheet && sheet.blocks).find((entry) => entry.step === "question") || {});
-  const canDraft = Boolean(sheet && sheet.model === true) && asked && !waiting;
+  const canDraft = mayDraft(sheet, waiting);
   const label = ctx.t(draft ? "guide.sheet.redraft" : "guide.sheet.draft");
   const tone = draft ? "button-quiet" : "button-primary";
   const button = canDraft ? h("button", { class: ["button", tone, "guide-draft-button"], attrs: { type: "button" }, text: label, on: { click: onDraft } }) : null;
@@ -269,7 +275,8 @@ function gapOf(ctx, sheet) {
   return {
     sessionId: sheet.session.session.session_id,
     proposals: array(sheet.session.sheet && sheet.session.sheet.proposals),
-    canDraft: Boolean(sheet.session.sheet && sheet.session.sheet.model === true),
+    forms: sheet.entryForms,
+    canDraft: mayDraft(sheet.session.sheet, isWaiting(sheet)),
     onChange: (message) => afterCatalogChange(ctx, sheet, message),
     onRedraft: () => startDraft(ctx, sheet),
     onPick: () => openEditor(ctx, sheet, "measures", { focus: true }),
@@ -432,7 +439,9 @@ export async function sheetPage(ctx, { session, base, onView = null, onSaved = n
   const footActions = h("div", { class: "guide-foot-actions" });
   const foot = h("div", { class: "guide-sheet-foot" });
   const parts = { slots, live, actions, foot, footLive, footActions };
-  const sheet = { ...parts, session, base, form: null, fold: null, waiting: false, failure: null, editors: new Map(), project: null, footDrawn: 0 };
+  // `editors`: the step cards left open, by step; `entryForms`: the catalog proposal forms left open in a gap, by
+  // draft and entry (guide-gap.js). Both are put back each time the blocks are drawn.
+  const sheet = { ...parts, session, base, form: null, fold: null, waiting: false, failure: null, editors: new Map(), entryForms: new Map(), project: null, footDrawn: 0 };
   sheet.onView = onView || ((view) => redraw(ctx, sheet, view));
   sheet.onSaved = onSaved || sheet.onView;
   const blocks = h("div", { class: "guide-sheet-blocks" }, [...slots.values()]);
