@@ -247,3 +247,33 @@ def test_pending_proposals_come_first_in_the_listing(bench, operator):
     ids = [p["id"] for p in operator.get(CATALOG).json()["proposals"]]
 
     assert ids == [second, first]
+
+
+CARD = {
+    "source_class": "handbook",
+    "citation": "Handbook of Lettuce Production, 3rd ed., p. 41",
+    "claim": "lettuce leaves read 40 on the SPAD meter",
+    "value": 40.0,
+    "unit": "1",
+}
+
+
+def measures_options(bench, client) -> list[str]:
+    project = bench.post(client, "/wb/projects", {"name": "guided"}).json()["project_id"]
+    sid = bench.post(client, "/wb/guide/sessions", {"project_id": project}).json()["session_id"]
+    options = client.get(f"/wb/guide/sessions/{sid}/steps/measures").json()["options"]
+    return [option["id"] for option in options]
+
+
+def test_a_confirmed_entry_is_taken_by_evidence_and_offered_by_the_guide_at_once(bench, operator):
+    pid = propose(bench, operator).json()["id"]
+    refused = bench.post(operator, "/wb/evidence", {**CARD, "variable": "leaf_spad"})
+    assert detail(refused)["reason"] == "evidence_card_invalid"
+    assert "leaf_spad" not in measures_options(bench, operator)
+
+    assert review(bench, operator, pid).status_code == 200
+
+    card = bench.post(operator, "/wb/evidence", {**CARD, "variable": "leaf_spad"})
+    assert card.status_code == 200, card.text
+    assert bench.archive.evidence_entries()[0].card.variable == "leaf_spad"
+    assert "leaf_spad" in measures_options(bench, operator)
