@@ -143,13 +143,19 @@ class WorkflowService(StageRecovery):
         self.catalog_proposals = CatalogProposals(db, clock)
         merge = merged_catalog(self.base_catalog, self.catalog_proposals.confirmed_entries())
         for conflict in merge.conflicts:
+            used = (
+                "the local definition stays in effect"
+                if conflict.clash != "invalid"
+                else "the local entry is left out of the catalog"
+            )
             logging.getLogger(__name__).warning(
-                "confirmed catalog entry %s clashes with the packaged catalog (%s):"
-                " local %s, packaged %s; the local definition stays",
+                "confirmed catalog entry %s: %s clash, %s (local digest %s, packaged digest %s)%s",
                 conflict.variable_id,
                 conflict.clash,
+                used,
                 conflict.local_digest,
-                conflict.packaged_digest,
+                conflict.packaged_digest or "none",
+                f": {conflict.detail}" if conflict.detail else "",
             )
         self.catalog = merge.catalog  # replaced whole when an entry is confirmed
         self.catalog_desk = CatalogDesk(

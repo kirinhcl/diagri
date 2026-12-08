@@ -58,7 +58,26 @@ def test_a_conflict_does_not_stop_the_service(db, clock, caplog):
     with caplog.at_level(logging.WARNING):
         flow = service(db, clock)
     assert flow.catalog.get("yield").method == "a different method"
-    assert any(r.levelno == logging.WARNING and "yield" in r.getMessage() for r in caplog.records)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "yield" in warnings[0] and "id clash" in warnings[0] and "stays in effect" in warnings[0]
+    assert clashing.defining_digest() in warnings[0] and packaged.defining_digest() in warnings[0]
+
+
+def test_an_invalid_local_entry_is_left_out_and_logged_with_its_reason(db, clock, caplog):
+    ledger = CatalogProposals(db, clock)
+    first = Variable(**{**OK, "id": "leaf_spad"})
+    second = Variable(**{**OK, "id": "leaf_spad", "method": "another method"})
+    for entry in (first, second):
+        ledger.review(ledger.propose(entry, "operator:alice").proposal.id, "confirmed", "root")
+    with caplog.at_level(logging.WARNING):
+        flow = service(db, clock)
+    assert flow.catalog.get("leaf_spad").method == first.method
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "leaf_spad" in warnings[0] and "invalid clash" in warnings[0]
+    assert "left out" in warnings[0] and second.defining_digest() in warnings[0]
+    assert "stays in effect" not in warnings[0]
 
 
 def test_without_local_entries_the_catalog_is_the_base_object(db, clock):
