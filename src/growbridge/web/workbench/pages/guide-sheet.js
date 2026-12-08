@@ -9,7 +9,7 @@ import { h } from "../ui/dom.js";
 import { formChanged } from "../ui/forms.js";
 import { protocolName } from "../ui/names.js";
 import { errorBox, errorParts, showErrors, techDetails } from "../ui/section.js";
-import { factorWait, measuresGapParts } from "./guide-gap.js";
+import { gapParts } from "./guide-gap.js";
 import { reviewParts, savedUnchanged } from "./guide-review.js";
 import { stepCard } from "./guide-steps.js";
 
@@ -107,9 +107,8 @@ export function blockCard(ctx, { block, onEdit, waiting = false, gap = null }) {
   const label = ctx.t(has ? "guide.sheet.edit" : "guide.sheet.fill");
   const edit = h("button", { class: ["button", "button-quiet", "guide-block-edit"], attrs: { type: "button", "aria-describedby": id }, text: label, on: { click: () => onEdit(block) } });
   const value = has ? h("p", { class: "guide-block-value" }, block.source ? sourcePill(ctx, block.source) : null, h("span", { text: summaryOf(ctx, block.step, block.answer) })) : null;
-  const catalog = block.step === "measures" && gap ? measuresGapParts(ctx, block, gap) : [];
-  const factors = block.step === "treatments" && block.gap ? factorWait(ctx) : null;
-  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), sizingLine(ctx, block), blockNotes(ctx, block), factors, catalog, waiting ? waitingNote(ctx) : null);
+  const catalog = gap ? gapParts(ctx, block, gap) : [];
+  const body = h("div", { class: "guide-block-body" }, value, hypothesisLine(ctx, block), reasonLine(ctx, block), sizingLine(ctx, block), blockNotes(ctx, block), catalog, waiting ? waitingNote(ctx) : null);
   const attrs = { "data-step": block.step, "aria-labelledby": id, "aria-busy": waiting ? "true" : null };
   return h("section", { class: ["guide-block", waiting ? "guide-block-waiting" : null], attrs }, title, edit, body);
 }
@@ -282,7 +281,7 @@ async function afterCatalogChange(ctx, sheet, message) {
   }
 }
 
-function gapOf(ctx, sheet) {
+function gapOf(ctx, sheet, step) {
   return {
     sessionId: sheet.session.session.session_id,
     proposals: array(sheet.session.sheet && sheet.session.sheet.proposals),
@@ -290,13 +289,13 @@ function gapOf(ctx, sheet) {
     canDraft: mayDraft(sheet.session.sheet, isWaiting(sheet)),
     onChange: (message) => afterCatalogChange(ctx, sheet, message),
     onRedraft: () => startDraft(ctx, sheet),
-    onPick: () => openEditor(ctx, sheet, "measures", { focus: true }),
+    onPick: () => openEditor(ctx, sheet, step, { focus: true }),
   };
 }
 
 function cardFor(ctx, sheet, step) {
   const waiting = isWaiting(sheet) && step !== "question";
-  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step, { focus: true }), waiting, gap: gapOf(ctx, sheet) });
+  return blockCard(ctx, { block: blockOf(sheet.session, step), onEdit: () => openEditor(ctx, sheet, step, { focus: true }), waiting, gap: gapOf(ctx, sheet, step) });
 }
 
 // The step whose block button has the keyboard (an open editor is not drawn again, so it keeps it anyway).

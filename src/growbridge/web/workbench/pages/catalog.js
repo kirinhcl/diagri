@@ -43,10 +43,10 @@ function newEntry(ctx) {
     try {
       const quantities = await loadQuantities(ctx);
       const onSubmit = async (values) => {
-        await ctx.api.post("/catalog/proposals", { ...values, kind: "manual" }, { action: ctx.t("vocab.propose") });
+        await ctx.api.post("/catalog/proposals", values, { action: ctx.t("vocab.propose") });
         await noticeAndReload(ctx)(ctx.t("vocab.proposed"));
       };
-      holder.replaceChildren(entryForm(ctx, { quantities, onSubmit }));
+      holder.replaceChildren(entryForm(ctx, { quantities, onSubmit, kind: null }));
     } catch (error) {
       opened = false;
       holder.replaceChildren(...errorParts(ctx, error));
