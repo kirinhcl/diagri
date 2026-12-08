@@ -276,12 +276,15 @@ test("a record the system did not run shows 'not run' and why, and no run button
   const record = { ...RECORD, outcome: "not_run", done_at: null, operator: "system:auto-irrigation", not_run_reason: "link_down", irrigation_request_id: null };
   const ctx = { ...testCtx({ lang: "zh", now: NOW }), notify: () => {} };
   const env = { ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} };
-  const element = tasksView(env, body({ occurrences: [row({ task_id: "irrigate-daily", seconds: 600, status: "not_run", record })] }));
+  // its deadline has passed (a task that may not be made up ends with its window): no button
+  const missed = row({ task_id: "irrigate-daily", seconds: 600, status: "not_run", record, deadline_at: NOW - 60 });
+  const element = tasksView(env, body({ occurrences: [missed] }));
   const text = visibleText(element);
   assert.match(text, /未执行/);
   assert.doesNotMatch(text, /link_down/);
   assert.match(visibleTextIncludingDetails(element), /link_down/);
-  assert.equal(rowActions(row({ status: "not_run" }), body()).irrigate, false);
+  assert.equal(rowActions(missed, body()).irrigate, false);
+  assert.ok(!elements(element, "button").some((b) => b.textContent.includes("立即浇水")), text);
   assertNoLeaks(element);
 });
 

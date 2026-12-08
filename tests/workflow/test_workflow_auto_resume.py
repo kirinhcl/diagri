@@ -1,6 +1,6 @@
 import pytest
 
-from growbridge.archive.models import Channel
+from growbridge.archive.models import Channel, ManualTask
 from growbridge.ports import Denied, Difference, StageEventKind
 from growbridge.workflow.auto_resume import AUTO_EVENTS, auto_resume_reason, pause_cause
 
@@ -234,6 +234,53 @@ async def test_auto_resume_refused_when_controls_disabled(world, control):
         await world.svc.auto_resume_stage("stage-1", 300.0)
     assert caught.value.reason == "controls_disabled"
     assert world.state() == "paused"
+
+
+async def test_resume_still_refuses_differences_after_an_operator_pause(world):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    world.control.diffs = (DIFF,)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "device_differs_from_run_sheet"
+    assert world.state() == "paused"
+
+
+WATER = ManualTask(id="water", kind="irrigation", at="09:00", seconds=5, automatic=True)
+
+
+async def automatic_irrigation_switched_off_after_the_start(world, takeover: bool = False):
+    world.control.auto_irrigation = True  # on when the stage started
+    await world.running(manual_tasks=(WATER,))
+    if takeover:
+        await world.svc.takeover("stage-1", world.op)
+    else:
+        await world.report(StageEventKind.DISCONNECT_AFFECTS)
+    world.control.auto_irrigation = False  # the service came back with it off
+
+
+async def test_resume_refused_while_automatic_irrigation_is_switched_off(world):
+    await automatic_irrigation_switched_off_after_the_start(world)
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op)
+    assert caught.value.reason == "auto_irrigation_disabled"
+    assert world.state() == "paused"
+
+
+async def test_auto_resume_refused_while_automatic_irrigation_is_switched_off(world):
+    await automatic_irrigation_switched_off_after_the_start(world)
+    with pytest.raises(Denied) as caught:
+        await world.svc.auto_resume_stage("stage-1", 300.0)
+    assert caught.value.reason == "auto_irrigation_disabled"
+    assert world.state() == "paused"
+
+
+async def test_handback_refused_while_automatic_irrigation_is_switched_off(world):
+    await automatic_irrigation_switched_off_after_the_start(world, takeover=True)
+    with pytest.raises(Denied) as caught:
+        await world.svc.handback("stage-1", world.op, accept_as_intervention=False)
+    assert caught.value.reason == "auto_irrigation_disabled"
+    assert world.state() == "manual"
 
 
 # --- pause signals dropped while the stage was not running -------------------------------------

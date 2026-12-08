@@ -174,14 +174,18 @@ def test_automatic_only_on_planned_irrigation():
     assert ManualTask(id="w", kind="irrigation", at="09:00", seconds=5, automatic=True).automatic
 
 
+# sheet()'s digest as the code before ManualTask.automatic computed it (ecc028d, the base of
+# feat/outage-recovery-auto-irrigation): a sheet approved then keeps its digest and its approval
+PRE_AUTOMATIC_DIGEST = "70be5df0375e6b9adb739888a3ef3bd3750ccdf9141585b09191b75fd133b0ec"
+
+
 def test_sheet_digest_unchanged_without_automatic():
     task = ManualTask(id="w", kind="irrigation", at="09:00", seconds=5)
 
     assert task.automatic is False
     assert "automatic" not in task.model_dump(mode="json")
     assert "automatic" in task.model_copy(update={"automatic": True}).model_dump(mode="json")
-    assert sheet().digest() == sheet().digest()
-    assert "automatic" not in str(sheet().model_dump(mode="json"))
+    assert sheet().digest() == PRE_AUTOMATIC_DIGEST
 
 
 def test_occurrence_carries_automatic():

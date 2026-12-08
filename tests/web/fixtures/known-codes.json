@@ -72,7 +72,7 @@
     "archive", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "report", "backup", "health"
   ],
   "autoResume.condition": [
-    "link", "readings", "interlock", "controls", "clock", "state_unreadable", "unsettled", "refused", "window"
+    "link_down", "readings_stale", "interlocked", "controls_disabled", "auto_irrigation_disabled", "clock", "device_unreadable", "unsettled", "refused", "window"
   ],
   "writeRefused.reason": [
     "controls_disabled", "storage_guard", "readback_failing", "right_invalid", "scope", "host_unregistered"
@@ -103,7 +103,7 @@
     "severity": "observer/alerts.py Severity literal.",
     "tasks.status": "planning/manual_tasks.py Status literal.",
     "tasks.kind": "archive/models.py TaskKind literal.",
-    "tasks.notRun": "auto_irrigation.py CONDITIONS: the not_run_reason of a not_run task record the automatic irrigation writes, and the condition param of its auto_irrigation_missed alert (the console labels that param from autoResume.condition first, so the two lists share no name).",
+    "tasks.notRun": "auto_irrigation.py CONDITIONS: the not_run_reason of a not_run task record the automatic irrigation writes, and the not_run_reason param of its auto_irrigation_missed alert (a condition AutoResume looks at too has the same name: readiness.py CONDITIONS).",
     "entry": "archive/models.py Entry (workbench/api.py /me sends entry.value, or null, which the console shows as entry.unknown).",
     "evidence.class": "archive/models.py EvidenceCard.source_class literal.",
     "report.labels": "archive/models.py Label literal.",

@@ -15,6 +15,7 @@ from growbridge.archive.models import (
     ActionState,
     Channel,
     ChannelPlan,
+    ManualTask,
     Ownership,
     RightKind,
     SamplingPlan,
@@ -350,9 +351,9 @@ async def test_pending_alert_then_resumed_alert_naming_the_channels_put_back(rig
 
     assert rig.state() == "running"
     assert "auto_resume_pending" not in rig.open_codes()
-    (resumed,) = [a for a in rig.book.open() if a.code == "auto_resumed"]
-    assert resumed.severity == "info" and resumed.scope == ("stage", STAGE)
-    assert resumed.params == {
+    (resumed,) = rig.raised_with("auto_resumed")
+    assert resumed[:2] == ("auto_resumed", "info")
+    assert resumed[3] == {
         "stage_id": STAGE,
         "reason": "disconnect_affects",
         "gap_seconds": 12300.0,
@@ -362,17 +363,46 @@ async def test_pending_alert_then_resumed_alert_naming_the_channels_put_back(rig
     assert kinds == ["outage_realign"]
 
 
-async def test_resumed_alert_closes_when_the_stage_pauses_again(rig):
+async def test_resumed_alert_is_closed_once_it_is_announced(rig):
     await rig.outage_pause()
     await rig.auto.step()
     await rig.run(330)
-    assert "auto_resumed" in rig.open_codes()
 
+    assert len(rig.raised_with("auto_resumed")) == 1  # its notification went out on raising
+    assert "auto_resumed" not in rig.open_codes()  # a notice: the history event is the record
     await rig.report(StageEventKind.DISCONNECT_AFFECTS, seconds=1200.0)
     await rig.auto.step()
-
-    assert "auto_resumed" not in rig.open_codes()
     assert len(rig.raised_with("auto_resume_pending")) == 2  # a new pause, a new notice
+
+
+async def test_a_pause_device_control_blocks_names_that_switch_instead_of_a_resume(rig):
+    await rig.outage_pause()
+    rig.control.controls = False
+
+    await rig.auto.step()
+
+    assert rig.raised_with("auto_resume_pending") == []  # no promise of a resume
+    (notice,) = rig.raised_with("auto_resume_blocked")
+    assert notice[:2] == ("auto_resume_pending", "info")  # the same notice, closed the same way
+    assert notice[3] == {
+        "stage_id": STAGE,
+        "reason": "disconnect_affects",
+        "condition": "controls_disabled",
+    }
+
+
+async def test_a_pause_the_automatic_irrigation_switch_blocks_names_that_switch(rig):
+    rig.control.auto_irrigation = True  # on when the stage started
+    water = ManualTask(id="water", kind="irrigation", at="08:00", seconds=30, automatic=True)
+    await rig.outage_pause(manual_tasks=(water,))
+    rig.control.auto_irrigation = False  # the service came back with it off
+
+    await rig.auto.step()
+    await rig.run(600)
+
+    (notice,) = rig.raised_with("auto_resume_blocked")
+    assert notice[3]["condition"] == "auto_irrigation_disabled"
+    assert rig.state() == "paused" and "auto_resume" not in rig.events_of()
 
 
 async def test_expiry_raises_auto_resume_expired_with_the_failing_condition(rig):
@@ -388,7 +418,7 @@ async def test_expiry_raises_auto_resume_expired_with_the_failing_condition(rig)
     assert rig.events_of()[-1] == "max_wait_expired" and rig.state() == "paused"
     (expired,) = [a for a in rig.book.open() if a.code == "auto_resume_expired"]
     assert expired.severity == "critical"
-    assert expired.params == {"stage_id": STAGE, "condition": "link"}
+    assert expired.params == {"stage_id": STAGE, "condition": "link_down"}
     assert "auto_resume_pending" not in rig.open_codes()
 
     rig.control.is_connected = True  # too late: the wait is over, a person decides
@@ -411,7 +441,7 @@ async def test_expiry_that_stops_the_stage_still_names_the_condition(rig):
 
     assert rig.state() == "stopped"
     (expired,) = rig.raised_with("auto_resume_expired")
-    assert expired[3] == {"stage_id": STAGE, "condition": "interlock"}
+    assert expired[3] == {"stage_id": STAGE, "condition": "interlocked"}
 
 
 # --- cost --------------------------------------------------------------------------------------

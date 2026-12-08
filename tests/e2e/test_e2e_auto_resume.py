@@ -91,7 +91,8 @@ async def test_outage_then_flap_then_auto_resume(world, clock, monkeypatch):
     assert (realign["kind"], realign["operator"]) == ("outage_realign", None)
     assert light(world) == 70  # the executor put the light back to the run sheet
     codes = {a.code for a in runtime.book.open()}
-    assert "auto_resumed" in codes and "auto_resume_pending" not in codes
+    # both notices are closed: the pause ended, and auto_resumed once it was announced
+    assert "auto_resumed" not in codes and "auto_resume_pending" not in codes
     # one notice that it resumes by itself, none telling a person to continue it
     assert opened(runtime, since) == [
         ("run_health", "critical"),  # the outage itself: no data

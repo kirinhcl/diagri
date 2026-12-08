@@ -122,3 +122,25 @@ async def test_interrupted_pump_is_turned_off_without_replaying_on(bridge):
     assert device.config["outlet"]["O4"]["mOnOff"] == 0
     writes = [command for command in device.commands if command["method"] == "setConfigField"]
     assert len(writes) == 1 and writes[0]["params"]["O4"]["mOnOff"] == 0
+
+
+async def test_a_stop_that_meets_the_device_reply_still_cancels_the_request(bridge, monkeypatch):
+    # a stop cancels a pump run while its pump-on waits for the device; when the reply lands in
+    # the same loop pass, the run must still end there, not go on to hold the pump on
+    core, _ = bridge
+    sent = []
+
+    async def no_reply(command):
+        sent.append(command)
+
+    monkeypatch.setattr(core.transport, "send", no_reply)
+    request = asyncio.create_task(core.request("getDevSta"))
+    for _ in range(100):
+        if sent and (sent[0]["msgId"], "getDevSta") in core.pending:
+            break
+        await asyncio.sleep(0)
+    reply = core.pending[sent[0]["msgId"], "getDevSta"]
+    reply.set_result({"code": 0, "data": {}})  # the device answers ...
+    request.cancel()  # ... in the same pass as the stop
+    (outcome,) = await asyncio.gather(request, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError), outcome

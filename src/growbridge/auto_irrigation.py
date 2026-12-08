@@ -9,7 +9,8 @@ it (``make_up_allowed`` does not extend it):
   by hand, or skipped), or the system has said that it did not run.
 - While its window is open, every tick looks at what costs nothing: the local switch
   (``settings.auto_irrigation``), the stage running, device control on, the link, fresh readings,
-  no pump interlock. While they hold, at most every ``AUTO_CHECK_SECONDS`` it reads the device
+  no pump interlock, no pump run in flight (a person's: its occurrence is recorded once it has
+  ended, by its own run). While they hold, at most every ``AUTO_CHECK_SECONDS`` it reads the device
   state and then starts one open occurrence (the one tried least recently, then the oldest)
   through ``run_planned_irrigation``, so every check of a person's "start watering" applies in
   the control service: the pump time limit, the cooldown, the interlock, the edge guard.
@@ -49,7 +50,7 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.models import TaskRecord
 from growbridge.archive.store import Archive
 from growbridge.config import Settings
-from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
+from growbridge.executor.freshness import AUTO_CHECK_SECONDS
 from growbridge.irrigation_run import (
     PlannedRun,
     add_record,
@@ -61,6 +62,14 @@ from growbridge.observer.alerts import AlertHook, Scope
 from growbridge.planning import manual_tasks
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence
 from growbridge.ports import ControlPort, Denied, StageRuntime
+from growbridge.readiness import (
+    CONTROLS_DISABLED,
+    DEVICE_UNREADABLE,
+    INTERLOCKED,
+    LINK_DOWN,
+    READINGS_STALE,
+    device_unready,
+)
 from growbridge.workflow.auto_resume import paused_by_operator
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
@@ -73,11 +82,12 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
     "auto_irrigation_disabled",  # the local switch for automatic irrigation is off
     "stage_not_running",  # an operator paused the stage or took it over (deliberate)
     "stage_paused",  # the system paused the stage or put it into its recovery check
-    "controls_disabled",  # the local switch for device control is off
-    "link_down",  # the link to the device was down
-    "readings_stale",  # no fresh reading arrived from the device
-    "interlocked",  # the pump interlock was set: an earlier pump-off was not confirmed
-    "device_unreadable",  # the device state could not be read
+    # readiness.py: AutoResume looks at the next five too, and names them the same
+    CONTROLS_DISABLED,  # the local switch for device control is off
+    LINK_DOWN,  # the link to the device was down
+    READINGS_STALE,  # no fresh reading arrived from the device
+    INTERLOCKED,  # the pump interlock was set: an earlier pump-off was not confirmed
+    DEVICE_UNREADABLE,  # the device state could not be read
     "edge_guard_unavailable",  # the edge could not pre-store the pump-off
     "irrigation_running",  # another pump run was still running
     "irrigation_too_soon",  # the pump cooldown after the last run had not passed
@@ -88,17 +98,18 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
 )
 # states a person or the configuration chose: the not_run record says so, but no alert is raised
 DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled"})
+WAIT_CODE = "cooldown"  # a refusal that is only a wait: another run, or too soon after the last
 _BY_REASON = {  # a refusal's reason, then its code, names the condition
     "irrigation_running": "irrigation_running",
     "irrigation_too_soon": "irrigation_too_soon",
     "irrigation_attempts_exhausted": "attempts_exhausted",
-    "state_unreadable": "device_unreadable",
+    "state_unreadable": DEVICE_UNREADABLE,
 }
 _BY_CODE = {
-    "controls_disabled": "controls_disabled",
-    "not_connected": "link_down",
-    "stale": "readings_stale",
-    "interlock": "interlocked",
+    "controls_disabled": CONTROLS_DISABLED,
+    "not_connected": LINK_DOWN,
+    "stale": READINGS_STALE,
+    "interlock": INTERLOCKED,
     "edge_guard": "edge_guard_unavailable",
 }
 TIME_FORMAT = "%Y-%m-%d %H:%M"  # the due time in an alert's English text, in the sheet's zone
@@ -162,7 +173,10 @@ class AutoIrrigation:
         key = _key(item)
         task.cancel()
         (outcome,) = await asyncio.gather(task, return_exceptions=True)
-        if isinstance(outcome, Exception):  # a cancellation is not one: that is the stop itself
+        if isinstance(outcome, Denied) and outcome.code == WAIT_CODE:
+            message = "automatic irrigation %s due %s: refused before the stop (%s), a wait"
+            log.info(message, *key, outcome.reason)
+        elif isinstance(outcome, Exception):  # a cancellation is not one: that is the stop itself
             message = "automatic irrigation %s due %s: the run failed before the stop: %s"
             log.error(message, *key, outcome, exc_info=outcome)
         else:
@@ -199,11 +213,17 @@ class AutoIrrigation:
             self._reviewed = mono
             self._close_made_up(stage, latest)
         waiting = []
+        # a run in flight now is a person's (one of ours is collected first): its receipt says
+        # nothing yet about how that run ended, so no earlier run is recorded from it
+        recover = not self._control.irrigating()
         for item in due:
             key = _key(item)
             if key in latest:  # ran, recorded by a person, or already said not run
                 self._handled.add(key)
                 self._open.pop(key, None)
+            elif not recover:
+                self._open.setdefault(key, _Open())
+                waiting.append(item)  # the check names the run in flight (irrigation_running)
             elif now > item.due_at + ON_TIME_SECONDS:
                 self._settle(stage, item, key)
             elif key in self._open or not self._recovered(stage, item, key):
@@ -262,12 +282,14 @@ class AutoIrrigation:
             await self._control.read_state()
         except Denied as refusal:
             for item in waiting:
-                self._fail(item, "device_unreadable", refusal)
+                self._fail(item, DEVICE_UNREADABLE, refusal)
             return
         except Exception:
             for item in waiting:
-                self._fail(item, "device_unreadable")
+                self._fail(item, DEVICE_UNREADABLE)
             raise  # an error is not a pass; the tick reports it
+        if self._stopped:
+            return  # the runtime began to stop while the device was read
         first = min(waiting, key=lambda item: (self._open[_key(item)].tried, item.due_at))
         self._start(stage, first, mono)
         for item in waiting:
@@ -281,14 +303,11 @@ class AutoIrrigation:
             return "auto_irrigation_disabled"
         if stage.state is not StageState.RUNNING or stage.right_number is None:
             return "stage_not_running" if self._held_by_a_person(stage) else "stage_paused"
-        if not control.controls_enabled():
-            return "controls_disabled"
-        if not control.connected():
-            return "link_down"
-        if not readings_fresh(control.readings(), mono, stage.run_sheet.sampling.max_gap_seconds):
-            return "readings_stale"
-        if control.interlocked():
-            return "interlocked"
+        failed = device_unready(control, mono, stage.run_sheet.sampling.max_gap_seconds)
+        if failed is not None:
+            return failed
+        if control.irrigating():
+            return "irrigation_running"  # a person's run: the control service would refuse it
         return None
 
     def _held_by_a_person(self, stage: StageRuntime) -> bool:
@@ -398,7 +417,7 @@ class AutoIrrigation:
             "stage_id": stage.stage_id,
             "task_id": item.task_id,
             "due_at": item.due_at,
-            "condition": condition,
+            "not_run_reason": condition,
         }
         log.warning("%s", message)
         if condition in DELIBERATE:

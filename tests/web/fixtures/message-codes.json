@@ -153,6 +153,14 @@
       ],
       "action": true
     },
+    "auto_resume_blocked": {
+      "params": [
+        "stage_id",
+        "reason",
+        "condition"
+      ],
+      "action": true
+    },
     "auto_resumed": {
       "params": [
         "stage_id",
@@ -174,7 +182,7 @@
         "stage_id",
         "task_id",
         "due_at",
-        "condition"
+        "not_run_reason"
       ],
       "action": true
     },
