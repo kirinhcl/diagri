@@ -325,8 +325,8 @@ async def test_the_tick_closes_a_deadline_alert_unless_its_task_can_never_run_ag
     runtime = await world.boot()
     project, _protocol, _round = await design(world, runtime)
     deadline = world.clock.now() + 10
-    runtime.tasks.create(task(project, "researcher", "ev-crashed", deadline=deadline))
-    runtime.tasks.create(task(project, "researcher", "ev-never-run", deadline=deadline))
+    runtime.tasks.create(task(project, "auditor", "ev-crashed", deadline=deadline))
+    runtime.tasks.create(task(project, "auditor", "ev-never-run", deadline=deadline))
     with pytest.raises(KeyboardInterrupt):
         await runtime.dispatcher(StopsDuringTheCall()).run_task("task-ev-crashed")
     await world.beat(runtime, 60)

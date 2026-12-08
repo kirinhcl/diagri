@@ -5,6 +5,7 @@ same tick step closes it once the task has moved on. Tasks, alerts and the dispa
 in databases of their own, as on a host.
 """
 
+import sqlite3
 from itertools import count
 from types import SimpleNamespace
 
@@ -136,6 +137,22 @@ def test_a_deadline_alert_closes_once_a_person_moves_the_task_back_to_run(dbs):
 
     person_moves(runtime, task, TaskState.IN_PROGRESS)
     expire_tasks(runtime)
+    runtime.clock.wall += 60
+    expire_tasks(runtime)  # still past its deadline, but a task passes it only once
+
+    assert runtime.tasks.get(task.id).state is TaskState.IN_PROGRESS
+    assert open_alerts(runtime) == set()
+
+
+@pytest.mark.parametrize("state", [TaskState.DONE, TaskState.NEEDS_REVIEW, TaskState.REMOTE_QUEUED])
+def test_a_deadline_alert_closes_once_the_task_moved_back_has_moved_on(dbs, state):
+    """Its run finished, or handed it to review or to a remote job, before the tick looked."""
+    runtime = rig(dbs)
+    task = overdue(runtime)
+    person_moves(runtime, task, TaskState.IN_PROGRESS)
+    runtime.tasks.transition(task.id, state, f"run-{next(_EVENTS)}", "the run ended")
+
+    expire_tasks(runtime)
 
     assert open_alerts(runtime) == set()
 
@@ -169,11 +186,11 @@ def test_a_deadline_alert_left_open_across_a_restart_closes_on_the_first_tick(db
     assert open_alerts(after) == set()
 
 
-def test_a_deadline_alert_whose_task_cannot_be_read_stays_open_and_tasks_still_expire(dbs):
+def test_an_alert_whose_task_cannot_be_read_stays_open_and_the_others_are_still_checked(dbs):
     runtime = rig(dbs)
     params = {"task_id": "task-gone", "project_id": PROJECT, "role": AUDIT}
     scope = ("project", PROJECT)
-    runtime.alert(
+    runtime.alert(  # the oldest open alert, so it is checked first
         "task_deadline",
         "task-gone",
         "overdue",
@@ -182,11 +199,37 @@ def test_a_deadline_alert_whose_task_cannot_be_read_stays_open_and_tasks_still_e
         code="task_deadline",
         params=params,
     )
+    ended = overdue(runtime)
+    person_moves(runtime, ended, TaskState.ENDED, "the next day's audit covers it")
+    deadline = runtime.clock.now() + 60
+    late = runtime.tasks.create(
+        make_task(AUDIT, "audit:st1:day-2", project_id=PROJECT, deadline=deadline)
+    )
+    runtime.clock.wall = deadline + 1
 
-    task = overdue(runtime)
+    expire_tasks(runtime)
+
+    assert runtime.tasks.get(late.id).state is TaskState.NEEDS_ATTENTION
+    assert open_alerts(runtime) == {("task_deadline", "task-gone"), ("task_deadline", late.id)}
+
+
+def test_tasks_still_expire_when_the_open_alerts_cannot_be_read(dbs, monkeypatch):
+    runtime = rig(dbs)
+    deadline = runtime.clock.now() + 60
+    task = runtime.tasks.create(
+        make_task(AUDIT, "audit:st1:day-1", project_id=PROJECT, deadline=deadline)
+    )
+    runtime.clock.wall = deadline + 1
+
+    def unreadable():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(runtime.book, "open", unreadable)
+    expire_tasks(runtime)
+    monkeypatch.undo()
 
     assert runtime.tasks.get(task.id).state is TaskState.NEEDS_ATTENTION
-    assert open_alerts(runtime) == {("task_deadline", "task-gone"), ("task_deadline", task.id)}
+    assert open_alerts(runtime) == {("task_deadline", task.id)}
 
 
 def test_only_the_deadline_alert_of_an_ended_task_closes_in_the_tick(dbs):
