@@ -1,5 +1,6 @@
 // The catalog page: proposals (the waiting ones first), what the viewer may press, the form, the packaged entries.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
 
 import { answerNextDialog, assertNoPendingDialogAnswers, resetDialogs } from "./support/dialogs.mjs";
@@ -127,4 +128,25 @@ test("no raw code or key is shown in either language", async () => {
     const { element } = await renderPage("catalog", {}, { lang });
     assert.doesNotMatch(visibleText(element), /vocab\.|catalog\.|area_growth_rate|cprop_/);
   }
+});
+
+// The class names a page module sets (in `class: "a b"` or `class: ["a", "b"]`), for the stylesheet check below.
+function classesIn(source) {
+  const found = new Set();
+  for (const match of source.matchAll(/class:\s*(?:"([^"]*)"|\[([^\]]*)\])/g)) {
+    const text = match[1] ?? [...match[2].matchAll(/"([^"]*)"/g)].map((quoted) => quoted[1]).join(" ");
+    for (const name of text.split(/\s+/)) if (name) found.add(name);
+  }
+  return found;
+}
+
+test("every catalog and gap class the pages set has a rule in pages.css", () => {
+  const read = (path) => readFileSync(new URL(`../../src/growbridge/web/workbench/${path}`, import.meta.url), "utf8");
+  const css = read("pages.css");
+  const pages = ["pages/catalog.js", "pages/catalog-entry.js", "pages/guide-gap.js"];
+  const own = /^(catalog-|guide-gap|guide-factor)/;
+  const names = [...new Set(pages.flatMap((page) => [...classesIn(read(page))]))].filter((name) => own.test(name)).sort();
+  assert.ok(names.includes("guide-gap-list") && names.includes("catalog-entry-head"), "the scan sees the pages' classes");
+  const unstyled = names.filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(css));
+  assert.deepEqual(unstyled, []);
 });
