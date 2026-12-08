@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
+from pydantic import field_validator
 
 from growbridge.archive.evidence_relations import Note, Reason
 from growbridge.denial_codes import DENIAL_CODES
@@ -49,6 +50,12 @@ class ProposalIn(Body):
     from_draft: bool = False
     guide_session_id: Ident | None = None
     draft_id: Ident | None = None
+
+    @field_validator("kind")
+    @classmethod
+    def _stripped(cls, value: str) -> str:
+        """The kind the checks read (they strip it), so the draft gate reads the same one."""
+        return value.strip()
 
     def fields(self) -> dict[str, Any]:
         """The entry fields as sent: a field left out stays out, so the checks report it."""

@@ -377,3 +377,20 @@ def test_a_drafted_manual_entry_from_a_treatments_gap_is_refused(multi):
 
     assert detail(refused)["reason"] == "record_not_found"
     assert detail(refused)["params"]["record_kind"] == "guide_draft"
+
+
+def test_a_padded_factor_kind_is_gated_by_the_treatments_gap(multi):
+    alice = multi.user("alice")
+    sid, _ = guide_session(multi)
+    draft_in(multi, sid, "m1")
+    draft_in(multi, sid, "t1", step="treatments")
+    body = {**PHOTOPERIOD, "kind": " factor ", "from_draft": True, "guide_session_id": sid}
+
+    refused = propose(multi, alice, {**body, "draft_id": "m1"})
+    made = propose(multi, alice, {**body, "draft_id": "t1"})
+
+    assert detail(refused)["reason"] == "record_not_found"
+    assert detail(refused)["params"]["record_kind"] == "guide_draft"
+    assert made.json()["drafted_by"] == "model:guide"
+    stored = multi.workflow.catalog_proposals.record(made.json()["id"]).proposal
+    assert stored.entry.kind == "factor"
