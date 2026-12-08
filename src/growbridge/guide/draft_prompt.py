@@ -30,7 +30,13 @@ of a nutrient solution (EC); give a `gap` for the treatments instead.
 `entries` (at most 3): an `id` of lower-case letters, digits and underscores; `label_en` and \
 `label_zh`; a `quantity` from the list; a `unit` written in UCUM (for example `cm`, `g`, `1`, \
 `[ppm]`); a `method` precise enough for another person to repeat; `min` and `max` when the value \
-has bounds. Never draft a treatment factor.
+has bounds. Never draft a treatment factor there.
+- When the treatments block is a gap, also draft each missing treatment factor under the gap's \
+`entries` (at most 3), with the same fields and `applies_channel` and `applies_measure` naming \
+the device channel and measure that apply it. Day length uses `daily_hours`, quantity \
+`duration`, unit `h/d`, range 0 to 24; a setting level uses `level`, quantity `level`, unit \
+`%`. A factor no device can apply (for example the EC of a nutrient solution) gets only the gap, \
+no draft entry.
 - The primary endpoint must be a manual variable (kind "manual").
 - Name the crop by scientific name only, spelled as NCBI Taxonomy spells it, at most 3 species. \
 Give no identifiers, no random seed and no allocation of units to treatments.

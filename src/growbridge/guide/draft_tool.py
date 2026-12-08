@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from growbridge.archive.models import Model
+from growbridge.archive.models import Channel, Model
 from growbridge.guide.ncbi import MAX_NAME_LENGTH, MAX_NAMES, ScientificName
 from growbridge.guide.options import DEFAULT_ANALYSIS, DEFAULT_EXPERIMENTAL_UNIT
 from growbridge.guide.steps import (
@@ -24,7 +24,7 @@ from growbridge.guide.steps import (
     parse_answer,
 )
 from growbridge.planning.design import estimate_sample_size
-from growbridge.vocab.catalog import QUANTITIES, Catalog
+from growbridge.vocab.catalog import MEASURES, QUANTITIES, Catalog
 from growbridge.vocab.proposal_checks import ENTRY_FIELDS, proposal_problems
 
 TOOL_NAME = "draft"
@@ -38,6 +38,7 @@ NO_HYPOTHESIS = "the draft has no hypothesis"
 BLANK_GAP = "the draft gave a gap without saying what is missing"
 
 MAX_DRAFTED_ENTRIES = 3
+EntryKind = Literal["manual", "factor"]
 _TEXT_ENTRY_FIELDS = ("id", "label_en", "label_zh", "quantity", "unit", "method")
 _NUMBER_ENTRY_FIELDS = ("min", "max")
 
@@ -58,40 +59,59 @@ _GAP = {
 }
 
 
-_MEASURES_GAP = {
-    "type": "object",
-    "description": "Use instead of an answer when the catalog cannot express what is wanted.",
-    "properties": {
-        "gap": {
-            "type": "object",
-            "properties": {
-                "wanted": {"type": "string"},
-                "reason": {"type": "string"},
-                "entries": {
-                    "type": "array",
-                    "maxItems": MAX_DRAFTED_ENTRIES,
-                    "description": "Drafts of the missing manual variables.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "id": {"type": "string"},
-                            "label_en": {"type": "string"},
-                            "label_zh": {"type": "string"},
-                            "quantity": {"type": "string", "enum": sorted(QUANTITIES)},
-                            "unit": {"type": "string"},
-                            "method": {"type": "string"},
-                            "min": {"type": ["number", "null"]},
-                            "max": {"type": ["number", "null"]},
+_APPLIES_PROPERTIES = {
+    "applies_channel": {"type": "string", "enum": [c.value for c in Channel]},
+    "applies_measure": {"type": "string", "enum": list(MEASURES)},
+}
+
+
+def _entry_gap(description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "description": "Use instead of an answer when the catalog cannot express what is wanted.",
+        "properties": {
+            "gap": {
+                "type": "object",
+                "properties": {
+                    "wanted": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "entries": {
+                        "type": "array",
+                        "maxItems": MAX_DRAFTED_ENTRIES,
+                        "description": description,
+                        "items": {
+                            "type": "object",
+                            "properties": properties,
+                            "required": required,
                         },
-                        "required": list(_TEXT_ENTRY_FIELDS),
                     },
                 },
-            },
-            "required": ["wanted", "reason"],
-        }
-    },
-    "required": ["gap"],
+                "required": ["wanted", "reason"],
+            }
+        },
+        "required": ["gap"],
+    }
+
+
+_ENTRY_PROPERTIES = {
+    "id": {"type": "string"},
+    "label_en": {"type": "string"},
+    "label_zh": {"type": "string"},
+    "quantity": {"type": "string", "enum": sorted(QUANTITIES)},
+    "unit": {"type": "string"},
+    "method": {"type": "string"},
+    "min": {"type": ["number", "null"]},
+    "max": {"type": ["number", "null"]},
 }
+_MEASURES_GAP = _entry_gap(
+    "Drafts of the missing manual variables.", _ENTRY_PROPERTIES, list(_TEXT_ENTRY_FIELDS)
+)
+_TREATMENTS_GAP = _entry_gap(
+    "Drafts of the missing treatment factors, each with the device channel and measure that "
+    "apply it.",
+    {**_ENTRY_PROPERTIES, **_APPLIES_PROPERTIES},
+    [name for name in (*_TEXT_ENTRY_FIELDS, *_APPLIES_PROPERTIES) if name != "method"],
+)
 
 
 def _block(description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -171,7 +191,7 @@ DRAFT_TOOL: dict[str, Any] = {
                 },
                 ["scientific_names"],
             ),
-            "treatments": _with_gap(_TREATMENTS),
+            "treatments": _with_gap(_TREATMENTS, _TREATMENTS_GAP),
             "measures": _with_gap(_MEASURES, _MEASURES_GAP),
             "analysis": _block(
                 "How the treatments are compared.",
@@ -361,21 +381,30 @@ def _entry_type_problem(item: Any) -> str | None:
     return None
 
 
-def _kind_problem(item: dict[str, Any]) -> str | None:
-    """A drafted entry may leave out its kind or say "manual"; any other kind (a factor above
-    all) is not drafted here, so the entry is dropped with the code ``proposal_problems`` uses."""
-    kind = item.get("kind")
-    kind = kind.strip() if isinstance(kind, str) else kind
-    if kind is None or kind == "manual":
+def _kind_problem(item: dict[str, Any], kind: EntryKind) -> str | None:
+    """A drafted entry may leave out its kind or give the one its gap drafts; a factor in a
+    measures gap is dropped with the code ``proposal_problems`` uses, any other kind as not
+    allowed."""
+    given = item.get("kind")
+    given = given.strip() if isinstance(given, str) else given
+    if given is None or given == kind:
         return None
-    return "kind: factor_deferred" if kind == "factor" else "kind: kind_not_allowed"
+    return "kind: factor_deferred" if given == "factor" else "kind: kind_not_allowed"
+
+
+def _own_fields(item: dict[str, Any], kind: EntryKind) -> dict[str, Any]:
+    """The entry without fields its gap's schema does not define: manual entries have no
+    ``applies_*``."""
+    if kind == "factor":
+        return dict(item)
+    return {k: v for k, v in item.items() if k not in _APPLIES_PROPERTIES}
 
 
 def _read_entries(
-    raw: Any, catalog: Catalog
+    raw: Any, catalog: Catalog, kind: EntryKind
 ) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, str], ...]]:
-    """The entries of a measures gap that pass the proposal checks, and why each other was
-    dropped."""
+    """The entries of a measures (manual) or treatments (factor) gap that pass the proposal
+    checks, and why each other was dropped."""
     if raw is None or (isinstance(raw, tuple) and not raw):
         return (), ()
     if not isinstance(raw, list | tuple):
@@ -392,9 +421,9 @@ def _read_entries(
         if problem is None and entry_id in seen:
             problem = "id: duplicate"
         if problem is None:
-            problem = _kind_problem(item)
+            problem = _kind_problem(item, kind)
         if problem is None:
-            fields = {**item, "kind": "manual"}
+            fields = {**_own_fields(item, kind), "kind": kind}
             found = proposal_problems(fields, catalog)
             if found:
                 problem = f"{found[0].field}: {found[0].code}"
@@ -414,12 +443,14 @@ def _read_entries(
     return tuple(kept), tuple(dropped)
 
 
-def _gap_block(gap: _Gap, catalog: Catalog | None = None) -> DraftBlock:
+def _gap_block(gap: _Gap, catalog: Catalog | None = None, kind: EntryKind = "manual") -> DraftBlock:
     """A gap says what the catalog lacks; one that does not would leave a silently empty block.
-    Given a ``catalog`` (the measures block only), it also keeps the entry drafts that pass."""
+    Given a ``catalog`` (measures and treatments only), it also keeps the entry drafts that pass."""
     if not gap.wanted.strip():
         return DraftBlock(dropped=BLANK_GAP)
-    entries, dropped = _read_entries(gap.entries, catalog) if catalog is not None else ((), ())
+    entries, dropped = (
+        _read_entries(gap.entries, catalog, kind) if catalog is not None else ((), ())
+    )
     return DraftBlock(
         gap=_cut(gap.wanted, GAP_CHARS),
         reason=_cut(gap.reason, REASON_CHARS),
@@ -431,7 +462,7 @@ def _gap_block(gap: _Gap, catalog: Catalog | None = None) -> DraftBlock:
 def _treatments(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
     read = _RawTreatments.model_validate(raw)
     if read.gap is not None:
-        return _gap_block(read.gap)
+        return _gap_block(read.gap, catalog, "factor")
     answer = {
         "treatments": [t.model_dump() for t in read.treatments],
         "control_treatment_id": read.control_treatment_id,

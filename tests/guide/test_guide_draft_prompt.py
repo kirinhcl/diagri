@@ -77,9 +77,12 @@ def test_prompt_asks_for_a_gap_rather_than_a_wrong_entry():
     assert "each gap's `wanted` and `sd_basis` in the language named by `lang`" in SYSTEM_PROMPT
 
 
-def test_prompt_asks_for_drafted_entries_and_no_factors():
+def test_prompt_asks_for_drafted_entries_by_gap_kind():
     assert "also draft each missing manual variable under the gap's `entries`" in SYSTEM_PROMPT
-    assert "Never draft a treatment factor." in SYSTEM_PROMPT
+    assert "Never draft a treatment factor there." in SYSTEM_PROMPT
+    assert "also draft each missing treatment factor under the gap's `entries`" in SYSTEM_PROMPT
+    assert "`applies_channel` and `applies_measure`" in SYSTEM_PROMPT
+    assert "`daily_hours`, quantity `duration`, unit `h/d`, range 0 to 24" in SYSTEM_PROMPT
 
 
 def test_prompt_asks_for_an_sd_with_its_basis_and_for_no_counts():
