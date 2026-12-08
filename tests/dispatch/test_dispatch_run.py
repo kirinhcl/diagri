@@ -99,6 +99,17 @@ async def test_two_concurrent_dispatches_run_the_model_once(env):
     assert len(client.requests) == 1
 
 
+async def test_a_task_counts_as_claimed_once_its_run_started(env):
+    task = env.task("planner")
+    dispatcher = env.dispatcher(ScriptedClient([text_reply("first")]))
+    assert not dispatcher.claimed(task)
+
+    await dispatcher.run_task(task.id)
+
+    assert dispatcher.claimed(env.tasks.get(task.id))
+    assert not dispatcher.claimed(env.task("planner", "ev-2"))
+
+
 async def test_a_task_that_is_not_in_progress_is_ignored(env):
     env.task("planner")
     env.tasks.transition("task-ev-1", TaskState.NEEDS_ATTENTION, "e-1", "operator hold")
