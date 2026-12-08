@@ -11,7 +11,7 @@ from photoperiod_support import (
     timed,
 )
 
-from growbridge.archive.models import Channel, ChannelPlan, Ownership, TimedAction
+from growbridge.archive.models import Channel, ChannelPlan, Ownership, TimedAction, Treatment
 from growbridge.planning.daily_hours import TOLERANCE_MINUTES, minutes_on
 from growbridge.planning.requirements import requirements
 from growbridge.planning.treatment import check_treatment
@@ -99,7 +99,8 @@ def test_requirements_follow_the_factor_order_and_the_catalog():
 
 # --- what the device recorded ------------------------------------------------------------------
 
-from datetime import date  # noqa: E402
+from datetime import date, datetime  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
 
 from growbridge.planning.daily_hours import hours_by_day  # noqa: E402
 from growbridge.planning.treatment import delivered_hours, unread_hours  # noqa: E402
@@ -166,3 +167,17 @@ def test_without_a_daily_hours_factor_nothing_is_added():
 
     assert delivered_hours(samples, plain, photoperiod_catalog(), None, HEL) == []
     assert unread_hours(samples, plain, photoperiod_catalog(), None, HEL) == []
+
+
+def test_only_the_clock_change_day_is_marked_in_the_delivered_hours():
+    # 20:00-08:00 is 12 h, and on 2026-03-29 in Helsinki the day has only 23
+    treatment = Treatment(id="n", name="night 12 h", factors={"light": 80, "photoperiod": 12})
+    points, t = [], epoch("2026-03-27T23:50")
+    while t < epoch("2026-03-31T00:10"):
+        clock = datetime.fromtimestamp(t, ZoneInfo(HEL)).strftime("%H:%M")
+        points.append((t, 80 if clock >= "20:00" or clock < "08:00" else 0))
+        t += 600
+
+    (problem,) = delivered_hours(timed(points), treatment, photoperiod_catalog(), None, HEL)
+
+    assert problem["days"] == [{"date": "2026-03-29", "hours": 11.0, "clock_change": True}]

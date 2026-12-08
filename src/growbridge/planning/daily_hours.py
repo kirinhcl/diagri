@@ -61,3 +61,10 @@ def hours_by_day(points: Sequence[tuple[float, int | None]], timezone: str) -> d
         if abs(known[day] - (_midnight(day + timedelta(days=1), zone) - _midnight(day, zone)))
         < 1e-6
     }
+
+
+def is_clock_change_day(day: date, timezone: str) -> bool:
+    """Whether the local ``day`` of ``timezone`` is not 24 hours long (a clock change)."""
+    zone = ZoneInfo(timezone)
+    length = _midnight(day + timedelta(days=1), zone) - _midnight(day, zone)
+    return abs(length - 86400) > 1e-6

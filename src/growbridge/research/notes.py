@@ -177,12 +177,16 @@ def _kind_count(kind: Any, count: Any, language: str) -> str:
 
 
 def _hours(value: Any) -> str:
-    return f"{value:g}" if isinstance(value, int | float) else str(value)
+    """Hours to at most two decimals (9, 9.5, 9.08)."""
+    return f"{round(value, 2):g}" if isinstance(value, int | float) else str(value)
 
 
 def _day_hours(day: Any, language: str) -> str:
     date, hours = (day.get("date"), day.get("hours")) if isinstance(day, dict) else (day, None)
-    return f"{date} ({_hours(hours)} h)" if language == "en" else f"{date}（{_hours(hours)} 小时）"
+    change = isinstance(day, dict) and bool(day.get("clock_change"))
+    if language == "en":
+        return f"{date} ({_hours(hours)} h{', clock change' if change else ''})"
+    return f"{date}（{_hours(hours)} 小时{'，时钟调整日' if change else ''}）"
 
 
 def _problem_params(item: dict, language: str) -> dict[str, str]:

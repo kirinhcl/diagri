@@ -111,3 +111,22 @@ def test_a_day_whose_light_hours_were_off_reads_in_both_languages():
     zh = item.text("zh")
     assert "{" not in zh and "daily_hours" not in zh
     assert "光照" in zh and "2026-12-10（9.5 小时）" in zh and "要求每天 9 小时" in zh
+
+
+def test_a_clock_change_day_and_rounded_hours_are_named_in_the_note():
+    problems = [
+        {
+            "channel": "light",
+            "kind": "daily_hours",
+            "hours": 12.0,
+            "days": [
+                {"date": "2026-03-29", "hours": 11.0, "clock_change": True},
+                {"date": "2026-03-30", "hours": 9.083333333333334},
+            ],
+        }
+    ]
+    item = note("treatment_not_applied", round=1, treatment="Night", problems=problems)
+
+    assert "2026-03-29 (11 h, clock change), 2026-03-30 (9.08 h)" in item.text("en")
+    assert "2026-03-29（11 小时，时钟调整日）" in item.text("zh")
+    assert "2026-03-30（9.08 小时）" in item.text("zh")

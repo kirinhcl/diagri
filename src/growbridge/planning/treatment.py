@@ -28,6 +28,7 @@ from growbridge.planning.daily_hours import (
     TOLERANCE_MINUTES,
     TimedSample,
     hours_by_day,
+    is_clock_change_day,
     minutes_on,
 )
 from growbridge.planning.findings import block as _block
@@ -331,16 +332,21 @@ def delivered_hours(
     timezone: str,
 ) -> list[dict]:
     """Where the recorded hours a day contradict the treatment, as ``{channel, kind:
-    "daily_hours", hours, days: [{date, hours}]}``: the complete local days that differ from the
-    wanted ``hours`` by more than ``DELIVERED_TOLERANCE_MINUTES``; empty when they agree or no
-    day is complete (see ``unread_hours``)."""
+    "daily_hours", hours, days: [{date, hours[, clock_change]}]}``: the complete local days that
+    differ from the wanted ``hours`` by more than ``DELIVERED_TOLERANCE_MINUTES`` (``clock_change``
+    marks a day that is not 24 h long, whose real hours count); empty when they agree or no day
+    is complete (see ``unread_hours``)."""
     problems: list[dict] = []
     for req in _hour_requirements(treatment, catalog):
         if req.channel not in DEVICE_FIELDS:
             continue
         recorded = _recorded_days(samples, req.channel, light_outlet, timezone)
         off = [
-            {"date": day.isoformat(), "hours": hours}
+            {
+                "date": day.isoformat(),
+                "hours": hours,
+                **({"clock_change": True} if is_clock_change_day(day, timezone) else {}),
+            }
             for day, hours in recorded.items()
             if abs(hours - req.value) * 60 > DELIVERED_TOLERANCE_MINUTES
         ]
