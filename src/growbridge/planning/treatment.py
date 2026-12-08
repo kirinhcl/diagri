@@ -23,7 +23,13 @@ from growbridge.archive.models import (
     Treatment,
 )
 from growbridge.outlets import light_powered
-from growbridge.planning.daily_hours import TOLERANCE_MINUTES, minutes_on
+from growbridge.planning.daily_hours import (
+    DELIVERED_TOLERANCE_MINUTES,
+    TOLERANCE_MINUTES,
+    TimedSample,
+    hours_by_day,
+    minutes_on,
+)
 from growbridge.planning.findings import block as _block
 from growbridge.planning.findings import treatment_name
 from growbridge.planning.requirements import requirements
@@ -255,4 +261,72 @@ def delivered(
         other = [r for r in seen if r not in (level, OFF)]
         if len(other) > MAX_OTHER_SHARE * len(seen):
             problems.append({**item, "kind": "other_share", "share": len(other) / len(seen)})
+    return problems
+
+
+def _recorded_days(
+    samples: Sequence[TimedSample],
+    channel: Channel,
+    light_outlet: int | None,
+    timezone: str,
+) -> dict:
+    """Hours per complete local day the channel was on, as the samples recorded it."""
+    points = [(at, _recorded(dict(data), channel, light_outlet)) for at, data in samples]
+    return hours_by_day(points, timezone)
+
+
+def _hour_requirements(treatment: Treatment, catalog: Catalog | None) -> list:
+    return [
+        r
+        for r in requirements(treatment, catalog)
+        if r.measure == "daily_hours" and r.channel in DEVICE_FIELDS
+    ]
+
+
+def unread_hours(
+    samples: Sequence[TimedSample],
+    treatment: Treatment,
+    catalog: Catalog | None,
+    light_outlet: int | None,
+    timezone: str,
+) -> list[str]:
+    """The channels whose hours a day the treatment asks for, but no complete local day of
+    samples shows."""
+    found: list[str] = []
+    for req in _hour_requirements(treatment, catalog):
+        if req.channel.value not in found and not _recorded_days(
+            samples, req.channel, light_outlet, timezone
+        ):
+            found.append(req.channel.value)
+    return found
+
+
+def delivered_hours(
+    samples: Sequence[TimedSample],
+    treatment: Treatment,
+    catalog: Catalog | None,
+    light_outlet: int | None,
+    timezone: str,
+) -> list[dict]:
+    """Where the recorded hours a day contradict the treatment, as ``{channel, kind:
+    "daily_hours", hours, days: [{date, hours}]}``: the complete local days that differ from the
+    wanted ``hours`` by more than ``DELIVERED_TOLERANCE_MINUTES``; empty when they agree or no
+    day is complete (see ``unread_hours``)."""
+    problems: list[dict] = []
+    for req in _hour_requirements(treatment, catalog):
+        recorded = _recorded_days(samples, req.channel, light_outlet, timezone)
+        off = [
+            {"date": day.isoformat(), "hours": hours}
+            for day, hours in recorded.items()
+            if abs(hours - req.value) * 60 > DELIVERED_TOLERANCE_MINUTES
+        ]
+        if off:
+            problems.append(
+                {
+                    "channel": req.channel.value,
+                    "kind": "daily_hours",
+                    "hours": req.value,
+                    "days": off,
+                }
+            )
     return problems

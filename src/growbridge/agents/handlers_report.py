@@ -33,8 +33,17 @@ from growbridge.archive.models import (
     Treatment,
 )
 from growbridge.planning import manual_tasks
+from growbridge.planning.daily_hours import TimedSample
 from growbridge.planning.design import check_experimental_design
-from growbridge.planning.treatment import allocated, delivered, unit_of, unread
+from growbridge.planning.requirements import requirements
+from growbridge.planning.treatment import (
+    allocated,
+    delivered,
+    delivered_hours,
+    unit_of,
+    unread,
+    unread_hours,
+)
 from growbridge.ports import Denied
 from growbridge.research.analysis import (
     AnalysisDecision,
@@ -251,10 +260,17 @@ class TreatmentCheck:
         return failed + unread
 
 
-def _samples(deps: Deps, snap: Snapshot) -> list[dict]:
+def _samples(deps: Deps, snap: Snapshot) -> list[TimedSample]:
+    """The snapshot's samples as (UTC seconds, ``data``); a sample without a capture time
+    counts from the time it was received."""
     path = deps.archive.root / "snapshots" / snap.id / "samples.jsonl"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [json.loads(line).get("data", {}) for line in lines if line]
+    found: list[TimedSample] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line:
+            row = json.loads(line)
+            at = row.get("captured_at")
+            found.append((row["received_at"] if at is None else at, row.get("data", {})))
+    return found
 
 
 def _identified(number: int, treatment: Treatment) -> dict:
@@ -263,6 +279,28 @@ def _identified(number: int, treatment: Treatment) -> dict:
         "treatment_id": treatment.id,
         "treatment": treatment.name or treatment.id,
     }
+
+
+def _hours_check(
+    deps: Deps,
+    snap: Snapshot,
+    treatment: Treatment,
+    timed: list[TimedSample],
+    outlet: int | None,
+) -> tuple[list[dict], list[str]]:
+    """The hours-a-day problems and the channels whose hours could not be read; a snapshot
+    whose experiment has no stage timezone cannot count local days, so those are unread."""
+    catalog = deps.workflow.catalog
+    asked = [r for r in requirements(treatment, catalog) if r.measure == "daily_hours"]
+    if not asked:
+        return [], []
+    zone = deps.workflow.store.experiment_timezone(snap.experiment_id)
+    if zone is None:
+        return [], list(dict.fromkeys(r.channel.value for r in asked))
+    return (
+        delivered_hours(timed, treatment, catalog, outlet, zone),
+        unread_hours(timed, treatment, catalog, outlet, zone),
+    )
 
 
 def _treatment_check(deps: Deps, protocol: ResearchProtocol, frozen: Frozen) -> TreatmentCheck:
@@ -275,12 +313,14 @@ def _treatment_check(deps: Deps, protocol: ResearchProtocol, frozen: Frozen) -> 
         treatment = allocated(protocol, number)
         if treatment is None:
             continue
-        rows = _samples(deps, snap)
-        problems = delivered(rows, treatment, light_outlet=outlet)
+        timed = _samples(deps, snap)
+        rows = [data for _, data in timed]
+        hour_problems, hour_unread = _hours_check(deps, snap, treatment, timed, outlet)
+        problems = delivered(rows, treatment, light_outlet=outlet) + hour_problems
         if problems:
             failed.add(snap.experiment_id)
             details.append({**_identified(number, treatment), "problems": problems})
-        channels = unread(rows, treatment, light_outlet=outlet)
+        channels = list(dict.fromkeys(unread(rows, treatment, light_outlet=outlet) + hour_unread))
         if channels:
             unverified.append({**_identified(number, treatment), "channels": channels})
     return TreatmentCheck(frozenset(failed), tuple(details), tuple(unverified))

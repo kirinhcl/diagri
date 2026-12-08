@@ -335,6 +335,17 @@ class WorkflowStore:
             )
         return RunSheet.model_validate_json(row["body"], context=STORED)
 
+    def experiment_timezone(self, experiment_id: str) -> str | None:
+        """The timezone of the run sheet of the experiment's first stage (None: no stage)."""
+        row = self.db.one(
+            "SELECT run_sheet_id, run_sheet_version FROM wf_stages WHERE experiment_id = ?"
+            " ORDER BY rowid LIMIT 1",
+            (experiment_id,),
+        )
+        if row is None:
+            return None
+        return self.run_sheet(row["run_sheet_id"], row["run_sheet_version"]).timezone
+
     def run_sheet_digest(self, sheet_id: str, version: int) -> str | None:
         row = self.db.one(
             "SELECT digest FROM wf_run_sheets WHERE id = ? AND version = ?", (sheet_id, version)

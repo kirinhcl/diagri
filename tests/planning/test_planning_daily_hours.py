@@ -86,3 +86,101 @@ def test_requirements_follow_the_factor_order_and_the_catalog():
         ("photoperiod", Channel.LIGHT, "daily_hours", 9),
     ]
     assert [r.measure for r in requirements(LONG, None)] == ["level"]
+
+
+# --- what the device recorded ------------------------------------------------------------------
+
+from datetime import date, datetime  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+from growbridge.planning.daily_hours import hours_by_day  # noqa: E402
+from growbridge.planning.treatment import delivered_hours, unread_hours  # noqa: E402
+
+HEL = "Europe/Helsinki"
+STEP = 600  # a sample every ten minutes
+
+
+def epoch(text: str) -> float:
+    return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo(HEL)).timestamp()
+
+
+def light_points(start, end, on=("06:00", "15:00"), skip=None, extra=None):
+    """(time, level) every ten minutes from ``start`` to ``end`` (Helsinki); the light is 80
+    between ``on`` hours of each day (``extra`` maps a date to other on-hours)."""
+    points = []
+    t = epoch(start)
+    while t < epoch(end):
+        local = datetime.fromtimestamp(t, ZoneInfo(HEL))
+        lo, hi = (extra or {}).get(local.date(), on)
+        clock = local.strftime("%H:%M")
+        if not (skip and skip[0] <= t < skip[1]):
+            points.append((t, 80 if lo <= clock < hi else 0))
+        t += STEP
+    return points
+
+
+def timed(points):
+    return [(t, {"light": {"level": level}, "outlet": {}}) for t, level in points]
+
+
+def test_recorded_hours_count_complete_days_only():
+    points = light_points("2026-12-08T23:50", "2026-12-11T12:00")
+
+    assert hours_by_day(points, HEL) == {date(2026, 12, 9): 9.0, date(2026, 12, 10): 9.0}
+
+
+def test_a_day_with_a_long_gap_is_not_counted():
+    skip = (epoch("2026-12-10T10:00"), epoch("2026-12-10T10:16"))
+    points = light_points("2026-12-08T23:50", "2026-12-11T12:00", skip=skip)
+
+    assert hours_by_day(points, HEL) == {date(2026, 12, 9): 9.0}
+
+
+def test_a_dst_day_is_23_hours_long_and_still_counts():
+    points = light_points("2026-03-28T23:50", "2026-03-30T00:10")
+
+    assert hours_by_day(points, HEL) == {date(2026, 3, 29): 9.0}
+
+
+def test_unrecorded_levels_leave_their_day_incomplete():
+    points = [
+        (t, None if t == epoch("2026-12-09T12:00") else v)
+        for t, v in light_points("2026-12-08T23:50", "2026-12-10T00:10")
+    ]
+
+    assert hours_by_day(points, HEL) == {}
+
+
+def test_delivered_hours_report_days_off_by_more_than_15_minutes():
+    extra = {date(2026, 12, 9): ("06:00", "15:10"), date(2026, 12, 10): ("06:00", "15:30")}
+    samples = timed(light_points("2026-12-08T23:50", "2026-12-11T00:10", extra=extra))
+
+    (problem,) = delivered_hours(samples, SHORT, photoperiod_catalog(), None, HEL)
+
+    assert problem == {
+        "channel": "light",
+        "kind": "daily_hours",
+        "hours": 9.0,
+        "days": [{"date": "2026-12-10", "hours": 9.5}],
+    }
+
+
+def test_no_complete_day_leaves_the_channel_unread():
+    samples = timed(light_points("2026-12-09T06:00", "2026-12-09T12:00"))
+
+    assert unread_hours(samples, SHORT, photoperiod_catalog(), None, HEL) == ["light"]
+    assert delivered_hours(samples, SHORT, photoperiod_catalog(), None, HEL) == []
+
+
+def test_a_complete_day_leaves_nothing_unread():
+    samples = timed(light_points("2026-12-08T23:50", "2026-12-10T00:10"))
+
+    assert unread_hours(samples, SHORT, photoperiod_catalog(), None, HEL) == []
+
+
+def test_without_a_daily_hours_factor_nothing_is_added():
+    samples = timed(light_points("2026-12-08T23:50", "2026-12-10T00:10"))
+    plain = SHORT.model_copy(update={"factors": {"light": 80}})
+
+    assert delivered_hours(samples, plain, photoperiod_catalog(), None, HEL) == []
+    assert unread_hours(samples, plain, photoperiod_catalog(), None, HEL) == []
