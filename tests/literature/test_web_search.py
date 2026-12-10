@@ -1,0 +1,113 @@
+from types import SimpleNamespace as NS
+
+import pytest
+
+from growbridge.agents.llm import TokenPrice
+from growbridge.literature.web_search import (
+    SEARCH_FEE,
+    WEB_SEARCH_TOOL,
+    AnthropicWebSearch,
+    WebHit,
+    WebSearchUnavailable,
+)
+
+
+class FakeClient:
+    def __init__(self, reply=None, error=None):
+        self.requests = []
+        self._reply, self._error = reply, error
+        self.messages = NS(create=self.create)
+
+    async def create(self, **request):
+        self.requests.append(request)
+        if self._error:
+            raise self._error
+        return self._reply
+
+
+def reply(blocks, searches=1):
+    usage = NS(
+        input_tokens=1000,
+        output_tokens=100,
+        server_tool_use=NS(web_search_requests=searches),
+    )
+    return NS(content=blocks, usage=usage)
+
+
+def result_block(*results):
+    return NS(type="web_search_tool_result", content=list(results))
+
+
+def hit(url="https://ext.example.edu/tomato", title="Growing tomatoes", age="2 years ago"):
+    return NS(
+        type="web_search_result",
+        url=url,
+        title=title,
+        page_age=age,
+        encrypted_content="ZZ",
+    )
+
+
+def make(client):
+    return AnthropicWebSearch(model="m", price=TokenPrice(), client=client)
+
+
+async def test_hits_carry_only_url_title_and_age():
+    blocks = [
+        NS(type="text", text="I searched"),
+        NS(type="server_tool_use", name="web_search"),
+        result_block(hit()),
+    ]
+    client = FakeClient(reply(blocks))
+    result = await make(client).search("tomato optimum temperature")
+    assert result.hits == (
+        WebHit("https://ext.example.edu/tomato", "Growing tomatoes", "2 years ago"),
+    )
+    request = client.requests[0]
+    assert request["tools"] == [WEB_SEARCH_TOOL]
+    assert "tomato optimum temperature" in request["messages"][0]["content"]
+    assert request["output_config"] == {"effort": "low"}
+    assert request["model"] == "m"
+    assert "thinking" not in request and "temperature" not in request
+
+
+async def test_plain_dict_replies_are_read_too():
+    blocks = [
+        {
+            "type": "web_search_tool_result",
+            "content": [{"type": "web_search_result", "url": "https://a.org", "title": "T"}],
+        }
+    ]
+    result = await make(FakeClient({"content": blocks, "usage": {"input_tokens": 1}})).search("q")
+    assert result.hits == (WebHit("https://a.org", "T", ""),)
+    assert result.cost == pytest.approx(TokenPrice().cost(1, 0))
+
+
+async def test_the_cost_is_tokens_plus_one_cent_per_search():
+    result = await make(FakeClient(reply([result_block(hit())]))).search("q")
+    assert SEARCH_FEE == 0.01
+    assert result.cost == pytest.approx(TokenPrice().cost(1000, 100) + 0.01)
+
+
+async def test_cache_tokens_are_priced():
+    usage = NS(
+        input_tokens=10,
+        output_tokens=5,
+        cache_creation_input_tokens=100,
+        cache_read_input_tokens=200,
+    )
+    result = await make(FakeClient(NS(content=[result_block()], usage=usage))).search("q")
+    assert result.cost == pytest.approx(TokenPrice().cost(10, 5, 100, 200))
+
+
+async def test_an_error_result_makes_search_unavailable():
+    error = NS(type="web_search_tool_result_error", error_code="max_uses_exceeded")
+    with pytest.raises(WebSearchUnavailable, match="max_uses_exceeded"):
+        await make(FakeClient(reply([NS(type="web_search_tool_result", content=error)]))).search(
+            "q"
+        )
+
+
+async def test_an_api_error_makes_search_unavailable():
+    with pytest.raises(WebSearchUnavailable):
+        await make(FakeClient(error=RuntimeError("boom"))).search("q")
