@@ -9,6 +9,7 @@ second DNS answer cannot swap in a LAN address.
 import asyncio
 import ipaddress
 import socket
+import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -21,7 +22,16 @@ USER_AGENT = "growbridge-literature/1"
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 DEFAULT_PORTS = {"http": 80, "https": 443}
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+_V4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")
 _V4_COMPATIBLE = ipaddress.ip_network("::/96")
+_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
+# Special-purpose IPv6 ranges, listed so the verdict does not depend on the
+# interpreter's own tables (Python 3.11 and 3.13 disagree on several).
+_V6_SPECIAL = tuple(
+    ipaddress.ip_network(n) for n in ("2001::/23", "2001:db8::/32", "3fff::/20", "5f00::/16")
+)
+_GZIP_WBITS = 16 + zlib.MAX_WBITS
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
 
@@ -37,7 +47,7 @@ async def system_resolver(host: str, port: int) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
+    except (socket.gaierror, UnicodeError, ValueError):
         return []
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
@@ -47,7 +57,7 @@ def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
         return ip.ipv4_mapped
     if ip.sixtofour is not None:
         return ip.sixtofour
-    if ip in _NAT64 or ip in _V4_COMPATIBLE:
+    if ip in _NAT64 or ip in _V4_TRANSLATED or ip in _V4_COMPATIBLE:
         return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return None
 
@@ -58,11 +68,18 @@ def is_public(address: str) -> bool:
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
-        if ip.teredo is not None:
-            return False
-        embedded = _embedded_ipv4(ip)
-        if embedded is not None:
-            return is_public(str(embedded))
+        return _is_public_v6(ip)
+    return ip.is_global and not ip.is_multicast
+
+
+def _is_public_v6(ip: ipaddress.IPv6Address) -> bool:
+    if ip.teredo is not None or ip in _NAT64_LOCAL:
+        return False
+    embedded = _embedded_ipv4(ip)
+    if embedded is not None:
+        return is_public(str(embedded))
+    if ip not in _GLOBAL_UNICAST or any(ip in net for net in _V6_SPECIAL):
+        return False
     return ip.is_global and not ip.is_multicast
 
 
@@ -96,8 +113,14 @@ def _split_content_type(value: str) -> tuple[str, str | None]:
     return media.strip().lower(), charset
 
 
+def _ascii_host(url: httpx.URL) -> str:
+    """Punycode host without IPv6 brackets; what DNS, Host and SNI must all use."""
+    return url.raw_host.decode("ascii")
+
+
 def _host_header(url: httpx.URL) -> str:
-    host = f"[{url.host}]" if ":" in url.host else url.host
+    name = _ascii_host(url)
+    host = f"[{name}]" if ":" in name else name
     return f"{host}:{url.port}" if url.port is not None else host
 
 
@@ -107,6 +130,34 @@ def _is_ip_literal(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _make_decoder(content_encoding: str | None) -> "zlib._Decompress | None":
+    encoding = (content_encoding or "identity").strip().lower()
+    if encoding == "identity":
+        return None
+    if encoding in ("gzip", "x-gzip"):
+        return zlib.decompressobj(_GZIP_WBITS)
+    if encoding == "deflate":
+        return zlib.decompressobj(zlib.MAX_WBITS)
+    raise FetchRefused("fetch_failed")
+
+
+def _decode(decoder: "zlib._Decompress | None", raw: bytes, budget: int) -> bytes:
+    """Decode one network chunk, producing at most ``budget + 1`` bytes."""
+    if decoder is None:
+        return raw
+    out: list[bytes] = []
+    size = 0
+    data = raw
+    while data and size <= budget:
+        piece = decoder.decompress(data, budget - size + 1)
+        if not piece:
+            break
+        out.append(piece)
+        size += len(piece)
+        data = decoder.unconsumed_tail
+    return b"".join(out)
 
 
 class SafeFetcher:
@@ -128,23 +179,19 @@ class SafeFetcher:
         self._max_redirects = max_redirects
 
     async def fetch(self, url: str) -> FetchedPage:
+        """Fetch ``url``; ``timeout_seconds`` bounds the whole call, every hop included."""
         try:
-            current = httpx.URL(url)
-            async with httpx.AsyncClient(
-                transport=self._transport, timeout=self._timeout, follow_redirects=False
-            ) as client:
-                return await self._follow(client, url, current)
-        except httpx.TimeoutException as exc:
+            async with asyncio.timeout(self._timeout):
+                return await self._follow(url, httpx.URL(url))
+        except (TimeoutError, httpx.TimeoutException) as exc:
             raise FetchRefused("fetch_timeout") from exc
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError, zlib.error) as exc:
             raise FetchRefused("fetch_failed") from exc
 
-    async def _follow(
-        self, client: httpx.AsyncClient, start: str, current: httpx.URL
-    ) -> FetchedPage:
+    async def _follow(self, start: str, current: httpx.URL) -> FetchedPage:
         for hop in range(self._max_redirects + 1):
             address = await self._checked_address(current)
-            reply = await self._request(client, current, address)
+            reply = await self._request(current, address)
             if reply.status not in REDIRECT_STATUSES:
                 return self._page(start, current, reply)
             if hop == self._max_redirects:
@@ -155,9 +202,9 @@ class SafeFetcher:
         raise FetchRefused("too_many_redirects")
 
     async def _checked_address(self, url: httpx.URL) -> str:
-        if url.scheme not in DEFAULT_PORTS:
+        if url.scheme not in DEFAULT_PORTS or url.userinfo:
             raise FetchRefused("scheme_not_allowed")
-        host = url.host
+        host = _ascii_host(url)
         if not host:
             raise FetchRefused("fetch_failed")
         if _is_ip_literal(host):
@@ -170,18 +217,30 @@ class SafeFetcher:
             raise FetchRefused("address_not_public", host=host)
         return addresses[0]
 
-    async def _request(self, client: httpx.AsyncClient, url: httpx.URL, address: str) -> _Reply:
+    async def _request(self, url: httpx.URL, address: str) -> _Reply:
         target = url.copy_with(host=address)
-        headers = {"Host": _host_header(url), "User-Agent": USER_AGENT}
-        extensions = {"sni_hostname": url.host} if url.scheme == "https" else {}
-        async with client.stream("GET", target, headers=headers, extensions=extensions) as resp:
-            content_type, charset = _split_content_type(resp.headers.get("content-type", ""))
-            status = resp.status_code
-            if status in REDIRECT_STATUSES:
-                return _Reply(status, resp.headers.get("location"), content_type, charset)
-            self._check_acceptable(status, content_type)
-            body = await self._read_body(resp)
-            return _Reply(status, None, content_type, charset, body)
+        headers = {
+            "Host": _host_header(url),
+            "User-Agent": USER_AGENT,
+            "Accept-Encoding": "identity",
+        }
+        extensions = {"sni_hostname": _ascii_host(url)} if url.scheme == "https" else {}
+        # A fresh client (and so a fresh connection pool) per hop: pooled connections
+        # are keyed by IP and port, so reuse could carry one host's TLS session to another.
+        async with httpx.AsyncClient(
+            transport=self._transport, timeout=self._timeout, follow_redirects=False
+        ) as client:
+            async with client.stream("GET", target, headers=headers, extensions=extensions) as resp:
+                return await self._read_reply(resp)
+
+    async def _read_reply(self, resp: httpx.Response) -> _Reply:
+        content_type, charset = _split_content_type(resp.headers.get("content-type", ""))
+        status = resp.status_code
+        if status in REDIRECT_STATUSES:
+            return _Reply(status, resp.headers.get("location"), content_type, charset)
+        self._check_acceptable(status, content_type)
+        body = await self._read_body(resp)
+        return _Reply(status, None, content_type, charset, body)
 
     @staticmethod
     def _check_acceptable(status: int, content_type: str) -> None:
@@ -191,13 +250,15 @@ class SafeFetcher:
             raise FetchRefused("content_type_not_allowed", content_type=content_type)
 
     async def _read_body(self, resp: httpx.Response) -> bytes:
+        decoder = _make_decoder(resp.headers.get("content-encoding"))
         chunks: list[bytes] = []
         size = 0
-        async for chunk in resp.aiter_bytes():
-            size += len(chunk)
+        async for raw in resp.aiter_raw():
+            piece = _decode(decoder, raw, self._max_bytes - size)
+            size += len(piece)
             if size > self._max_bytes:
                 raise FetchRefused("source_too_large", max_bytes=self._max_bytes)
-            chunks.append(chunk)
+            chunks.append(piece)
         return b"".join(chunks)
 
     def _page(self, start: str, final: httpx.URL, reply: _Reply) -> FetchedPage:

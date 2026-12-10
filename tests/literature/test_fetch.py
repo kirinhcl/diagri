@@ -1,10 +1,26 @@
+import asyncio
+import gzip
+
 import httpx
 import pytest
 
-from growbridge.literature.fetch import FetchRefused, SafeFetcher, is_public
+from growbridge.literature import fetch as fetch_module
+from growbridge.literature.fetch import FetchRefused, SafeFetcher, is_public, system_resolver
 from growbridge.sim.clock import FakeClock
 
 PUBLIC = "93.184.215.14"
+
+
+def streaming(response):
+    """A real transport hands back an unread stream; bytes-built mocks are already read."""
+    if not response.is_stream_consumed:
+        return response
+    body = response.content
+
+    async def one_chunk():
+        yield body
+
+    return httpx.Response(response.status_code, headers=response.headers, content=one_chunk())
 
 
 def make(dns, replies, **kwargs):
@@ -17,7 +33,7 @@ def make(dns, replies, **kwargs):
         item = queue.pop(0) if len(queue) > 1 else queue[0]
         if isinstance(item, Exception):
             raise item
-        return item
+        return streaming(item)
 
     async def resolve(host, port):
         return dns.get(host, [])
@@ -73,7 +89,8 @@ async def test_a_non_default_port_is_kept_in_the_host_header():
 async def test_an_ipv6_address_is_requested_in_brackets():
     fetcher, seen = make({"example.org": ["2606:4700::6810:84e5"]}, html())
     await fetcher.fetch("https://example.org/a")
-    assert seen[0].url.host == "2606:4700::6810:84e5"
+    assert seen[0].url.netloc == b"[2606:4700::6810:84e5]"
+    assert seen[0].headers["host"] == "example.org"
 
 
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.org/x", "gopher://x"])
@@ -229,3 +246,165 @@ async def test_an_unknown_host_is_named():
     err = await refused(fetcher, "https://nowhere.example/")
     assert err.reason == "host_not_resolved" and err.params == {"host": "nowhere.example"}
     assert not seen
+
+
+# --- hardening round ---
+
+
+async def test_an_idna_host_reaches_the_resolver_host_and_sni_as_punycode():
+    fetcher, seen = make({"xn--fiqs8s.icom.museum": [PUBLIC]}, html())
+    await fetcher.fetch("https://xn--fiqs8s.icom.museum/")
+    assert seen[0].headers["host"] == "xn--fiqs8s.icom.museum"
+    assert seen[0].extensions["sni_hostname"] == "xn--fiqs8s.icom.museum"
+
+
+async def test_a_unicode_host_is_sent_as_punycode():
+    fetcher, seen = make({"xn--r8jz45g.jp": [PUBLIC]}, html())
+    await fetcher.fetch("https://\u4f8b\u3048.jp/")
+    assert seen[0].headers["host"] == "xn--r8jz45g.jp"
+
+
+async def test_an_overlong_label_does_not_resolve():
+    assert await system_resolver("a" * 64 + ".example", 80) == []
+
+
+async def test_the_whole_fetch_has_one_deadline():
+    async def never_ending():
+        yield b"a"
+        await asyncio.Event().wait()
+
+    response = httpx.Response(200, headers={"content-type": "text/html"}, content=never_ending())
+    fetcher, _ = make({"example.org": [PUBLIC]}, response, timeout_seconds=0.2)
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_timeout"
+
+
+async def test_a_slow_resolver_is_inside_the_deadline():
+    async def stuck(host, port):
+        await asyncio.Event().wait()
+
+    fetcher = SafeFetcher(
+        clock=FakeClock(),
+        resolve=stuck,
+        transport=httpx.MockTransport(lambda r: html()),
+        timeout_seconds=0.2,
+    )
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_timeout"
+
+
+def chunked(data, size, consumed=None):
+    async def gen():
+        for i in range(0, len(data), size):
+            if consumed is not None:
+                consumed.append(i)
+            yield data[i : i + size]
+
+    return gen()
+
+
+async def test_the_request_asks_for_no_compression():
+    fetcher, seen = make({"example.org": [PUBLIC]}, html())
+    await fetcher.fetch("https://example.org/a")
+    assert seen[0].headers["accept-encoding"] == "identity"
+
+
+async def test_a_gzip_bomb_is_refused_before_it_is_inflated():
+    consumed = []
+    bomb = gzip.compress(b"\0" * 20_000_000)
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/plain", "content-encoding": "gzip"},
+        content=chunked(bomb, 512, consumed),
+    )
+    fetcher, _ = make({"example.org": [PUBLIC]}, response, max_bytes=1000)
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "source_too_large" and err.params == {"max_bytes": 1000}
+    assert len(consumed) < len(range(0, len(bomb), 512))
+
+
+async def test_a_small_gzip_body_is_decoded():
+    data = gzip.compress(b"hello " * 100)
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/plain", "content-encoding": "gzip"},
+        content=chunked(data, 7),
+    )
+    fetcher, _ = make({"example.org": [PUBLIC]}, response)
+    assert (await fetcher.fetch("https://example.org/a")).body == b"hello " * 100
+
+
+async def test_an_unsupported_content_encoding_is_refused():
+    response = httpx.Response(
+        200, headers={"content-type": "text/plain", "content-encoding": "br"}, content=b"x"
+    )
+    fetcher, _ = make({"example.org": [PUBLIC]}, response)
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed" and err.params == {}
+
+
+async def test_a_corrupt_gzip_body_is_a_failed_fetch():
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/plain", "content-encoding": "gzip"},
+        content=chunked(b"nope", 4),
+    )
+    fetcher, _ = make({"example.org": [PUBLIC]}, response)
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed"
+
+
+async def test_an_endless_identity_stream_stops_at_the_cap():
+    consumed = []
+
+    async def endless():
+        while True:
+            consumed.append(1)
+            yield b"xxxx"
+
+    response = httpx.Response(200, headers={"content-type": "text/plain"}, content=endless())
+    fetcher, _ = make({"example.org": [PUBLIC]}, response, max_bytes=10)
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "source_too_large" and len(consumed) == 3
+
+
+@pytest.mark.parametrize(
+    "address", ["fec0::1", "64:ff9b:1::a00:1", "::ffff:0:a00:1", "2001:db8::1", "ff02::1"]
+)
+def test_special_ipv6_ranges_are_not_public(address):
+    assert not is_public(address)
+
+
+def test_real_global_ipv6_stays_public():
+    assert is_public("2a00:1450:4001:81b::200e") and is_public("2606:4700::6810:84e5")
+
+
+async def test_each_redirect_hop_gets_a_fresh_client(monkeypatch):
+    created = []
+    original = httpx.AsyncClient
+
+    class Counting(original):
+        def __init__(self, *args, **kwargs):
+            created.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(fetch_module.httpx, "AsyncClient", Counting)
+    fetcher, _ = make(
+        {"a.example": [PUBLIC], "b.example": [PUBLIC]},
+        [redirect("https://b.example/x"), html()],
+    )
+    page = await fetcher.fetch("https://a.example/")
+    assert page.final_url == "https://b.example/x" and len(created) == 2
+
+
+async def test_url_userinfo_is_refused_and_no_authorization_is_sent():
+    fetcher, seen = make({"example.org": [PUBLIC]}, html())
+    err = await refused(fetcher, "https://user:pw@example.org/")
+    assert err.reason == "scheme_not_allowed" and err.params == {} and not seen
+
+
+async def test_a_redirect_with_userinfo_is_refused():
+    fetcher, seen = make({"example.org": [PUBLIC]}, redirect("https://u:p@example.org/b"))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "scheme_not_allowed" and len(seen) == 1
+    assert "authorization" not in seen[0].headers
