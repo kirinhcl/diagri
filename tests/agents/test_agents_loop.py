@@ -207,3 +207,23 @@ async def test_earlier_requests_are_not_mutated_by_later_turns():
     client = ScriptedClient([tool_reply(call("t1")), text_reply("end")])
     await run(client, orchestrator(), FakeBudget())
     assert len(client.requests[0]["messages"]) == 1
+
+
+async def test_the_time_limit_ends_the_run_before_the_next_model_call():
+    client = ScriptedClient(
+        [
+            tool_reply(call("c1", text="a")),
+            tool_reply(call("c2", text="b")),
+            text_reply("x"),
+        ]
+    )
+    budget = FakeBudget()
+    result = await run(client, orchestrator(), budget, out_of_time=lambda turn: turn > 2)
+    assert (result.stop_reason, result.turns, len(client.requests)) == ("time_limit", 2, 2)
+    assert len(budget.charges) == 2  # the timed-out turn reserved and called nothing
+
+
+async def test_without_a_time_check_the_run_is_unchanged():
+    client = ScriptedClient([tool_reply(call("c1", text="a")), text_reply("x")])
+    result = await run(client, orchestrator(), FakeBudget(), out_of_time=None)
+    assert (result.stop_reason, result.turns) == ("end_turn", 2)

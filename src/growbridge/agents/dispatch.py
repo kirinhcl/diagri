@@ -304,6 +304,7 @@ class Dispatcher:
                     "params": end.params,
                     "denied": end.denied,
                     "turns": run.turns if run else 0,
+                    "stop_reason": run.stop_reason if run else None,
                     "input_tokens": run.input_tokens if run else 0,
                     "output_tokens": run.output_tokens if run else 0,
                     "cache_write_tokens": run.cache_write_tokens if run else 0,
@@ -315,16 +316,34 @@ class Dispatcher:
         except Exception:
             log.exception("cannot finish the model trace %s", trace.path)
 
-    async def replay_run(self, task_id: str, client: ModelClient, wrap: ToolsetWrap) -> ReplayedRun:
+    async def replay_run(
+        self,
+        task_id: str,
+        client: ModelClient,
+        wrap: ToolsetWrap,
+        *,
+        model_calls: int | None = None,
+    ) -> ReplayedRun:
         """Run a task again with ``client`` and a wrapped toolset, in any state. The task is
         not claimed and not ended, but its tools really run and the run's turns are recorded,
-        so this writes state: call it only on a copy of the data."""
+        so this writes state: call it only on a copy of the data. A replay never reads the
+        wall clock for a role's time cap: ``model_calls`` (a recorded cut by the cap) limits the
+        model calls instead."""
         task = self.tasks.get(task_id)
         reviews: list[bool] = []
         deliveries: list[str] = []
         user = self.message_for(task)
         try:
-            run = await self._run(task, user, reviews, deliveries, client=client, wrap=wrap)
+            run = await self._run(
+                task,
+                user,
+                reviews,
+                deliveries,
+                client=client,
+                wrap=wrap,
+                model_calls=model_calls,
+                replaying=True,
+            )
         except RunInterrupted:
             raise
         except Denied as exc:
@@ -368,6 +387,8 @@ class Dispatcher:
         *,
         client: ModelClient,
         wrap: ToolsetWrap,
+        model_calls: int | None = None,
+        replaying: bool = False,
     ) -> AgentRun:
         role = task.owner_role
         config = self.roles.get(role)
@@ -396,7 +417,18 @@ class Dispatcher:
                 max_turns=config.max_calls,
                 price=role_price(config),
                 observe=observe,
+                out_of_time=self._out_of_time(config, model_calls, replaying),
             )
+
+    def _out_of_time(
+        self, config: RoleModel, model_calls: int | None, replaying: bool
+    ) -> Callable[[int], bool] | None:
+        if model_calls is not None:
+            return lambda turn: turn > model_calls
+        if replaying or config.max_seconds is None:
+            return None
+        deadline = self.clock.monotonic() + config.max_seconds
+        return lambda turn: self.clock.monotonic() >= deadline
 
     def schemas_for(self, role: str) -> list[dict] | None:
         """The tool definitions a run of ``role`` is offered; ``None`` when the role has no

@@ -75,7 +75,7 @@
 
 ## `RoleModel` 字段
 
-共 9 个字段。`roles` 的每个键对应一个 `RoleModel`，写成 `[roles.<role>]` 表。这些字段都只在 DiAGRI 模式下起作用。
+共 10 个字段。`roles` 的每个键对应一个 `RoleModel`，写成 `[roles.<role>]` 表。这些字段都只在 DiAGRI 模式下起作用。
 
 | 字段 | 类型 | 默认值 | 允许的取值 | 作用 |
 | --- | --- | --- | --- | --- |
@@ -84,6 +84,7 @@
 | `effort` | 字符串 | `"medium"` | `low`、`medium`、`high`、`xhigh`、`max` | 每次请求以 `output_config.effort` 发送。 |
 | `max_tokens` | 整数 | `16000` | 256 到 64000 | 每次请求的 `max_tokens`。 |
 | `max_calls` | 整数 | `20` | 不小于 1 | 该角色一次运行最多调用模型的次数（[`agents/loop.py`](../../../src/growbridge/agents/loop.py) 里 `run_agent` 的 `max_turns`）。达到上限时运行以 `max_turns` 结束，任务转为 `needs_attention`。项目调用预算（[`agents/budget.py`](../../../src/growbridge/agents/budget.py)）同时生效。 |
+| `max_seconds` | 数字或不设置 | 不设置 | 大于 0，不超过 3600 | 该角色一次运行的墙钟秒数上限。到点后不再发起模型调用，运行以 `time_limit` 结束，任务转为 `needs_attention`；不设置表示不限。回放不读时钟，而是在录制的运行结束的那次模型调用处结束。 |
 | `tools` | 字符串列表 | `[]` | 该角色的工具名（见[接口参考](API-Reference.md#模型角色的工具)） | 收窄该角色可用的工具。为空表示角色允许的全部工具。写入控制类工具或其他角色的工具，角色运行时会以 `model_role` 被拒绝，任务转为 `needs_attention`。 |
 | `data` | 字符串列表 | `[]` | 任意字符串 | 加载时会校验，但没有代码读取它：它不限制角色能读到什么。 |
 | `input_per_mtok` | 数字或不设置 | 不设置 | 不小于 0 | `model` 每百万输入 token 的价格（美元），用于费用预算。要和 `output_per_mtok` 一起设置。`model` 不是默认模型时必填。 |

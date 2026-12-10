@@ -177,6 +177,17 @@ def test_restricted_schemas_drop_sandbox_and_write_tools():
     assert [s["name"] for s in toolset.schemas(restricted=True)] == ["get_project_state"]
 
 
+def test_a_quarantined_write_stays_visible_after_a_web_read():
+    registry = [
+        make_tool("create_research_task", writes=True),
+        make_tool("delegate_task", writes=True, quarantined_write=True),
+        make_tool("get_task_status", sandbox=True),
+        make_tool("get_project_state"),
+    ]
+    names = {s["name"] for s in build_toolset("orchestrator", registry).schemas(restricted=True)}
+    assert names == {"delegate_task", "get_project_state"}
+
+
 async def test_call_valid_input_returns_serialised_result():
     toolset = build_toolset("orchestrator", [make_tool("get_project_state")])
     out = await toolset.call("get_project_state", {"text": "ab", "count": 2})

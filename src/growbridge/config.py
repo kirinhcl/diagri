@@ -28,6 +28,7 @@ class RoleModel(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     max_tokens: int = Field(default=16000, ge=256, le=64000)
     max_calls: int = Field(default=20, ge=1)  # model calls in one run of the role
+    max_seconds: float | None = Field(default=None, gt=0, le=3600)  # wall clock of one run
     tools: list[str] = Field(default_factory=list)  # empty: every tool the role allows
     data: list[str] = Field(default_factory=list)  # data kinds the role may read
     # USD per million tokens of ``model``, for the cost budget. Only the default model has a

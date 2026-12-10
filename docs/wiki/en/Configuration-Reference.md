@@ -75,7 +75,7 @@ A host that appears in both `lan_hosts` and `overlay_hosts` belongs to neither e
 
 ## `RoleModel` fields
 
-There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[roles.<role>]` table. All of them matter in DiAGRI mode only.
+There are 10 fields. Each key of `roles` holds one `RoleModel`, written as a `[roles.<role>]` table. All of them matter in DiAGRI mode only.
 
 | Field | Type | Default | Allowed values | What it does |
 | --- | --- | --- | --- | --- |
@@ -84,6 +84,7 @@ There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[ro
 | `effort` | string | `"medium"` | `low`, `medium`, `high`, `xhigh`, `max` | Sent with every request as `output_config.effort`. |
 | `max_tokens` | integer | `16000` | 256 to 64000 | `max_tokens` of every request. |
 | `max_calls` | integer | `20` | 1 or more | Most model calls in one run of the role (`max_turns` of `run_agent` in [`agents/loop.py`](../../../src/growbridge/agents/loop.py)). A run that reaches it stops with `max_turns` and its task moves to `needs_attention`. The project call budget ([`agents/budget.py`](../../../src/growbridge/agents/budget.py)) applies as well. |
+| `max_seconds` | number or unset | unset | more than 0, at most 3600 | Most wall-clock seconds of one run of the role. Once it has passed, no further model call is made and the run stops with `time_limit`; its task moves to `needs_attention`. Unset means no limit. A replay does not read the clock: it ends at the model call where the recorded run ended. |
 | `tools` | list of strings | `[]` | tool names of the role (see [API reference](API-Reference.md#model-role-tools)) | Narrows the tools of the role. Empty means every tool the role may use. A control tool or a tool of another role is refused with `model_role` when the role runs, and the task moves to `needs_attention`. |
 | `data` | list of strings | `[]` | any strings | Checked on load. No code reads it: it does not restrict what a role can read. |
 | `input_per_mtok` | number or unset | unset | 0 or more | Price of `model` in USD per million input tokens, used for the cost budget. Set it together with `output_per_mtok`. Required when `model` is not the default model. |

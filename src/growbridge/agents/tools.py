@@ -108,6 +108,8 @@ class Tool:
     external: bool = False  # reaches outside the machine; replay must never call it
     writes: bool = False
     sandbox: bool = False
+    # a write that stays offered after web content was read (its input is checked elsewhere)
+    quarantined_write: bool = False
 
 
 class ToolOutcome(Model):
@@ -193,7 +195,11 @@ class Toolset:
         return tuple(self._tools)
 
     def _visible(self, restricted: bool) -> list[Tool]:
-        return [t for t in self._tools.values() if not (restricted and (t.sandbox or t.writes))]
+        return [
+            t
+            for t in self._tools.values()
+            if not (restricted and (t.sandbox or (t.writes and not t.quarantined_write)))
+        ]
 
     def schemas(self, restricted: bool = False) -> list[dict]:
         """Tool definitions; ``restricted`` hides sandbox and write tools.
