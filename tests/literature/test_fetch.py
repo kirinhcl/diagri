@@ -408,3 +408,69 @@ async def test_a_redirect_with_userinfo_is_refused():
     err = await refused(fetcher, "https://example.org/a")
     assert err.reason == "scheme_not_allowed" and len(seen) == 1
     assert "authorization" not in seen[0].headers
+
+
+# --- decoder end-of-stream and environment ---
+
+
+def gzip_response(stream):
+    return httpx.Response(
+        200, headers={"content-type": "text/plain", "content-encoding": "gzip"}, content=stream
+    )
+
+
+async def test_data_after_a_finished_gzip_stream_is_refused_promptly():
+    consumed = []
+
+    async def member_then_endless():
+        yield gzip.compress(b"AAA")
+        while True:
+            consumed.append(1)
+            yield b"z" * 65536
+
+    fetcher, _ = make({"example.org": [PUBLIC]}, gzip_response(member_then_endless()))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed" and err.params == {} and len(consumed) <= 1
+
+
+@pytest.mark.parametrize("chunk", [10_000, 5])
+async def test_a_second_gzip_member_is_refused_not_dropped(chunk):
+    data = gzip.compress(b"AAA") + gzip.compress(b"BBB")
+    fetcher, _ = make({"example.org": [PUBLIC]}, gzip_response(chunked(data, chunk)))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed"
+
+
+async def test_a_truncated_gzip_body_is_refused():
+    data = gzip.compress(b"hello " * 100)[:-8]
+    fetcher, _ = make({"example.org": [PUBLIC]}, gzip_response(chunked(data, 16)))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed" and err.params == {}
+
+
+async def test_raw_bytes_count_against_the_cap_too():
+    data = gzip.compress(b"AAA")
+    fetcher, _ = make(
+        {"example.org": [PUBLIC]}, gzip_response(chunked(data, 4)), max_bytes=len(data) - 1
+    )
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "source_too_large"
+
+
+async def test_proxy_environment_variables_are_ignored(monkeypatch):
+    # httpx ignores env proxies whenever a transport is passed, so a mock cannot show the
+    # difference; in production no transport is passed, and then only trust_env=False
+    # keeps HTTP(S)_PROXY out. Check the flag, and that the request still pins the IP.
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    flags = []
+    original = httpx.AsyncClient
+
+    class Recording(original):
+        def __init__(self, *args, **kwargs):
+            flags.append(kwargs.get("trust_env"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(fetch_module.httpx, "AsyncClient", Recording)
+    fetcher, seen = make({"example.org": [PUBLIC]}, html())
+    await fetcher.fetch("https://example.org/a")
+    assert seen[0].url.host == PUBLIC and flags == [False]

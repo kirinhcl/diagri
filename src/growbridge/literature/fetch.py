@@ -144,14 +144,22 @@ def _make_decoder(content_encoding: str | None) -> "zlib._Decompress | None":
 
 
 def _decode(decoder: "zlib._Decompress | None", raw: bytes, budget: int) -> bytes:
-    """Decode one network chunk, producing at most ``budget + 1`` bytes."""
+    """Decode one network chunk, producing at most ``budget + 1`` bytes.
+
+    Input after the end of the compressed stream (a second member, trailing junk)
+    is refused: it would otherwise be dropped silently, or retained unchecked.
+    """
     if decoder is None:
         return raw
     out: list[bytes] = []
     size = 0
     data = raw
     while data and size <= budget:
+        if decoder.eof:
+            raise FetchRefused("fetch_failed")
         piece = decoder.decompress(data, budget - size + 1)
+        if decoder.eof and decoder.unused_data:
+            raise FetchRefused("fetch_failed")
         if not piece:
             break
         out.append(piece)
@@ -228,7 +236,10 @@ class SafeFetcher:
         # A fresh client (and so a fresh connection pool) per hop: pooled connections
         # are keyed by IP and port, so reuse could carry one host's TLS session to another.
         async with httpx.AsyncClient(
-            transport=self._transport, timeout=self._timeout, follow_redirects=False
+            transport=self._transport,
+            timeout=self._timeout,
+            follow_redirects=False,
+            trust_env=False,  # no HTTP(S)_PROXY: the pinned-IP rule must hold end to end
         ) as client:
             async with client.stream("GET", target, headers=headers, extensions=extensions) as resp:
                 return await self._read_reply(resp)
@@ -253,12 +264,16 @@ class SafeFetcher:
         decoder = _make_decoder(resp.headers.get("content-encoding"))
         chunks: list[bytes] = []
         size = 0
+        raw_size = 0
         async for raw in resp.aiter_raw():
+            raw_size += len(raw)
             piece = _decode(decoder, raw, self._max_bytes - size)
             size += len(piece)
-            if size > self._max_bytes:
+            if size > self._max_bytes or raw_size > self._max_bytes:
                 raise FetchRefused("source_too_large", max_bytes=self._max_bytes)
             chunks.append(piece)
+        if decoder is not None and not decoder.eof:
+            raise FetchRefused("fetch_failed")  # truncated compressed stream
         return b"".join(chunks)
 
     def _page(self, start: str, final: httpx.URL, reply: _Reply) -> FetchedPage:
