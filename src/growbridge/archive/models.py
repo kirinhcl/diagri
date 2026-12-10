@@ -676,6 +676,13 @@ class EvidenceCard(Model):
     cultivar: str = ""
     growth_stage: str = ""
     conditions_note: str = ""
+    # Where a literature card came from: the archived source file and the quote taken from it.
+    source_url: str = ""
+    doi: str = ""
+    source_sha256: str = ""
+    quote: str = ""
+    quote_from: Literal["", "full_text", "abstract"] = ""
+    accessed_at: str = ""  # YYYY-MM-DD
 
     @model_serializer(mode="wrap")
     def _without_empty_fields(self, handler):
@@ -689,10 +696,27 @@ class EvidenceCard(Model):
                 "cultivar",
                 "growth_stage",
                 "conditions_note",
+                "source_url",
+                "doi",
+                "source_sha256",
+                "quote",
+                "quote_from",
+                "accessed_at",
             ):
                 if not data.get(name):
                     data.pop(name, None)
         return data
+
+
+class EvidenceCheck(Model):
+    """The automatic checks made when a card was proposed, stored beside the card."""
+
+    card_id: str
+    at: float
+    source_kind: Literal["web", "openalex"]
+    quote_found: bool
+    value_in_quote: bool | None = None  # None: the card has no value
+    doi_matches: bool | None = None  # None: the card has no DOI
 
 
 class Snapshot(Model):
