@@ -1,0 +1,231 @@
+import httpx
+import pytest
+
+from growbridge.literature.fetch import FetchRefused, SafeFetcher, is_public
+from growbridge.sim.clock import FakeClock
+
+PUBLIC = "93.184.215.14"
+
+
+def make(dns, replies, **kwargs):
+    """replies: one httpx.Response / exception, or a list consumed in order."""
+    queue = list(replies) if isinstance(replies, list) else [replies]
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        item = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def resolve(host, port):
+        return dns.get(host, [])
+
+    fetcher = SafeFetcher(
+        clock=FakeClock(now=1234.0),
+        resolve=resolve,
+        transport=httpx.MockTransport(handler),
+        **kwargs,
+    )
+    return fetcher, seen
+
+
+def html(content=b"<p>hi</p>"):
+    return httpx.Response(
+        200, headers={"content-type": "text/html; charset=utf-8"}, content=content
+    )
+
+
+def redirect(location, status=302):
+    return httpx.Response(status, headers={"location": location})
+
+
+async def refused(fetcher, url):
+    with pytest.raises(FetchRefused) as info:
+        await fetcher.fetch(url)
+    return info.value
+
+
+async def test_a_public_page_is_fetched_from_the_checked_address():
+    fetcher, seen = make({"example.org": [PUBLIC]}, html())
+    page = await fetcher.fetch("https://example.org/a")
+    req = seen[0]
+    assert req.url.host == PUBLIC and req.headers["host"] == "example.org"
+    assert req.extensions["sni_hostname"] == "example.org"
+    assert req.headers["user-agent"] == "growbridge-literature/1"
+    assert (page.status, page.content_type, page.charset, page.final_url) == (
+        200,
+        "text/html",
+        "utf-8",
+        "https://example.org/a",
+    )
+    assert page.url == "https://example.org/a" and page.body == b"<p>hi</p>"
+    assert page.fetched_at == 1234.0
+
+
+async def test_a_non_default_port_is_kept_in_the_host_header():
+    fetcher, seen = make({"example.org": [PUBLIC]}, html())
+    await fetcher.fetch("http://example.org:8080/a")
+    assert seen[0].headers["host"] == "example.org:8080" and seen[0].url.port == 8080
+
+
+async def test_an_ipv6_address_is_requested_in_brackets():
+    fetcher, seen = make({"example.org": ["2606:4700::6810:84e5"]}, html())
+    await fetcher.fetch("https://example.org/a")
+    assert seen[0].url.host == "2606:4700::6810:84e5"
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.org/x", "gopher://x"])
+async def test_only_http_and_https_are_allowed(url):
+    fetcher, seen = make({"example.org": [PUBLIC]}, html())
+    err = await refused(fetcher, url)
+    assert err.reason == "scheme_not_allowed" and not seen
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "127.0.0.1",
+        "10.235.86.91",
+        "192.168.1.5",
+        "100.64.1.1",
+        "169.254.169.254",
+        "224.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "fe80::1",
+    ],
+)
+async def test_non_public_addresses_are_refused(address):
+    fetcher, seen = make({"evil.example": [address]}, html())
+    err = await refused(fetcher, "http://evil.example/")
+    assert err.reason == "address_not_public" and err.params == {"host": "evil.example"}
+    assert not seen
+
+
+async def test_a_literal_private_ip_in_the_url_is_refused():
+    fetcher, seen = make({}, html())
+    err = await refused(fetcher, "http://10.235.86.91:8770/")
+    assert err.reason == "address_not_public" and not seen
+
+
+def test_ipv6_forms_of_private_ipv4_are_refused():
+    for address in ("::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1", "::a00:1", "2001::1"):
+        assert not is_public(address), address
+    assert is_public("2606:4700::6810:84e5")
+    assert is_public("93.184.215.14")
+    assert not is_public("not an address")
+
+
+async def test_a_host_with_one_private_address_among_public_ones_is_refused():
+    fetcher, seen = make({"mixed.example": [PUBLIC, "10.0.0.1"]}, html())
+    err = await refused(fetcher, "https://mixed.example/")
+    assert err.reason == "address_not_public" and not seen
+
+
+async def test_a_redirect_into_the_lan_is_refused():
+    fetcher, seen = make({"example.org": [PUBLIC]}, redirect("http://10.235.86.91:8770/"))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "address_not_public" and len(seen) == 1
+
+
+async def test_a_redirect_to_a_file_scheme_is_refused():
+    fetcher, seen = make({"example.org": [PUBLIC]}, redirect("file:///etc/passwd"))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "scheme_not_allowed" and len(seen) == 1
+
+
+async def test_a_relative_redirect_is_followed():
+    fetcher, seen = make({"example.org": [PUBLIC]}, [redirect("/b"), html()])
+    page = await fetcher.fetch("https://example.org/a")
+    assert page.final_url == "https://example.org/b" and page.url == "https://example.org/a"
+    assert len(seen) == 2
+
+
+async def test_each_redirect_target_is_resolved_again():
+    fetcher, seen = make(
+        {"example.org": [PUBLIC], "other.org": ["8.8.8.8"]},
+        [redirect("https://other.org/x", 301), html()],
+    )
+    page = await fetcher.fetch("https://example.org/a")
+    assert seen[1].url.host == "8.8.8.8" and seen[1].headers["host"] == "other.org"
+    assert page.final_url == "https://other.org/x"
+
+
+async def test_five_redirects_are_followed_and_six_are_too_many():
+    dns = {"example.org": [PUBLIC]}
+    fetcher, seen = make(dns, [redirect("/n")] * 5 + [html()])
+    assert (await fetcher.fetch("https://example.org/a")).status == 200
+    fetcher, seen = make(dns, [redirect("/n")] * 7 + [html()])
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "too_many_redirects" and len(seen) == 6
+
+
+async def test_a_redirect_without_location_fails():
+    fetcher, _ = make({"example.org": [PUBLIC]}, httpx.Response(302))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed"
+
+
+async def test_an_error_status_is_refused():
+    fetcher, _ = make({"example.org": [PUBLIC]}, httpx.Response(404))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "http_status" and err.params == {"status": 404}
+
+
+async def test_an_image_is_refused():
+    fetcher, _ = make(
+        {"example.org": [PUBLIC]},
+        httpx.Response(200, headers={"content-type": "image/png"}, content=b"x"),
+    )
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "content_type_not_allowed"
+    assert err.params == {"content_type": "image/png"}
+
+
+async def test_a_missing_content_type_is_refused():
+    fetcher, _ = make({"example.org": [PUBLIC]}, httpx.Response(200, content=b"x"))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "content_type_not_allowed"
+
+
+async def test_content_type_is_lowercased_and_stripped_of_parameters():
+    fetcher, _ = make(
+        {"example.org": [PUBLIC]},
+        httpx.Response(
+            200, headers={"content-type": 'Application/PDF; Charset="UTF-8"'}, content=b"%PDF"
+        ),
+    )
+    page = await fetcher.fetch("https://example.org/a")
+    assert (page.content_type, page.charset) == ("application/pdf", "UTF-8")
+
+
+async def test_a_body_over_the_limit_is_refused():
+    fetcher, _ = make({"example.org": [PUBLIC]}, html(b"x" * 11), max_bytes=10)
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "source_too_large" and err.params == {"max_bytes": 10}
+
+
+async def test_a_body_exactly_at_the_limit_is_accepted():
+    fetcher, _ = make({"example.org": [PUBLIC]}, html(b"x" * 10), max_bytes=10)
+    assert len((await fetcher.fetch("https://example.org/a")).body) == 10
+
+
+async def test_a_timeout_is_named():
+    fetcher, _ = make({"example.org": [PUBLIC]}, httpx.ReadTimeout("slow"))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_timeout"
+
+
+async def test_a_transport_error_is_named():
+    fetcher, _ = make({"example.org": [PUBLIC]}, httpx.ConnectError("down"))
+    err = await refused(fetcher, "https://example.org/a")
+    assert err.reason == "fetch_failed"
+
+
+async def test_an_unknown_host_is_named():
+    fetcher, seen = make({}, html())
+    err = await refused(fetcher, "https://nowhere.example/")
+    assert err.reason == "host_not_resolved" and err.params == {"host": "nowhere.example"}
+    assert not seen
