@@ -111,3 +111,45 @@ async def test_an_error_result_makes_search_unavailable():
 async def test_an_api_error_makes_search_unavailable():
     with pytest.raises(WebSearchUnavailable):
         await make(FakeClient(error=RuntimeError("boom"))).search("q")
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        [NS(type="web_search_tool_result", content=5)],
+        5,
+    ],
+)
+async def test_a_malformed_reply_makes_search_unavailable_with_its_cost(blocks):
+    with pytest.raises(WebSearchUnavailable) as caught:
+        await make(FakeClient(reply(blocks))).search("q")
+    assert caught.value.cost == pytest.approx(TokenPrice().cost(1000, 100) + 0.01)
+
+
+async def test_a_non_numeric_usage_makes_search_unavailable():
+    bad = NS(content=[result_block(hit())], usage=NS(input_tokens="many"))
+    with pytest.raises(WebSearchUnavailable):
+        await make(FakeClient(bad)).search("q")
+
+
+async def test_a_failed_call_costs_nothing():
+    with pytest.raises(WebSearchUnavailable) as caught:
+        await make(FakeClient(error=RuntimeError("boom"))).search("q")
+    assert caught.value.cost == 0.0
+
+
+async def test_an_error_only_reply_carries_the_cost_it_incurred():
+    error = NS(type="web_search_tool_result_error", error_code="max_uses_exceeded")
+    with pytest.raises(WebSearchUnavailable) as caught:
+        await make(FakeClient(reply([NS(type="web_search_tool_result", content=error)]))).search(
+            "q"
+        )
+    assert caught.value.cost == pytest.approx(TokenPrice().cost(1000, 100) + 0.01)
+
+
+async def test_hits_are_returned_with_their_cost_when_a_later_search_errored():
+    error = NS(type="web_search_tool_result_error", error_code="max_uses_exceeded")
+    blocks = [result_block(hit()), NS(type="web_search_tool_result", content=error)]
+    result = await make(FakeClient(reply(blocks, searches=2))).search("q")
+    assert [h.url for h in result.hits] == ["https://ext.example.edu/tomato"]
+    assert result.cost == pytest.approx(TokenPrice().cost(1000, 100) + 0.02)

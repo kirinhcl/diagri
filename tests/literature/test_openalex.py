@@ -106,3 +106,19 @@ async def test_an_unreachable_server_makes_papers_unavailable():
 
     with pytest.raises(PapersUnavailable):
         await OpenAlex(email=None, transport=httpx.MockTransport(handler)).search("x", 5)
+
+
+@pytest.mark.parametrize("status", [500, 429])
+async def test_the_error_message_never_carries_the_contact_email_or_the_query(status):
+    with pytest.raises(PapersUnavailable) as caught:
+        await client_for([], [], status=status).search("secret topic", 5)
+    assert "lab@example.org" not in str(caught.value)
+    assert "secret topic" not in str(caught.value)
+    assert str(status) in str(caught.value)
+
+
+@pytest.mark.parametrize("body", [{}, {"results": None}, {"results": 5}, [], {"results": [3]}])
+async def test_a_malformed_body_makes_papers_unavailable(body):
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    with pytest.raises(PapersUnavailable):
+        await OpenAlex(email="lab@example.org", transport=transport).search("x", 5)

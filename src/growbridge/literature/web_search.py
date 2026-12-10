@@ -23,7 +23,15 @@ ERROR_TYPE = "web_search_tool_result_error"
 
 
 class WebSearchUnavailable(Exception):
-    """The search could not be run or the tool reported an error."""
+    """The search could not be run or the tool reported an error.
+
+    ``cost`` is what a reply that did arrive already cost (0.0 when the call itself failed), so
+    the caller can still charge it to the budget.
+    """
+
+    def __init__(self, message: str, cost: float = 0.0):
+        super().__init__(message)
+        self.cost = cost
 
 
 @dataclass(frozen=True)
@@ -46,11 +54,12 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
-def _hits_of(block: Any) -> tuple[WebHit, ...]:
+def _hits_of(block: Any) -> tuple[tuple[WebHit, ...], str | None]:
+    """The hits of one result block, and the error code if the block is an error."""
     content = _get(block, "content")
     if _get(content, "type") == ERROR_TYPE:
-        raise WebSearchUnavailable(f"web search failed: {_get(content, 'error_code', 'unknown')}")
-    return tuple(
+        return (), str(_get(content, "error_code", "unknown"))
+    hits = tuple(
         WebHit(
             url=_get(item, "url") or "",
             title=_get(item, "title") or "",
@@ -59,6 +68,7 @@ def _hits_of(block: Any) -> tuple[WebHit, ...]:
         for item in content or []
         if _get(item, "url")
     )
+    return hits, None
 
 
 def _cost(usage: Any, price: TokenPrice) -> float:
@@ -96,8 +106,20 @@ class AnthropicWebSearch:
             )
         except Exception as error:
             raise WebSearchUnavailable(f"web search request failed: {error}") from error
-        hits: list[WebHit] = []
-        for block in _get(response, "content") or []:
-            if _get(block, "type") == RESULT_BLOCK:
-                hits.extend(_hits_of(block))
-        return WebSearchResult(hits=tuple(hits), cost=_cost(_get(response, "usage"), self._price))
+        cost = 0.0
+        try:
+            cost = _cost(_get(response, "usage"), self._price)
+            hits: list[WebHit] = []
+            error_code = None
+            for block in _get(response, "content") or []:
+                if _get(block, "type") == RESULT_BLOCK:
+                    found, error = _hits_of(block)
+                    hits.extend(found)
+                    error_code = error_code or error
+        except (TypeError, AttributeError, ValueError) as error:
+            raise WebSearchUnavailable(
+                f"web search reply unreadable: {type(error).__name__}", cost
+            ) from error
+        if error_code and not hits:
+            raise WebSearchUnavailable(f"web search failed: {error_code}", cost)
+        return WebSearchResult(hits=tuple(hits), cost=cost)

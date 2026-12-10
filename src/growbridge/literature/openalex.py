@@ -102,5 +102,11 @@ class OpenAlex:
             response.raise_for_status()
             works = response.json()["results"]
             return tuple(record_from_work(work) for work in works)
+        except httpx.HTTPStatusError as error:
+            # Never str(error): it carries the request URL, with the contact address and query.
+            status = error.response.status_code
+            raise PapersUnavailable(f"OpenAlex answered HTTP {status}") from error
         except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as error:
-            raise PapersUnavailable(f"OpenAlex gave no usable answer: {error}") from error
+            raise PapersUnavailable(
+                f"OpenAlex gave no usable answer ({type(error).__name__})"
+            ) from error
