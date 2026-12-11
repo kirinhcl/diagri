@@ -33,10 +33,25 @@ _V6_SPECIAL = tuple(
     ipaddress.ip_network(n) for n in ("2001::/23", "2001:db8::/32", "3fff::/20", "5f00::/16")
 )
 _GZIP_WBITS = 16 + zlib.MAX_WBITS
-# A refusal reaches the model as an error result, unwrapped and before the web gate closes, so
-# it may echo a value the server chose only when the value's syntax leaves no room for prose.
+# A refusal reaches the model as an error result, unwrapped and before the web gate closes. A
+# server can write words within any syntax (a host name, a media type), so a refusal names a
+# content type only from a fixed list, and a host only when the model itself asked for it.
 UNRECOGNISED = "unrecognised"
-_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}")
+REDIRECT = "redirect"  # what a refusal names in place of a host a redirect chose
+ECHOED_TYPES = ALLOWED_TYPES | frozenset(
+    {
+        "application/octet-stream",
+        "application/zip",
+        "application/json",
+        "application/xml",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "video/mp4",
+        "audio/mpeg",
+    }
+)
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST_NAME = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?")
 _IP_CHARACTERS = re.compile(r"[0-9a-f:.]+")
@@ -52,11 +67,9 @@ class FetchRefused(Exception):
         self.params: dict[str, object] = dict(params)
 
 
-def safe_media_type(value: object) -> str:
-    """``value`` if it is a bare lowercase media type, else ``UNRECOGNISED``."""
-    if isinstance(value, str) and _MEDIA_TYPE.fullmatch(value):
-        return value
-    return UNRECOGNISED
+def echoable_content_type(value: object) -> str:
+    """``value`` if it is one of ``ECHOED_TYPES``, else ``UNRECOGNISED``."""
+    return value if isinstance(value, str) and value in ECHOED_TYPES else UNRECOGNISED
 
 
 def safe_host(value: object) -> str:
@@ -68,6 +81,24 @@ def safe_host(value: object) -> str:
         return value
     if _IP_CHARACTERS.fullmatch(value) and _is_ip_literal(value):
         return value
+    return UNRECOGNISED
+
+
+def requested_host(url: str) -> str | None:
+    """The host of ``url`` as the fetcher sees it (punycode, no brackets); None if unparsable."""
+    try:
+        return _ascii_host(httpx.URL(url))
+    except (httpx.InvalidURL, UnicodeError):
+        return None
+
+
+def echoable_host(value: object, requested: str | None) -> str:
+    """The host a refusal may name: ``value`` when it is the ``requested`` host (and plain host
+    syntax), ``REDIRECT`` as given, and ``UNRECOGNISED`` for anything else."""
+    if value == REDIRECT:
+        return REDIRECT
+    if requested is not None and value == requested:
+        return safe_host(value)
     return UNRECOGNISED
 
 
@@ -225,8 +256,9 @@ class SafeFetcher:
             raise FetchRefused("fetch_failed") from exc
 
     async def _follow(self, start: str, current: httpx.URL) -> FetchedPage:
+        requested = _ascii_host(current)
         for hop in range(self._max_redirects + 1):
-            address = await self._checked_address(current)
+            address = await self._checked_address(current, requested)
             reply = await self._request(current, address)
             if reply.status not in REDIRECT_STATUSES:
                 return self._page(start, current, reply)
@@ -237,20 +269,21 @@ class SafeFetcher:
             current = current.join(reply.location)
         raise FetchRefused("too_many_redirects")
 
-    async def _checked_address(self, url: httpx.URL) -> str:
+    async def _checked_address(self, url: httpx.URL, requested: str) -> str:
         if url.scheme not in DEFAULT_PORTS or url.userinfo:
             raise FetchRefused("scheme_not_allowed")
         host = _ascii_host(url)
         if not host:
             raise FetchRefused("fetch_failed")
+        named = safe_host(host) if host == requested else REDIRECT
         if _is_ip_literal(host):
             addresses = [host]
         else:
             addresses = await self._resolve(host, url.port or DEFAULT_PORTS[url.scheme])
         if not addresses:
-            raise FetchRefused("host_not_resolved", host=safe_host(host))
+            raise FetchRefused("host_not_resolved", host=named)
         if not all(is_public(a) for a in addresses):
-            raise FetchRefused("address_not_public", host=safe_host(host))
+            raise FetchRefused("address_not_public", host=named)
         return addresses[0]
 
     async def _request(self, url: httpx.URL, address: str) -> _Reply:
@@ -287,7 +320,7 @@ class SafeFetcher:
             raise FetchRefused("http_status", status=status)
         if content_type not in ALLOWED_TYPES:
             raise FetchRefused(
-                "content_type_not_allowed", content_type=safe_media_type(content_type)
+                "content_type_not_allowed", content_type=echoable_content_type(content_type)
             )
 
     async def _read_body(self, resp: httpx.Response) -> bytes:

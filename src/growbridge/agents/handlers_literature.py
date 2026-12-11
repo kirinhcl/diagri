@@ -31,8 +31,9 @@ from growbridge.literature.fetch import (
     UNRECOGNISED,
     FetchedPage,
     FetchRefused,
-    safe_host,
-    safe_media_type,
+    echoable_content_type,
+    echoable_host,
+    requested_host,
 )
 from growbridge.literature.isolated import extract_isolated
 from growbridge.literature.openalex import MAX_LIMIT, PaperRecord, PapersUnavailable
@@ -91,24 +92,26 @@ def _backends(deps: Deps) -> Any:
     return deps.literature
 
 
-# A refusal reaches the model as an error result, which the web gate lets through unwrapped, so
-# its params echo only values whose syntax leaves no room for prose: whole numbers, and the
-# media types and host names these guards accept. Anything else becomes ``UNRECOGNISED``.
-_ECHO_GUARDS = {"content_type": safe_media_type, "host": safe_host}
-
-
-def _echoable(key: str, value: object) -> object:
-    guard = _ECHO_GUARDS.get(key)
-    if guard is not None:
-        return guard(value)
+def _echoable(key: str, value: object, requested: str | None) -> object:
+    """A refusal reaches the model as an error result, which the web gate lets through unwrapped,
+    and a server can write words within any syntax. So a param keeps only a whole number, a
+    content type from the fetcher's fixed list, or the host the model asked for (``redirect``
+    for one a redirect chose); anything else becomes ``UNRECOGNISED``."""
+    if key == "content_type":
+        return echoable_content_type(value)
+    if key == "host":
+        return echoable_host(value, requested)
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     return UNRECOGNISED
 
 
-def _refused(error: FetchRefused | ContentError, raw: dict[str, Any]) -> NoReturn:
-    """A fetcher's or text reader's refusal as a Denied of its own reason."""
-    params = {key: _echoable(key, value) for key, value in raw.items()}
+def _refused(
+    error: FetchRefused | ContentError, raw: dict[str, Any], requested: str | None
+) -> NoReturn:
+    """A fetcher's or text reader's refusal as a Denied of its own reason; ``requested`` is the
+    host of the URL the model passed."""
+    params = {key: _echoable(key, value, requested) for key, value in raw.items()}
     detail = ", ".join(f"{key}={value}" for key, value in params.items())
     raise Denied(
         DENIAL_CODES[error.reason].of,
@@ -231,17 +234,18 @@ def _page_of(text: str, page_chars: int, page: int) -> tuple[str, int]:
 
 
 async def _read_page(deps: Deps, data: FetchInput) -> tuple[FetchedPage, str, bool]:
+    requested = requested_host(data.url)
     try:
         page = await deps.literature.fetcher.fetch(data.url)
     except FetchRefused as error:
-        _refused(error, error.params)
+        _refused(error, error.params, requested)
     try:
         text = await extract_isolated(
             page.body, page.content_type, _limits(deps).max_text_chars, page.charset
         )
     except ContentError as error:
         wanted = {"content_type": page.content_type}
-        _refused(error, wanted if error.reason == "content_type_not_allowed" else {})
+        _refused(error, wanted if error.reason == "content_type_not_allowed" else {}, requested)
     return page, text.text, text.truncated
 
 
