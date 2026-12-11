@@ -1,4 +1,5 @@
 import hashlib
+import os
 
 import pytest
 
@@ -52,3 +53,36 @@ def test_a_malformed_id_is_refused(tmp_path, bad):
         store.has(bad)
     with pytest.raises(ValueError):
         store.path(bad)
+
+
+def test_a_corrupted_file_reads_as_missing(tmp_path):
+    store = SourceStore(tmp_path / "sources")
+    sha = store.put(b"abc")
+    store.path(sha).write_bytes(b"")  # a zero-length file after a crash
+    with pytest.raises(SourceMissing) as info:
+        store.get(sha)
+    assert info.value.sha256 == sha
+
+
+def test_putting_the_bytes_again_repairs_a_corrupted_file(tmp_path):
+    store = SourceStore(tmp_path / "sources")
+    sha = store.put(b"abc")
+    store.path(sha).write_bytes(b"abd")
+    assert store.put(b"abc") == sha
+    assert store.get(sha) == b"abc"
+
+
+def test_a_read_only_store_does_not_accept_a_corrupted_copy_as_held(tmp_path):
+    sha = SourceStore(tmp_path / "sources").put(b"abc")
+    (tmp_path / "sources" / sha).write_bytes(b"")
+    with pytest.raises(PermissionError):
+        SourceStore(tmp_path / "sources", writable=False).put(b"abc")
+
+
+def test_put_flushes_the_file_to_disk_before_it_takes_its_name(tmp_path, monkeypatch):
+    synced: list[int] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(fd) or real_fsync(fd))
+    store = SourceStore(tmp_path / "sources")
+    store.put(b"abc")
+    assert synced

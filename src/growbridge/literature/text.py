@@ -10,8 +10,9 @@ import pypdf
 
 ALLOWED_TYPES = frozenset({"text/html", "application/xhtml+xml", "text/plain", "application/pdf"})
 MAX_PDF_PAGES = 500
+# Not "form": ASP.NET pages wrap the whole body in one.
 _SKIPPED = frozenset(
-    {"script", "style", "noscript", "template", "nav", "header", "footer", "aside", "svg", "form"}
+    {"script", "style", "noscript", "template", "nav", "header", "footer", "aside", "svg"}
 )
 _BLOCKS = frozenset(
     {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "br", "section", "article"}
@@ -67,20 +68,29 @@ def _html_text(data: bytes, charset: str | None) -> str:
     return "".join(parser.parts)
 
 
-def _pdf_text(data: bytes, max_chars: int) -> str:
+def _tidy(raw: str) -> str:
+    """Each line stripped, and the whole: what the archived text keeps of ``raw``."""
+    return "\n".join(line.strip() for line in raw.splitlines()).strip()
+
+
+def _pdf_text(data: bytes, max_chars: int) -> tuple[str, bool]:
+    """The text of the pages read, and whether pages were left unread (at the page cap, or
+    once the text passed ``max_chars``). Whitespace the text drops is not counted."""
     try:
         reader = pypdf.PdfReader(BytesIO(data))
+        pages = reader.pages
         chunks: list[str] = []
         total = 0
-        for page in reader.pages[:MAX_PDF_PAGES]:
-            chunk = page.extract_text() or ""
+        for page in pages[:MAX_PDF_PAGES]:
+            chunk = _tidy(page.extract_text() or "")
+            total += len(chunk) + (1 if chunks else 0)
             chunks.append(chunk)
-            total += len(chunk)
-            if total >= max_chars:
+            if total > max_chars:
                 break
+        unread = len(chunks) < len(pages)
     except Exception as exc:
         raise ContentError("pdf_unreadable") from exc
-    return "\n".join(chunks)
+    return "\n".join(chunks), unread
 
 
 def extract_text(
@@ -88,13 +98,14 @@ def extract_text(
 ) -> ExtractedText:
     if content_type not in ALLOWED_TYPES:
         raise ContentError("content_type_not_allowed")
+    unread = False
     if content_type == "application/pdf":
-        raw = _pdf_text(data, max_chars)
+        raw, unread = _pdf_text(data, max_chars)
     elif content_type == "text/plain":
         raw = _decode(data, charset)
     else:
         raw = _html_text(data, charset)
-    text = "\n".join(line.strip() for line in raw.splitlines()).strip()
+    text = _tidy(raw)
     if not text:
         raise ContentError("no_readable_text")
-    return ExtractedText(text=text[:max_chars], truncated=len(text) > max_chars)
+    return ExtractedText(text=text[:max_chars], truncated=unread or len(text) > max_chars)

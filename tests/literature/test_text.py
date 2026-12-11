@@ -1,7 +1,8 @@
 import pytest
 
+from growbridge.literature import text
 from growbridge.literature.text import ContentError, extract_text
-from literature.pdf_support import tiny_pdf
+from literature.pdf_support import pdf_pages, tiny_pdf
 
 
 def test_html_keeps_the_article_and_drops_script_style_and_navigation():
@@ -51,3 +52,28 @@ def test_a_broken_pdf_is_unreadable():
     with pytest.raises(ContentError) as info:
         extract_text(b"%PDF-1.4 garbage", "application/pdf", 100)
     assert info.value.reason == "pdf_unreadable"
+
+
+def test_a_form_keeps_its_text_because_some_pages_wrap_the_whole_body_in_one():
+    html = b"<html><body><form><p>Sow lettuce at 18 C.</p></form></body></html>"
+    out = extract_text(html, "text/html", 1000, "utf-8")
+    assert "Sow lettuce at 18 C." in out.text
+
+
+def test_pdf_whitespace_does_not_count_towards_the_limit():
+    blank = " " * 40
+    pdf = pdf_pages([["alpha", blank, blank, blank], ["beta gamma"]])
+    out = extract_text(pdf, "application/pdf", 50)
+    assert "beta gamma" in out.text and out.truncated is False
+
+
+def test_pdf_pages_left_unread_at_the_limit_mark_the_text_truncated():
+    pdf = pdf_pages([["abcdefghij"], ["klm"]])
+    out = extract_text(pdf, "application/pdf", 10)
+    assert out.text == "abcdefghij" and out.truncated is True
+
+
+def test_pdf_pages_beyond_the_page_cap_mark_the_text_truncated(monkeypatch):
+    monkeypatch.setattr(text, "MAX_PDF_PAGES", 1)
+    out = extract_text(pdf_pages([["first page"], ["second page"]]), "application/pdf", 10_000)
+    assert out.text == "first page" and out.truncated is True

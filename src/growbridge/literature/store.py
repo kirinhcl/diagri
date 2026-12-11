@@ -36,15 +36,29 @@ class SourceStore:
         return self.path(sha256).is_file()
 
     def get(self, sha256: str) -> bytes:
+        """The bytes named ``sha256``; a missing file, or one whose content does not match its
+        name (cut short by a crash, say), is ``SourceMissing``."""
         try:
-            return self.path(sha256).read_bytes()
+            data = self.path(sha256).read_bytes()
         except FileNotFoundError:
             raise SourceMissing(sha256) from None
+        if hashlib.sha256(data).hexdigest() != sha256:
+            raise SourceMissing(sha256)
+        return data
+
+    def _holds(self, sha256: str) -> bool:
+        try:
+            self.get(sha256)
+        except SourceMissing:
+            return False
+        return True
 
     def put(self, data: bytes) -> str:
+        """Store ``data`` under its sha256, once; a file under that name whose content does not
+        match is written again."""
         sha256 = hashlib.sha256(data).hexdigest()
         target = self.path(sha256)
-        if target.is_file():
+        if self._holds(sha256):
             return sha256
         if not self._writable:
             raise PermissionError("this source store is read-only")
@@ -53,6 +67,8 @@ class SourceStore:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
             os.chmod(tmp_name, 0o600)
             os.replace(tmp_name, target)
         except BaseException:

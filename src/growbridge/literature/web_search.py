@@ -26,12 +26,14 @@ class WebSearchUnavailable(Exception):
     """The search could not be run or the tool reported an error.
 
     ``cost`` is what a reply that did arrive already cost (0.0 when the call itself failed), so
-    the caller can still charge it to the budget.
+    the caller can still charge it to the budget. ``replied`` says a reply arrived (and was
+    paid for) even when its cost could not be read.
     """
 
-    def __init__(self, message: str, cost: float = 0.0):
+    def __init__(self, message: str, cost: float = 0.0, *, replied: bool = False):
         super().__init__(message)
         self.cost = cost
+        self.replied = replied
 
 
 @dataclass(frozen=True)
@@ -86,18 +88,24 @@ class AnthropicWebSearch:
     def __init__(
         self, *, model: str, price: TokenPrice, client: Any = None, max_tokens: int = 1024
     ):
-        if client is None:
-            import anthropic  # optional dependency, imported on first use
-
-            client = anthropic.AsyncAnthropic()
-        self._client = client
+        self._client = client  # None: the SDK's own client, made at the first search
         self._model = model
         self._price = price
         self._max_tokens = max_tokens
 
+    def _sdk(self) -> Any:
+        if self._client is None:
+            try:
+                import anthropic  # optional dependency, imported on first use
+            except ImportError as error:
+                raise WebSearchUnavailable("the anthropic package is not installed") from error
+            self._client = anthropic.AsyncAnthropic()
+        return self._client
+
     async def search(self, query: str) -> WebSearchResult:
+        client = self._sdk()
         try:
-            response = await self._client.messages.create(
+            response = await client.messages.create(
                 model=self._model,
                 max_tokens=self._max_tokens,
                 messages=[{"role": "user", "content": SEARCH_PROMPT.format(query=query)}],
@@ -118,8 +126,8 @@ class AnthropicWebSearch:
                     error_code = error_code or error
         except (TypeError, AttributeError, ValueError) as error:
             raise WebSearchUnavailable(
-                f"web search reply unreadable: {type(error).__name__}", cost
+                f"web search reply unreadable: {type(error).__name__}", cost, replied=True
             ) from error
         if error_code and not hits:
-            raise WebSearchUnavailable(f"web search failed: {error_code}", cost)
+            raise WebSearchUnavailable(f"web search failed: {error_code}", cost, replied=True)
         return WebSearchResult(hits=tuple(hits), cost=cost)

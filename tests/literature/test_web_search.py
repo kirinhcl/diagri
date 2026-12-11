@@ -1,3 +1,4 @@
+import sys
 from types import SimpleNamespace as NS
 
 import pytest
@@ -153,3 +154,24 @@ async def test_hits_are_returned_with_their_cost_when_a_later_search_errored():
     result = await make(FakeClient(reply(blocks, searches=2))).search("q")
     assert [h.url for h in result.hits] == ["https://ext.example.edu/tomato"]
     assert result.cost == pytest.approx(TokenPrice().cost(1000, 100) + 0.02)
+
+
+async def test_a_failed_call_says_no_reply_arrived():
+    with pytest.raises(WebSearchUnavailable) as caught:
+        await make(FakeClient(error=RuntimeError("boom"))).search("q")
+    assert caught.value.replied is False
+
+
+async def test_an_unreadable_usage_says_a_reply_arrived():
+    bad = NS(content=[result_block(hit())], usage=NS(input_tokens="many"))
+    with pytest.raises(WebSearchUnavailable) as caught:
+        await make(FakeClient(bad)).search("q")
+    assert caught.value.cost == 0.0 and caught.value.replied is True
+
+
+async def test_the_sdk_client_is_made_at_the_first_search_not_before(monkeypatch):
+    monkeypatch.setitem(sys.modules, "anthropic", None)  # the optional SDK is not installed
+    search = AnthropicWebSearch(model="m", price=TokenPrice())
+    with pytest.raises(WebSearchUnavailable) as caught:
+        await search.search("q")
+    assert caught.value.cost == 0.0 and caught.value.replied is False
