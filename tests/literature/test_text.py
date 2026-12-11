@@ -1,3 +1,4 @@
+import pypdf
 import pytest
 
 from growbridge.literature import text
@@ -67,10 +68,20 @@ def test_pdf_whitespace_does_not_count_towards_the_limit():
     assert "beta gamma" in out.text and out.truncated is False
 
 
-def test_pdf_pages_left_unread_at_the_limit_mark_the_text_truncated():
-    pdf = pdf_pages([["abcdefghij"], ["klm"]])
-    out = extract_text(pdf, "application/pdf", 10)
-    assert out.text == "abcdefghij" and out.truncated is True
+def test_pdf_pages_left_unread_at_the_limit_mark_the_text_truncated(monkeypatch):
+    # The blank second page's separator takes the count past the limit, so the page loop stops
+    # before the third page, yet the text kept is not longer than the limit (the separator is
+    # tidied away): only the pages left unread can mark it truncated.
+    read = []
+    original = pypdf.PageObject.extract_text
+
+    def counted(page, *args, **kwargs):
+        read.append(page)
+        return original(page, *args, **kwargs)
+
+    monkeypatch.setattr(pypdf.PageObject, "extract_text", counted)
+    out = extract_text(pdf_pages([["abcdefghij"], [], ["klm"]]), "application/pdf", 10)
+    assert len(read) == 2 and out.text == "abcdefghij" and out.truncated is True
 
 
 def test_pdf_pages_beyond_the_page_cap_mark_the_text_truncated(monkeypatch):
