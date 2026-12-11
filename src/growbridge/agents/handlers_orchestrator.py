@@ -17,6 +17,7 @@ from growbridge.agents.handlers_common import (
     require_round_project,
     require_stage_project,
 )
+from growbridge.agents.run_end import WEB_READING_ROLES
 from growbridge.agents.tools import Tool
 from growbridge.archive.ids import file_digest, new_id
 from growbridge.archive.models import Budget, ResearchTask
@@ -276,7 +277,9 @@ def _visible_task(deps: Deps, task_id: str) -> ResearchTask:
 
 
 def _own_artifact(deps: Deps, artifact_id: str):
-    """An artifact of a task of the run's project; unknown ids look the same."""
+    """An artifact of a task of the run's project; unknown ids look the same. What a role that
+    reads web pages archived (its sources, its no-sources reports) is never read here, wherever
+    the file lies: its text is the pages' (design 2026-12-10, §6.5)."""
     artifact = deps.archive.artifact(artifact_id)
     owner = None
     if artifact is not None:
@@ -284,7 +287,12 @@ def _own_artifact(deps: Deps, artifact_id: str):
             owner = deps.tasks.get(artifact.task_id)
         except Denied:
             owner = None
-    if artifact is None or owner is None or owner.project_id != bound_task(deps).project_id:
+    if (
+        artifact is None
+        or owner is None
+        or owner.project_id != bound_task(deps).project_id
+        or owner.owner_role in WEB_READING_ROLES
+    ):
         raise Denied(
             "scope",
             f"artifact {artifact_id} is not available to this run",

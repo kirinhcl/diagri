@@ -8,6 +8,10 @@ A planner or researcher run counts as finished only when it delivered (a saved d
 report); one that ends with only text has given up or is asking something, and the task goes to
 needs-attention with that text. When a task the orchestrator delegated ends, the orchestrator gets
 a follow-up task, so the round moves on without the orchestrator waiting inside its own run.
+
+A role that reads web pages (the literature agent) never speaks to the orchestrator: the follow-up
+of its task is a summary code writes from the archive, and its replies are left out of the
+conversation the orchestrator is shown (design 2026-12-10, §6.5).
 """
 
 from __future__ import annotations
@@ -25,12 +29,14 @@ from growbridge import __version__
 from growbridge.agents.context import task_language
 from growbridge.agents.conversation import ConversationLog, clip_json
 from growbridge.agents.handlers_common import bind_task
+from growbridge.agents.literature_summary import literature_summary
 from growbridge.agents.llm import DEFAULT_PRICE, ModelClient, ModelReply, TokenPrice
 from growbridge.agents.loop import AgentRun, run_agent
 from growbridge.agents.roles import ROLES, Handoff
 from growbridge.agents.run_end import (
     DELIVERABLES,
     REPORT_TOOL,
+    WEB_READING_ROLES,
     RunEnd,
     RunInterrupted,
     end_of_denied,
@@ -44,6 +50,7 @@ from growbridge.archive.datacopy import copy_data_dir
 from growbridge.archive.db import Database
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Model, ResearchTask
+from growbridge.archive.store import Archive
 from growbridge.codes import checked
 from growbridge.config import RoleModel
 from growbridge.ports import Denied
@@ -196,6 +203,7 @@ class Dispatcher:
         context: ContextOf | None = None,
         conversation: ConversationLog | None = None,
         trace: TraceSettings | None = None,
+        archive: Archive | None = None,  # what a literature task's follow-up is written from
     ):
         self.client = client
         self.roles = roles
@@ -207,6 +215,7 @@ class Dispatcher:
         self.context = context
         self.conversation = conversation
         self.trace = trace
+        self.archive = archive
         db.migrate(NAMESPACE, STEPS)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
@@ -449,7 +458,12 @@ class Dispatcher:
         context = self.context(task) if self.context is not None else None
         history: list[dict] = []
         if self.conversation is not None and task.owner_role == LEAD:
-            entries = self.conversation.recent(task.project_id, HISTORY_KINDS, HISTORY_ENTRIES + 1)
+            entries = self.conversation.recent(
+                task.project_id,
+                HISTORY_KINDS,
+                HISTORY_ENTRIES + 1,
+                skip_roles=tuple(sorted(WEB_READING_ROLES)),  # their words stay with people
+            )
             history = [
                 {"role": e.role, "text": e.text[:HISTORY_CHARS]}
                 for e in entries
@@ -508,13 +522,20 @@ class Dispatcher:
         self._record(task, "status", state.value, reason=reason, code=code, params=detail)
         if task.owner_role == LEAD or not self._delegated_by_lead(task):
             return
-        outcome = (said or reason)[:OUTCOME_CHARS]
+        outcome = self._outcome(task, state, said, reason)
         try:
             created = self.tasks.create(follow_up(task, state, outcome))
         except Denied:
             log.exception("no follow-up for task %s", task.id)
             return
         self._record(task, "status", "follow_up", task_id=created.id)
+
+    def _outcome(self, task: ResearchTask, state: TaskState, said: str, reason: str) -> str:
+        """What the follow-up says of the ended task: its last words (or why it stopped), but
+        for a role that reads web pages a summary code wrote; its words and reason never."""
+        if task.owner_role in WEB_READING_ROLES:
+            return literature_summary(self.archive, task, state)
+        return (said or reason)[:OUTCOME_CHARS]
 
     def _delegated_by_lead(self, task: ResearchTask) -> bool:
         if task.parent_task_id is None:

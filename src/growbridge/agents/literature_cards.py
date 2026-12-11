@@ -152,8 +152,10 @@ def _taxon_problems(what: str, crop_taxon: str) -> list[str]:
 
 
 def _unit_problems(data: LiteratureCardInput, catalog: Catalog) -> list[str]:
+    """A unit given with a catalog variable is its catalog unit, with a value or without: a
+    planner's validation names a card's unit back to it (``evidence_unit_mismatch``)."""
     entry = catalog.get(data.variable or "")
-    if entry is None or data.value is None or not data.unit:
+    if entry is None or not data.unit:
         return []
     if catalog.unit_aliases.get(data.unit, data.unit) != entry.unit:
         return [f"unit is not the catalog unit {entry.unit} of {entry.id}"]

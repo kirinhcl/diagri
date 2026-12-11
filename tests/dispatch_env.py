@@ -81,6 +81,7 @@ class Env:
             self.clock,
             self.db,
             trace=trace,
+            archive=self.archive,
         )
 
     async def invoke(self, role: str, name: str, deps: Deps | None = None, /, **fields):

@@ -68,6 +68,21 @@ def test_the_dispatcher_gives_the_literature_role_its_default(monkeypatch, db, t
     assert dispatcher.roles["literature"] == literature_role(rig.settings)
 
 
+def test_the_dispatcher_writes_literature_follow_ups_from_the_runtime_archive(
+    monkeypatch, db, tmp_path
+):
+    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_, **__: {})
+    archive = object()
+    rig = SimpleNamespace(
+        settings=settings(tmp_path), tasks=None, budget=None, clock=None, agents_db=db
+    )
+    rig.archive = archive
+
+    dispatcher = make_dispatcher(rig, object(), Path("unused"))
+
+    assert dispatcher.archive is archive
+
+
 def test_the_literature_tools_get_their_services_from_the_settings(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "anthropic", None)  # building reaches no SDK
     limits = LiteratureLimits(fetches_per_run=3)

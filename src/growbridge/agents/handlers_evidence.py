@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import Field
 
 from growbridge.agents.evidence_query import (
+    LITERATURE_SOURCE,
     QUERY_EVIDENCE_DESCRIPTION,
     EvidenceInput,
     query_cards,
@@ -33,7 +34,6 @@ from growbridge.archive.models import ResearchTask
 from growbridge.ports import Denied
 
 ROLE = "literature"
-LITERATURE_SOURCE = "model:literature"  # cards and relations the literature agent proposed
 
 
 class ProposeRelationInput(ToolInput):
