@@ -152,6 +152,7 @@ def make_dispatcher(
         conversation=conversation,
         trace=trace_settings(runtime) if tracing else None,
         archive=getattr(runtime, "archive", None),  # a literature follow-up counts its cards
+        literature_available=runtime.settings.literature_search,
     )
 
 

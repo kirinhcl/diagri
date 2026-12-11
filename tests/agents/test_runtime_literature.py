@@ -130,3 +130,12 @@ def test_a_given_source_store_is_used(monkeypatch, tmp_path):
     store = SourceStore(tmp_path / "elsewhere", writable=False)
     deps = built_deps(monkeypatch, runtime(tmp_path, literature_search=False), sources=store)
     assert deps.sources is store
+
+
+def test_the_dispatcher_follows_the_literature_search_setting(monkeypatch, db, tmp_path):
+    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_, **__: {})
+    for on in (True, False):
+        rig = runtime(tmp_path, literature_search=on)
+        rig.agents_db = db
+        dispatcher = make_dispatcher(rig, object(), Path("unused"), tracing=False)
+        assert dispatcher.literature_available is on

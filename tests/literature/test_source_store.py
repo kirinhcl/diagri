@@ -10,7 +10,7 @@ def test_put_returns_the_sha256_and_get_returns_the_bytes(tmp_path):
     store = SourceStore(tmp_path / "sources")
     sha = store.put(b"abc")
     assert sha == hashlib.sha256(b"abc").hexdigest()
-    assert store.get(sha) == b"abc" and store.has(sha)
+    assert store.get(sha) == b"abc"
 
 
 def test_putting_the_same_bytes_twice_keeps_one_untouched_file(tmp_path):
@@ -49,8 +49,6 @@ def test_a_malformed_id_is_refused(tmp_path, bad):
     store = SourceStore(tmp_path / "sources")
     with pytest.raises(ValueError):
         store.get(bad)
-    with pytest.raises(ValueError):
-        store.has(bad)
     with pytest.raises(ValueError):
         store.path(bad)
 

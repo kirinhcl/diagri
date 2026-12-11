@@ -39,6 +39,15 @@ DEPENDS_ON_NOTE = (
     "literature task whose cards the planner should draw on); the task runs only after each has "
     "ended, in any state, and is then told the cards each one proposed."
 )
+PLAIN_DEPENDS_ON_NOTE = (
+    "depends_on lists ids of tasks of this project that must end first; the task runs only "
+    "after each has ended, in any state."
+)
+AGENTS_NOTE = (
+    "The planner designs experiments and run sheets; the researcher analyses frozen data and "
+    "writes reports"
+)
+LITERATURE_NOTE = "; the literature agent searches papers and handbooks and proposes evidence cards"
 
 
 class ProjectStateInput(ToolInput):
@@ -180,6 +189,11 @@ def _stored(deps: Deps, task: ResearchTask) -> dict:
 
 
 def build_orchestrator_tools(deps: Deps) -> list[Tool]:
+    # the literature agent is named only while the server can run it
+    literature = deps.literature is not None
+    roles_note = AGENTS_NOTE + (LITERATURE_NOTE if literature else "")
+    depends_note = DEPENDS_ON_NOTE if literature else PLAIN_DEPENDS_ON_NOTE
+
     def project_state(data: ProjectStateInput) -> dict:
         require_project(deps, data.project_id)
         if data.round_id is not None:
@@ -285,10 +299,8 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         Tool(
             "create_research_task",
             "Create a top-level task, not tied to yours: you are not told when it ends, so "
-            "prefer delegate_task. The planner designs experiments and run sheets; the "
-            "researcher analyses frozen data and writes reports; the literature agent "
-            "searches papers and handbooks and proposes evidence cards. trigger_event_id must be "
-            "a new id for this task, never the id of your own task. " + DEPENDS_ON_NOTE,
+            "prefer delegate_task. " + roles_note + ". trigger_event_id must be "
+            "a new id for this task, never the id of your own task. " + depends_note,
             CreateTaskInput,
             create_task,
             writes=True,
@@ -296,11 +308,9 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         Tool(
             "delegate_task",
             "Delegate a task under your own (parent_task_id, your task's id if given) with a "
-            "full handoff; when it ends you get a follow-up task. The planner designs experiments "
-            "and run sheets; the researcher analyses frozen data and writes reports; the "
-            "literature agent searches papers and handbooks and proposes evidence cards. "
+            "full handoff; when it ends you get a follow-up task. " + roles_note + ". "
             "trigger_event_id must be a new id for this task, never the id of your own task. "
-            + DEPENDS_ON_NOTE,
+            + depends_note,
             DelegateInput,
             delegate,
             writes=True,

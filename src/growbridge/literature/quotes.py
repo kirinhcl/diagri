@@ -9,9 +9,11 @@ import unicodedata
 MIN_QUOTE_CHARS = 20
 MAX_QUOTE_CHARS = 600
 
-_INVISIBLE = re.compile("[­​‌‍⁠﻿]")
-_QUOTES = str.maketrans({c: "'" for c in "‘’‚‛"} | {c: '"' for c in "“”„‟"})
-_DASHES = str.maketrans({c: "-" for c in "–—−‐"})
+_INVISIBLE = re.compile("[\u00ad\u200b\u200c\u200d\u2060\ufeff]")
+_QUOTES = str.maketrans(
+    {c: "'" for c in "\u2018\u2019\u201a\u201b"} | {c: '"' for c in "\u201c\u201d\u201e\u201f"}
+)
+_DASHES = str.maketrans({c: "-" for c in "\u2013\u2014\u2212\u2010"})
 _HYPHEN_BREAK = re.compile(r"(?<=[a-z])-[ \t]*\n\s*(?=[a-z])")
 _HYPHEN_KEPT = re.compile(r"(?<=[a-z])-[ \t]*\n\s*(?=[a-z])")
 _SPACE = re.compile(r"\s+")

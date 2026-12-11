@@ -32,9 +32,6 @@ class SourceStore:
     def path(self, sha256: str) -> Path:
         return self._root / _checked(sha256)
 
-    def has(self, sha256: str) -> bool:
-        return self.path(sha256).is_file()
-
     def get(self, sha256: str) -> bytes:
         """The bytes named ``sha256``; a missing file, or one whose content does not match its
         name (cut short by a crash, say), is ``SourceMissing``."""

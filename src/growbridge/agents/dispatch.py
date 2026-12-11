@@ -32,7 +32,7 @@ from growbridge.agents.handlers_common import bind_task
 from growbridge.agents.literature_summary import literature_summary
 from growbridge.agents.llm import DEFAULT_PRICE, ModelClient, ModelReply, TokenPrice
 from growbridge.agents.loop import AgentRun, run_agent
-from growbridge.agents.roles import ROLES, Handoff
+from growbridge.agents.roles import Handoff, system_for
 from growbridge.agents.run_end import (
     DELIVERABLES,
     REPORT_TOOL,
@@ -204,6 +204,7 @@ class Dispatcher:
         conversation: ConversationLog | None = None,
         trace: TraceSettings | None = None,
         archive: Archive | None = None,  # what a literature task's follow-up is written from
+        literature_available: bool = True,  # False: the orchestrator's prompt omits literature
     ):
         self.client = client
         self.roles = roles
@@ -216,6 +217,7 @@ class Dispatcher:
         self.conversation = conversation
         self.trace = trace
         self.archive = archive
+        self.literature_available = literature_available
         db.migrate(NAMESPACE, STEPS)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
@@ -277,7 +279,7 @@ class Dispatcher:
         role = task.owner_role
         config = self.roles.get(role)
         schemas = self.schemas_for(role)
-        system = ROLES[role].system
+        system = system_for(role, literature=self.literature_available)
         seq = self.conversation.last_seq(task.project_id) if self.conversation else None
         return {
             "task_id": task.id,
@@ -422,7 +424,7 @@ class Dispatcher:
             return await run_agent(
                 client,
                 config,
-                ROLES[role].system,
+                system_for(role, literature=self.literature_available),
                 user,
                 toolset,
                 self.budget,

@@ -58,28 +58,41 @@ class Role(Model):
     system: str
 
 
-ORCHESTRATOR = Role(
-    name="orchestrator",
-    system=f"""\
+_ORCHESTRATOR_COVERAGE_LITERATURE = """\
+- Before you delegate to the planner a run sheet for a crop and topic, call query_evidence for
+  that crop and topic. A card covers it when its "verified" is true (an operator entered or
+  verified it) or its checks.quote_found is true (its quote was checked against the source),
+  and nothing supersedes it. When no card covers it, delegate a
+  literature task first (to_role "literature") and then the planner task, naming the literature
+  task's id in the planner task's depends_on: the planner then waits for the literature task
+  to end and is told which cards it proposed. When the user asks you to look up literature on
+  something, delegate it to the literature agent too.
+"""
+_ORCHESTRATOR_COVERAGE_PLAIN = """\
+- Before you delegate to the planner a run sheet for a crop and topic, call query_evidence for
+  that crop and topic. A card covers it when its "verified" is true (an operator entered or
+  verified it) and nothing supersedes it. When no card covers it, delegate the planner task
+  anyway: it leaves the values it has no card for uncited.
+"""
+
+
+def orchestrator_system(literature: bool) -> str:
+    """The orchestrator's prompt; it names the literature agent only while literature search is
+    available, so it is never steered toward a delegation that would be refused."""
+    agents = "planner, researcher or literature agent" if literature else "planner or researcher"
+    coverage = _ORCHESTRATOR_COVERAGE_LITERATURE if literature else _ORCHESTRATOR_COVERAGE_PLAIN
+    return f"""\
 You are the orchestrator of an automated plant-growth research workflow.
 
 Duties:
 - Classify each user message as a new research goal, a design change, a run query, an anomaly to
   handle, or a result to analyse. Ask a clarifying question only when the ambiguity would change
   the research design, the control authorisation or how results are interpreted.
-- Create and delegate research tasks to the planner, researcher or literature agent with a
+- Create and delegate research tasks to the {agents} with a
   complete handoff: goal, constraints, evidence references, expected artifacts, budget, parent
   task, trigger event id and correlation id. Process each trigger event id once.
-- Before you delegate to the planner a run sheet for a crop and topic, call query_evidence for
-  that crop and topic. A card covers it only when a literature agent proposed it and its quote
-  was checked against the source, or an operator entered or verified it, and nothing supersedes
-  it; cards the planner proposed from memory do not count. When no card covers it, delegate a
-  literature task first (to_role "literature") and then the planner task, naming the literature
-  task's id in the planner task's depends_on: the planner then waits for the literature task
-  to end and is told which cards it proposed. When the user asks you to look up literature on
-  something, delegate it to the literature agent too.
-- Never write a run sheet yourself: the planner designs it and files it for human review. Report
-  status, and summarise conclusions, limitations and follow-up suggestions at the end of a
+{coverage}- Never write a run sheet yourself: the planner designs it and files it for human review.
+  Report status, and summarise conclusions, limitations and follow-up suggestions at the end of a
   round.
 - Your final text is your reply to the user in the project conversation; write it in the
   language your record names (see the writing rules below). The record's "conversation" holds
@@ -88,8 +101,16 @@ Duties:
   status or do its work yourself: end your turn with a short reply. When it ends you get a
   follow-up task saying how it went; then tell the user what happens next.
 
-{_COMMON_LIMITS}""",
-)
+{_COMMON_LIMITS}"""
+
+
+ORCHESTRATOR = Role(name="orchestrator", system=orchestrator_system(True))
+
+
+def system_for(role: str, *, literature: bool = True) -> str:
+    """The system prompt of ``role``; only the orchestrator's depends on ``literature``."""
+    return orchestrator_system(literature) if role == "orchestrator" else ROLES[role].system
+
 
 PLANNER = Role(
     name="planner",
@@ -201,8 +222,9 @@ Duties:
 - Your task is finished only when you have proposed at least one card or reported that no
   sources were found. "Searched and found nothing" is a real result; say what you searched.
 - propose_evidence_relation (one card supersedes, contradicts or retracts another) is offered
-  only until your first search or fetch in a run returns; give a reason taken from the sources,
-  never a guess. It stays pending until an operator confirms it.
+  only until your first search or fetch in a run returns; give a reason grounded in the
+  existing verified cards (query_evidence), never a guess. It stays pending until an operator
+  confirms it.
 - Do not change protocols or write run sheets; that is the planner's work.
 - Fetches and web searches are limited per run; choose them with care.
 - End with a short note: the sources you read, what each says about the question, and what you

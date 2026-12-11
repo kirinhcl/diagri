@@ -6,7 +6,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from literature_support import card_input, card_run, literature_deps
+from literature_support import FakePapers, Run, card_input, card_run, literature_deps
 
 from growbridge.agents.context import dependency_context
 from growbridge.agents.dispatch import Dispatcher
@@ -197,6 +197,7 @@ async def test_the_planner_task_sees_the_card_ids_of_its_dependency(env, tmp_pat
         "owner_role": "literature",
         "state": "in_progress",
         "card_ids": [proposed["card_id"]],
+        "reported_topics": [],
     }
 
 
@@ -206,8 +207,21 @@ def test_the_dependency_context_has_ids_and_enums_only(env):
 
     (entry,) = dependency_context(env.tasks, env.archive, planner)
 
-    assert set(entry) == {"task_id", "owner_role", "state", "card_ids"}
+    assert set(entry) == {"task_id", "owner_role", "state", "card_ids", "reported_topics"}
     assert "IGNORE" not in json.dumps(entry)
+
+
+async def test_a_dependency_that_found_no_sources_reports_its_topics(env, tmp_path):
+    run = Run(env, literature_deps(env, tmp_path, papers=FakePapers([])))
+    await run.body("search_papers", query="lettuce photoperiod")
+    topics = [{"topic": "photoperiod", "crop_taxon": "NCBITaxon:4236"}]
+    await run.body("report_no_sources", task_id=run.task.id, topics=topics)
+    planner = env.task("planner", "ev-plan", depends_on=(run.task.id,))
+
+    (entry,) = dependency_context(env.tasks, env.archive, planner)
+
+    assert entry["card_ids"] == []
+    assert entry["reported_topics"] == ["photoperiod"]
 
 
 def test_a_task_without_dependencies_has_no_dependency_context(env):
@@ -249,6 +263,40 @@ def test_the_orchestrator_prompt_covers_the_literature_rules():
     text = ORCHESTRATOR.system
     for needle in ("query_evidence", "literature", "depends_on"):
         assert needle in text
+
+
+def test_the_orchestrator_prompt_names_the_fields_it_can_see_for_a_covering_card():
+    text = ORCHESTRATOR.system
+    assert "verified" in text and "checks.quote_found" in text
+    assert "from memory" not in text
+
+
+def test_the_orchestrator_prompt_leaves_the_literature_agent_out_when_it_is_off():
+    from growbridge.agents.roles import orchestrator_system
+
+    assert "literature" not in orchestrator_system(False).lower()
+    assert "query_evidence" in orchestrator_system(False)
+    assert orchestrator_system(True) == ORCHESTRATOR.system
+
+
+async def test_the_dispatcher_gives_the_orchestrator_the_prompt_for_the_literature_state(env):
+    for available, expected in ((True, "literature"), (False, None)):
+        task = env.task("orchestrator", f"ev-p-{available}")
+        client = ScriptedClient([text_reply("ok")])
+        dispatcher = env.dispatcher(client)
+        dispatcher.literature_available = available
+        await dispatcher.run_task(task.id)
+        system = client.requests[0]["system"]
+        assert ("literature" in system.lower()) is (expected is not None)
+
+
+def test_the_task_tools_leave_literature_out_of_their_descriptions_when_it_is_off(env, tmp_path):
+    off = {t.name: t.description for t in env.tools()["orchestrator"]}
+    on = {t.name: t.description for t in env.tools(literature_deps(env, tmp_path))["orchestrator"]}
+    for name in ("delegate_task", "create_research_task"):
+        assert "literature" not in off[name].lower()
+        assert "depends_on" in off[name]
+        assert "literature" in on[name].lower()
 
 
 @pytest.mark.parametrize("name", ["delegate_task", "create_research_task"])

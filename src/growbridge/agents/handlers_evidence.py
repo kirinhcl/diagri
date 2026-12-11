@@ -103,7 +103,8 @@ def relation_tool(deps: Deps) -> Tool:
         "propose_evidence_relation",
         "Propose that card_id supersedes other_card_id (card_id is the newer card), that "
         "the two contradict each other, or that card_id be retracted, with a reason grounded "
-        "in the sources, never a guess. It stays pending until an operator confirms it; "
+        "in existing verified cards (query_evidence), never a guess. It stays pending until an "
+        "operator confirms it; "
         "nothing changes before. Offered only until the run's first search or fetch returns. "
         "Pass the "
         "literature task_id you are working on.",
