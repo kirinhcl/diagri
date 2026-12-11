@@ -25,6 +25,7 @@ from growbridge.config import Settings
 from growbridge.export.service import ExportService, ExportSources, LazyPseudonym
 from growbridge.guide.services import GuideServices
 from growbridge.jsonsafe import json_safe
+from growbridge.literature.store import SOURCES_DIR, SourceStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
 from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
@@ -300,7 +301,8 @@ class Workbench:
             holdout=holdout,
         )
         self._export_routes(archive, runner, holdout)
-        add_evidence_routes(self.router, self.operator, archive, workflow, access)
+        sources = SourceStore(self.settings.data_dir / SOURCES_DIR, writable=False)
+        add_evidence_routes(self.router, self.operator, archive, workflow, access, sources)
         add_evidence_relation_routes(self.router, self.operator, archive, access)
         store = None if guide is None else guide.store
         add_catalog_routes(self.router, self.operator, self.fresh, workflow, store, access)

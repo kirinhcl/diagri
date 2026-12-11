@@ -658,3 +658,143 @@ def test_the_list_of_a_project_needs_access_to_it(tmp_path):
     assert refused.status_code == 409
     assert detail(refused)["reason"] == "record_not_found"
     bench.db.close()
+
+
+# --- the archived source of a literature card --------------------------------------------------
+
+
+def archived_source(bench, data: bytes, parameters: dict, ident: str = "card-lit", **fields) -> str:
+    """A literature card whose source bytes sit in the store, with the snapshot that names them."""
+    from growbridge.archive.models import Artifact
+    from growbridge.literature.store import SOURCES_DIR, SourceStore
+
+    check = fields.pop("check", None)
+    sha = SourceStore(bench.settings.data_dir / SOURCES_DIR).put(data)
+    bench.archive.add_artifact(
+        Artifact(
+            id=f"source-{ident}",
+            task_id="task-1",
+            kind="source_snapshot",
+            path="",
+            sha256=sha,
+            label="descriptive",
+            parameters=parameters,
+        )
+    )
+    card = EvidenceCard(
+        id=ident,
+        source_class="paper",
+        citation="Doe 2024",
+        claim="more light, more leaf",
+        source_sha256=sha,
+        **fields,
+    )
+    bench.archive.add_evidence(card, source="model:literature", task_id="task-1", check=check)
+    return sha
+
+
+def test_the_source_of_a_card_downloads_as_an_attachment(bench, operator):
+    body = b"<html><script>alert(1)</script>quote</html>"
+    sha = archived_source(bench, body, {"source_kind": "web", "content_type": "text/html"})
+
+    response = operator.get(f"{CARDS}/card-lit/source")
+
+    assert response.status_code == 200 and response.content == body
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"] == f'attachment; filename="{sha[:12]}.html"'
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["content-security-policy"] == "sandbox"
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "extension"),
+    [
+        ({"source_kind": "web", "content_type": "application/pdf"}, "pdf"),
+        ({"source_kind": "web", "content_type": "application/xhtml+xml"}, "html"),
+        ({"source_kind": "web", "content_type": "text/plain"}, "txt"),
+        ({"source_kind": "openalex", "url": "https://doi.org/10.1/x"}, "json"),
+        ({"source_kind": "web", "content_type": "application/x-evil"}, "bin"),
+    ],
+)
+def test_the_file_extension_comes_from_the_archived_type(bench, operator, parameters, extension):
+    sha = archived_source(bench, b"bytes", parameters)
+
+    response = operator.get(f"{CARDS}/card-lit/source")
+
+    disposition = response.headers["content-disposition"]
+    assert disposition == f'attachment; filename="{sha[:12]}.{extension}"'
+
+
+def test_html_source_is_never_served_inline(bench, operator):
+    archived_source(bench, b"<html>x</html>", {"source_kind": "web", "content_type": "text/html"})
+
+    response = operator.get(f"{CARDS}/card-lit/source")
+
+    assert not response.headers["content-type"].startswith("text/html")
+    assert response.headers["content-disposition"].startswith("attachment")
+
+
+def test_a_card_of_another_project_has_no_source_for_you(tmp_path):
+    bench = Bench.full(tmp_path)
+    bob = bench.user("bob")
+    bench.seed_round_as("alice")
+    sha = archived_source(bench, b"secret", {"source_kind": "web", "content_type": "text/plain"})
+    bench.archive.ledger.add_origin(
+        EvidenceOrigin(
+            card_id="card-lit",
+            project_id=bench.project_id,
+            round_id="r",
+            report_artifact_id="a",
+            snapshot_ids=(),
+            label="descriptive",
+            at=0.0,
+        )
+    )
+
+    response = bob.get(f"{CARDS}/card-lit/source")
+
+    assert response.status_code == 404 and sha not in response.text
+    assert detail(response)["reason"] == "record_not_found"
+    bench.db.close()
+
+
+def test_an_unknown_card_and_a_card_without_a_source_are_not_found(bench, operator):
+    proposed(bench)
+
+    assert operator.get(f"{CARDS}/nope/source").status_code == 404
+    response = operator.get(f"{CARDS}/card-m/source")
+    assert response.status_code == 404 and detail(response)["reason"] == "record_not_found"
+
+
+def test_a_missing_source_file_is_named(bench, operator):
+    sha = archived_source(bench, b"gone", {"source_kind": "web", "content_type": "text/plain"})
+    (bench.settings.data_dir / "sources" / sha).unlink()
+
+    response = operator.get(f"{CARDS}/card-lit/source")
+
+    assert response.status_code == 404
+    assert detail(response)["reason"] == "source_file_missing"
+    assert detail(response)["params"] == {"sha256": sha}
+
+
+def test_the_source_route_needs_a_session_and_refuses_a_model_token(bench, operator):
+    archived_source(bench, b"x", {"source_kind": "web", "content_type": "text/plain"})
+    visitor = TestClient(bench.app, base_url=f"http://{LAN_HOST}:{LAN_PORT}")
+
+    assert visitor.get(f"{CARDS}/card-lit/source").status_code == 401
+    response = operator.get(f"{CARDS}/card-lit/source", headers=bench.model())
+    assert response.status_code == 403 and detail(response)["code"] == "model_role"
+
+
+def test_the_list_carries_the_automatic_check_of_a_card(bench, operator):
+    from growbridge.archive.models import EvidenceCheck
+
+    check = EvidenceCheck(card_id="card-lit", at=1.0, source_kind="web", quote_found=True)
+    archived_source(bench, b"x", {"source_kind": "web", "content_type": "text/plain"}, check=check)
+    proposed(bench)
+
+    cards = {c["id"]: c for c in operator.get(CARDS).json()["cards"]}
+
+    assert cards["card-lit"]["check"]["quote_found"] is True
+    assert cards["card-m"]["check"] is None
