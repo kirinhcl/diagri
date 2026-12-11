@@ -388,6 +388,7 @@ export default {
   "msg.denial.table_invalid": "The data cannot be arranged into a valid analysis table.",
   "msg.denial.evidence_card_invalid": "The evidence card does not fit the variable catalog: check its variable, unit, conditions and crop.",
   "msg.denial.unknown_treatment": "The treatment named in the report is not part of the protocol.",
+  "msg.denial.dependency_not_found": "A task this task waits for is not a task of this project: check the dependency ids.",
   "msg.denial.snapshots_mixed_protocol": "The cited snapshots come from more than one protocol version and cannot be analysed together.",
   "msg.denial.snapshots_other_protocol": "The cited snapshots were not collected under the protocol named in the report.",
   "msg.denial.quota_proposal_limit": "A task may propose at most {max_proposals} evidence cards, and that limit is reached.",

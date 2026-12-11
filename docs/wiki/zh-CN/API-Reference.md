@@ -312,7 +312,7 @@
 
 ## 模型角色的工具
 
-来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、[`literature_cards.py`](../../../src/growbridge/agents/literature_cards.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 7 个工具，计划 Agent 有 8 个，研究 Agent 有 9 个，监察 Agent 有 6 个，文献 Agent 有 9 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
+来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、[`literature_cards.py`](../../../src/growbridge/agents/literature_cards.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 8 个工具，计划 Agent 有 8 个，研究 Agent 有 9 个，监察 Agent 有 6 个，文献 Agent 有 9 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
 
 "类别"取值为 `read`、`write`、`web`（结果是不可信的网页内容）或 `sandbox`。一个角色在一次运行里调用过 `web` 工具之后，它的 `write` 和 `sandbox` 工具在这次运行的剩余部分都会被拒绝，只有文献 Agent 的 `propose_evidence_card` 和 `report_no_sources` 例外：卡要对照这次运行存档的原文核对，并以“未核实”保存；报告只改变这个任务自己的记录。输入里有未知字段时校验失败。被拒绝时，模型收到的是一条错误结果，格式为 `Error: denied (<code>): <message>`。
 
@@ -320,10 +320,11 @@
 | --- | --- | --- | --- | --- |
 | orchestrator | `get_project_state` | read | `project_id` | 读取项目的任务和当前活动阶段；带 `round_id` 时还读取轮次状态和它的各个阶段。 |
 | orchestrator | `get_run_status` | read | `stage_id` | 读取一个阶段的状态和近期历史。 |
-| orchestrator | `create_research_task` | write | `project_id`、`owner_role`、`question`、`trigger_event_id`、`correlation_id` | 给计划 Agent 或研究 Agent 创建一个研究任务。 |
-| orchestrator | `delegate_task` | write | `project_id`、`to_role`、`goal`、`budget`、`trigger_event_id`、`correlation_id` | 带完整交接信息，给计划 Agent 或研究 Agent 创建一个研究任务。 |
+| orchestrator | `create_research_task` | write | `project_id`、`owner_role`、`question`、`trigger_event_id`、`correlation_id` | 给计划 Agent、研究 Agent 或文献 Agent 创建一个研究任务。`depends_on`（同一项目里最多 5 个任务 id）让任务等到它们都结束才运行；不存在或属于别的项目的 id 以 `dependency_not_found` 拒绝。文献搜索关闭时派给 `literature` 以 `unavailable` 拒绝。 |
+| orchestrator | `delegate_task` | write | `project_id`、`to_role`、`goal`、`budget`、`trigger_event_id`、`correlation_id` | 带完整交接信息，给计划 Agent、研究 Agent 或文献 Agent 创建一个研究任务；`depends_on` 的用法同 `create_research_task`。要等待的任务在每个依赖以任何状态结束后才运行，它的上下文列出每个依赖的 id、角色、状态和卡号。 |
 | orchestrator | `get_task_status` | read | `task_id` | 读取正在运行的任务或它下面委派出去的任务的状态，以及它的产物 ID。 |
 | orchestrator | `read_artifact` | read | `artifact_id` | 核对摘要后读取一个已登记的文本产物。 |
+| orchestrator | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索、同一段说明；编排 Agent 在派文献搜索之前，用它查已有的卡是否覆盖某个作物和主题。 |
 | orchestrator | `read_round_history` | read | `round_id` | 读取本项目以前某一轮的完整记录：报告（或它为什么不能用：`invalid`、`held_out`、`unavailable`）、人做的决定，以及该轮运行期间设备上的经历。别的项目的轮次按不存在处理。只作背景。 |
 | planner | `get_device_capabilities` | read | 无 | 读取设备的传感器、通道和档位范围。 |
 | planner | `find_prior_runs` | read | `experiment_id` | 列出一个实验的数据快照和测量条数。 |

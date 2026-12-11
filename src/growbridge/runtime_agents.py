@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from growbridge.agents.context import project_context, task_language
+from growbridge.agents.context import dependency_context, project_context, task_language
 from growbridge.agents.dispatch import Dispatcher, TraceSettings
 from growbridge.agents.handlers import Deps, build_role_tools
 from growbridge.agents.handlers_common import local_time
@@ -130,7 +130,10 @@ def make_dispatcher(
         shown = {item["round_id"] for item in base["rounds"]}
         sources = replace(memory_sources(runtime), language=language)
         history = build_history(sources, task.project_id, shown)
-        return {**base, "history": history}
+        out = {**base, "history": history}
+        if task.depends_on:
+            out["dependencies"] = dependency_context(runtime.tasks, runtime.archive, task)
+        return out
 
     conversation = getattr(runtime, "conversation", None)
     return Dispatcher(
@@ -272,7 +275,7 @@ async def run_agents(runtime: Any, dispatcher: Any) -> int:
     # asked only of a task moved back to in progress.
     close_answered_task_alerts(runtime, AGENT_TASK, lambda task: dispatcher.claimed(task))
     finished = 0
-    for task in runtime.tasks.open_tasks(ROLE_TOOLS):
+    for task in runtime.tasks.ready_tasks(ROLE_TOOLS):
         try:
             run = await dispatcher.run_task(task.id)
         except Exception as error:

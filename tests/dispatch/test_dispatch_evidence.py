@@ -43,7 +43,7 @@ def test_the_card_tool_is_the_literature_agents_and_only_its():
         assert "propose_evidence_card" not in ROLE_TOOLS[role], role
     assert "query_evidence" in ROLE_TOOLS["researcher"]
     assert "query_evidence" in ROLE_TOOLS["planner"]
-    assert "query_evidence" not in ROLE_TOOLS["orchestrator"]
+    assert "query_evidence" in ROLE_TOOLS["orchestrator"]
 
 
 def test_the_proposal_tool_writes_and_the_query_tool_does_not(env):

@@ -16,6 +16,10 @@ from growbridge.workflow.states import TASK_TERMINAL, TaskState
 
 S = TaskState
 
+# A task that depends on another runs once that one is in any of these states: the end of a
+# dependency releases the dependent task, whatever the outcome (design 2026-12-10, §6.1).
+ENDED_STATES = frozenset({S.NEEDS_ATTENTION, S.NEEDS_REVIEW, S.DONE, S.ENDED})
+
 NAMESPACE = "task_board"
 STEPS = (
     "CREATE TABLE task_board("
@@ -181,6 +185,18 @@ class TaskBoard:
         wanted = set(roles)
         loaded = (self._load(row) for row in rows)
         return tuple(task for task in loaded if task.owner_role in wanted)
+
+    def ready_tasks(self, roles: Collection[str]) -> tuple[ResearchTask, ...]:
+        """``open_tasks`` without the tasks that still wait for a dependency to end. A dependency
+        that does not exist keeps its dependent waiting."""
+        open_ = self.open_tasks(roles)
+        wanted = sorted({dep for task in open_ for dep in task.depends_on})
+        if not wanted:
+            return open_
+        marks = ",".join("?" for _ in wanted)
+        rows = self.db.query(f"SELECT id, state FROM task_board WHERE id IN ({marks})", wanted)
+        ended = {row["id"] for row in rows if TaskState(row["state"]) in ENDED_STATES}
+        return tuple(task for task in open_ if all(dep in ended for dep in task.depends_on))
 
     def expire(self, now: float) -> tuple[ResearchTask, ...]:
         """Move active tasks past their deadline to needs-attention, once per deadline."""

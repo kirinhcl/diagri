@@ -3,7 +3,10 @@ drafts for review. Nothing here controls a stage or the device."""
 
 from __future__ import annotations
 
+import re
 from typing import Literal
+
+from pydantic import Field
 
 from growbridge.agents.handlers_common import (
     MAX_ITEMS,
@@ -17,6 +20,7 @@ from growbridge.agents.handlers_common import (
     require_round_project,
     require_stage_project,
 )
+from growbridge.agents.handlers_evidence import query_evidence_tool
 from growbridge.agents.run_end import WEB_READING_ROLES
 from growbridge.agents.tools import Tool
 from growbridge.archive.ids import file_digest, new_id
@@ -27,7 +31,14 @@ ROLE = "orchestrator"
 HISTORY_TAIL = 10
 MAX_ARTIFACT_BYTES = 64_000
 DEFAULT_TASK_BUDGET = Budget(max_calls=20, max_cost=5.0)
-ModelRole = Literal["planner", "researcher"]
+ModelRole = Literal["planner", "researcher", "literature"]
+MAX_DEPENDENCIES = 5
+TASK_ID_FORMAT = re.compile(r"task_[0-9a-f]{32}")
+DEPENDS_ON_NOTE = (
+    "depends_on lists ids of tasks of this project that must end first (for example the "
+    "literature task whose cards the planner should draw on); the task runs only after each has "
+    "ended, in any state, and is then told the cards each one proposed."
+)
 
 
 class ProjectStateInput(ToolInput):
@@ -49,6 +60,7 @@ class CreateTaskInput(ToolInput):
     input_refs: tuple[str, ...] = ()
     expected_artifacts: tuple[str, ...] = ()
     budget: Budget = DEFAULT_TASK_BUDGET
+    depends_on: tuple[str, ...] = Field((), max_length=MAX_DEPENDENCIES)
 
 
 class DelegateInput(ToolInput):
@@ -64,6 +76,7 @@ class DelegateInput(ToolInput):
     evidence_refs: tuple[str, ...] = ()
     expected_artifacts: tuple[str, ...] = ()
     parent_task_id: str | None = None
+    depends_on: tuple[str, ...] = Field((), max_length=MAX_DEPENDENCIES)
 
 
 class TaskStatusInput(ToolInput):
@@ -83,7 +96,14 @@ def _task_summary(task: ResearchTask) -> dict:
     }
 
 
-_SAME_TASK_FIELDS = {"owner_role", "question", "constraints", "input_refs", "parent_task_id"}
+_SAME_TASK_FIELDS = {
+    "owner_role",
+    "question",
+    "constraints",
+    "input_refs",
+    "parent_task_id",
+    "depends_on",
+}
 # Model roles run one task at a time: a task made here starts only after this run ends, so a
 # model that waits for it (polling its status) waits for nothing.
 STARTS_LATER = (
@@ -98,12 +118,49 @@ NOT_REPORTED = (
 TASK_REF = "task:"
 
 
+def _dependency_not_found(task_id: str) -> Denied:
+    """The refusal for a dependency that is not a task of this project. It echoes only an id of
+    the server's own format: what the model typed otherwise never travels into the console."""
+    shown = task_id if TASK_ID_FORMAT.fullmatch(task_id) else "unrecognised"
+    return Denied(
+        "param",
+        f"depends_on names task {shown}, which is not a task of this project; nothing was created.",
+        reason="dependency_not_found",
+        params={"task_id": shown},
+    )
+
+
+def _checked_dependencies(deps: Deps, project_id: str, wanted: tuple[str, ...]) -> tuple[str, ...]:
+    """The ids once each (order kept), every one a task of ``project_id``."""
+    unique = tuple(dict.fromkeys(wanted))
+    for task_id in unique:
+        try:
+            found = deps.tasks.get(task_id)
+        except Denied:
+            raise _dependency_not_found(task_id) from None
+        if found.project_id != project_id:
+            raise _dependency_not_found(task_id)
+    return unique
+
+
+def _require_literature(deps: Deps, role: str) -> None:
+    if role == "literature" and deps.literature is None:
+        raise Denied(
+            "unavailable",
+            "literature search is not set up on this server; nothing was created.",
+            reason="unavailable",
+            params={},
+        )
+
+
 def _stored(deps: Deps, task: ResearchTask) -> dict:
     """One task per trigger event: a repeat of the same request returns the first task. A trigger
     that already belongs to a different task is refused, so a model that copied an id (its own
     task's, say) learns that nothing was created instead of being handed someone else's task."""
     stored = deps.tasks.create(task)
     reused = stored.id != task.id
+    if reused and stored.id in task.depends_on:
+        raise _dependency_not_found(stored.id)
     if reused and stored.model_dump(include=_SAME_TASK_FIELDS) != task.model_dump(
         include=_SAME_TASK_FIELDS
     ):
@@ -160,9 +217,11 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
 
     def create_task(data: CreateTaskInput) -> dict:
         running = require_project(deps, data.project_id)
+        _require_literature(deps, data.owner_role)
         task = ResearchTask(
             id=new_id("task"),
             project_id=data.project_id,
+            depends_on=_checked_dependencies(deps, data.project_id, data.depends_on),
             question=data.question,
             owner_role=data.owner_role,
             budget=data.budget,
@@ -179,9 +238,11 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         running = require_project(deps, data.project_id)
         if data.parent_task_id is not None:
             require_bound(deps, data.parent_task_id)
+        _require_literature(deps, data.to_role)
         task = ResearchTask(
             id=new_id("task"),
             project_id=data.project_id,
+            depends_on=_checked_dependencies(deps, data.project_id, data.depends_on),
             question=data.goal,
             owner_role=data.to_role,
             budget=data.budget,
@@ -225,18 +286,21 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             "create_research_task",
             "Create a top-level task, not tied to yours: you are not told when it ends, so "
             "prefer delegate_task. The planner designs experiments and run sheets; the "
-            "researcher analyses frozen data and writes reports. trigger_event_id must be a new "
-            "id for this task, never the id of your own task.",
+            "researcher analyses frozen data and writes reports; the literature agent "
+            "searches papers and handbooks and proposes evidence cards. trigger_event_id must be "
+            "a new id for this task, never the id of your own task. " + DEPENDS_ON_NOTE,
             CreateTaskInput,
             create_task,
             writes=True,
         ),
         Tool(
             "delegate_task",
-            "Delegate a task under your own (parent_task_id, your task's id if given) with a full "
-            "handoff; when it ends you get a follow-up task. The planner designs experiments and "
-            "run sheets; the researcher analyses frozen data and writes reports. trigger_event_id "
-            "must be a new id for this task, never the id of your own task.",
+            "Delegate a task under your own (parent_task_id, your task's id if given) with a "
+            "full handoff; when it ends you get a follow-up task. The planner designs experiments "
+            "and run sheets; the researcher analyses frozen data and writes reports; the "
+            "literature agent searches papers and handbooks and proposes evidence cards. "
+            "trigger_event_id must be a new id for this task, never the id of your own task. "
+            + DEPENDS_ON_NOTE,
             DelegateInput,
             delegate,
             writes=True,
@@ -250,6 +314,7 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             ArtifactInput,
             read_artifact,
         ),
+        query_evidence_tool(deps),
     ]
 
 

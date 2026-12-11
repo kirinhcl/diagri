@@ -2354,6 +2354,13 @@
       "action": false,
       "of": "param"
     },
+    "dependency_not_found": {
+      "params": [
+        "task_id"
+      ],
+      "action": false,
+      "of": "param"
+    },
     "snapshots_mixed_protocol": {
       "params": [],
       "action": false,

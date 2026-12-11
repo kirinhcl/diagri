@@ -139,3 +139,21 @@ def project_context(
         "protocols": {key: protocol.model_dump(mode="json") for key, protocol in found.items()},
         "variables": _variables(workflow.catalog, found.values(), language),
     }
+
+
+def dependency_context(tasks: TaskBoard, archive: Any, task: ResearchTask) -> list[dict[str, Any]]:
+    """What a task is told about the tasks it waits for: each one's id, role, state and the ids
+    of the cards it proposed. Ids and enums only: a dependency's question, label or reply is text
+    a model (or a web page behind one) wrote, and never travels to the dependent task."""
+    out: list[dict[str, Any]] = []
+    for dep_id in task.depends_on:
+        dep = tasks.get(dep_id)
+        out.append(
+            {
+                "task_id": dep.id,
+                "owner_role": dep.owner_role,
+                "state": dep.state.value,
+                "card_ids": list(archive.evidence_ids_from(dep.id)),
+            }
+        )
+    return out

@@ -341,6 +341,7 @@ _register(
     ("table_invalid", ("detail",)),
     ("evidence_card_invalid", ()),
     ("unknown_treatment", ("treatment_id",)),
+    ("dependency_not_found", ("task_id",)),
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
     ("snapshots_mixed_protocol", ()),
     ("snapshots_other_protocol", ("protocol_id",)),

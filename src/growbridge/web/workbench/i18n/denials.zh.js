@@ -388,6 +388,7 @@ export default {
   "msg.denial.table_invalid": "这些数据不能整理成合格的分析表。",
   "msg.denial.evidence_card_invalid": "证据卡与变量目录不符：请检查变量、单位、适用条件和作物。",
   "msg.denial.unknown_treatment": "报告里写的处理不属于这个方案。",
+  "msg.denial.dependency_not_found": "这个任务要等待的任务不属于本项目：请检查依赖的任务编号。",
   "msg.denial.snapshots_mixed_protocol": "引用的快照来自不止一个方案版本，不能放在一起分析。",
   "msg.denial.snapshots_other_protocol": "引用的快照不是在报告所写的方案下采集的。",
   "msg.denial.quota_proposal_limit": "一个任务最多提出 {max_proposals} 张证据卡，已经到上限。",

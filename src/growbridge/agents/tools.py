@@ -34,6 +34,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "delegate_task",
             "get_task_status",
             "read_artifact",
+            "query_evidence",
         }
     ),
     "planner": frozenset(
