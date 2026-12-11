@@ -24,7 +24,9 @@ EXTENSIONS = {
 HEADERS = {
     "Content-Type": "application/octet-stream",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox",
+    "Content-Security-Policy": (
+        "sandbox; default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
     "Cache-Control": "no-store",
 }
 
@@ -59,7 +61,7 @@ def source_response(archive: Archive, sources: SourceStore, card_id: str) -> Res
     sha = card.source_sha256
     try:
         data = sources.get(sha)
-    except (SourceMissing, ValueError):
+    except (SourceMissing, ValueError, OSError):
         raise Denied(
             "unavailable",
             f"the archived source {sha} is missing",

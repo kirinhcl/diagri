@@ -703,7 +703,12 @@ def test_the_source_of_a_card_downloads_as_an_attachment(bench, operator):
     assert response.headers["content-type"] == "application/octet-stream"
     assert response.headers["content-disposition"] == f'attachment; filename="{sha[:12]}.html"'
     assert response.headers["x-content-type-options"] == "nosniff"
-    assert response.headers["content-security-policy"] == "sandbox"
+    policies = response.headers.get_list("content-security-policy")
+    assert len(policies) == 2
+    assert policies[0] == (
+        "sandbox; default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    )
+    assert "default-src 'self'" in policies[1] and "frame-ancestors 'none'" in policies[1]
     assert response.headers["cache-control"] == "no-store"
 
 
@@ -798,3 +803,47 @@ def test_the_list_carries_the_automatic_check_of_a_card(bench, operator):
 
     assert cards["card-lit"]["check"]["quote_found"] is True
     assert cards["card-m"]["check"] is None
+
+
+def test_other_evidence_answers_carry_exactly_the_default_policy(bench, operator):
+    listing = operator.get(CARDS)
+    refused = operator.get(f"{CARDS}/nope/source")
+
+    for response in (listing, refused):
+        assert len(response.headers.get_list("content-security-policy")) == 1
+
+
+def test_a_damaged_source_file_is_a_missing_one(bench, operator):
+    sha = archived_source(bench, b"good", {"source_kind": "web", "content_type": "text/plain"})
+    (bench.settings.data_dir / "sources" / sha).write_bytes(b"cut short")
+
+    response = operator.get(f"{CARDS}/card-lit/source")
+
+    assert response.status_code == 404
+    assert detail(response)["reason"] == "source_file_missing"
+    assert detail(response)["params"] == {"sha256": sha}
+
+
+def test_an_unreadable_source_file_is_a_missing_one_not_a_server_error(bench, operator):
+    sha = archived_source(bench, b"good", {"source_kind": "web", "content_type": "text/plain"})
+    path = bench.settings.data_dir / "sources" / sha
+    path.unlink()
+    path.mkdir()
+
+    response = operator.get(f"{CARDS}/card-lit/source")
+
+    assert response.status_code == 404
+    assert detail(response)["reason"] == "source_file_missing"
+
+
+def test_without_a_source_store_a_card_has_no_source(bench):
+    from growbridge.ports import Denied
+    from growbridge.workbench.evidence import EvidenceRoutes
+
+    archived_source(bench, b"x", {"source_kind": "web", "content_type": "text/plain"})
+    routes = EvidenceRoutes(bench.archive, lambda: bench.workflow.catalog, None, None)
+
+    with pytest.raises(Denied) as refused:
+        routes.source("card-lit", bench.actor("alice"))
+
+    assert refused.value.reason == "record_not_found"

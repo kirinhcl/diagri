@@ -327,13 +327,13 @@ test("a literature card shows its quote, a safe link, the download and its check
   assert.ok(source);
   assert.equal(source.getAttribute("rel"), "noopener noreferrer");
   assert.equal(source.getAttribute("target"), "_blank");
-  const download = links(element).find((el) => el.getAttribute("href") === "/wb/evidence/card_lit/source");
-  assert.ok(download && download.hasAttribute("download"));
   assert.match(text, /Download the archived source/);
   assert.match(text, /Quote found in the source: Passed/);
   assert.match(text, /Value appears in the quote: Warning/);
   assert.match(text, /DOI matches the paper found: Not applicable/);
-  assert.match(text, /Literature agent|literature/i);
+  assert.ok(text.includes("Entered by"));
+  assert.ok(!text.includes("model:literature"));
+  assert.match(text, /Entered by\s*Literature/i);
 });
 
 test("the checks and the quote read in Chinese too", async () => {
@@ -356,4 +356,37 @@ test("a card without a check or a source shows no check block and no download", 
   const { element } = await renderPage("evidence", {}, { lang: "en", fixtures: evidence([{ ...CARD, status: ACTIVE, check: null }]) });
   const text = visibleText(element);
   assert.ok(!text.includes("Download the archived source") && !text.includes("Quote found"));
+});
+
+const downloadButton = (element) => buttons(element, "Download the archived source")[0];
+
+test("the download goes through the api and is saved under the server's name", async () => {
+  const paths = [];
+  const saved = [];
+  const { element, ctx } = await renderPage("evidence", {}, { lang: "en", fixtures: evidence([LITERATURE]) });
+  ctx.api.download = async (path) => {
+    paths.push(path);
+    return { blob: new Blob(["x"]), filename: "aaaaaaaaaaaa.html" };
+  };
+  const proto = Object.getPrototypeOf(document.createElement("a"));
+  proto.click = function click() {
+    saved.push(this.getAttribute("download"));
+  };
+  downloadButton(element).dispatchEvent(new Event("click"));
+  await settle();
+  await settle();
+  assert.deepEqual(paths, ["/evidence/card_lit/source"]);
+  assert.deepEqual(saved, ["aaaaaaaaaaaa.html"]);
+});
+
+test("a download the server refuses shows the refusal under the button", async () => {
+  const { ApiError } = await import("../../src/growbridge/web/workbench/api.js");
+  const { element, ctx } = await renderPage("evidence", {}, { lang: "en", fixtures: evidence([LITERATURE]) });
+  ctx.api.download = async () => {
+    throw new ApiError(404, "unavailable", "m", [], { reason: "source_file_missing", params: { sha256: "a".repeat(64) } });
+  };
+  downloadButton(element).dispatchEvent(new Event("click"));
+  await settle();
+  await settle();
+  assert.match(visibleText(element), /archived source file is missing or damaged/);
 });

@@ -2,6 +2,8 @@
 // from, the archived copy, and the automatic checks. Everything comes from the open web, so it is
 // all set as text; the only link is an http(s) address, opened without a referrer or opener.
 import { h } from "../ui/dom.js";
+import { save } from "../ui/export-button.js";
+import { errorBox, showErrors } from "../ui/section.js";
 
 const SAFE_PROTOCOLS = new Set(["http:", "https:"]);
 const CHECKS = [
@@ -20,7 +22,7 @@ export function safeHref(value) {
   }
 }
 
-export const sourceDownloadPath = (cardId) => `/wb/evidence/${encodeURIComponent(cardId)}/source`;
+export const sourceDownloadPath = (cardId) => `/evidence/${encodeURIComponent(cardId)}/source`;
 
 function sourceLine(ctx, card) {
   const href = safeHref(card.source_url);
@@ -32,10 +34,25 @@ function sourceLine(ctx, card) {
   return h("p", { class: "cell-sub" }, `${label}: `, target);
 }
 
+// Through the api, so a refusal (the archived file is gone) is written under the button instead of
+// the browser showing nothing.
 function downloadLine(ctx, card) {
   if (!card.source_sha256) return null;
-  const attrs = { href: sourceDownloadPath(card.id), download: true };
-  return h("p", { class: "cell-sub" }, h("a", { class: "text-link", attrs, text: ctx.t("evidence.fact.download") }));
+  const box = errorBox();
+  const button = h("button", { class: ["button", "button-quiet"], attrs: { type: "button" }, text: ctx.t("evidence.fact.download") });
+  button.addEventListener("click", async () => {
+    box.hidden = true;
+    button.disabled = true;
+    try {
+      const { blob, filename } = await ctx.api.download(sourceDownloadPath(card.id));
+      save(blob, filename);
+    } catch (error) {
+      showErrors(box, error, ctx);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  return h("div", { class: "cell-sub" }, button, box);
 }
 
 const outcome = (value) => (value === null || value === undefined ? "na" : value ? "pass" : "warn");

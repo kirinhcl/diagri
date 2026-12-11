@@ -269,8 +269,8 @@ def add_evidence_routes(
     ):
         return routes.listing(actor, project_id, as_of, status, variable)
 
-    @router.get("/evidence/{card_id}/source")
-    async def card_source(card_id: PathId, actor: Operator):
+    @router.get("/evidence/{card_id}/source")  # reads up to 20 MB: off the event loop
+    def card_source(card_id: PathId, actor: Operator):  # plain def: FastAPI runs it in a thread
         from growbridge.workbench.api import not_found  # api imports this module
 
         try:
