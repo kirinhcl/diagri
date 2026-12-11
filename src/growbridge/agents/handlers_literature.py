@@ -27,7 +27,13 @@ from growbridge.archive.ids import new_id
 from growbridge.archive.models import Artifact, ResearchTask
 from growbridge.config import LiteratureLimits
 from growbridge.denial_codes import DENIAL_CODES
-from growbridge.literature.fetch import FetchedPage, FetchRefused
+from growbridge.literature.fetch import (
+    UNRECOGNISED,
+    FetchedPage,
+    FetchRefused,
+    safe_host,
+    safe_media_type,
+)
 from growbridge.literature.isolated import extract_isolated
 from growbridge.literature.openalex import MAX_LIMIT, PaperRecord, PapersUnavailable
 from growbridge.literature.store import SourceMissing
@@ -85,8 +91,24 @@ def _backends(deps: Deps) -> Any:
     return deps.literature
 
 
-def _refused(error: FetchRefused | ContentError, params: dict[str, Any]) -> NoReturn:
+# A refusal reaches the model as an error result, which the web gate lets through unwrapped, so
+# its params echo only values whose syntax leaves no room for prose: whole numbers, and the
+# media types and host names these guards accept. Anything else becomes ``UNRECOGNISED``.
+_ECHO_GUARDS = {"content_type": safe_media_type, "host": safe_host}
+
+
+def _echoable(key: str, value: object) -> object:
+    guard = _ECHO_GUARDS.get(key)
+    if guard is not None:
+        return guard(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return UNRECOGNISED
+
+
+def _refused(error: FetchRefused | ContentError, raw: dict[str, Any]) -> NoReturn:
     """A fetcher's or text reader's refusal as a Denied of its own reason."""
+    params = {key: _echoable(key, value) for key, value in raw.items()}
     detail = ", ".join(f"{key}={value}" for key, value in params.items())
     raise Denied(
         DENIAL_CODES[error.reason].of,

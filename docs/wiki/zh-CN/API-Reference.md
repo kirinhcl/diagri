@@ -353,7 +353,7 @@
 | literature | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索，说明也相同。 |
 | literature | `search_papers` | web | `query` | 在 OpenAlex 检索论文（`limit` 默认 5，最多 10）。每条记录连同由标题和摘要组成的文本一起存档。结果给出 DOI、标题、年份、期刊、前三位作者、被引次数、摘要（截到 1500 字符）、开放全文链接、`source_id`（存档的记录）和 `text_id`（它的文本）。 |
 | literature | `search_web` | web | `query` | 做一次网页搜索（Anthropic 的网页搜索工具），只返回网址、标题和网页时间，从不返回网页正文。一次运行最多 `web_searches_per_run` 次；花费计入项目的费用预算，收到回复后失败的搜索也计入。 |
-| literature | `fetch_source` | web | `url` | 抓取一个公开的网页或 PDF（`http` 或 `https`，只限公网地址，最大 `max_source_bytes`），把原始字节和抽出的文本存档，返回文本的第一页以及 `source_id`、`text_id`、`final_url` 和 `pages`。一次运行最多 `fetches_per_run` 次。被拒绝的抓取什么也不存，并说明原因。 |
+| literature | `fetch_source` | web | `url` | 抓取一个公开的网页或 PDF（`http` 或 `https`，只限公网地址，最大 `max_source_bytes`），把原始字节和抽出的文本存档，返回文本的第一页以及 `source_id`、`text_id`、`final_url` 和 `pages`。一次运行最多 `fetches_per_run` 次。被拒绝的抓取什么也不存，并说明原因；原因里提到的文件类型或主机名由服务器决定，只有是规范的媒体类型或主机名时才照写，否则写成 `unrecognised`。 |
 | literature | `read_source` | web | `text_id` | 读这次运行抓取或检索到的一段文本的第 `page` 页（从 1 开始）；别的文本以 `source_not_read_in_run` 拒绝。只读本地存档。 |
 | literature | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 

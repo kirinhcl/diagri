@@ -8,6 +8,7 @@ second DNS answer cannot swap in a LAN address.
 
 import asyncio
 import ipaddress
+import re
 import socket
 import zlib
 from collections.abc import Awaitable, Callable
@@ -32,6 +33,14 @@ _V6_SPECIAL = tuple(
     ipaddress.ip_network(n) for n in ("2001::/23", "2001:db8::/32", "3fff::/20", "5f00::/16")
 )
 _GZIP_WBITS = 16 + zlib.MAX_WBITS
+# A refusal reaches the model as an error result, unwrapped and before the web gate closes, so
+# it may echo a value the server chose only when the value's syntax leaves no room for prose.
+UNRECOGNISED = "unrecognised"
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}")
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST_NAME = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}\.?")
+_IP_CHARACTERS = re.compile(r"[0-9a-f:.]+")
+MAX_HOST = 253
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
 
@@ -41,6 +50,25 @@ class FetchRefused(Exception):
         super().__init__(reason)
         self.reason = reason
         self.params: dict[str, object] = dict(params)
+
+
+def safe_media_type(value: object) -> str:
+    """``value`` if it is a bare lowercase media type, else ``UNRECOGNISED``."""
+    if isinstance(value, str) and _MEDIA_TYPE.fullmatch(value):
+        return value
+    return UNRECOGNISED
+
+
+def safe_host(value: object) -> str:
+    """``value`` if it is a lowercase LDH host name or a plain IP address (no zone), else
+    ``UNRECOGNISED``."""
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_HOST:
+        return UNRECOGNISED
+    if _HOST_NAME.fullmatch(value):
+        return value
+    if _IP_CHARACTERS.fullmatch(value) and _is_ip_literal(value):
+        return value
+    return UNRECOGNISED
 
 
 async def system_resolver(host: str, port: int) -> list[str]:
@@ -220,9 +248,9 @@ class SafeFetcher:
         else:
             addresses = await self._resolve(host, url.port or DEFAULT_PORTS[url.scheme])
         if not addresses:
-            raise FetchRefused("host_not_resolved", host=host)
+            raise FetchRefused("host_not_resolved", host=safe_host(host))
         if not all(is_public(a) for a in addresses):
-            raise FetchRefused("address_not_public", host=host)
+            raise FetchRefused("address_not_public", host=safe_host(host))
         return addresses[0]
 
     async def _request(self, url: httpx.URL, address: str) -> _Reply:
@@ -258,7 +286,9 @@ class SafeFetcher:
         if status != 200:
             raise FetchRefused("http_status", status=status)
         if content_type not in ALLOWED_TYPES:
-            raise FetchRefused("content_type_not_allowed", content_type=content_type)
+            raise FetchRefused(
+                "content_type_not_allowed", content_type=safe_media_type(content_type)
+            )
 
     async def _read_body(self, resp: httpx.Response) -> bytes:
         decoder = _make_decoder(resp.headers.get("content-encoding"))
