@@ -394,6 +394,7 @@ export default {
   "msg.denial.literature_run_limit": "This model run has used up its searches or page fetches for this tool.",
   "msg.denial.source_not_read_in_run": "That source was not fetched or found in this model run, so it cannot be read or cited here.",
   "msg.denial.quote_not_in_source": "The quote on the evidence card is not in the archived text of its source.",
+  "msg.denial.no_search_in_run": "Nothing was searched in this model run yet, so it cannot report that no sources were found.",
   "msg.denial.scheme_not_allowed": "Only plain http and https web addresses can be fetched.",
   "msg.denial.address_not_public": "The address points to a private or local network, so it is not fetched.",
   "msg.denial.content_type_not_allowed": "This kind of file cannot be read: only web pages, plain text and PDF files can.",

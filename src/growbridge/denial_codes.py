@@ -352,12 +352,14 @@ _register("quota", ("quota_proposal_limit", ("max_proposals",)), action=False)
 # agents/run_ledger.py) ---------------------------------------------------------------------------
 # The fetcher's and the text reader's refusals (literature/fetch.py, literature/text.py) keep
 # their reason; a failed paper or web search is source_backend_failed. A card whose quote is not
-# in its source's archived text is quote_not_in_source.
+# in its source's archived text is quote_not_in_source; a no-sources report before any search is
+# no_search_in_run.
 _register("quota", ("literature_run_limit", ("tool", "limit")), action=False)
 _register("scope", ("source_not_read_in_run", ("source_id",)), action=False)
 _register(
     "param",
     ("quote_not_in_source", ()),
+    ("no_search_in_run", ()),
     ("scheme_not_allowed", ()),
     ("address_not_public", ("host",)),
     ("content_type_not_allowed", ("content_type",)),

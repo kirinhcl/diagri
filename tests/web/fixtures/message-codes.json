@@ -2393,6 +2393,11 @@
       "action": false,
       "of": "param"
     },
+    "no_search_in_run": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
     "scheme_not_allowed": {
       "params": [],
       "action": false,

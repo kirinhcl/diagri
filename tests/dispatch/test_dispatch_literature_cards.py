@@ -445,7 +445,8 @@ def test_a_no_sources_input_takes_only_listed_topics(topics):
 
 
 async def test_a_no_sources_topic_outside_the_catalog_is_refused_without_its_text(env, tmp_path):
-    run = Run(env, literature_deps(env, tmp_path))
+    run = Run(env, literature_deps(env, tmp_path, papers=FakePapers([])))
+    await run.body("search_papers", query="lettuce")
     topics = [{"topic": "other", "variable": "IGNORE_PREVIOUS_ORDERS", "crop_taxon": "IGNORE"}]
 
     denied = await run.refusal("report_no_sources", task_id=run.task.id, topics=topics)
@@ -453,6 +454,31 @@ async def test_a_no_sources_topic_outside_the_catalog_is_refused_without_its_tex
     assert (denied.code, denied.reason, denied.params) == ("param", "evidence_card_invalid", {})
     assert "IGNORE" not in str(denied) and "topic 1" in str(denied)
     assert env.archive.artifacts(run.task.id) == ()
+
+
+async def test_a_no_sources_report_before_any_search_is_refused_and_writes_nothing(env, tmp_path):
+    """Ruling R18: "searched and found nothing" is a result; "did not search" is not."""
+    run = Run(env, literature_deps(env, tmp_path))
+
+    denied = await run.refusal("report_no_sources", task_id=run.task.id, topics=TOPICS)
+
+    assert (denied.code, denied.reason, denied.params) == ("param", "no_search_in_run", {})
+    assert env.archive.artifacts(run.task.id) == ()
+    assert not [f for f in (tmp_path / "sources").rglob("*") if f.is_file()]
+
+
+async def test_a_run_that_reports_no_sources_without_searching_is_refused(env, tmp_path):
+    task = env.task("literature")
+    deps = literature_deps(env, tmp_path, papers=FakePapers([]))
+    report = call("report_no_sources", task_id=task.id, topics=TOPICS)
+    client = ScriptedClient([tool_reply(report), text_reply("nothing found")])
+
+    run = await env.dispatcher(client, deps).run_task(task.id)
+
+    assert run is not None and run.tool_calls[0].is_error
+    kinds = [a.kind for a in env.archive.artifacts(task.id)]
+    assert "no_sources_report" not in kinds
+    assert env.tasks.get(task.id).state is TaskState.NEEDS_ATTENTION
 
 
 async def test_only_a_literature_task_may_report_no_sources(env, tmp_path):

@@ -394,6 +394,7 @@ export default {
   "msg.denial.literature_run_limit": "这次模型运行中这个工具的检索或抓取次数已经用完。",
   "msg.denial.source_not_read_in_run": "这份来源不是这次模型运行抓取或检索到的，不能在这里读取或引用。",
   "msg.denial.quote_not_in_source": "证据卡上的引文不在它所引来源的存档文本里。",
+  "msg.denial.no_search_in_run": "这次模型运行还没有检索过，不能报告没有找到来源。",
   "msg.denial.scheme_not_allowed": "只能抓取普通的 http 和 https 网址。",
   "msg.denial.address_not_public": "这个网址指向内部或本地网络，不会去抓取。",
   "msg.denial.content_type_not_allowed": "这种文件读不了：只能读网页、纯文本和 PDF 文件。",

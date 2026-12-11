@@ -8,7 +8,8 @@ a paper this run found are stored as warnings for the operator. A card is stored
 uncalibrated, like every model's card.
 
 ``report_no_sources`` records that searching found nothing usable on some topics; it finishes the
-task as a card does. Its report, with the run's search queries, is archived under ``sources/``,
+task as a card does. A run that has not searched (no successful search in its ledger) cannot
+report it. Its report, with the run's search queries, is archived under ``sources/``,
 where no other role's artifact reader reaches; the artifact names only the topics.
 
 Both tools stay offered after a web read (``quarantined_write``), so none of their refusals or
@@ -292,6 +293,15 @@ async def report_no_sources(deps: Deps, data: NoSourcesInput) -> dict:
     task = literature_task_of(deps, data.task_id, "report that no sources were found")
     if deps.sources is None:
         unavailable("source store")
+    queries = list(current_ledger().queries)
+    if not queries:
+        # "Searched and found nothing" is a result; "did not search" is not (ruling R18).
+        raise Denied(
+            "param",
+            "this run has not searched yet: search with search_papers or search_web first",
+            reason="no_search_in_run",
+            params={},
+        )
     catalog = deps.workflow.catalog
     _refuse_invalid(
         [
@@ -300,7 +310,6 @@ async def report_no_sources(deps: Deps, data: NoSourcesInput) -> dict:
             for p in _topic_problems(n, topic, catalog)
         ]
     )
-    queries = list(current_ledger().queries)
     report = {
         "topics": [topic.model_dump(mode="json") for topic in data.topics],
         "queries": queries,
@@ -329,8 +338,9 @@ PROPOSE_CARD_DESCRIPTION = (
 )
 REPORT_NO_SOURCES_DESCRIPTION = (
     "Report that searching found no usable source on these topics (each a listed topic, with a "
-    "catalog variable, crop taxon and growth stage where they apply). It finishes the task as a "
-    "card does; the run's search queries are archived with it. Pass the literature task_id."
+    "catalog variable, crop taxon and growth stage where they apply). Only after this run has "
+    "searched. It finishes the task as a card does; the run's search queries are archived with "
+    "it. Pass the literature task_id."
 )
 
 
