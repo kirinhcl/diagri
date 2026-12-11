@@ -20,6 +20,18 @@ SEARCH_PROMPT = (
 )
 RESULT_BLOCK = "web_search_tool_result"
 ERROR_TYPE = "web_search_tool_result_error"
+# The error codes the web search tool documents. A failure reaches the model unwrapped, so any
+# other code (text the API, or whoever answers in its place, chose) is named "unrecognised".
+KNOWN_ERROR_CODES = frozenset(
+    {
+        "invalid_tool_input",
+        "unavailable",
+        "max_uses_exceeded",
+        "too_many_requests",
+        "query_too_long",
+    }
+)
+UNRECOGNISED = "unrecognised"
 
 
 class WebSearchUnavailable(Exception):
@@ -60,7 +72,9 @@ def _hits_of(block: Any) -> tuple[tuple[WebHit, ...], str | None]:
     """The hits of one result block, and the error code if the block is an error."""
     content = _get(block, "content")
     if _get(content, "type") == ERROR_TYPE:
-        return (), str(_get(content, "error_code", "unknown"))
+        code = _get(content, "error_code")
+        known = isinstance(code, str) and code in KNOWN_ERROR_CODES
+        return (), code if known else UNRECOGNISED
     hits = tuple(
         WebHit(
             url=_get(item, "url") or "",
@@ -71,6 +85,16 @@ def _hits_of(block: Any) -> tuple[tuple[WebHit, ...], str | None]:
         if _get(item, "url")
     )
     return hits, None
+
+
+def _request_failure(error: Exception) -> str:
+    """A failed request by its exception type and HTTP status, never ``str(error)``: an API
+    error's text is the error body the server chose."""
+    status = getattr(error, "status_code", None)
+    answered = (
+        f", HTTP {status}" if isinstance(status, int) and not isinstance(status, bool) else ""
+    )
+    return f"web search request failed ({type(error).__name__}{answered})"
 
 
 def _cost(usage: Any, price: TokenPrice) -> float:
@@ -113,7 +137,7 @@ class AnthropicWebSearch:
                 output_config={"effort": "low"},
             )
         except Exception as error:
-            raise WebSearchUnavailable(f"web search request failed: {error}") from error
+            raise WebSearchUnavailable(_request_failure(error)) from error
         cost = 0.0
         try:
             cost = _cost(_get(response, "usage"), self._price)
