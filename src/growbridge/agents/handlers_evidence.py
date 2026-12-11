@@ -175,14 +175,19 @@ def propose_evidence_relation(deps: Deps, data: ProposeRelationInput) -> dict:
     }
 
 
+def query_evidence_tool(deps: Deps) -> Tool:
+    """The one query_evidence tool every role that reads evidence cards holds."""
+    return Tool(
+        "query_evidence",
+        QUERY_EVIDENCE_DESCRIPTION,
+        EvidenceInput,
+        lambda d: query_cards(deps, d),
+    )
+
+
 def build_evidence_tools(deps: Deps) -> list[Tool]:
     return [
-        Tool(
-            "query_evidence",
-            QUERY_EVIDENCE_DESCRIPTION,
-            EvidenceInput,
-            lambda d: query_cards(deps, d),
-        ),
+        query_evidence_tool(deps),
         Tool(
             "propose_evidence_card",
             "Store a source you read as an UNVERIFIED evidence card and get its id to cite in a "

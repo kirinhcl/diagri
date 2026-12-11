@@ -2378,6 +2378,107 @@
       "action": false,
       "of": "quota"
     },
+    "literature_run_limit": {
+      "params": [
+        "tool",
+        "limit"
+      ],
+      "action": false,
+      "of": "quota"
+    },
+    "source_not_read_in_run": {
+      "params": [
+        "source_id"
+      ],
+      "action": false,
+      "of": "scope"
+    },
+    "scheme_not_allowed": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "address_not_public": {
+      "params": [
+        "host"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "content_type_not_allowed": {
+      "params": [
+        "content_type"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "source_too_large": {
+      "params": [
+        "max_bytes"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "no_readable_text": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "pdf_unreadable": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "page_out_of_range": {
+      "params": [
+        "pages"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "host_not_resolved": {
+      "params": [
+        "host"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
+    "http_status": {
+      "params": [
+        "status"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
+    "too_many_redirects": {
+      "params": [],
+      "action": false,
+      "of": "unavailable"
+    },
+    "fetch_timeout": {
+      "params": [],
+      "action": false,
+      "of": "unavailable"
+    },
+    "fetch_failed": {
+      "params": [],
+      "action": false,
+      "of": "unavailable"
+    },
+    "source_backend_failed": {
+      "params": [
+        "backend"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
+    "source_file_missing": {
+      "params": [
+        "sha256"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
     "relation_shape": {
       "params": [
         "kind"

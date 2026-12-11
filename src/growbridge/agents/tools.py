@@ -41,8 +41,6 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "read_round_history",
             "get_device_capabilities",
             "find_prior_runs",
-            "lookup_crop_conditions",
-            "search_and_verify_sources",
             "check_experimental_design",
             "estimate_sample_size",
             "validate_run_sheet",
@@ -73,6 +71,16 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "inspect_stage_data",
             "get_stage_records",
             "raise_audit_finding",
+        }
+    ),
+    "literature": frozenset(
+        {
+            "read_round_history",
+            "query_evidence",
+            "search_papers",
+            "search_web",
+            "fetch_source",
+            "read_source",
         }
     ),
 }

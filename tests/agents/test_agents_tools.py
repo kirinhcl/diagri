@@ -17,8 +17,8 @@ from growbridge.agents.tools import (
 from growbridge.ports import Denied
 
 
-def test_role_tools_cover_exactly_the_four_model_roles():
-    assert set(ROLE_TOOLS) == {"orchestrator", "planner", "researcher", "auditor"}
+def test_role_tools_cover_exactly_the_five_model_roles():
+    assert set(ROLE_TOOLS) == {"orchestrator", "planner", "researcher", "auditor", "literature"}
 
 
 def test_no_role_can_ever_hold_a_control_tool():
@@ -292,8 +292,8 @@ def test_a_handler_error_or_a_result_is_no_gate_refusal():
 
 
 def test_reads_web_flag_is_exposed():
-    toolset = build_toolset("planner", [make_tool("search_and_verify_sources", reads_web=True)])
-    assert toolset.reads_web("search_and_verify_sources") is True
+    toolset = build_toolset("literature", [make_tool("search_web", reads_web=True)])
+    assert toolset.reads_web("search_web") is True
     assert toolset.reads_web("nonexistent") is False
 
 

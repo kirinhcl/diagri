@@ -9,8 +9,9 @@ from dataclasses import replace
 import pytest
 from dispatch_env import Env
 from dispatch_helpers import call
+from literature_support import FakePapers, literature_deps, paper
 
-from growbridge.agents import handlers_common, handlers_planner
+from growbridge.agents import handlers_common, handlers_literature, handlers_planner
 from growbridge.agents.conversation import ConversationLog
 from growbridge.agents.dispatch import Dispatcher, TraceSettings
 from growbridge.agents.llm import ModelReply
@@ -48,18 +49,21 @@ class MovingClock(FakeClock):
         return self.wall
 
 
-class FakeSearch:
-    def search(self, query: str, limit: int = 5) -> list[dict]:
-        return [{"title": "Handbook", "url": "https://example.test/h", "snippet": "lettuce"}]
-
-
-class ExplodingSearch:
+class ExplodingPapers:
     def __init__(self):
         self.queries: list[str] = []
 
-    def search(self, query: str, limit: int = 5) -> list[dict]:
+    async def search(self, query: str, limit: int) -> tuple:
         self.queries.append(query)
         raise AssertionError("an external tool ran during a replay")
+
+
+def recording_deps(env, tmp_path):
+    return literature_deps(env, tmp_path / "recorded", papers=FakePapers([paper()]))
+
+
+def replaying_deps(env, tmp_path, papers: ExplodingPapers):
+    return literature_deps(env, tmp_path / "replayed", papers=papers)
 
 
 def dispatcher(
@@ -213,37 +217,34 @@ async def test_keep_going_reports_every_mismatch(env, replay_db, tmp_path, monke
 
 
 async def test_external_handlers_are_never_called(env, replay_db, tmp_path):
-    env.task("planner")
+    env.task("literature")
     client = ScriptedClient(
-        [
-            tool_reply(call("search_and_verify_sources", query="lettuce light")),
-            text_reply("read"),
-        ]
+        [tool_reply(call("search_papers", query="lettuce light")), text_reply("read")]
     )
-    trace = await record(env, client, tmp_path, deps=env.make_deps(search=FakeSearch()))
+    trace = await record(env, client, tmp_path, deps=recording_deps(env, tmp_path))
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
-    fresh.task("planner")
-    exploding = ExplodingSearch()
+    fresh.task("literature")
+    exploding = ExplodingPapers()
 
-    report = await replay_trace(trace, make_for(fresh, fresh.make_deps(search=exploding)), clock)
+    deps = replaying_deps(fresh, tmp_path, exploding)
+    report = await replay_trace(trace, make_for(fresh, deps), clock)
 
     assert exploding.queries == []
     (step,) = report.steps
-    assert step.name == "search_and_verify_sources" and step.external and step.same
+    assert step.name == "search_papers" and step.external and step.same
     assert step.replayed == trace.tools[0]["content"]
     assert report.exit_code == 0
 
 
-class StricterSearchInput(handlers_planner.SearchInput):
+class StricterPapersInput(handlers_literature.PapersInput):
     source: str  # a new required field: the call recorded without it is now refused
 
 
-def searching_then_saving(env) -> ScriptedClient:
-    sheet = env.sheet_json()
+def searching_then_writing() -> ScriptedClient:
     return ScriptedClient(
         [
-            tool_reply(call("search_and_verify_sources", query="lettuce light")),
-            tool_reply(call("save_plan_draft", "c2", round_id=env.round_id, run_sheet=sheet)),
+            tool_reply(call("search_papers", query="lettuce light")),
+            tool_reply(call("query_evidence", "c2", text="lettuce")),
             text_reply("done"),
         ]
     )
@@ -253,55 +254,54 @@ async def test_a_gate_that_now_opens_is_a_mismatch_and_runs_no_external_handler(
     env, replay_db, tmp_path
 ):
     """A web read hides the write tools for the rest of the run. No role holds both a web tool
-    and an external write tool (submit_compute_job), so save_plan_draft is marked external here
-    to stand in for one."""
-    env.task("planner")
+    and an external write tool (submit_compute_job), so the literature role's query_evidence is
+    marked an external write here to stand in for one."""
+    env.task("literature")
     recorded_tools = with_tool(
-        env.tools(env.make_deps(search=FakeSearch())), "save_plan_draft", external=True
+        env.tools(recording_deps(env, tmp_path)), "query_evidence", writes=True, external=True
     )
-    trace = await record(env, searching_then_saving(env), tmp_path, tools=recorded_tools)
+    trace = await record(env, searching_then_writing(), tmp_path, tools=recorded_tools)
     assert trace.tools[1]["is_error"] and "is not available" in trace.tools[1]["content"]
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
-    fresh.task("planner")
+    fresh.task("literature")
     saved: list = []
     replay_tools = with_tool(
-        fresh.tools(fresh.make_deps(search=ExplodingSearch())),
-        "save_plan_draft",
+        fresh.tools(replaying_deps(fresh, tmp_path, ExplodingPapers())),
+        "query_evidence",
+        writes=True,
         external=True,
-        handler=lambda data: saved.append(data) or {"saved": True},
+        handler=lambda data: saved.append(data) or {"cards": []},
     )
 
     unchanged = await replay_trace(trace, make_for(fresh, tools=replay_tools), clock)
     regressed = await replay_trace(
         trace,
-        make_for(
-            fresh, tools=with_tool(replay_tools, "search_and_verify_sources", reads_web=False)
-        ),
+        make_for(fresh, tools=with_tool(replay_tools, "search_papers", reads_web=False)),
         clock,
     )
 
     assert [s.same for s in unchanged.steps] == [True, True] and unchanged.exit_code == 0
     assert [s.same for s in regressed.steps] == [True, False]
     step = regressed.steps[-1]
-    assert step.name == "save_plan_draft" and step.external and step.replayed is None
+    assert step.name == "query_evidence" and step.external and step.replayed is None
     assert "gate" in step.note and "not run" in step.note
     assert regressed.stopped is not None and regressed.exit_code == 1
     assert saved == []  # the external handler never ran in either replay
 
 
 async def test_a_stricter_gate_is_a_mismatch_and_runs_no_external_handler(env, replay_db, tmp_path):
-    env.task("planner")
+    env.task("literature")
     client = ScriptedClient(
-        [tool_reply(call("search_and_verify_sources", query="lettuce light")), text_reply("x")]
+        [tool_reply(call("search_papers", query="lettuce light")), text_reply("x")]
     )
-    trace = await record(env, client, tmp_path, deps=env.make_deps(search=FakeSearch()))
+    trace = await record(env, client, tmp_path, deps=recording_deps(env, tmp_path))
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
-    fresh.task("planner")
-    exploding = ExplodingSearch()
+    fresh.task("literature")
+    exploding = ExplodingPapers()
     stricter = with_tool(
-        fresh.tools(fresh.make_deps(search=exploding)),
-        "search_and_verify_sources",
-        input_model=StricterSearchInput,
+        fresh.tools(replaying_deps(fresh, tmp_path, exploding)),
+        "search_papers",
+        input_model=StricterPapersInput,
     )
 
     report = await replay_trace(trace, make_for(fresh, tools=stricter), clock)

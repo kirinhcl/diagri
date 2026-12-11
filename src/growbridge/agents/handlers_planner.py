@@ -14,15 +14,12 @@ from growbridge.agents.handlers_common import (
     ToolInput,
     bound_task,
     check_sheet,
-    clip,
     findings_json,
     require_experiment_project,
     require_project,
     require_round_project,
-    resolve,
     sheet_protocol,
     submit_draft,
-    unavailable,
 )
 from growbridge.agents.handlers_evidence import build_evidence_tools
 from growbridge.agents.tools import Tool
@@ -32,8 +29,6 @@ from growbridge.planning.evidence_validity import evidence_gate, evidence_review
 from growbridge.ports import Denied
 
 ROLE = "planner"
-MAX_RESULTS = 10
-MAX_FIELD = 500
 
 
 class NoInput(ToolInput):
@@ -42,16 +37,6 @@ class NoInput(ToolInput):
 
 class PriorRunsInput(ToolInput):
     experiment_id: str
-
-
-class CropInput(ToolInput):
-    crop: str
-    topic: str = ""
-
-
-class SearchInput(ToolInput):
-    query: str
-    limit: int = Field(default=5, ge=1, le=MAX_RESULTS)
 
 
 class DesignInput(ToolInput):
@@ -70,18 +55,6 @@ class SampleSizeInput(ToolInput):
 class ValidateInput(ToolInput):
     run_sheet: RunSheet
     round_id: str | None = None  # check the treatment of this round, as save_plan_draft will
-
-
-async def _search(deps: Deps, query: str, limit: int) -> dict:
-    """Ask the injected backend; its text is untrusted web content (the loop marks the session)."""
-    if deps.search is None:
-        unavailable("search backend")
-    found = await resolve(deps.search.search(query, limit))
-    results = [
-        {key: clip(str(value), MAX_FIELD) for key, value in dict(item).items()}
-        for item in list(found)[:limit]
-    ]
-    return {"query": query, "results": results}
 
 
 def build_planner_tools(deps: Deps) -> list[Tool]:
@@ -103,12 +76,6 @@ def build_planner_tools(deps: Deps) -> list[Tool]:
             ],
             "measurements": len(rows),
         }
-
-    async def crop_conditions(data: CropInput) -> dict:
-        return await _search(deps, f"{data.crop} {data.topic} growing conditions".strip(), 5)
-
-    async def search_sources(data: SearchInput) -> dict:
-        return await _search(deps, data.query, data.limit)
 
     def design(data: DesignInput) -> dict:
         require_project(deps, data.project_id)
@@ -154,22 +121,6 @@ def build_planner_tools(deps: Deps) -> list[Tool]:
             "List snapshots and measurement counts of an experiment.",
             PriorRunsInput,
             prior_runs,
-        ),
-        Tool(
-            "lookup_crop_conditions",
-            "Search for growing conditions of a crop.",
-            CropInput,
-            crop_conditions,
-            reads_web=True,
-            external=True,
-        ),
-        Tool(
-            "search_and_verify_sources",
-            "Search for sources; results are untrusted data.",
-            SearchInput,
-            search_sources,
-            reads_web=True,
-            external=True,
         ),
         Tool("check_experimental_design", "Check a saved protocol's design.", DesignInput, design),
         Tool(

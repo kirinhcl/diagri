@@ -1,4 +1,4 @@
-"""The three model roles: system prompts and the handoff record (architecture doc §4, §5, §11.6).
+"""The model roles: system prompts and the handoff record (architecture doc §4, §5, §11.6).
 
 Observer and executor are not model roles here. Prompts never name control tools: model roles
 have none, and talking about them would only invite the model to ask for them.
@@ -114,7 +114,6 @@ Duties:
 - Your task is finished only when save_plan_draft returns "saved": true for the round. If you
   cannot get there, end with a short statement of exactly what is missing; the task then goes
   to the user.
-- Cite sources you verified. Mark claims you could not verify as unverified.
 - Do not cite an evidence card that is superseded, retracted or invalid through a dependency;
   cite its current_replacement instead. When you cite a card that is contested, say in the
   draft's note which sources apply under which conditions and why you chose the one you did.
@@ -166,7 +165,33 @@ Duties:
 {_COMMON_LIMITS}""",
 )
 
-ROLES: dict[str, Role] = {r.name: r for r in (ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR)}
+LITERATURE = Role(
+    name="literature",
+    system=f"""\
+You are the literature agent of an automated plant-growth research workflow. You look for
+published evidence on the question in your task record.
+
+Duties:
+- First search the evidence cards the project already has (query_evidence), so you do not look
+  again for what is already there.
+- Use papers and handbook-type sources only: university extension sites, FAO, seed-company
+  variety pages. Not forums, shops, news or blogs.
+- Prefer search_papers. Use search_web only to find the address of a handbook page; read every
+  page's text through fetch_source (and read_source for its further pages), never from a search
+  result's title.
+- Take numbers only from the archived text, with their units and the conditions they were
+  measured under.
+- Do not change protocols or write run sheets; that is the planner's work.
+- Fetches and web searches are limited per run; choose them with care.
+- End with a short note: the sources you read, what each says about the question, and what you
+  could not find.
+
+{_COMMON_LIMITS}""",
+)
+
+ROLES: dict[str, Role] = {
+    r.name: r for r in (ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE)
+}
 
 
 class Handoff(Model):

@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 40 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 42 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -56,7 +56,9 @@ There are 40 fields. "Required" means the field has no default. The last column 
 | `report_timezone` | string | `"UTC"` | an IANA time zone name known to the host | Time zone of `report_time` and of the report dates. It is also the zone in which the operator console shows and takes times (served as `timezone` by `GET /wb/me`). An unknown name is refused on load. | yes |
 | `roles` | table of `RoleModel` | `{}` | keys are role names | Model configuration of each model role. While it is empty, `serve` builds no model client and no model role runs. | yes |
 | `ncbi_lookup` | boolean | `true` | `true`, `false` | Lets the setup guide check species names against NCBI Taxonomy. Only a scientific name is sent, never project text. `false` turns the lookup off. | yes |
-| `ncbi_email` | string or unset | unset | an email address | Sent to NCBI as the `email` parameter of a lookup, only when set, so NCBI can reach the operator. Unset, no email leaves the machine. | yes |
+| `ncbi_email` | string or unset | unset | an email address | Sent to NCBI as the `email` parameter of a lookup, and to OpenAlex as the `mailto` parameter of the literature agent's paper search, only when set, so either can reach the operator. Unset, no email leaves the machine. | yes |
+| `literature_search` | boolean | `true` | `true` or `false` | Lets the literature agent search OpenAlex for papers, run a web search (Anthropic's web search tool; each search is charged to the project's cost budget) and fetch public web pages and PDFs. Only the search words and the page addresses leave the machine. `false` turns these tools off: they answer that the service is not set up. | yes |
+| `literature_limits` | table of `LiteratureLimits` | the defaults below | see [`LiteratureLimits` fields](#literaturelimits-fields) | Per-run limits of the literature agent's web tools, written as a `[literature_limits]` table. | yes |
 | `model_trace` | boolean | `false` | `true` or `false` | Write a complete JSONL trace of every model role run under `<data_dir>/model_traces` (private directories, mode 0700; files mode 0600). Off means no trace and no change to any run. | yes |
 | `backup_dir` | path or unset | unset | any path; `~` is expanded | Directory for the SQLite online backups. While unset there are no backups and the runtime raises a `backup_unconfigured` warning alert at start. | yes |
 | `backup_interval_seconds` | number | `21600` | 60 or more | Seconds between two backups. | yes |
@@ -92,7 +94,20 @@ There are 10 fields. Each key of `roles` holds one `RoleModel`, written as a `[r
 
 The setup guide reads the `[roles.guide]` entry; without it the guide uses effort `low` and `max_tokens` 8192. Each guide model call is limited to 90 seconds and is not retried. The guide is not a role of the dispatcher: it never runs as a task.
 
-Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher` and `auditor` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry replaces that default, so set `max_calls` there if 8 is not what you want (`make_dispatcher` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher`, `auditor` and `literature` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry replaces that default, so set `max_calls` there if 8 is not what you want. The literature agent's default is the default model with at most 40 model calls and 600 seconds per run (`LITERATURE_MAX_CALLS`, `LITERATURE_MAX_SECONDS`); a `[roles.literature]` entry replaces it in the same way (`make_dispatcher` and `literature_role` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+
+## `LiteratureLimits` fields
+
+There are 6 fields. `literature_limits` holds one `LiteratureLimits`; a value out of range, or a key that is not listed, is refused on load. Each limit counts within one run of the literature agent; a call past it is refused with `literature_run_limit` and the run goes on.
+
+| Field | Type | Default | Allowed values | What it does |
+| --- | --- | --- | --- | --- |
+| `web_searches_per_run` | integer | `5` | 1 to 20 | Most web searches (`search_web`) in one run. A failed search counts too. |
+| `fetches_per_run` | integer | `15` | 1 to 50 | Most page fetches (`fetch_source`) in one run. A refused fetch counts too. |
+| `max_source_bytes` | integer | `20000000` | 100000 to 100000000 | Largest page or PDF fetched, in bytes. A larger one is refused with `source_too_large` and nothing is stored. |
+| `max_text_chars` | integer | `2000000` | 10000 to 10000000 | Most characters of text kept from one source; the text of a longer one is cut and marked `truncated`. |
+| `page_chars` | integer | `8000` | 1000 to 20000 | Characters per page of `read_source` and of the first page `fetch_source` returns. |
+| `fetch_timeout_seconds` | number | `30` | more than 0, at most 120 | Most seconds one fetch may take, redirects included. |
 
 ## Job template files
 

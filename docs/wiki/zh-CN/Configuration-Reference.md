@@ -18,7 +18,7 @@
 
 ## `Settings` 字段
 
-共 40 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
+共 42 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
 
 | 字段 | 类型 | 默认值 | 允许的取值 | 作用 | 仅 DiAGRI |
 | --- | --- | --- | --- | --- | --- |
@@ -56,7 +56,9 @@
 | `report_timezone` | 字符串 | `"UTC"` | 主机认识的 IANA 时区名 | `report_time` 和日报日期所用的时区。操作员控制台显示和录入时间也用这个时区（由 `GET /wb/me` 的 `timezone` 给出）。未知的时区名在加载时被拒绝。 | 是 |
 | `roles` | `RoleModel` 表 | `{}` | 键是角色名 | 每个模型角色的模型配置。为空时，`serve` 不创建模型客户端，模型角色都不运行。 | 是 |
 | `ncbi_lookup` | 布尔值 | `true` | `true`、`false` | 让设置引导用 NCBI Taxonomy 核对物种名。只发送学名，不发送项目文字。`false` 关闭这个查询。 | 是 |
-| `ncbi_email` | 字符串或不设置 | 不设置 | 一个电子邮件地址 | 只在设置后才作为查询的 `email` 参数发给 NCBI，便于 NCBI 在部署行为异常时联系运维。不设置就没有邮箱离开本机。 | 是 |
+| `ncbi_email` | 字符串或不设置 | 不设置 | 一个电子邮件地址 | 只在设置后才作为查询的 `email` 参数发给 NCBI，并作为文献 Agent 检索论文时的 `mailto` 参数发给 OpenAlex，便于对方在部署行为异常时联系运维。不设置就没有邮箱离开本机。 | 是 |
+| `literature_search` | 布尔值 | `true` | `true` 或 `false` | 让文献 Agent 在 OpenAlex 检索论文、做网页搜索（Anthropic 的网页搜索工具，每次搜索计入项目的费用预算），并抓取公开的网页和 PDF。离开本机的只有检索词和网址。`false` 关闭这些工具：它们会回答服务没有配置。 | 是 |
+| `literature_limits` | `LiteratureLimits` 表 | 见下方默认值 | 见 [`LiteratureLimits` 字段](#literaturelimits-字段) | 文献 Agent 网页工具每次运行的上限，写成 `[literature_limits]` 表。 | 是 |
 | `model_trace` | 布尔值 | `false` | `true` 或 `false` | 把每次模型角色运行的完整 JSONL 追踪写到 `<data_dir>/model_traces` 下（目录权限 0700，文件权限 0600）。关闭时不写追踪，运行也不受任何影响。 | 是 |
 | `backup_dir` | 路径或不设置 | 不设置 | 任意路径；`~` 会展开 | SQLite 在线备份的目录。不设置就没有备份，运行时启动时会发出一条 `backup_unconfigured` 警告级告警。 | 是 |
 | `backup_interval_seconds` | 数值 | `21600` | 不小于 60 | 两次备份之间的秒数。 | 是 |
@@ -92,7 +94,20 @@
 
 设置引导会读取 `[roles.guide]` 条目；没有它时引导用 `low` 推理强度和 8192 的 `max_tokens`。引导的每次模型调用最长 90 秒，不重试。引导不是调度器的角色，永远不会作为任务运行。
 
-调度器读取的角色名是 `orchestrator`、`planner`、`researcher` 和 `auditor`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；配置了 `[roles.auditor]` 就会替换这个默认值，所以不想要 8 次时要在那里设置 `max_calls`（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher`）。
+调度器读取的角色名是 `orchestrator`、`planner`、`researcher`、`auditor` 和 `literature`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；配置了 `[roles.auditor]` 就会替换这个默认值，所以不想要 8 次时要在那里设置 `max_calls`。文献 Agent 的默认值是默认模型，每次运行最多 40 次模型调用、600 秒（`LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`）；配置了 `[roles.literature]` 同样会替换这个默认值（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher` 和 `literature_role`）。
+
+## `LiteratureLimits` 字段
+
+共 6 个字段。`literature_limits` 里是一个 `LiteratureLimits`；值超出范围或有未列出的键，加载时会被拒绝。每个上限都按文献 Agent 的一次运行计算；超过上限的调用会以 `literature_run_limit` 被拒绝，运行继续。
+
+| 字段 | 类型 | 默认值 | 允许的取值 | 作用 |
+| --- | --- | --- | --- | --- |
+| `web_searches_per_run` | 整数 | `5` | 1 到 20 | 一次运行最多做几次网页搜索（`search_web`）。失败的搜索也计数。 |
+| `fetches_per_run` | 整数 | `15` | 1 到 50 | 一次运行最多抓取几次网页（`fetch_source`）。被拒绝的抓取也计数。 |
+| `max_source_bytes` | 整数 | `20000000` | 100000 到 100000000 | 抓取的网页或 PDF 最大多少字节。更大的会以 `source_too_large` 被拒绝，什么也不存。 |
+| `max_text_chars` | 整数 | `2000000` | 10000 到 10000000 | 一份来源最多保留多少字符的文本；更长的文本会被截断并标为 `truncated`。 |
+| `page_chars` | 整数 | `8000` | 1000 到 20000 | `read_source` 每页的字符数，也是 `fetch_source` 返回的第一页的字符数。 |
+| `fetch_timeout_seconds` | 数字 | `30` | 大于 0，最多 120 | 一次抓取最多用多少秒，跳转也算在内。 |
 
 ## 作业模板文件
 

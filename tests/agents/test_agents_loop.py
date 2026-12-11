@@ -142,21 +142,25 @@ async def test_model_asking_for_control_tool_gets_error_result():
     assert all(t["name"] != "run_pump" for t in client.requests[1]["tools"])
 
 
+# The literature role holds the web tools; its query_evidence, made a write tool here, stands
+# in for the write tools a web read hides.
+
+
 async def test_reading_the_web_removes_sandbox_and_write_tools_afterwards():
     tools = [
-        make_tool("search_and_verify_sources", reads_web=True),
-        make_tool("save_plan_draft", writes=True),
-        make_tool("validate_run_sheet"),
+        make_tool("search_web", reads_web=True),
+        make_tool("query_evidence", writes=True),
+        make_tool("read_source"),
     ]
-    toolset = build_toolset("planner", tools)
-    web = call("t1", "search_and_verify_sources")
-    write = call("t2", "save_plan_draft")
+    toolset = build_toolset("literature", tools)
+    web = call("t1", "search_web")
+    write = call("t2", "query_evidence")
     client = ScriptedClient([tool_reply(web), tool_reply(write), text_reply("end")])
     await run(client, toolset, FakeBudget())
     first = {t["name"] for t in client.requests[0]["tools"]}
     second = {t["name"] for t in client.requests[1]["tools"]}
-    assert "save_plan_draft" in first
-    assert second == {"search_and_verify_sources", "validate_run_sheet"}
+    assert "query_evidence" in first
+    assert second == {"search_web", "read_source"}
     refused = client.requests[2]["messages"][-1]["content"][0]
     assert refused["is_error"] is True
 
@@ -165,23 +169,23 @@ async def test_a_web_tool_that_only_failed_leaves_the_write_tools_in_place():
     """No search backend (or a refused input) brings no web content into the session."""
 
     async def unavailable(_args):
-        raise Denied("unavailable", "no search backend configured")
+        raise Denied("unavailable", "no literature search configured")
 
-    web = make_tool("search_and_verify_sources", reads_web=True)
-    tools = [replace(web, handler=unavailable), make_tool("save_plan_draft", writes=True)]
-    toolset = build_toolset("planner", tools)
-    client = ScriptedClient([tool_reply(call("t1", "search_and_verify_sources")), text_reply("x")])
+    web = make_tool("search_web", reads_web=True)
+    tools = [replace(web, handler=unavailable), make_tool("query_evidence", writes=True)]
+    toolset = build_toolset("literature", tools)
+    client = ScriptedClient([tool_reply(call("t1", "search_web")), text_reply("x")])
     run_ = await run(client, toolset, FakeBudget())
     assert client.requests[1]["messages"][-1]["content"][0]["is_error"] is True
-    assert "save_plan_draft" in {t["name"] for t in client.requests[1]["tools"]}
+    assert "query_evidence" in {t["name"] for t in client.requests[1]["tools"]}
     assert run_.web_restricted is False
 
 
 async def test_write_in_same_turn_after_web_read_is_refused():
-    tools = [make_tool("search_and_verify_sources", reads_web=True)]
-    tools.append(make_tool("save_plan_draft", writes=True))
-    toolset = build_toolset("planner", tools)
-    calls = (call("t1", "search_and_verify_sources"), call("t2", "save_plan_draft"))
+    tools = [make_tool("search_web", reads_web=True)]
+    tools.append(make_tool("query_evidence", writes=True))
+    toolset = build_toolset("literature", tools)
+    calls = (call("t1", "search_web"), call("t2", "query_evidence"))
     client = ScriptedClient([tool_reply(*calls), text_reply("end")])
     await run(client, toolset, FakeBudget())
     blocks = client.requests[1]["messages"][-1]["content"]

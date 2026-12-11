@@ -312,7 +312,7 @@
 
 ## 模型角色的工具
 
-来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 7 个工具，计划 Agent 有 12 个，研究 Agent 有 9 个，监察 Agent 有 6 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
+来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 7 个工具，计划 Agent 有 10 个，研究 Agent 有 9 个，监察 Agent 有 6 个，文献 Agent 有 6 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
 
 "类别"取值为 `read`、`write`、`web`（结果是不可信的网页内容）或 `sandbox`。一个角色在一次运行里调用过 `web` 工具之后，它的 `write` 和 `sandbox` 工具在这次运行的剩余部分都会被拒绝。输入里有未知字段时校验失败。被拒绝时，模型收到的是一条错误结果，格式为 `Error: denied (<code>): <message>`。
 
@@ -327,8 +327,6 @@
 | orchestrator | `read_round_history` | read | `round_id` | 读取本项目以前某一轮的完整记录：报告（或它为什么不能用：`invalid`、`held_out`、`unavailable`）、人做的决定，以及该轮运行期间设备上的经历。别的项目的轮次按不存在处理。只作背景。 |
 | planner | `get_device_capabilities` | read | 无 | 读取设备的传感器、通道和档位范围。 |
 | planner | `find_prior_runs` | read | `experiment_id` | 列出一个实验的数据快照和测量条数。 |
-| planner | `lookup_crop_conditions` | web | `crop` | 搜索某种作物的生长条件。 |
-| planner | `search_and_verify_sources` | web | `query` | 搜索资料来源。 |
 | planner | `check_experimental_design` | read | `project_id`、`protocol_id` | 检查一份已保存的研究协议的设计。 |
 | planner | `estimate_sample_size` | read | `effect`、`sd` | 估算需要多少个区组或实验单位。 |
 | planner | `validate_run_sheet` | read | `run_sheet` | 校验运行单，但不保存。带 `round_id` 时，还会像 `save_plan_draft` 一样检查运行单是否执行了本轮分配的处理。 |
@@ -352,8 +350,14 @@
 | auditor | `get_stage_records` | read | `task_id`、`stage_id` | 读取一个已开始阶段的计划和记录：运行单、人工任务及其状态和记录、测量值，以及该阶段未处理的告警。 |
 | auditor | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | auditor | `raise_audit_finding` | write | `task_id`、`stage_id`、`severity`、`summary` | 发出一条建议性的 `audit_finding` 告警（`info` 或 `warning`），可附若干行 `evidence`。它不暂停任何东西，也不改动别的东西。 |
+| literature | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索，说明也相同。 |
+| literature | `search_papers` | web | `query` | 在 OpenAlex 检索论文（`limit` 默认 5，最多 10）。每条记录连同由标题和摘要组成的文本一起存档。结果给出 DOI、标题、年份、期刊、前三位作者、被引次数、摘要（截到 1500 字符）、开放全文链接、`source_id`（存档的记录）和 `text_id`（它的文本）。 |
+| literature | `search_web` | web | `query` | 做一次网页搜索（Anthropic 的网页搜索工具），只返回网址、标题和网页时间，从不返回网页正文。一次运行最多 `web_searches_per_run` 次；花费计入项目的费用预算，收到回复后失败的搜索也计入。 |
+| literature | `fetch_source` | web | `url` | 抓取一个公开的网页或 PDF（`http` 或 `https`，只限公网地址，最大 `max_source_bytes`），把原始字节和抽出的文本存档，返回文本的第一页以及 `source_id`、`text_id`、`final_url` 和 `pages`。一次运行最多 `fetches_per_run` 次。被拒绝的抓取什么也不存，并说明原因。 |
+| literature | `read_source` | web | `text_id` | 读这次运行抓取或检索到的一段文本的第 `page` 页（从 1 开始）；别的文本以 `source_not_read_in_run` 拒绝。只读本地存档。 |
+| literature | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 
-证据卡。`propose_evidence_card` 需要调度器正在运行的任务，而且这个任务必须是计划任务。不管输入怎么写，卡片都以“未核实”保存，来源记为 `model:planner` 和任务 ID：输入里没有核实字段，多余的字段会被拒绝。输入里也没有 `calibrated` 字段：模型不能声称已校准，所以提议的卡以“未校准”保存，即使操作员核实之后，`uncalibrated` 提示仍然保留，直到操作员核实时用 `calibrated: true` 证明校准过（这个证明随核实记录一起保存；第一次核实为准）。操作员自己录入的卡，保留操作员录入的 `calibrated` 值。模型不能提议 `local` 卡：`source_class` 为 `local` 会以 `param` 拒绝，因为只有操作员才能把本地测量记成证据。任何类别的未核实卡，包括 `local`，在运行单的审阅里一律带 `unverified_source` 提示，直到操作员核实。卡 ID 由服务器生成，一个任务最多提议 20 张卡（`quota`）；读过网页内容的计划 Agent 在这次运行的剩余时间里就没有这个写入工具了，所以要先提议、再搜索。只有操作员能核实一张卡，经 `POST /wb/evidence/{card_id}/verify`；那会追加一条记录，卡片原文永不改动。提议的卡可以带和操作员录入的卡相同的适用范围字段（`variable`、`conditions`、`crop_taxon`、`cultivar`、`growth_stage`、`conditions_note`），按目录做同样的检查；检查不通过以 `param` 拒绝。
+证据卡。`propose_evidence_card` 需要调度器正在运行的任务，而且这个任务必须是计划任务。不管输入怎么写，卡片都以“未核实”保存，来源记为 `model:planner` 和任务 ID：输入里没有核实字段，多余的字段会被拒绝。输入里也没有 `calibrated` 字段：模型不能声称已校准，所以提议的卡以“未校准”保存，即使操作员核实之后，`uncalibrated` 提示仍然保留，直到操作员核实时用 `calibrated: true` 证明校准过（这个证明随核实记录一起保存；第一次核实为准）。操作员自己录入的卡，保留操作员录入的 `calibrated` 值。模型不能提议 `local` 卡：`source_class` 为 `local` 会以 `param` 拒绝，因为只有操作员才能把本地测量记成证据。任何类别的未核实卡，包括 `local`，在运行单的审阅里一律带 `unverified_source` 提示，直到操作员核实。卡 ID 由服务器生成，一个任务最多提议 20 张卡（`quota`）；计划 Agent 没有网页工具：读网页是文献 Agent 的工作。只有操作员能核实一张卡，经 `POST /wb/evidence/{card_id}/verify`；那会追加一条记录，卡片原文永不改动。提议的卡可以带和操作员录入的卡相同的适用范围字段（`variable`、`conditions`、`crop_taxon`、`cultivar`、`growth_stage`、`conditions_note`），按目录做同样的检查；检查不通过以 `param` 拒绝。
 
 证据关系。`propose_evidence_relation` 同样需要调度器正在运行的计划任务（其他任务以 `wrong_task_kind` 拒绝）。它把提议存成待定，记下 `model:planner`、任务 ID 和提出它的项目，返回 `relation_id`；一个任务最多提议 10 条关系（`quota`）。提议时适用和操作员一样的规则（项目看不到的卡视为不存在），操作员确认时再检查一遍。待定的提议不改变任何卡：它只会让引用这张卡的运行单在审阅里出现 `pending_relation` 提示。只有操作员能确认、驳回或撤销关系，经上面三条路由；模型没有这样的工具，它写的理由也不会离开它自己的项目。
 
@@ -361,7 +365,7 @@
 
 另外两个角色以同样的方式绑定。编排和计划 Agent 调用里的每个 `project_id`、`round_id`、`stage_id` 和 `experiment_id`，都必须属于正在运行的任务所在的项目，而且该实验必须只有一个所属项目。`get_task_status` 只回答正在运行的任务和它下面委派出去的任务；`read_artifact` 只回答本项目任务的产物；`delegate_task` 只接受正在运行的任务作为 `parent_task_id`。以上情况都以 `scope` 拒绝。
 
-`growbridge serve` 构建的守护进程没有传入搜索后端，所以 `lookup_crop_conditions` 和 `search_and_verify_sources` 返回 `denied (unavailable)`。`submit_compute_job`、`get_compute_job` 和 `fetch_compute_artifacts` 只在配置了计算服务时才可用（见[启用 DiAGRI](Enable-DiAGRI.md)第 5 步），否则同样返回 `denied (unavailable)`。计算输入的 `ref` 是 `<快照 id>` 或 `<快照 id>/<文件>`，服务只接受任务所属项目的、已通过校验且不含留出结果的快照；其他一律在任何字节离开本机之前被拒绝。工作台的四个计算路由只在有计算服务时存在。沙箱在 macOS（`sandbox-exec`）和装了 bubblewrap 的 Linux（`/usr/bin/prlimit` 下的 `/usr/bin/bwrap`，运行在 `systemd-run --user` 的 scope 里）上可用；在其他系统上，或者 Linux 的自检没有通过时，`run_local_analysis` 返回 `denied (sandbox_unavailable)`。
+`growbridge serve` 构建的守护进程里，`literature_search` 打开时（默认打开，见[配置参考](Configuration-Reference.md)）文献 Agent 的 `search_papers`、`search_web` 和 `fetch_source` 可用；关闭时它们返回 `denied (unavailable)`。它们读到的一切都存档在 `<data_dir>/sources` 下，以 sha256 命名，并在任务上记一个 `source_snapshot` 产物。`submit_compute_job`、`get_compute_job` 和 `fetch_compute_artifacts` 只在配置了计算服务时才可用（见[启用 DiAGRI](Enable-DiAGRI.md)第 5 步），否则同样返回 `denied (unavailable)`。计算输入的 `ref` 是 `<快照 id>` 或 `<快照 id>/<文件>`，服务只接受任务所属项目的、已通过校验且不含留出结果的快照；其他一律在任何字节离开本机之前被拒绝。工作台的四个计算路由只在有计算服务时存在。沙箱在 macOS（`sandbox-exec`）和装了 bubblewrap 的 Linux（`/usr/bin/prlimit` 下的 `/usr/bin/bwrap`，运行在 `systemd-run --user` 的 scope 里）上可用；在其他系统上，或者 Linux 的自检没有通过时，`run_local_analysis` 返回 `denied (sandbox_unavailable)`。
 
 `agents/tools.py` 的 `CONTROL_TOOLS` 列出了 14 个阶段和设备控制类的工具名，任何模型角色都拿不到它们。这些名字都没有对应的处理函数。
 

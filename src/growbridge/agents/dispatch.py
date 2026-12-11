@@ -37,6 +37,7 @@ from growbridge.agents.run_end import (
     end_of_error,
     end_of_run,
 )
+from growbridge.agents.run_ledger import RunLedger, bind_ledger
 from growbridge.agents.tools import ROLE_TOOLS, Tool, ToolOutcome, Toolset, build_toolset
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
 from growbridge.archive.datacopy import copy_data_dir
@@ -400,12 +401,15 @@ class Dispatcher:
                 params={"role": role},
             )
         toolset = wrap(self._toolset(role, config, reviews))
+        ledger = RunLedger()  # what this run searched and read, learnt from its own results
 
         def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
+            ledger.observe(reply, outcomes)
             deliveries.extend(o.name for o in outcomes if delivered(role, o))
             self._record_turn(task, reply, outcomes)
 
-        with bind_task(task.id):  # the tools learn their task here, never from model output
+        # the tools learn their task and ledger here, never from model output
+        with bind_task(task.id), bind_ledger(ledger):
             return await run_agent(
                 client,
                 config,

@@ -7,7 +7,7 @@ operator's verification record (``Archive.verify_evidence``) changes that.
 import json
 
 import pytest
-from dispatch_helpers import call, script_calls
+from dispatch_helpers import call, marked_reads_web, script_calls
 
 from growbridge.agents.tools import ROLE_TOOLS
 from growbridge.sim.llm import ScriptedClient
@@ -19,11 +19,6 @@ CARD = {
     "value": 200.0,
     "unit": "umol m-2 s-1",
 }
-
-
-class FakeSearch:
-    def search(self, query: str, limit: int = 5) -> list[dict]:
-        return [{"title": "Handbook", "url": "https://example.test/h", "snippet": "verify it"}]
 
 
 def _payload(outcome) -> dict:
@@ -195,11 +190,15 @@ async def test_a_scripted_planner_run_stores_its_proposal_unverified(env):
     assert entry.card.verified is False and entry.source == "model:planner"
 
 
-async def test_a_planner_that_read_the_web_can_no_longer_propose(env):
+async def test_a_planner_run_that_read_untrusted_text_can_no_longer_propose(env):
+    """The planner holds no web tool; one of its tools marked reads_web stands in for one."""
     task = env.task("planner")
-    client = ScriptedClient(script_calls(call("search_and_verify_sources", query="lettuce light")))
+    tools = marked_reads_web(env.tools(), "get_device_capabilities")
+    client = ScriptedClient(script_calls(call("get_device_capabilities")))
 
-    await env.dispatcher(client, env.make_deps(search=FakeSearch())).run_task(task.id)
+    run = await env.dispatcher(client, tools=tools).run_task(task.id)
+
+    assert run is not None and run.web_restricted
 
     later = {tool["name"] for tool in client.requests[1]["tools"]}
     assert "propose_evidence_card" not in later and "query_evidence" in later

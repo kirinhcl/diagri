@@ -6,7 +6,15 @@ import re
 import pytest
 from pydantic import ValidationError
 
-from growbridge.agents.roles import AUDITOR, INTENTS, ORCHESTRATOR, PLANNER, RESEARCHER, Handoff
+from growbridge.agents.roles import (
+    AUDITOR,
+    INTENTS,
+    LITERATURE,
+    ORCHESTRATOR,
+    PLANNER,
+    RESEARCHER,
+    Handoff,
+)
 from growbridge.agents.tools import CONTROL_TOOLS, ROLE_TOOLS
 from growbridge.archive.models import Budget
 
@@ -25,11 +33,12 @@ def handoff(**over) -> Handoff:
     return Handoff(**{**fields, **over})
 
 
-def test_four_roles_named_after_their_tool_sets():
-    assert {r.name for r in (ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR)} == set(ROLE_TOOLS)
+def test_five_roles_named_after_their_tool_sets():
+    roles = (ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE)
+    assert {r.name for r in roles} == set(ROLE_TOOLS)
 
 
-@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
 def test_prompt_states_duties_limits_and_data_rule(role):
     prompt = role.system.lower()
     assert "data" in prompt and "instruction" in prompt
@@ -82,7 +91,7 @@ def test_the_planner_plans_a_minimum_channel_off_or_at_its_minimum():
     assert "plan 0 (off) or a level at or above it" in lines
 
 
-@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
 def test_every_role_carries_the_writing_rules(role):
     for phrase in ("language", "epoch seconds", "what the operator should do", "in your own words"):
         assert phrase in role.system
@@ -100,7 +109,7 @@ def test_publish_and_finding_fields_describe_operator_text():
         assert "operator" in finding[name].get("description", "")
 
 
-@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
 def test_a_protocol_is_called_by_the_name_its_record_gives(role):
     lines = " ".join(role.system.split())
 
