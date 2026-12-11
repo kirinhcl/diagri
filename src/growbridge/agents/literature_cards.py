@@ -39,7 +39,7 @@ from growbridge.literature.quotes import (
     title_in_citation,
     value_in_quote,
 )
-from growbridge.literature.store import SourceMissing
+from growbridge.literature.store import SourceMissing, SourceStore
 from growbridge.ports import Denied
 from growbridge.vocab.card_checks import (
     CardUnit,
@@ -219,18 +219,36 @@ def _seen_source(source_id: str) -> SeenSource:
     return seen
 
 
+def _missing_text(error: SourceMissing) -> Denied:
+    return Denied(
+        "unavailable",
+        f"the archived text {error.sha256} is missing or damaged",
+        reason="source_file_missing",
+        params={"sha256": error.sha256},
+    )
+
+
 async def archived_text(deps: Deps, text_id: str) -> str:
     """The archived text ``text_id``, or ``source_file_missing`` when it is gone or damaged."""
     try:
         raw = await asyncio.to_thread(deps.sources.get, text_id)
     except SourceMissing as error:
-        raise Denied(
-            "unavailable",
-            f"the archived text {error.sha256} is missing or damaged",
-            reason="source_file_missing",
-            params={"sha256": error.sha256},
-        ) from error
+        raise _missing_text(error) from error
     return raw.decode("utf-8", errors="replace")
+
+
+def _match_archived(sources: SourceStore, text_id: str, quote: str) -> bool:
+    raw = sources.get(text_id)
+    return quote_in_text(quote, raw.decode("utf-8", errors="replace"))
+
+
+async def _quote_is_archived(deps: Deps, text_id: str, quote: str) -> bool:
+    """Whether ``quote`` is in the archived text. The read, the decode and the normalising match
+    (long texts take a while) all run in one worker thread, never on the event loop."""
+    try:
+        return await asyncio.to_thread(_match_archived, deps.sources, text_id, quote)
+    except SourceMissing as error:
+        raise _missing_text(error) from error
 
 
 def _card(data: LiteratureCardInput, seen: SeenSource) -> EvidenceCard:
@@ -285,8 +303,7 @@ async def propose_literature_card(deps: Deps, data: LiteratureCardInput) -> dict
     task = _may_propose(deps, data.task_id)
     _check_quote_length(data.quote)
     seen = _seen_source(data.source_id)
-    text = await archived_text(deps, seen.text_id)
-    if not quote_in_text(data.quote, text):
+    if not await _quote_is_archived(deps, seen.text_id, data.quote):
         raise Denied(
             "param",
             "the quote is not in the source's archived text: copy the sentence word for word",

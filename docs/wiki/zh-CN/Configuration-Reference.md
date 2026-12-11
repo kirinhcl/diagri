@@ -86,7 +86,7 @@
 | `effort` | 字符串 | `"medium"` | `low`、`medium`、`high`、`xhigh`、`max` | 每次请求以 `output_config.effort` 发送。 |
 | `max_tokens` | 整数 | `16000` | 256 到 64000 | 每次请求的 `max_tokens`。 |
 | `max_calls` | 整数 | `20` | 不小于 1 | 该角色一次运行最多调用模型的次数（[`agents/loop.py`](../../../src/growbridge/agents/loop.py) 里 `run_agent` 的 `max_turns`）。达到上限时运行以 `max_turns` 结束，任务转为 `needs_attention`。项目调用预算（[`agents/budget.py`](../../../src/growbridge/agents/budget.py)）同时生效。 |
-| `max_seconds` | 数字或不设置 | 不设置 | 大于 0，不超过 3600 | 该角色一次运行的墙钟秒数上限。到点后不再发起模型调用，运行以 `time_limit` 结束，任务转为 `needs_attention`；不设置表示不限。回放不读时钟，而是在录制的运行结束的那次模型调用处结束。 |
+| `max_seconds` | 数字或不设置 | 不设置 | 大于 0，不超过 3600 | 该角色一次运行的墙钟秒数上限。到点后不再发起模型调用，运行以 `time_limit` 结束，任务转为 `needs_attention`（但需要交付物的角色如果已经交付，则视为完成）；不设置表示不限。回放不读时钟，而是在录制的运行结束的那次模型调用处结束。 |
 | `tools` | 字符串列表 | `[]` | 该角色的工具名（见[接口参考](API-Reference.md#模型角色的工具)） | 收窄该角色可用的工具。为空表示角色允许的全部工具。写入控制类工具或其他角色的工具，角色运行时会以 `model_role` 被拒绝，任务转为 `needs_attention`。 |
 | `data` | 字符串列表 | `[]` | 任意字符串 | 加载时会校验，但没有代码读取它：它不限制角色能读到什么。 |
 | `input_per_mtok` | 数字或不设置 | 不设置 | 不小于 0 | `model` 每百万输入 token 的价格（美元），用于费用预算。要和 `output_per_mtok` 一起设置。`model` 不是默认模型时必填。 |
@@ -94,7 +94,7 @@
 
 设置引导会读取 `[roles.guide]` 条目；没有它时引导用 `low` 推理强度和 8192 的 `max_tokens`。引导的每次模型调用最长 90 秒，不重试。引导不是调度器的角色，永远不会作为任务运行。
 
-调度器读取的角色名是 `orchestrator`、`planner`、`researcher`、`auditor` 和 `literature`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；配置了 `[roles.auditor]` 就会替换这个默认值，所以不想要 8 次时要在那里设置 `max_calls`。文献 Agent 的默认值是默认模型，每次运行最多 40 次模型调用、600 秒（`LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`）；配置了 `[roles.literature]` 同样会替换这个默认值（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher` 和 `literature_role`）。
+调度器读取的角色名是 `orchestrator`、`planner`、`researcher`、`auditor` 和 `literature`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；`[roles.auditor]` 只覆盖它写出的字段，没写 `max_calls` 的条目仍保留 8 次。文献 Agent 的默认值是默认模型，每次运行最多 40 次模型调用、600 秒（`LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`）；`[roles.literature]` 同样只覆盖它写出的字段（空条目，或只写 `effort` 的条目，仍保留 40 次调用和 600 秒）（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher` 和 `literature_role`）。
 
 ## `LiteratureLimits` 字段
 

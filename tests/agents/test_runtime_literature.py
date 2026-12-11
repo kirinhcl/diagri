@@ -53,8 +53,33 @@ def test_the_literature_role_defaults_to_forty_calls_in_ten_minutes(tmp_path):
 
 
 def test_a_configured_literature_role_is_used_as_configured(tmp_path):
-    configured = RoleModel(max_calls=7)
-    assert literature_role(settings(tmp_path, roles={"literature": configured})) == configured
+    role = literature_role(settings(tmp_path, roles={"literature": RoleModel(max_calls=7)}))
+    assert (role.max_calls, role.max_seconds) == (7, LITERATURE_MAX_SECONDS)
+
+
+def test_an_empty_literature_table_keeps_the_default_limits(tmp_path):
+    role = literature_role(settings(tmp_path, roles={"literature": {}}))
+    assert (role.max_calls, role.max_seconds) == (40, 600.0)
+
+
+def test_a_literature_table_with_only_an_effort_keeps_the_default_limits(tmp_path):
+    role = literature_role(settings(tmp_path, roles={"literature": {"effort": "high"}}))
+    assert (role.effort, role.max_calls, role.max_seconds) == ("high", 40, 600.0)
+
+
+def test_explicit_literature_limits_are_honoured(tmp_path):
+    table = {"max_calls": 5, "max_seconds": 30.0}
+    role = literature_role(settings(tmp_path, roles={"literature": table}))
+    assert (role.max_calls, role.max_seconds) == (5, 30.0)
+
+
+def test_the_auditor_keeps_its_default_calls_unless_configured(monkeypatch, db, tmp_path):
+    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_, **__: {})
+    rig = runtime(tmp_path, roles={"auditor": {"effort": "low"}})
+    rig.agents_db = db
+    dispatcher = make_dispatcher(rig, object(), Path("unused"), tracing=False)
+    assert dispatcher.roles["auditor"].max_calls == runtime_agents.AUDIT_MAX_CALLS
+    assert dispatcher.roles["auditor"].effort == "low"
 
 
 def test_the_dispatcher_gives_the_literature_role_its_default(monkeypatch, db, tmp_path):

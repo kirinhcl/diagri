@@ -46,7 +46,15 @@ LITERATURE_MAX_SECONDS = 600.0
 def literature_role(settings: Settings) -> RoleModel:
     """The literature role's model: as configured, else 40 model calls within ten minutes."""
     default = RoleModel(max_calls=LITERATURE_MAX_CALLS, max_seconds=LITERATURE_MAX_SECONDS)
-    return settings.roles.get(LITERATURE_ROLE, default)
+    return configured_role(settings, LITERATURE_ROLE, default)
+
+
+def configured_role(settings: Settings, name: str, default: RoleModel) -> RoleModel:
+    """The role as configured: only the fields the operator set replace the role's default."""
+    configured = settings.roles.get(name)
+    if configured is None:
+        return default
+    return RoleModel(**{**default.model_dump(), **configured.model_dump(exclude_unset=True)})
 
 
 def role_tools(
@@ -110,13 +118,14 @@ def make_dispatcher(
     tracing: bool = True,
     sources: SourceStore | None = None,
 ) -> Dispatcher:
-    defaults = {
-        AUDIT_ROLE: RoleModel(max_calls=AUDIT_MAX_CALLS),
-        LITERATURE_ROLE: literature_role(runtime.settings),
-    }
+    defaults = {AUDIT_ROLE: RoleModel(max_calls=AUDIT_MAX_CALLS)}
     if roles is None:
         roles = {
-            name: runtime.settings.roles.get(name, defaults.get(name, RoleModel()))
+            name: (
+                literature_role(runtime.settings)
+                if name == LITERATURE_ROLE
+                else configured_role(runtime.settings, name, defaults.get(name, RoleModel()))
+            )
             for name in ROLE_TOOLS
         }
     tools = role_tools(runtime, work_root, sources=sources)
