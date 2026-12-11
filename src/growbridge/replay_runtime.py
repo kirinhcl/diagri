@@ -22,6 +22,7 @@ from .agents.trace import PRE_RUN_SUFFIX, Trace, TraceFormatError, read_trace
 from .archive.datacopy import copy_data_dir, relocate_paths
 from .archive.models import Model
 from .config import Settings
+from .literature.store import SOURCES_DIR, SourceStore
 from .runtime import Runtime, build_runtime, private_dir
 from .runtime_agents import make_dispatcher
 from .sim.device import SimulatedTransport
@@ -116,10 +117,12 @@ async def _replay_on(
         relocate_paths(copy, old, str(copy))
     runtime, clock = build_replay_runtime(trace, settings, copy)
     work_root = private_dir(copy / "agent_work")
+    # the recorded run's source store, read-only: it is never copied, and never written
+    sources = SourceStore(Path(settings.data_dir) / SOURCES_DIR, writable=False)
 
     def make(client, budget: ReplayBudget, roles):
         return make_dispatcher(
-            runtime, client, work_root, roles=roles, budget=budget, tracing=False
+            runtime, client, work_root, roles=roles, budget=budget, tracing=False, sources=sources
         )
 
     try:

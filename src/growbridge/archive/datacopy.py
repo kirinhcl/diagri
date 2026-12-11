@@ -15,10 +15,13 @@ from pathlib import Path
 
 from growbridge.agents.trace import TRACE_DIR
 from growbridge.archive.backup import copy_database
+from growbridge.literature.store import SOURCES_DIR
 
 DATABASE_SUFFIX = ".sqlite3"
 SKIPPED_SUFFIXES = ("-wal", "-shm", "-journal")
 DIR_MODE = 0o700
+# at the data directory's root: traces are never copied; the source store is shared, read-only
+ROOT_LEFT_OUT = (TRACE_DIR, SOURCES_DIR)
 
 
 class UnsupportedEntryError(OSError):
@@ -55,7 +58,7 @@ def copy_data_dir(source: Path, target: Path, *, immutable: bool = False) -> Non
 
 def _copy_tree(source: Path, target: Path, *, is_root: bool, immutable: bool) -> None:
     for entry in sorted(source.iterdir()):
-        if is_root and entry.name == TRACE_DIR:
+        if is_root and entry.name in ROOT_LEFT_OUT:
             continue
         destination = target / entry.name
         if entry.is_dir() and not entry.is_symlink():
