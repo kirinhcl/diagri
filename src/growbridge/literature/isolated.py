@@ -1,7 +1,8 @@
 """Text extraction that never stalls the daemon's event loop (ruling R8).
 
 The daemon that fetches sources also drives the greenhouse devices. A PDF is parsed in a child
-process (``text_worker``) with a wall-clock limit and, on Linux, an address-space limit; a child
+process (``text_worker``) with a wall-clock limit and, on Linux, an address-space limit the
+worker sets on itself (no ``preexec_fn``: it would fork the whole multi-threaded daemon); a child
 that runs too long, dies or answers nonsense makes the PDF ``pdf_unreadable``. The child gets
 only ``PATH``, the locale and a ``PYTHONPATH`` naming the parent's own ``growbridge``, so it runs
 the same code and sees no secret of the parent. HTML and plain text are linear to parse and
@@ -15,7 +16,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import growbridge
@@ -41,25 +42,11 @@ def child_environment() -> dict[str, str]:
     return {**kept, "PYTHONPATH": str(package_root())}
 
 
-def worker_command(max_chars: int) -> list[str]:
-    return [sys.executable, "-s", "-m", WORKER, str(max_chars)]
+def worker_command(max_chars: int, memory_bytes: int) -> list[str]:
+    return [sys.executable, "-s", "-m", WORKER, str(max_chars), str(memory_bytes)]
 
 
-def _memory_cap(memory_bytes: int) -> Callable[[], None] | None:
-    """Sets RLIMIT_AS in the child; None where the limit is not enforced (macOS)."""
-    if not sys.platform.startswith("linux"):
-        return None
-    import resource
-
-    def cap() -> None:
-        resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
-
-    return cap
-
-
-async def _child_output(
-    command: Sequence[str], data: bytes, timeout_seconds: float, memory_bytes: int
-) -> bytes:
+async def _child_output(command: Sequence[str], data: bytes, timeout_seconds: float) -> bytes:
     try:
         process = await asyncio.create_subprocess_exec(
             *command,
@@ -68,7 +55,6 @@ async def _child_output(
             stderr=asyncio.subprocess.DEVNULL,
             env=child_environment(),
             cwd=str(package_root()),
-            preexec_fn=_memory_cap(memory_bytes),
         )
     except OSError as error:
         log.error("cannot start the PDF text worker: %s", error)
@@ -118,6 +104,6 @@ async def extract_isolated(
     """``extract_text`` off the event loop; ``command`` replaces the worker (tests only)."""
     if content_type != PDF:
         return await asyncio.to_thread(extract_text, data, content_type, max_chars, charset)
-    argv = list(command) if command is not None else worker_command(max_chars)
-    out = await _child_output(argv, data, timeout_seconds, memory_bytes)
+    argv = list(command) if command is not None else worker_command(max_chars, memory_bytes)
+    out = await _child_output(argv, data, timeout_seconds)
     return _answer(out, max_chars)
