@@ -25,7 +25,6 @@ from growbridge.ports import Denied
 
 REASON_MAX = 500
 MAX_RELATION_PROPOSALS_PER_TASK = 10
-MODEL_RELATION_SOURCE = "model:planner"
 
 Reason = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=REASON_MAX)
@@ -196,9 +195,13 @@ def _relation(
 
 
 def propose_relation(
-    archive: Archive, request: RelationRequest, task_id: str, project_id: str
+    archive: Archive, request: RelationRequest, task_id: str, project_id: str, *, source: str
 ) -> RelationRecord:
-    """Store a model's proposal as pending."""
+    """Store a model's proposal as pending; ``source`` names the model role (``model:<role>``).
+
+    Only a model's source is taken: confirming a model's proposal asks more of the operator."""
+    if not source.startswith(MODEL_SOURCE):
+        raise ValueError(f"a proposal comes from a model role, not {source!r}")
     with archive.ledger.db.transaction():
         if archive.ledger.proposed_by(task_id) >= MAX_RELATION_PROPOSALS_PER_TASK:
             raise RelationRefused(
@@ -211,7 +214,7 @@ def propose_relation(
             archive,
             request,
             scope,
-            source=MODEL_RELATION_SOURCE,
+            source=source,
             task_id=task_id,
             proposed_in=project_id,
         )

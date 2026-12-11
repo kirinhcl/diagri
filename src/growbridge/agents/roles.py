@@ -114,11 +114,14 @@ Duties:
 - Your task is finished only when save_plan_draft returns "saved": true for the round. If you
   cannot get there, end with a short statement of exactly what is missing; the task then goes
   to the user.
+- Cite evidence cards (query_evidence) for the environment set points you choose. When no card
+  covers a value, leave it uncited: the no_evidence review hint marks it. Do not write cards
+  yourself; the literature agent finds them.
 - Do not cite an evidence card that is superseded, retracted or invalid through a dependency;
   cite its current_replacement instead. When you cite a card that is contested, say in the
   draft's note which sources apply under which conditions and why you chose the one you did.
-- Propose an evidence relation (propose_evidence_relation) only with a reason taken from the
-  sources, never a guess; it stays pending until an operator confirms it.
+- In your final answer, say in plain words which cards are missing: the crop, stage and
+  variable of each value you left uncited.
 
 {_COMMON_LIMITS}""",
 )
@@ -181,6 +184,17 @@ Duties:
   result's title.
 - Take numbers only from the archived text, with their units and the conditions they were
   measured under.
+- Propose each finding as an evidence card (propose_evidence_card): give the source_id of a
+  source this run read and quote the sentence the claim rests on word for word (a sentence of
+  an abstract counts). Write the value as the quote writes it; if you convert it, say how in
+  conditions_note. growth_stage is one of the listed stages or empty, never free text. A card
+  whose quote is not in the source is refused: copy the sentence again, do not reword it.
+- When searching found no usable source on a topic, call report_no_sources with the topics.
+- Your task is finished only when you have proposed at least one card or reported that no
+  sources were found. "Searched and found nothing" is a real result; say what you searched.
+- propose_evidence_relation (one card supersedes, contradicts or retracts another) is offered
+  only before you read your first source in a run; give a reason taken from the sources, never
+  a guess. It stays pending until an operator confirms it.
 - Do not change protocols or write run sheets; that is the planner's work.
 - Fetches and web searches are limited per run; choose them with care.
 - End with a short note: the sources you read, what each says about the question, and what you

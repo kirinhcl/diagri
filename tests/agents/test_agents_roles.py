@@ -141,3 +141,23 @@ def test_the_run_sheet_schema_says_what_each_manual_task_kind_records(tool):
     assert kind["enum"] == ["irrigation", "measurement", "photo"]
     assert '"measurement"' in text and "protocol variable" in text
     assert '"photo"' in text and "records no value" in text
+
+
+def test_the_planner_cites_cards_and_names_what_is_missing():
+    """Design 2026-12-10, §6.8: the planner proposes no card; a value no card covers stays
+    uncited, and its final answer lists the cards that are missing."""
+    lines = " ".join(PLANNER.system.split())
+
+    assert "query_evidence" in lines and "no_evidence" in lines
+    assert "leave it uncited" in lines and "which cards are missing" in lines
+    assert "propose_evidence_card" not in lines and "propose_evidence_relation" not in lines
+
+
+def test_the_literature_agent_proposes_quoted_cards_or_reports_finding_nothing():
+    lines = " ".join(LITERATURE.system.split())
+
+    assert "propose_evidence_card" in lines and "word for word" in lines
+    assert "conditions_note" in lines and "growth_stage" in lines
+    assert "report_no_sources" in lines
+    assert "finished only when" in lines
+    assert "propose_evidence_relation" in lines and "before you read" in lines

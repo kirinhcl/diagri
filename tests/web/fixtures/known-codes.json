@@ -46,7 +46,7 @@
     "save_plan_draft", "query_evidence", "propose_evidence_card", "propose_evidence_relation", "inspect_stage_data", "freeze_dataset",
     "run_local_analysis", "submit_compute_job", "get_compute_job", "fetch_compute_artifacts",
     "publish_research_report", "get_stage_records", "raise_audit_finding", "search_papers", "search_web",
-    "fetch_source", "read_source"
+    "fetch_source", "read_source", "report_no_sources"
   ],
   "chat.role": ["user", "orchestrator", "planner", "researcher", "auditor", "literature"],
   "safety.op": [">", ">=", "<", "<="],

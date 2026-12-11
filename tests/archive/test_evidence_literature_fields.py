@@ -49,6 +49,18 @@ def test_the_check_is_stored_with_the_card(archive):
     assert archive.evidence_check("nope") is None
 
 
+def test_a_repeated_card_keeps_its_first_check(archive):
+    first = check("a", value_in_quote=True)
+    archive.add_evidence(card("a"), source="model:literature", task_id="t1", check=first)
+
+    archive.add_evidence(
+        card("a"), source="model:literature", task_id="t1", check=check("a", value_in_quote=False)
+    )
+
+    assert archive.evidence_check("a") == first
+    assert archive.evidence_ids_from("t1") == ("a",)
+
+
 def test_a_check_for_another_card_is_refused_and_nothing_is_stored(archive):
     with pytest.raises(ValueError):
         archive.add_evidence(card("a"), source="model:literature", check=check("b"))

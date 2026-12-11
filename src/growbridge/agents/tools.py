@@ -46,8 +46,6 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "validate_run_sheet",
             "save_plan_draft",
             "query_evidence",
-            "propose_evidence_card",
-            "propose_evidence_relation",
         }
     ),
     "researcher": frozenset(
@@ -81,6 +79,9 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "search_web",
             "fetch_source",
             "read_source",
+            "propose_evidence_card",
+            "report_no_sources",
+            "propose_evidence_relation",
         }
     ),
 }

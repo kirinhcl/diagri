@@ -8,6 +8,10 @@ sha256 (§6.3), with a ``source_snapshot`` artifact on the task, before the mode
 reads back only what it fetched or found itself (the run ledger), and its fetches and web searches
 are counted against per-run limits. Fetching is the SSRF boundary (``SafeFetcher``); a PDF is
 read in a child process (``extract_isolated``) and the rest off the event loop.
+
+The role's write tools are in ``literature_cards`` (a card checked against its source, and the
+"found nothing" report: both stay offered after a web read) and ``handlers_evidence`` (the
+relation proposal, which a web read takes away).
 """
 
 from __future__ import annotations
@@ -20,7 +24,8 @@ from typing import Any, NoReturn
 from pydantic import Field
 
 from growbridge.agents.handlers_common import Deps, ToolInput, bound_task, resolve, unavailable
-from growbridge.agents.handlers_evidence import query_evidence_tool
+from growbridge.agents.handlers_evidence import query_evidence_tool, relation_tool
+from growbridge.agents.literature_cards import archived_text, literature_write_tools
 from growbridge.agents.run_ledger import FETCH_TOOL, WEB_TOOL, current_ledger
 from growbridge.agents.tools import Tool
 from growbridge.archive.ids import new_id
@@ -37,7 +42,6 @@ from growbridge.literature.fetch import (
 )
 from growbridge.literature.isolated import extract_isolated
 from growbridge.literature.openalex import MAX_LIMIT, PaperRecord, PapersUnavailable
-from growbridge.literature.store import SourceMissing
 from growbridge.literature.text import ContentError
 from growbridge.literature.web_search import SEARCH_FEE, WebSearchUnavailable
 from growbridge.ports import Denied
@@ -294,16 +298,7 @@ async def _read_source(deps: Deps, data: ReadInput) -> dict:
             reason="source_not_read_in_run",
             params={"source_id": data.text_id},
         )
-    try:
-        raw = await asyncio.to_thread(deps.sources.get, data.text_id)
-    except SourceMissing as error:
-        raise Denied(
-            "unavailable",
-            f"the archived text {error.sha256} is missing or damaged",
-            reason="source_file_missing",
-            params={"sha256": error.sha256},
-        ) from error
-    text = raw.decode("utf-8", errors="replace")
+    text = await archived_text(deps, data.text_id)
     page, pages = _page_of(text, _limits(deps).page_chars, data.page)
     return {"text_id": data.text_id, "page": data.page, "pages": pages, "text": page}
 
@@ -364,4 +359,6 @@ def build_literature_tools(deps: Deps) -> list[Tool]:
             lambda d: _read_source(deps, d),
             reads_web=True,
         ),
+        *literature_write_tools(deps),
+        relation_tool(deps),
     ]

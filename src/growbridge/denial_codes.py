@@ -339,7 +339,6 @@ _register(
     "param",
     ("duplicate_experiment", ("experiment_id",)),
     ("table_invalid", ("detail",)),
-    ("operator_only_evidence", ()),
     ("evidence_card_invalid", ()),
     ("unknown_treatment", ("treatment_id",)),
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
@@ -349,13 +348,16 @@ _register(
 )
 _register("quota", ("quota_proposal_limit", ("max_proposals",)), action=False)
 
-# --- the literature role's tools (agents/handlers_literature.py, agents/run_ledger.py) ---------
+# --- the literature role's tools (agents/handlers_literature.py, agents/literature_cards.py,
+# agents/run_ledger.py) ---------------------------------------------------------------------------
 # The fetcher's and the text reader's refusals (literature/fetch.py, literature/text.py) keep
-# their reason; a failed paper or web search is source_backend_failed.
+# their reason; a failed paper or web search is source_backend_failed. A card whose quote is not
+# in its source's archived text is quote_not_in_source.
 _register("quota", ("literature_run_limit", ("tool", "limit")), action=False)
 _register("scope", ("source_not_read_in_run", ("source_id",)), action=False)
 _register(
     "param",
+    ("quote_not_in_source", ()),
     ("scheme_not_allowed", ()),
     ("address_not_public", ("host",)),
     ("content_type_not_allowed", ("content_type",)),

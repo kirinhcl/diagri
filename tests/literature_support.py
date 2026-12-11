@@ -1,4 +1,5 @@
-"""Stand-ins for the literature role's outside services (no network), and Deps that use them.
+"""Stand-ins for the literature role's outside services (no network), Deps that use them, and a
+literature run whose tools are called as the dispatcher calls them.
 
 Shared by the dispatch and agent test packages, like ``dispatch_env``.
 """
@@ -6,15 +7,23 @@ Shared by the dispatch and agent test packages, like ``dispatch_env``.
 from __future__ import annotations
 
 import hashlib
+import inspect
+import json
 from collections.abc import Mapping, Sequence
 
-from growbridge.agents.handlers_common import Deps
+import pytest
+
+from growbridge.agents.handlers_common import Deps, bind_task
+from growbridge.agents.llm import ModelReply
+from growbridge.agents.run_ledger import RunLedger, bind_ledger
+from growbridge.agents.tools import ToolOutcome, build_toolset
 from growbridge.config import LiteratureLimits
 from growbridge.literature.backends import LiteratureBackends
 from growbridge.literature.fetch import FetchedPage, FetchRefused
 from growbridge.literature.openalex import PaperRecord
 from growbridge.literature.store import SourceStore
 from growbridge.literature.web_search import WebHit, WebSearchResult, WebSearchUnavailable
+from growbridge.ports import Denied
 
 
 def sha(data: bytes) -> str:
@@ -127,3 +136,72 @@ def literature_deps(
         **overrides,
     }
     return env.make_deps(**values)
+
+
+REPLY = ModelReply(stop_reason="tool_use")
+
+
+class Run:
+    """One literature run's tools, task and ledger, called as the dispatcher calls them."""
+
+    def __init__(self, env, deps, owner: str = "literature"):
+        self.env, self.deps = env, deps
+        self.task = env.task(owner, f"ev-{owner}-run")
+        self.ledger = RunLedger()
+        self.tools = env.tools(deps)["literature"]
+
+    async def call(self, name: str, **fields) -> ToolOutcome:
+        toolset = build_toolset("literature", self.tools)
+        with bind_task(self.task.id), bind_ledger(self.ledger):
+            return await toolset.call(name, fields)
+
+    async def body(self, name: str, **fields) -> dict:
+        outcome = await self.call(name, **fields)
+        assert not outcome.is_error, outcome.content
+        self.ledger.observe(REPLY, [outcome])  # the dispatcher does this after the turn
+        return json.loads(outcome.content)
+
+    async def refusal(self, name: str, **fields) -> Denied:
+        """The ``Denied`` a tool raises (the toolset text hides its reason, params)."""
+        tool = next(t for t in self.tools if t.name == name)
+        args = tool.input_model.model_validate(fields)
+        with bind_task(self.task.id), bind_ledger(self.ledger), pytest.raises(Denied) as caught:
+            result = tool.handler(args)
+            if inspect.isawaitable(result):
+                await result
+        return caught.value
+
+
+# A paper whose abstract states the claim of ``card_input``, quoted from it.
+CLAIM_SENTENCE = "Leaf area rose by 30% under 200 umol m-2 s-1 compared with 100."
+CARD_FIELDS = {
+    "source_class": "paper",
+    "citation": "Author A, Author B (2020) Light and lettuce. Journal of Leaves",
+    "claim": "200 umol m-2 s-1 raises leaf area",
+    "value": 200.0,
+    "unit": "umol m-2 s-1",
+    "quote": CLAIM_SENTENCE,
+}
+
+
+def claim_paper(**fields) -> PaperRecord:
+    return paper(abstract=f"We grew lettuce at two light levels. {CLAIM_SENTENCE}", **fields)
+
+
+async def read_paper(run: Run) -> dict:
+    """Search for one paper in ``run`` (its papers backend must answer it); its result."""
+    (found,) = (await run.body("search_papers", query="lettuce light"))["results"]
+    return found
+
+
+def card_input(task_id: str, source_id: str, **fields) -> dict:
+    """A literature card proposal citing ``source_id``, by default the claim of ``claim_paper``."""
+    return {**CARD_FIELDS, "task_id": task_id, "source_id": source_id, **fields}
+
+
+async def card_run(env, tmp_path, *, owner: str = "literature", **deps_fields) -> tuple[Run, str]:
+    """A literature run that found ``claim_paper``, and the source id of its record."""
+    papers = FakePapers([claim_paper()])
+    run = Run(env, literature_deps(env, tmp_path, papers=papers, **deps_fields), owner)
+    found = await read_paper(run) if owner == "literature" else {"source_id": sha(b"x")}
+    return run, found["source_id"]

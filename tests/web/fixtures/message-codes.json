@@ -2342,11 +2342,6 @@
       "action": false,
       "of": "param"
     },
-    "operator_only_evidence": {
-      "params": [],
-      "action": false,
-      "of": "param"
-    },
     "evidence_card_invalid": {
       "params": [],
       "action": false,
@@ -2392,6 +2387,11 @@
       ],
       "action": false,
       "of": "scope"
+    },
+    "quote_not_in_source": {
+      "params": [],
+      "action": false,
+      "of": "param"
     },
     "scheme_not_allowed": {
       "params": [],

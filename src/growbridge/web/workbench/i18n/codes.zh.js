@@ -82,6 +82,7 @@ export default {
   "chat.tool.search_web": "搜索网页",
   "chat.tool.fetch_source": "抓取来源",
   "chat.tool.read_source": "阅读来源",
+  "chat.tool.report_no_sources": "报告没有找到来源",
   "report.labels.confirmatory": "确认性",
   "report.labels.exploratory": "探索性",
   "report.labels.descriptive": "描述性",

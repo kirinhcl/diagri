@@ -82,6 +82,7 @@ export default {
   "chat.tool.search_web": "Search the web",
   "chat.tool.fetch_source": "Fetch a source",
   "chat.tool.read_source": "Read a source",
+  "chat.tool.report_no_sources": "Report that no sources were found",
   "report.labels.confirmatory": "Confirmatory",
   "report.labels.exploratory": "Exploratory",
   "report.labels.descriptive": "Descriptive",

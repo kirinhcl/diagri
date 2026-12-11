@@ -4,7 +4,8 @@ only proposed.  (Lives beside the other dispatch tests for their ``env`` fixture
 import json
 
 import pytest
-from dispatch_helpers import call, marked_reads_web, script_calls
+from dispatch_helpers import call, script_calls
+from literature_support import FakePapers, card_input, card_run, literature_deps
 
 from growbridge.agents.tools import ROLE_TOOLS, input_schema
 from growbridge.archive.evidence_ledger import EvidenceOrigin
@@ -12,11 +13,6 @@ from growbridge.archive.evidence_relations import RelationRequest, record_relati
 from growbridge.archive.models import EvidenceCard
 from growbridge.sim.llm import ScriptedClient
 
-CARD = {
-    "source_class": "paper",
-    "citation": "Doe 2024, Journal of Lettuce Light",
-    "claim": "lettuce grows faster in warm air",
-}
 RELATION = {"kind": "supersedes", "card_id": "new", "other_card_id": "old", "reason": "repeats it"}
 
 
@@ -100,23 +96,23 @@ async def test_another_projects_card_is_unknown_to_the_query(env):
     assert by_text["hidden_inactive"] == 0
 
 
-async def test_a_proposed_card_with_an_alias_is_refused(env):
-    task = env.task("planner")
+async def test_a_proposed_card_with_an_alias_is_refused(env, tmp_path):
+    run, source_id = await card_run(env, tmp_path)
+    fields = card_input(run.task.id, source_id, variable="temp", value=None, unit=None)
 
-    denied = await env.refusal(
-        "planner", "propose_evidence_card", task_id=task.id, **CARD, variable="temp"
-    )
+    denied = await run.refusal("propose_evidence_card", **fields)
 
     assert denied.reason == "evidence_card_invalid" and "air_temperature" in str(denied)
     assert env.archive.evidence_entries() == ()
 
 
-async def test_a_proposed_card_keeps_its_new_fields(env):
-    task = env.task("planner")
-    fields = {**CARD, "variable": "air_temperature", "value": 22.0, "unit": "C"}
+async def test_a_proposed_card_keeps_its_new_fields(env, tmp_path):
+    run, source_id = await card_run(env, tmp_path)
+    fields = {"variable": "air_temperature", "value": 22.0, "unit": "C"}
 
-    outcome = await env.invoke(
-        "planner", "propose_evidence_card", task_id=task.id, growth_stage="seedling", **fields
+    outcome = await run.call(
+        "propose_evidence_card",
+        **card_input(run.task.id, source_id, growth_stage="seedling", **fields),
     )
 
     (entry,) = env.archive.evidence_entries()
@@ -125,25 +121,27 @@ async def test_a_proposed_card_keeps_its_new_fields(env):
 
 
 async def test_a_proposed_relation_is_pending_and_names_the_project(env):
-    task = env.task("planner")
+    task = env.task("literature")
     _add(env, "old")
     _add(env, "new")
 
-    outcome = await env.invoke("planner", "propose_evidence_relation", task_id=task.id, **RELATION)
+    outcome = await env.invoke(
+        "literature", "propose_evidence_relation", task_id=task.id, **RELATION
+    )
 
     body = _payload(outcome)
     record = env.archive.ledger.record(body["relation_id"])
     assert body["state"] == "pending" and record.state == "pending"
     assert record.relation.proposed_in == task.project_id
-    assert record.relation.source == "model:planner"
+    assert record.relation.source == "model:literature"
 
 
 async def test_a_refused_relation_carries_its_registered_code(env):
-    task = env.task("planner")
+    task = env.task("literature")
     _add(env, "a")
 
     denied = await env.refusal(
-        "planner",
+        "literature",
         "propose_evidence_relation",
         task_id=task.id,
         **{**RELATION, "card_id": "a", "other_card_id": "a"},
@@ -152,51 +150,59 @@ async def test_a_refused_relation_carries_its_registered_code(env):
     assert denied.reason == "relation_self" and denied.code == "param"
 
 
-async def test_only_a_planner_task_may_propose_a_relation(env):
+async def test_only_a_literature_task_may_propose_a_relation(env):
     task = env.task("researcher")
 
-    denied = await env.refusal("planner", "propose_evidence_relation", task_id=task.id, **RELATION)
+    denied = await env.refusal(
+        "literature", "propose_evidence_relation", task_id=task.id, **RELATION
+    )
 
     assert denied.reason == "wrong_task_kind"
+    assert str(denied) == "only a literature task may propose evidence relations"
 
 
 @pytest.mark.parametrize("reason", ["r" * 501, "   "])
 async def test_a_blank_or_too_long_relation_reason_is_refused_with_the_limit(env, reason):
-    task = env.task("planner")
+    task = env.task("literature")
     _add(env, "old")
     _add(env, "new")
 
     outcome = await env.invoke(
-        "planner", "propose_evidence_relation", task_id=task.id, **{**RELATION, "reason": reason}
+        "literature",
+        "propose_evidence_relation",
+        task_id=task.id,
+        **{**RELATION, "reason": reason},
     )
 
     assert outcome.is_error and "failed" not in outcome.content
     assert env.archive.ledger.proposed_by(task.id) == 0
 
 
-async def test_a_planner_run_that_read_untrusted_text_has_no_relation_tool(env):
-    """The planner holds no web tool; one of its tools marked reads_web stands in for one."""
-    task = env.task("planner")
-    tools = marked_reads_web(env.tools(), "get_device_capabilities")
-    client = ScriptedClient(script_calls(call("get_device_capabilities")))
+async def test_a_literature_run_that_read_untrusted_text_has_no_relation_tool(env, tmp_path):
+    task = env.task("literature")
+    deps = literature_deps(env, tmp_path, papers=FakePapers([]))
+    client = ScriptedClient(script_calls(call("search_papers", query="lettuce")))
 
-    run = await env.dispatcher(client, tools=tools).run_task(task.id)
+    run = await env.dispatcher(client, deps).run_task(task.id)
 
     assert run is not None and run.web_restricted
-
+    first = {tool["name"] for tool in client.requests[0]["tools"]}
     later = {tool["name"] for tool in client.requests[1]["tools"]}
+    assert "propose_evidence_relation" in first
     assert "propose_evidence_relation" not in later and "query_evidence" in later
 
 
-def test_the_relation_tool_is_a_planner_write_tool(env):
-    assert "propose_evidence_relation" in ROLE_TOOLS["planner"]
-    assert "propose_evidence_relation" not in ROLE_TOOLS["researcher"]
-    by_name = {tool.name: tool for tool in env.tools()["planner"]}
-    assert by_name["propose_evidence_relation"].writes
+def test_the_relation_tool_is_a_literature_write_tool_that_a_web_read_takes_away(env):
+    assert "propose_evidence_relation" in ROLE_TOOLS["literature"]
+    for role in ("planner", "researcher", "orchestrator", "auditor"):
+        assert "propose_evidence_relation" not in ROLE_TOOLS[role], role
+    by_name = {tool.name: tool for tool in env.tools()["literature"]}
+    relation = by_name["propose_evidence_relation"]
+    assert relation.writes and not relation.quarantined_write
 
 
 def test_the_relation_tool_tells_the_model_which_card_is_which(env):
-    by_name = {tool.name: tool for tool in env.tools()["planner"]}
+    by_name = {tool.name: tool for tool in env.tools()["literature"]}
     relation = by_name["propose_evidence_relation"]
     properties = input_schema(relation.input_model)["properties"]
 

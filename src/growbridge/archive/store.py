@@ -415,7 +415,8 @@ class Archive:
         operator's own value is kept, and is that operator's attestation.
 
         A ``check`` is stored in the same transaction as the card; one for another card is
-        refused before anything is written."""
+        refused before anything is written. Adding an identical card again changes nothing: a
+        repeat keeps the first check."""
         if check is not None and check.card_id != card.id:
             raise ValueError(f"check is for card {check.card_id}, not {card.id}")
         stored = card.model_copy(update={"verified": False})

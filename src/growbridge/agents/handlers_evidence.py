@@ -1,18 +1,19 @@
-"""The planner's evidence tools (architecture doc §6.4): query the cards, propose a new one.
+"""The evidence tools shared by the roles (architecture doc §6.4; design 2026-12-10, §6.2, §6.8).
 
-A model never produces a verified card. ``propose_evidence_card`` stores what the planner read as
-an unverified card, whatever the input says (the input has no verification field, and unknown
-fields are rejected), with the planner and the bound task as its source. The card id is made by
-the server. An operator verifies a card later through the workbench; that is a record of its own.
-A planner that read web content loses this write tool for the rest of the run (it is ``writes``),
-so propose a card before searching.
+Every role that reads evidence cards holds the one ``query_evidence`` tool built here; the planner
+holds only that one. Proposing is the literature agent's work: its cards are checked against the
+sources it archived (``literature_cards``), and the relation tool below is its too, since only a
+role that read the sources has grounds to say that one card supersedes, contradicts or retracts
+another. A relation stays pending until an operator confirms it. The relation tool is ``writes``
+without ``quarantined_write``: a run that read web content loses it for the rest of the run, so
+it is used, if at all, before the first source is read.
 """
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import Field, StringConstraints
+from pydantic import Field
 
 from growbridge.agents.evidence_query import (
     QUERY_EVIDENCE_DESCRIPTION,
@@ -28,49 +29,11 @@ from growbridge.archive.evidence_relations import (
     as_denied,
     propose_relation,
 )
-from growbridge.archive.ids import new_id
-from growbridge.archive.models import EvidenceCard, ResearchTask
+from growbridge.archive.models import ResearchTask
 from growbridge.ports import Denied
-from growbridge.vocab.card_checks import (
-    CardUnit,
-    Conditions,
-    ConditionsNote,
-    CropTaxon,
-    Cultivar,
-    GrowthStage,
-    VariableId,
-    checked_card,
-)
 
-ROLE = "planner"
-SOURCE = "model:planner"
-MAX_PROPOSALS_PER_TASK = 20
-# The same limits as the operator's entry in the workbench (workbench/evidence.py).
-CITATION_MAX = 500
-CLAIM_MAX = 1000
-
-Citation = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=CITATION_MAX)
-]
-Claim = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=CLAIM_MAX)]
-
-
-class ProposeCardInput(ToolInput):
-    task_id: str  # compared with the task the dispatcher is running
-    source_class: Literal["handbook", "paper", "local"]
-    citation: Citation
-    claim: Claim
-    value: float | None = Field(default=None, allow_inf_nan=False)
-    unit: CardUnit | None = None
-    # Bounded like the operator's entry (vocab/card_checks.py); the rest is ``checked_card``'s.
-    variable: VariableId | None = None  # a catalog variable by its standard ID
-    conditions: Conditions = ()
-    crop_taxon: CropTaxon = ""
-    cultivar: Cultivar = ""
-    growth_stage: GrowthStage = ""
-    conditions_note: ConditionsNote = ""
-    # No ``calibrated`` here: a model cannot vouch for calibration. A proposed card is stored
-    # uncalibrated, and an operator attests it when verifying.
+ROLE = "literature"
+LITERATURE_SOURCE = "model:literature"  # cards and relations the literature agent proposed
 
 
 class ProposeRelationInput(ToolInput):
@@ -92,80 +55,29 @@ class ProposeRelationInput(ToolInput):
     reason: Reason  # stripped, 1-500 characters, the limit of the operator's own entry
 
 
-def _planner_task(deps: Deps, task_id: str, what: str) -> ResearchTask:
+def literature_task_of(deps: Deps, task_id: str, what: str) -> ResearchTask:
+    """The running task, named by the model as ``task_id``; it must be a literature task.
+    ``what`` completes "only a literature task may ..."."""
     task = require_bound(deps, task_id)
     if task.owner_role != ROLE:
         raise Denied(
             "scope",
-            f"only a planner task may propose {what}",
+            f"only a literature task may {what}",
             reason="wrong_task_kind",
             params={"task_kind": None},
         )
     return task
 
 
-def _check_may_propose(deps: Deps, data: ProposeCardInput) -> ResearchTask:
-    task = _planner_task(deps, data.task_id, "evidence cards")
-    if data.source_class == "local":
-        # A model cannot have taken a local measurement; such a card would also look trusted.
-        raise Denied(
-            "param",
-            "only an operator can record a local measurement as evidence; "
-            "propose a handbook or paper card",
-            reason="operator_only_evidence",
-            params={},
-        )
-    if deps.archive.evidence_count_from(task.id) >= MAX_PROPOSALS_PER_TASK:
-        raise Denied(
-            "quota",
-            f"a task may propose at most {MAX_PROPOSALS_PER_TASK} cards",
-            reason="quota_proposal_limit",
-            params={"max_proposals": MAX_PROPOSALS_PER_TASK},
-        )
-    return task
-
-
-def _unverified_card(data: ProposeCardInput) -> EvidenceCard:
-    return EvidenceCard(
-        id=new_id("evidence"),
-        source_class=data.source_class,
-        citation=data.citation,
-        claim=data.claim,
-        value=data.value,
-        unit=data.unit or None,
-        variable=data.variable,
-        conditions=data.conditions,
-        crop_taxon=data.crop_taxon,
-        cultivar=data.cultivar,
-        growth_stage=data.growth_stage,
-        conditions_note=data.conditions_note,
-        verified=False,
-        calibrated=False,
-    )
-
-
-def propose_card(deps: Deps, data: ProposeCardInput) -> dict:
-    task = _check_may_propose(deps, data)
-    card = checked_card(_unverified_card(data), deps.workflow.catalog)
-    deps.archive.add_evidence(card, source=SOURCE, task_id=task.id)
-    return {
-        "card_id": card.id,
-        "verified": False,
-        "calibrated": False,
-        "note": (
-            "stored unverified and uncalibrated; an operator must verify it, and attest its "
-            "calibration, before it counts as verified or calibrated"
-        ),
-    }
-
-
 def propose_evidence_relation(deps: Deps, data: ProposeRelationInput) -> dict:
-    task = _planner_task(deps, data.task_id, "evidence relations")
+    task = literature_task_of(deps, data.task_id, "propose evidence relations")
     request = RelationRequest(
         kind=data.kind, card_id=data.card_id, other_card_id=data.other_card_id, reason=data.reason
     )
     try:
-        record = propose_relation(deps.archive, request, task.id, task.project_id)
+        record = propose_relation(
+            deps.archive, request, task.id, task.project_id, source=LITERATURE_SOURCE
+        )
     except RelationRefused as error:
         raise as_denied(error) from error
     return {
@@ -185,27 +97,21 @@ def query_evidence_tool(deps: Deps) -> Tool:
     )
 
 
+def relation_tool(deps: Deps) -> Tool:
+    """The literature agent's relation proposal; reading web content takes it away."""
+    return Tool(
+        "propose_evidence_relation",
+        "Propose that card_id supersedes other_card_id (card_id is the newer card), that "
+        "the two contradict each other, or that card_id be retracted, with a reason grounded "
+        "in the sources, never a guess. It stays pending until an operator confirms it; "
+        "nothing changes before. Offered only until this run first reads a source. Pass the "
+        "literature task_id you are working on.",
+        ProposeRelationInput,
+        lambda d: propose_evidence_relation(deps, d),
+        writes=True,
+    )
+
+
 def build_evidence_tools(deps: Deps) -> list[Tool]:
-    return [
-        query_evidence_tool(deps),
-        Tool(
-            "propose_evidence_card",
-            "Store a source you read as an UNVERIFIED evidence card and get its id to cite in a "
-            "run sheet. You cannot verify a card or claim it is calibrated; an operator does "
-            "both. A local measurement cannot be proposed (only an operator records one): use "
-            "source_class handbook or paper. Pass the planner task_id you are working on.",
-            ProposeCardInput,
-            lambda d: propose_card(deps, d),
-            writes=True,
-        ),
-        Tool(
-            "propose_evidence_relation",
-            "Propose that card_id supersedes other_card_id (card_id is the newer card), that "
-            "the two contradict each other, or that card_id be retracted, with a reason grounded "
-            "in what you read, never a guess. It stays pending until an operator confirms it; "
-            "nothing changes before. Pass the planner task_id you are working on.",
-            ProposeRelationInput,
-            lambda d: propose_evidence_relation(deps, d),
-            writes=True,
-        ),
-    ]
+    """The planner's evidence tools: it reads cards and cites them, and proposes none."""
+    return [query_evidence_tool(deps)]
