@@ -192,9 +192,37 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 
 结算会把这次尝试标为 `failed`，并删除它的远端目录。要更大的上限，需要发布一个 `max_storage_gb` 更高的新模板版本。
 
+## 抓取被拒
+
+**你会看到。** 文献任务以 `needs_attention` 结束，原因是「ended without proposing an evidence card or reporting that no sources were found」，或者它的轨迹里 `fetch_source` 返回了一条写明原因的拒绝。文献 Agent 只通过 `fetch_source` 读网页，被拒的抓取不会存档任何东西。
+
+**系统已做的。** 每次拒绝都写明原因（拒绝的 `reason`，登记在 [`denial_codes.py`](../../../src/growbridge/denial_codes.py)，工作台里有中英文文案）。拒绝之后运行继续，可以换别的来源再试。网页服务器连主机名和媒体类型里都能夹带文字，所以拒绝只会复述模型传入网址里的主机（重定向选出的主机显示为 `redirect`），内容类型也只会从一份固定的常见类型里取；其他一律显示为 `unrecognised`。
+
+| 原因 | 含义 | 你可以做什么 |
+| --- | --- | --- |
+| `scheme_not_allowed` | 网址不是 `http` 或 `https`，或者带有用户名、密码。 | 没有办法：这类网址永远不抓。换一个来源另开任务。 |
+| `host_not_resolved` | 主机名解析不出任何地址。 | 检查拼写；网站可能已关闭或名字有误。稍后再试。 |
+| `address_not_public` | 主机或某次重定向解析到非公网地址（内网、回环、链路本地等）。 | 没有办法，这是设计：服务器从不抓内部地址。 |
+| `http_status` | 最终响应不是 200；`status` 给出状态码。 | 404 或 403 说明页面已不存在，或不让程序访问，换来源；5xx 可能是暂时的。 |
+| `too_many_redirects` | 重定向超过 5 次。 | 找到页面的最终地址，写进任务里。 |
+| `content_type_not_allowed` | 页面不是 HTML、纯文本或 PDF。 | 找该来源的文本版或 PDF 版。 |
+| `source_too_large` | 页面或文件超过大小上限（`max_source_bytes`，默认 20 MB）。 | 在 `[literature_limits]` 里调高上限，或换一份较短的来源。 |
+| `fetch_timeout` | 服务器没有及时响应。 | 稍后再试。 |
+| `fetch_failed` | 抓取的其他任何失败：网址格式错误、重定向没有目标、压缩数据损坏或种类不支持、连接失败。 | 再试一次；反复出现说明这个页面无法这样抓取。 |
+| `no_readable_text` | 页面里没有能读出的文字（空页面、依赖脚本的页面、扫描版 PDF）。 | 换来源或找文本版。 |
+| `pdf_unreadable` | PDF 读不出来：已损坏、加密、过于复杂，或者文本抽取子进程撞到了时间或内存上限。 | 换一个来源。 |
+| `literature_run_limit` | 这次运行已经抓满 `fetches_per_run`（15）次或搜满 `web_searches_per_run`（5）次；`tool` 和 `limit` 说明是哪一个。 | 在 `[literature_limits]` 里调高上限，或让任务更窄一些。 |
+| `page_out_of_range` | `read_source` 要的页码超过最后一页（`pages` 是总页数）。 | 没有办法：Agent 会重新读。 |
+| `source_not_read_in_run` | 某张卡或 `read_source` 指向本次运行没读过的来源。 | 没有办法：Agent 必须先抓取或检索。 |
+| `source_backend_failed` | 论文或网页搜索失败（OpenAlex 或网页搜索工具；`backend` 说明是哪个）。这不是抓取被拒。 | 检查服务器能否连到该服务，然后再试。 |
+
+如果所有工具都回答 `unavailable`，说明服务没有设置好：`literature_search` 是 `false`，或者来源存档缺失。
+
+**你做。** 在任务的轨迹或对话里读到拒绝，按上表处理，然后换一个更好的来源或另一个主题，另开一个文献任务。对这次运行确实提议出来的卡，核实也是你的事：打开工作台的证据页（`/workbench`，证据），文献卡在那里显示原句、来源地址、三项核对（`quote_found`、`value_in_quote`、`doi_matches`），以及下载存档原文的按钮（始终保存为文件，从不在页面里打开）；只有原句确实支持论断时才核实这张卡。在你核实之前，其他角色看不到它的任何文字。
+
 ## 模型运行出了问题：看它的轨迹
 
-**你会看到。** 某个模型任务（编排、规划、研究、审计）以 `needs_attention` 结束、给出了错误的答案，或者以你没想到的方式调用了工具，而日志里看不出原因。
+**你会看到。** 某个模型任务（编排、规划、研究、审计、文献）以 `needs_attention` 结束、给出了错误的答案，或者以你没想到的方式调用了工具，而日志里看不出原因。
 
 **系统已经做了。** 除非 `model_trace` 开着，否则什么也没记。配置里写 `model_trace = true` 后，每次模型角色运行写一个 JSONL 文件：`<data_dir>/model_traces/<YYYY-MM-DD>/<task_id>-<HHMMSS>-<4 位十六进制>.jsonl`（目录权限 0700，文件权限 0600）。文件第一行记下这次运行的设置，`token` 除外。轨迹写不进去时，运行不受影响。轨迹不是档案记录，见[数据、档案与可追溯性](Data-Archive-and-Traceability.md)。
 
@@ -212,7 +240,8 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 
 **已知限制。**
 
-- 会访问本机以外的工具直接返回当时记录的结果，处理函数不会运行（`lookup_crop_conditions`、`search_and_verify_sources`、`submit_compute_job`、`get_compute_job`、`fetch_compute_artifacts`）。`submit_compute_job` 和 `fetch_compute_artifacts` 写下的内容在重放里不会发生，所以之后读取这些内容的本地步骤可能显示不一致，而这并不是代码变了。
+- 会访问本机以外的工具直接返回当时记录的结果，处理函数不会运行（`search_papers`、`search_web`、`fetch_source`、`submit_compute_job`、`get_compute_job`、`fetch_compute_artifacts`）。`read_source` 不在其中：它真的运行，读的是已存档的来源。
+- 重放读的是原数据目录（配置或轨迹里记录的 `data_dir`）下的 `sources/`，只读，从不复制也从不写入。如果用 `--data-dir` 指向一份搬走或备份出来的副本，或者换一台机器重放，`sources/` 不会自己跟过去，要一起带上：否则 `read_source` 会显示一条 `unavailable` 的不一致，写明缺失文件的 sha256（不会崩溃，也不会写入任何东西）。复制数据目录时把 `sources/` 一起复制。`submit_compute_job` 和 `fetch_compute_artifacts` 写下的内容在重放里不会发生，所以之后读取这些内容的本地步骤可能显示不一致，而这并不是代码变了。
 - 恢复出来的备份不是受支持的来源：它没有 `archive/` 和 `agent_work/` 下的文件。
 - 重放不会改动来源数据库的内容，但 SQLite 读取一个正在使用的数据库时，可能在它旁边创建 `-wal` 和 `-shm` 附属文件。运行前副本保持逐字节不变。
 

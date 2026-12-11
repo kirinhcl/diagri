@@ -226,7 +226,7 @@ token = "REPLACE_WITH_AT_LEAST_24_CHARACTERS"
 data_dir = "/absolute/path/to/data"
 ```
 
-Minimal DiAGRI configuration with both entries, backups and the four model roles on their defaults.
+Minimal DiAGRI configuration with both entries, backups and the model roles on their defaults.
 
 ```toml
 device = "YOUR_SCANNED_ADDRESS"
@@ -245,6 +245,8 @@ backup_dir = "/absolute/path/to/backup"
 [roles.planner]
 
 [roles.researcher]
+
+[roles.literature]
 ```
 
 ## See also

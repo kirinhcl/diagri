@@ -192,9 +192,37 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 
 Settling marks the attempt `failed` and removes its remote directory. A larger limit needs a new template version with a higher `max_storage_gb`.
 
+## A fetch was refused
+
+**You see.** A literature task ended `needs_attention` with the reason "ended without proposing an evidence card or reporting that no sources were found", or its trace shows `fetch_source` answering with a denial that names a reason. The literature agent reads a page only through `fetch_source`, and a refused fetch archives nothing.
+
+**The system has.** Every refusal names its reason (the `reason` of the denial, registered in [`denial_codes.py`](../../../src/growbridge/denial_codes.py), with a text in the workbench in both languages). A run goes on after a refusal and may try another source. Because a web server can write words even within a host name or a media type, a refusal repeats a host only when it is the host of the address the agent passed (a host that a redirect chose is shown as `redirect`) and a content type only from a fixed list of common types; anything else is shown as `unrecognised`.
+
+| Reason | Meaning | What you can do |
+| --- | --- | --- |
+| `scheme_not_allowed` | The address is not `http` or `https`, or it carries a user name or password. | Nothing: this is never fetched. Ask for a task on another source. |
+| `host_not_resolved` | The host name did not resolve to any address. | Check the spelling; the site may be down or the name wrong. Try again later. |
+| `address_not_public` | The host, or a redirect, resolves to an address that is not public (private, loopback, link-local and similar). | Nothing, by design: the server never fetches an internal address. |
+| `http_status` | The final answer was not 200; `status` gives the code. | A 404 or 403 means the page is gone or closed to programs. Use another source; a 5xx may pass. |
+| `too_many_redirects` | More than 5 redirects. | Find the page's final address and name it in the task. |
+| `content_type_not_allowed` | The page is not HTML, plain text or PDF. | Find a text or PDF version of the source. |
+| `source_too_large` | The page or file is over the size limit (`max_source_bytes`, 20 MB by default). | Raise the limit in `[literature_limits]`, or use a shorter source. |
+| `fetch_timeout` | The server did not answer in time. | Try again later. |
+| `fetch_failed` | Any other failure of the fetch: a malformed address, a redirect without a target, a compressed answer that is broken or of an unsupported kind, a connection that failed. | Try again; if it repeats, the page cannot be fetched this way. |
+| `no_readable_text` | The page held no text that could be read (an empty page, a page that needs a script, a scanned PDF). | Use another source or a text version. |
+| `pdf_unreadable` | The PDF could not be read: damaged, encrypted, too complex, or its text extraction hit the time or memory cap of its child process. | Use another source. |
+| `literature_run_limit` | The run already made its `fetches_per_run` fetches (15) or `web_searches_per_run` searches (5); `tool` and `limit` say which. | Raise the limit in `[literature_limits]`, or ask for a narrower task. |
+| `page_out_of_range` | `read_source` asked for a page after the last (`pages` is the count). | Nothing: the agent reads again. |
+| `source_not_read_in_run` | A card or `read_source` named a source this run did not read. | Nothing: the agent must fetch or search first. |
+| `source_backend_failed` | A paper or web search failed (OpenAlex or the web search tool; `backend` says which). Not a fetch refusal. | Check that the server reaches the service, then try again. |
+
+If every tool answers `unavailable`, the service is not set up: `literature_search` is `false`, or the source store is missing.
+
+**You do.** Read the denial in the task's trace or in the conversation, apply the row above, and start a new literature task with a better source or a different topic. Verification of what the run did propose is yours too: open the evidence page of the workbench (`/workbench`, Evidence), where a literature card shows its quote, the source address, the three checks (`quote_found`, `value_in_quote`, `doi_matches`) and a button to download the archived source (always as a file, never opened in the page), and verify the card only when the quote supports the claim. Until you do, the other roles see none of its words.
+
 ## A model run went wrong: use its trace
 
-**You see.** A model task (orchestrator, planner, researcher, auditor) ended `needs_attention`, gave a wrong answer or called a tool in a way you did not expect, and the log does not say why.
+**You see.** A model task (orchestrator, planner, researcher, auditor, literature) ended `needs_attention`, gave a wrong answer or called a tool in a way you did not expect, and the log does not say why.
 
 **The system has.** Nothing, unless `model_trace` was on. With `model_trace = true` in the configuration, each model role run writes one JSONL file, `<data_dir>/model_traces/<YYYY-MM-DD>/<task_id>-<HHMMSS>-<4 hex>.jsonl` (directories mode 0700, files mode 0600). Its first line records the run's settings, all but the `token`. A failure to write a trace never changes the run. The trace is not an archive record: see [Data, archive and traceability](Data-Archive-and-Traceability.md).
 
@@ -212,7 +240,8 @@ Settling marks the attempt `failed` and removes its remote directory. A larger l
 
 **Known limitations.**
 
-- Tools that reach outside the machine return their recorded result and their handlers do not run (`lookup_crop_conditions`, `search_and_verify_sources`, `submit_compute_job`, `get_compute_job`, `fetch_compute_artifacts`). What `submit_compute_job` and `fetch_compute_artifacts` write does not happen in a replay, so a later local step that reads their output can show a difference that is not a change in the code.
+- Tools that reach outside the machine return their recorded result and their handlers do not run (`search_papers`, `search_web`, `fetch_source`, `submit_compute_job`, `get_compute_job`, `fetch_compute_artifacts`). `read_source` is not one of them: it runs for real, against the archived sources.
+- The replay reads the original data directory's `sources/` (the configured or recorded `data_dir`), read-only, and never copies or writes it. Replay with `--data-dir` pointing at a moved or backed-up copy, or on another machine, and `sources/` is not there unless you carried it along: `read_source` then shows an `unavailable` difference that names the sha256 of the missing file (no crash, nothing written). Copy `sources/` together with the data directory. What `submit_compute_job` and `fetch_compute_artifacts` write does not happen in a replay, so a later local step that reads their output can show a difference that is not a change in the code.
 - A restored backup is not a supported source: it has no files under `archive/` and `agent_work/`.
 - The replay does not change the database contents of its source, but SQLite may create `-wal` and `-shm` side files next to a live database it reads. A pre-run copy stays byte-identical.
 

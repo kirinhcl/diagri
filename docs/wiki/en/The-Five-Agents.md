@@ -10,22 +10,23 @@ This page is for readers who want to know what each agent is allowed to do, and 
 
 | Agent | Kind | In one line |
 | --- | --- | --- |
-| Orchestrator | model role | Turns a goal into research tasks for the other two model roles. |
+| Orchestrator | model role | Turns a goal into research tasks for the other model roles. |
 | Planner | model role | Drafts run sheets and checks them. |
 | Researcher | model role | Freezes data, analyzes it and publishes the report. |
 | Auditor | model role | Reads a stage's records, compares them with the run sheet and files advisory findings. |
+| Literature | model role | Searches papers and the web, archives what it reads, and proposes evidence cards whose quote is found in the archived text. |
 | Executor | deterministic program | Carries out the approved run sheet on the device. |
 | Observer and notifier | deterministic program | Watches readings and health, raises alerts, sends notifications. |
 
-Four of the agents are model roles and two are programs. The split follows one rule: a model may reason, but only a program with fixed behavior may act on the device. The same inputs always give the same action, so the action can be tested. The split is enforced in code, not in the prompts.
+Five of the seven agents are model roles and two are programs. The split follows one rule: a model may reason, but only a program with fixed behavior may act on the device. The same inputs always give the same action, so the action can be tested. The split is enforced in code, not in the prompts.
 
-## Rules shared by the four model roles
+## Rules shared by the five model roles
 
 - **A fixed tool list.** `ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py) names the tools of each role. The configuration (`roles.<name>.tools`) can only narrow it. `build_role_tools` in [`agents/handlers.py`](../../../src/growbridge/agents/handlers.py) refuses to build a tool set that differs from the list.
 - **No control tool, by name.** `CONTROL_TOOLS` lists stage and device tool names such as `start_approved_stage`, `approve_run_sheet`, `set_light` and `run_pump`. Asking for one is `Denied("model_role")`, and no handler exists for any of them.
 - **Identity from the server.** Every handler acts as `Actor(kind="model", id=<role>)`. The workflow service refuses that kind for approving, starting, pausing, resuming, stopping and taking over ([`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)). Tool inputs forbid unknown fields, so a model that adds `"approved": true` gets a validation error.
 - **Tool output is data.** Every tool result goes back to the model inside a `tool_result_data` block marked as untrusted ([`agents/loop.py`](../../../src/growbridge/agents/loop.py)).
-- **Reading the web costs the write tools.** After a tool flagged `reads_web` has run, the tools flagged `writes` or `sandbox` disappear for the rest of that run. Web text may carry instructions, so a run that has read it can no longer write anything.
+- **Reading the web costs the write tools.** After a tool flagged `reads_web` has run, the tools flagged `writes` or `sandbox` disappear for the rest of that run. Web text may carry instructions, so a run that has read it can no longer write anything. The one exception is the literature agent's two `quarantined_write` tools, described in its section below.
 
 An example. A planner's draft carries the note "approved by the operator". Nothing happens. An approval is an `Approval` record written by `WorkflowService.approve`, which accepts only an operator who re-authenticated within the last 300 seconds (`REAUTH_SECONDS`).
 
@@ -37,7 +38,7 @@ The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/rol
 
 **May read.** Only inside the project of the task it is running: tasks, round state and stage states (`get_project_state`). The state and recent history of one stage (`get_run_status`). The state and artifact ids of the running task and the tasks delegated below it (`get_task_status`). A registered text artifact of a task of the project, checked against its recorded digest (`read_artifact`). One earlier round of the project in full: its report, the decisions people made and the device's episodes while it ran (`read_round_history`, every role). Every task record also carries a `history`, computed by the server: the project's closed rounds (a report that was invalidated by a correction, or that read a holdout, shows only its label), the device's recurring problems and recent episodes, and the notes people wrote about the device. It is background and never changes how a role judges the current stage.
 
-**May do.** Create a task for the planner or the researcher (`create_research_task`, `delegate_task`). It cannot write or file a run sheet: run sheets come only from the planner, so the design checks and the treatment check are never skipped.
+**May do.** Create a task for the planner, the researcher or the literature agent (`create_research_task`, `delegate_task`). A task may list up to 5 task ids of its project in `depends_on`: it is held back until every one of them has ended (done, needs attention, needs review or ended, `ENDED_STATES` in [`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)), and is then told which cards each one proposed. A dependency that never ends holds the task until its own deadline, with no alert of its own. Asking for a literature task on a server with `literature_search = false` is refused. It cannot write or file a run sheet: run sheets come only from the planner, so the design checks and the treatment check are never skipped.
 
 **Can never.** Approve a run sheet, control a stage or write to the device. Create a project, a research protocol or a round: those methods accept only an operator or workflow identity.
 
@@ -49,7 +50,7 @@ The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/rol
 
 **For.** Turn a research goal into a run sheet that the device can carry out and an operator can review.
 
-**May read.** Sensors, channels and level ranges (`get_device_capabilities`). Snapshots and measurement counts of an earlier experiment of its own project (`find_prior_runs`). Web search results (`lookup_crop_conditions`, `search_and_verify_sources`); the runtime wires no search backend, so both return `unavailable` today.
+**May read.** Sensors, channels and level ranges (`get_device_capabilities`). Snapshots and measurement counts of an earlier experiment of its own project (`find_prior_runs`). It has no web tools: the evidence cards it cites come from `query_evidence`, and the literature agent finds new ones.
 
 **May do.** Check a saved protocol's design (`check_experimental_design`). Estimate the number of blocks or units (`estimate_sample_size`). Validate a run sheet without saving it (`validate_run_sheet`). File a run-sheet draft (`save_plan_draft`): the stage becomes `pending_review` and waits for an operator. The draft must apply the treatment the protocol allocates to the round: each channel level the treatment names is host-controlled and set by timed actions (0 is allowed, for nights). A `retained_level` alone applies nothing; it is only the state kept while the stage is paused. The context tells the planner each round's `protocol_round` and `treatment` ([`planning/treatment.py`](../../../src/growbridge/planning/treatment.py)). A run sheet is the only thing this tool saves. Search the evidence cards (`query_evidence`; each card says whether it is verified) and propose a new one (`propose_evidence_card`) to cite in a run sheet. A card may name a catalog variable, applicability ranges, a crop, a cultivar and a growth stage; it is checked against the catalog like an operator's. A proposal is always stored **unverified**, with `model:planner` and the running task as its source, whatever the input says; the card id is made by the server and one task may propose 20 cards at most. A planner that has read web content loses this write tool for the rest of the run, so it proposes before it searches. It may also propose that a card supersedes or contradicts another, or retracts itself (`propose_evidence_relation`, at most 10 per task, with a reason it read rather than guessed). The proposal stays pending: it changes no card until an operator confirms it.
 
@@ -82,6 +83,29 @@ The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/rol
 **Can never.** Change a run sheet. Run code outside the sandbox: on macOS, and on Linux with bubblewrap, the sandbox has no network and cannot read the home or data directory; where neither is usable the tool refuses with `sandbox_unavailable`. Decide that its own result is confirmatory: the flags it may pass can only make the label stricter.
 
 **Code.** [`agents/handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py), `agents/handlers_report.py`, [`research/`](../../../src/growbridge/research/). The method is explained on [Research methodology](Research-Methodology.md).
+
+## Literature agent
+
+**For.** Find published evidence on a question of a task, and propose it as evidence cards that an operator can check against the source. It reads papers and handbook-type pages; it never writes a run sheet or a protocol.
+
+**May read.** The evidence cards its project may see (`query_evidence`) and one earlier round (`read_round_history`). Paper records from OpenAlex (`search_papers`). Web search results, as addresses, titles and page ages only (`search_web`, Anthropic's web search tool). The text of a public web page or PDF (`fetch_source`) and its further pages (`read_source`). Everything it reads is archived first in a content-addressed store, `<data_dir>/sources/<sha256>`, so the text a card rests on can be shown later.
+
+**May do.** Two write tools stay open to it after it has read the web; every other role loses its write tools then (see above), and these two are the only tools in the system marked to be the exception (`quarantined_write`), with a test that locks the list:
+
+| Tool | What it does |
+| --- | --- |
+| `propose_evidence_card` | Stores an unverified card. It must give the `source_id` of a source this run read, and a `quote` of 20 to 600 characters that is found in that source's archived text (letter case, spacing, line-break hyphens, quote marks and dashes made uniform first). Otherwise it is refused with `quote_not_in_source`, `quote_too_short` or `source_not_read_in_run`. A card also records three checks: `quote_found`, `value_in_quote` and `doi_matches`. |
+| `report_no_sources` | Records that searching found no usable source on the given topics, with the search queries of the run. It is refused with `no_search_in_run` before a search has returned. |
+
+It can also propose that a card supersedes, contradicts or retracts another (`propose_evidence_relation`), but only until its first search or fetch returns; the proposal stays pending until an operator confirms it. A run counts as finished when it proposed one card or reported no sources; otherwise its task goes to `needs_attention`.
+
+**Limits of one run.** At most 40 model calls and 600 seconds (`LITERATURE_MAX_CALLS`, `LITERATURE_MAX_SECONDS` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py); a `[roles.literature]` entry replaces them). At most 5 web searches and 15 fetches (`literature_limits`, see the [configuration reference](Configuration-Reference.md#literaturelimits-fields)); a call past a limit is refused with `literature_run_limit` and the run goes on. Each web search is also charged to the project's cost budget. A fetch takes only `http` and `https` addresses that resolve to public addresses, follows at most 5 redirects, and stops at 20 MB; the reasons it can refuse are listed in the [runbook](Troubleshooting-Runbook.md#a-fetch-was-refused).
+
+**What the other roles see.** Until an operator verifies a literature card, `query_evidence` shows every other role only its structured fields: value, the unit when the catalog knows it, the applicability range, growth stage, variable, the three check results, `has_doi`, `has_archived_source` and `free_text_hidden`. It shows no claim, citation, quote, DOI string or source address, because those are words a web page chose. After verification the card reads like any other, with its DOI. The literature agent does not talk to the orchestrator either: its follow-up is written by code (counts, card ids, topics for which no source was found), never in the model's words, and the orchestrator's history leaves its replies out.
+
+**Can never.** Verify a card, or confirm a relation: operators do that, on the evidence page of the workbench, which shows the quote, the source address (a link only for an `http` or `https` address, opened without a referrer; anything else is plain text), the three checks and a download of the archived source (always an attachment, never shown inline). Write a run sheet or a protocol. Control a stage or the device. Search without the service: with `literature_search = false` its tools answer `unavailable`, and the orchestrator cannot create a literature task.
+
+**Code.** [`agents/handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py), `agents/literature_cards.py`, `agents/evidence_query.py` (what other roles see), [`literature/`](../../../src/growbridge/literature/) (OpenAlex, web search, fetcher, text extraction, the source store and the quote check), the `LITERATURE` role in [`agents/roles.py`](../../../src/growbridge/agents/roles.py).
 
 ## How a task passes from one role to another
 
@@ -122,8 +146,9 @@ The final reply of an auditor run is stored as a conversation entry under the ro
 
 | Limit | Where | What happens at the limit |
 | --- | --- | --- |
-| Calls and cost per project, shared by all four roles | `CallBudget` in [`agents/budget.py`](../../../src/growbridge/agents/budget.py) | Each model call is reserved before it is made. `Denied("budget")`; the task goes to `needs_attention`. |
+| Calls and cost per project, shared by all five roles | `CallBudget` in [`agents/budget.py`](../../../src/growbridge/agents/budget.py) | Each model call is reserved before it is made. `Denied("budget")`; the task goes to `needs_attention`. |
 | 8 model calls per audit run (default, auditor only) | `RoleModel(max_calls=8)`, set in `runtime_agents.py` | The run stops; the audit task goes to `needs_attention`. |
+| 40 model calls and 600 seconds per literature run (default, literature only) | `RoleModel(max_calls=40, max_seconds=600)`, set in `runtime_agents.py` | The run stops (`time_limit` for the clock). A run stopped by the clock after it proposed a card or reported no sources counts as finished; any other stop moves the task to `needs_attention`. |
 | 20 model turns per run | `max_turns` in `run_agent` | The task goes to `needs_attention`. |
 | Delegation depth, 2 by default | `Budget.max_delegation_depth`, checked by `TaskBoard.create` | The new task is refused with `Denied("budget")`. |
 | One run per trigger | `dispatch_claims` | The task is not run again. |

@@ -146,6 +146,7 @@ The code is `Backups` in [`runtime_backup.py`](../../../src/growbridge/runtime_b
 What the backup does **not** cover:
 
 - Snapshot folders, report files and confirmatory run folders. A restored database still knows their digests and can tell whether a file is intact. It cannot bring the file back.
+- `sources/`, the literature agent's archive of the pages, PDFs and paper records it read (`<data_dir>/sources/<sha256>`). The database keeps each file's sha256, so damage to a file can be found; a file that is lost cannot be restored from the database. The deploy script sends code only and does not touch the data directory.
 - The legacy `growbridge.sqlite3`. Samples that were already ingested are in `archive.sqlite3`; rows not yet ingested are lost.
 - Images. The code stores none.
 - The configuration file and `host_id`.
@@ -155,7 +156,7 @@ After a restore, stop the daemon and run `growbridge recovery bump --reason ...`
 
 ## Model traces and pre-run copies are not evidence
 
-With `model_trace` on, each model role run writes a trace under `<data_dir>/model_traces`, and the dev workbench with `--trace` also writes a pre-run copy of the data directory next to it. Both are debugging aids. They are not part of the archive, not in a snapshot, a report or the training-dataset export, and not in a backup. Nothing in a report or a claim may cite them as a source, and replaying a trace proves nothing about the experiment: it only shows whether the current code behaves as it did. The research record is what the sections above describe. Traces hold prompts and web content in clear text and are never deleted automatically; see [A model run went wrong: use its trace](Troubleshooting-Runbook.md#a-model-run-went-wrong-use-its-trace).
+With `model_trace` on, each model role run writes a trace under `<data_dir>/model_traces`, and the dev workbench with `--trace` also writes a pre-run copy of the data directory next to it. Both are debugging aids. They are not part of the archive, not in a snapshot, a report or the training-dataset export, and not in a backup. Neither a replay nor a pre-run copy copies `sources/`: a replay reads the original data directory's `sources/` read-only, so one made from a moved or backed-up copy, or on another machine, needs `sources/` carried along (see the runbook link below). Nothing in a report or a claim may cite them as a source, and replaying a trace proves nothing about the experiment: it only shows whether the current code behaves as it did. The research record is what the sections above describe. Traces hold prompts and web content in clear text and are never deleted automatically; see [A model run went wrong: use its trace](Troubleshooting-Runbook.md#a-model-run-went-wrong-use-its-trace).
 
 ## Where the code differs from the architecture document
 

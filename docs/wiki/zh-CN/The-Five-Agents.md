@@ -10,22 +10,23 @@
 
 | Agent | 类型 | 一句话 |
 | --- | --- | --- |
-| 编排 Agent | 模型角色 | 把目标变成研究任务，交给另外两个模型角色。 |
+| 编排 Agent | 模型角色 | 把目标变成研究任务，交给其他模型角色。 |
 | 计划 Agent | 模型角色 | 起草运行单并做校验。 |
 | 研究 Agent | 模型角色 | 冻结数据、做分析、发布报告。 |
 | 监察 Agent | 模型角色 | 读取阶段的记录，与运行单对照，提出建议性的发现。 |
+| 文献 Agent | 模型角色 | 检索论文和网页，存档读到的内容，提议证据卡，卡上的原句必须能在存档文本里找到。 |
 | 执行 Agent | 确定性程序 | 在设备上执行已批准的运行单。 |
 | 观察与通知 Agent | 确定性程序 | 监视读数和运行健康，发出告警和通知。 |
 
-六个 Agent 中四个是模型角色，两个是程序。这样划分只依据一条规则：模型可以推理，但能对设备动手的只能是行为固定的程序。同样的输入总是得到同样的动作，所以这些动作可以测试。这条界线靠代码执行，不靠提示词。
+七个 Agent 中五个是模型角色，两个是程序。这样划分只依据一条规则：模型可以推理，但能对设备动手的只能是行为固定的程序。同样的输入总是得到同样的动作，所以这些动作可以测试。这条界线靠代码执行，不靠提示词。
 
-## 四个模型角色共用的规则
+## 五个模型角色共用的规则
 
 - **工具清单是固定的。** [`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS` 列出每个角色的工具。配置项（`roles.<name>.tools`）只能在清单内再做缩减。实际装配的工具与清单不一致时，[`agents/handlers.py`](../../../src/growbridge/agents/handlers.py) 的 `build_role_tools` 直接报错。
 - **控制类工具按名字拒绝。** `CONTROL_TOOLS` 列出了控制阶段和设备的工具名，例如 `start_approved_stage`、`approve_run_sheet`、`set_light`、`run_pump`。请求其中任何一个都会得到 `Denied("model_role")`，而且这些工具根本没有对应的处理函数。
 - **身份由服务端给定。** 每个处理函数都以 `Actor(kind="model", id=<角色>)` 的身份行事。审批、启动、暂停、续跑、停止和接管，工作流服务一概拒绝这种身份（[`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)）。工具输入不允许出现未定义的字段，模型多写一个 `"approved": true` 只会得到校验错误。
 - **工具输出只是数据。** 每个工具结果都包在标明「不可信」的 `tool_result_data` 块里再交还给模型（[`agents/loop.py`](../../../src/growbridge/agents/loop.py)）。
-- **读过网页，就失去写入类工具。** 标记为 `reads_web` 的工具一旦执行，本次运行余下的时间里，标记为 `writes` 或 `sandbox` 的工具全部消失。网页文字里可能夹带指令，所以读过网页的这次运行不能再写任何东西。
+- **读过网页，就失去写入类工具。** 标记为 `reads_web` 的工具一旦执行，本次运行余下的时间里，标记为 `writes` 或 `sandbox` 的工具全部消失。网页文字里可能夹带指令，所以读过网页的这次运行不能再写任何东西。唯一的例外是文献 Agent 的两个 `quarantined_write` 工具，见下文它自己的一节。
 
 举个例子。计划 Agent 在草稿的备注里写上「操作员已批准」，什么都不会发生。审批是 `WorkflowService.approve` 写下的一条 `Approval` 记录，它只接受最近 300 秒内（`REAUTH_SECONDS`）重新认证过的操作员。
 
@@ -37,7 +38,7 @@
 
 **能读。** 只限正在运行的任务所在的项目：任务、轮次状态和各阶段状态（`get_project_state`）；某个阶段的状态和最近的历史（`get_run_status`）；正在运行的任务和它下面委派出去的任务的状态和产物编号（`get_task_status`）；已登记的文本产物，读取时核对登记的摘要（`read_artifact`）；本项目以前某一轮的完整记录：报告、人做的决定和该轮运行期间设备上的经历（`read_round_history`，所有角色都有）。每个任务记录还带一个服务端算出的 `history`：本项目已结束的轮次（被更正弄成依赖失效、或用过保留集的报告只给标签）、设备反复出现的问题和最近的经历，以及人写的设备日志。它只是背景，不改变角色对当前阶段的判断。
 
-**能做。** 给计划 Agent 或研究 Agent 创建任务（`create_research_task`、`delegate_task`）。它不能编写或提交运行单：运行单只来自计划 Agent，这样设计检查和处理检查都不会被跳过。
+**能做。** 给计划 Agent、研究 Agent 或文献 Agent 创建任务（`create_research_task`、`delegate_task`）。一个任务可以在 `depends_on` 里列出本项目最多 5 个任务的编号：它要等其中每一个都结束（完成、需要关注、需要审阅或已结束，即 [`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py) 的 `ENDED_STATES`）才会开始，开始时会被告知每个前置任务提议了哪些卡。一个永远不结束的前置任务会让它一直等到自己的截止时间，期间没有专门的告警。服务器上 `literature_search = false` 时，请求创建文献任务会被拒绝。它不能编写或提交运行单：运行单只来自计划 Agent，这样设计检查和处理检查都不会被跳过。
 
 **绝对做不了。** 批准运行单、控制阶段、写设备。创建项目、研究协议或轮次也不行，这些方法只接受操作员或工作流身份。
 
@@ -49,7 +50,7 @@
 
 **做什么用。** 把研究目标变成一份设备做得到、操作员审得了的运行单。
 
-**能读。** 传感器、通道和档位范围（`get_device_capabilities`）；本项目以往实验的快照和测量条数（`find_prior_runs`）；联网搜索结果（`lookup_crop_conditions`、`search_and_verify_sources`）。运行时没有接入搜索后端，所以这两个工具目前都返回 `unavailable`。
+**能读。** 传感器、通道和档位范围（`get_device_capabilities`）；本项目以往实验的快照和测量条数（`find_prior_runs`）；它没有联网工具：它引用的证据卡来自 `query_evidence`，新的卡由文献 Agent 去找。
 
 **能做。** 检查已保存协议的实验设计（`check_experimental_design`）；估算需要的区组数或单位数（`estimate_sample_size`）；校验运行单但不保存（`validate_run_sheet`）；提交运行单草稿（`save_plan_draft`），阶段随之进入 `pending_review`，等操作员处理。草稿必须执行协议分配给本轮的处理：处理里给出档位的每个通道都要由主机控制，并用定时动作设到这个档位（允许设为 0，比如夜间）。只写 `retained_level` 不算执行，它只是阶段暂停时保持的状态。上下文会告诉计划 Agent 每一轮的 `protocol_round` 和 `treatment`（[`planning/treatment.py`](../../../src/growbridge/planning/treatment.py)）。这个工具能保存的只有运行单。搜索证据卡（`query_evidence`，每张卡都标明是否已核实），并提议新卡（`propose_evidence_card`）以便在运行单里引用。卡可以带目录变量、适用范围、作物、品种和生长期，按目录检查，和操作员录入的卡一样。不管输入怎么写，提议都存成**未核实**，来源记为 `model:planner` 和正在运行的任务；卡 ID 由服务器生成，一个任务最多提议 20 张。读过网页内容的计划 Agent 在这次运行的剩余时间里就没有这个写入工具了，所以要先提议、再搜索。它还可以提议一张卡取代或反驳另一张卡，或撤回自己（`propose_evidence_relation`，每个任务最多 10 条，理由要来自它读到的内容而不是猜测）。提议保持待定：操作员确认之前，不改变任何卡。
 
@@ -82,6 +83,29 @@
 **绝对做不了。** 修改运行单。在沙箱之外运行代码：macOS 和装了 bubblewrap 的 Linux 上的沙箱不能联网，也读不到用户主目录和数据目录；两者都不可用时，工具直接以 `sandbox_unavailable` 拒绝。自行认定结果是确认性的：它能传入的标记只会让结论等级更严，不会更松。
 
 **代码。** [`agents/handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、`agents/handlers_report.py`、[`research/`](../../../src/growbridge/research/)。方法上的道理见[科研方法](Research-Methodology.md)。
+
+## 文献 Agent
+
+**做什么用。** 为任务里的问题找已发表的证据，并把它们提议为证据卡，让操作员能对照原文核实。它读论文和手册类网页；从不编写运行单或研究协议。
+
+**能读。** 本项目可见的证据卡（`query_evidence`）和以往的一个轮次（`read_round_history`）。OpenAlex 的论文记录（`search_papers`）。网页搜索结果，只有网址、标题和网页时间（`search_web`，Anthropic 的网页搜索工具）。公开网页或 PDF 的正文（`fetch_source`）及其后续页（`read_source`）。读到的一切都先存进按内容寻址的存档 `<data_dir>/sources/<sha256>`，这样日后能出示一张卡所依据的原文。
+
+**能做。** 它读过网页之后，仍保留两个写入类工具；其他角色此时都会失去写入类工具（见上文）。这两个工具是全系统仅有的、被标记为例外（`quarantined_write`）的工具，有测试锁定这份清单：
+
+| 工具 | 作用 |
+| --- | --- |
+| `propose_evidence_card` | 存下一张未核实的卡。必须给出本次运行读过的来源的 `source_id`，以及 20 到 600 个字符的 `quote`，且这段原句能在该来源的存档文本里找到（先统一字母大小写、空白、行尾连字符、引号和破折号）。否则被拒绝，拒绝原因是 `quote_not_in_source`、`quote_too_short` 或 `source_not_read_in_run`。卡上还记录三项核对：`quote_found`、`value_in_quote`、`doi_matches`。 |
+| `report_no_sources` | 记下对给定主题的检索没有找到可用来源，并附上本次运行发出的检索词。在任何一次检索返回之前调用，会被拒绝，原因是 `no_search_in_run`。 |
+
+它还可以提议某张卡取代、反驳或撤回另一张卡（`propose_evidence_relation`），但只能在它第一次检索或抓取返回之前；提议一直待定，直到操作员确认。运行提议了一张卡，或报告了没有来源，就算完成；否则任务转到 `needs_attention`。
+
+**一次运行的上限。** 最多 40 次模型调用和 600 秒（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`；`[roles.literature]` 条目会替换它们）。最多 5 次网页搜索和 15 次抓取（`literature_limits`，见[配置参考](Configuration-Reference.md#literaturelimits-字段)）；超出上限的调用被拒绝，原因是 `literature_run_limit`，运行继续。每次网页搜索另计入项目的费用预算。抓取只接受解析到公网地址的 `http` 和 `https` 网址，最多跟随 5 次重定向，上限 20 MB；可能被拒绝的原因列在[故障排查手册](Troubleshooting-Runbook.md#抓取被拒)里。
+
+**其他角色看到什么。** 在操作员核实一张文献卡之前，`query_evidence` 对其他每个角色只显示它的结构化字段：数值、目录认得的单位、适用范围、生长阶段、变量、三项核对结果、`has_doi`、`has_archived_source` 和 `free_text_hidden`。不显示论断、引文、原句、DOI 字符串和来源地址，因为这些都是网页自己写的文字。核实之后，这张卡与其他卡一样显示，并带有 DOI。文献 Agent 也不直接对编排 Agent 说话：它的后续通知由代码写出（数量、卡的编号、没有找到来源的主题），绝不用模型的原话，编排 Agent 的历史里也不含文献 Agent 的回复。
+
+**绝对做不了。** 核实证据卡、确认证据关系：这是操作员在工作台的证据页上做的，那里显示原句、来源地址（只有 `http` 或 `https` 地址才是链接，打开时不带 referrer，其他一律是纯文字）、三项核对，以及存档原文的下载（始终是附件，从不在页面内直接显示）。编写运行单或研究协议。控制阶段或设备。没有服务时检索：`literature_search = false` 时它的工具回答 `unavailable`，编排 Agent 也无法创建文献任务。
+
+**代码。** [`agents/handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、`agents/literature_cards.py`、`agents/evidence_query.py`（其他角色看到的内容）、[`literature/`](../../../src/growbridge/literature/)（OpenAlex、网页搜索、抓取、文本抽取、来源存档和原句核对）、[`agents/roles.py`](../../../src/growbridge/agents/roles.py) 里的 `LITERATURE` 角色。
 
 ## 任务怎样从一个角色交到另一个角色
 
@@ -122,8 +146,9 @@
 
 | 限制 | 位置 | 到达上限时 |
 | --- | --- | --- |
-| 每个项目的调用次数和费用，四个角色共用 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py) 的 `CallBudget` | 每次模型调用之前先预留额度。额度不够时得到 `Denied("budget")`，任务转到 `needs_attention`。 |
+| 每个项目的调用次数和费用，五个角色共用 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py) 的 `CallBudget` | 每次模型调用之前先预留额度。额度不够时得到 `Denied("budget")`，任务转到 `needs_attention`。 |
 | 每次监察运行 8 次模型调用（默认，仅监察 Agent） | `RoleModel(max_calls=8)`，在 `runtime_agents.py` 中设置 | 运行中止，监察任务转到 `needs_attention`。 |
+| 每次文献运行 40 次模型调用和 600 秒（默认，仅文献 Agent） | `RoleModel(max_calls=40, max_seconds=600)`，在 `runtime_agents.py` 中设置 | 运行中止（时间到点是 `time_limit`）。已经提议了卡或报告了没有来源之后因时间到点而中止，算作完成；其他情形的中止把任务转到 `needs_attention`。 |
 | 每次运行最多 20 轮模型调用 | `run_agent` 的 `max_turns` | 任务转到 `needs_attention`。 |
 | 委派深度，默认 2 | `Budget.max_delegation_depth`，由 `TaskBoard.create` 检查 | 新任务被拒绝，拒绝码是 `budget`。 |
 | 每个触发事件只运行一次 | `dispatch_claims` | 任务不会再次运行。 |

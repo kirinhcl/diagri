@@ -226,7 +226,7 @@ token = "REPLACE_WITH_AT_LEAST_24_CHARACTERS"
 data_dir = "/absolute/path/to/data"
 ```
 
-最小的 DiAGRI 配置：两个入口、备份，以及四个都用默认值的模型角色。
+最小的 DiAGRI 配置：两个入口、备份，以及都用默认值的模型角色。
 
 ```toml
 device = "YOUR_SCANNED_ADDRESS"
@@ -245,6 +245,8 @@ backup_dir = "/absolute/path/to/backup"
 [roles.planner]
 
 [roles.researcher]
+
+[roles.literature]
 ```
 
 ## 另见
