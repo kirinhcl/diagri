@@ -34,7 +34,7 @@
 
 ## 编排 Agent
 
-**做什么用。** 用户目标的统一入口。判断用户想做什么，创建研究任务，交给计划 Agent 或研究 Agent，并把校验通过的运行单提交审阅。
+**做什么用。** 用户目标的统一入口。判断用户想做什么，创建研究任务，交给计划 Agent、研究 Agent 或文献 Agent，并把校验通过的运行单提交审阅。
 
 **能读。** 只限正在运行的任务所在的项目：任务、轮次状态和各阶段状态（`get_project_state`）；某个阶段的状态和最近的历史（`get_run_status`）；正在运行的任务和它下面委派出去的任务的状态和产物编号（`get_task_status`）；已登记的文本产物，读取时核对登记的摘要（`read_artifact`）；本项目以前某一轮的完整记录：报告、人做的决定和该轮运行期间设备上的经历（`read_round_history`，所有角色都有）。每个任务记录还带一个服务端算出的 `history`：本项目已结束的轮次（被更正弄成依赖失效、或用过保留集的报告只给标签）、设备反复出现的问题和最近的经历，以及人写的设备日志。它只是背景，不改变角色对当前阶段的判断。
 
@@ -52,7 +52,7 @@
 
 **能读。** 传感器、通道和档位范围（`get_device_capabilities`）；本项目以往实验的快照和测量条数（`find_prior_runs`）；它没有联网工具：它引用的证据卡来自 `query_evidence`，新的卡由文献 Agent 去找。
 
-**能做。** 检查已保存协议的实验设计（`check_experimental_design`）；估算需要的区组数或单位数（`estimate_sample_size`）；校验运行单但不保存（`validate_run_sheet`）；提交运行单草稿（`save_plan_draft`），阶段随之进入 `pending_review`，等操作员处理。草稿必须执行协议分配给本轮的处理：处理里给出档位的每个通道都要由主机控制，并用定时动作设到这个档位（允许设为 0，比如夜间）。只写 `retained_level` 不算执行，它只是阶段暂停时保持的状态。上下文会告诉计划 Agent 每一轮的 `protocol_round` 和 `treatment`（[`planning/treatment.py`](../../../src/growbridge/planning/treatment.py)）。这个工具能保存的只有运行单。搜索证据卡（`query_evidence`，每张卡都标明是否已核实），并提议新卡（`propose_evidence_card`）以便在运行单里引用。卡可以带目录变量、适用范围、作物、品种和生长期，按目录检查，和操作员录入的卡一样。不管输入怎么写，提议都存成**未核实**，来源记为 `model:planner` 和正在运行的任务；卡 ID 由服务器生成，一个任务最多提议 20 张。读过网页内容的计划 Agent 在这次运行的剩余时间里就没有这个写入工具了，所以要先提议、再搜索。它还可以提议一张卡取代或反驳另一张卡，或撤回自己（`propose_evidence_relation`，每个任务最多 10 条，理由要来自它读到的内容而不是猜测）。提议保持待定：操作员确认之前，不改变任何卡。
+**能做。** 检查已保存协议的实验设计（`check_experimental_design`）；估算需要的区组数或单位数（`estimate_sample_size`）；校验运行单但不保存（`validate_run_sheet`）；提交运行单草稿（`save_plan_draft`），阶段随之进入 `pending_review`，等操作员处理。草稿必须执行协议分配给本轮的处理：处理里给出档位的每个通道都要由主机控制，并用定时动作设到这个档位（允许设为 0，比如夜间）。只写 `retained_level` 不算执行，它只是阶段暂停时保持的状态。上下文会告诉计划 Agent 每一轮的 `protocol_round` 和 `treatment`（[`planning/treatment.py`](../../../src/growbridge/planning/treatment.py)）。这个工具能保存的只有运行单。搜索本项目的证据卡（`query_evidence`，每张卡都标明是否已核实），以便在运行单里引用。它不能添加卡，也不能提议卡之间的关系：新的卡来自文献 Agent（见它自己的一节）或操作员，编排 Agent 可以用 `depends_on` 让文献任务排在计划任务之前。
 
 **绝对做不了。** 核实证据卡：那是操作员的事，是一条独立的记录，在核实之前，运行单的审阅会一直显示 `unverified_source` 提示。确认、驳回或撤销证据关系：那是操作员的事，模型写的理由也不会离开它自己的项目。提交引用了已被取代、已撤回或依据已失效数据的卡的草稿：`validate_run_sheet` 和 `save_plan_draft` 会把这作为阻断性问题返回。批准自己的草稿。保存或修改研究协议：它没有这样的工具，`save_protocol` 也拒绝模型身份。提交带阻断性问题的草稿：同样的校验在工作流服务里还会再做一遍。
 
@@ -101,7 +101,7 @@
 
 **一次运行的上限。** 最多 40 次模型调用和 600 秒（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`；`[roles.literature]` 条目会替换它们）。最多 5 次网页搜索和 15 次抓取（`literature_limits`，见[配置参考](Configuration-Reference.md#literaturelimits-字段)）；超出上限的调用被拒绝，原因是 `literature_run_limit`，运行继续。每次网页搜索另计入项目的费用预算。抓取只接受解析到公网地址的 `http` 和 `https` 网址，最多跟随 5 次重定向，上限 20 MB；可能被拒绝的原因列在[故障排查手册](Troubleshooting-Runbook.md#抓取被拒)里。
 
-**其他角色看到什么。** 在操作员核实一张文献卡之前，`query_evidence` 对其他每个角色只显示它的结构化字段：数值、目录认得的单位、适用范围、生长阶段、变量、三项核对结果、`has_doi`、`has_archived_source` 和 `free_text_hidden`。不显示论断、引文、原句、DOI 字符串和来源地址，因为这些都是网页自己写的文字。核实之后，这张卡与其他卡一样显示，并带有 DOI。文献 Agent 也不直接对编排 Agent 说话：它的后续通知由代码写出（数量、卡的编号、没有找到来源的主题），绝不用模型的原话，编排 Agent 的历史里也不含文献 Agent 的回复。
+**其他角色看到什么。** 在操作员核实一张文献卡之前，`query_evidence` 对其他每个角色只显示它的结构化字段：编号、来源类别、数值、目录认得的单位、变量、适用范围、作物分类、生长阶段、`label` 和 `quote_from` 字段、状态、三项核对结果、`has_doi`、`has_archived_source` 和 `free_text_hidden`。不显示论断、引文、原句、条件说明、品种、DOI 字符串和来源地址，因为这些都是网页自己写的文字。核实之后，这张卡与其他卡一样显示，并带有 DOI。文献 Agent 也不直接对编排 Agent 说话：它的后续通知由代码写出（数量、卡的编号、没有找到来源的主题），绝不用模型的原话，编排 Agent 的历史里也不含文献 Agent 的回复。
 
 **绝对做不了。** 核实证据卡、确认证据关系：这是操作员在工作台的证据页上做的，那里显示原句、来源地址（只有 `http` 或 `https` 地址才是链接，打开时不带 referrer，其他一律是纯文字）、三项核对，以及存档原文的下载（始终是附件，从不在页面内直接显示）。编写运行单或研究协议。控制阶段或设备。没有服务时检索：`literature_search = false` 时它的工具回答 `unavailable`，编排 Agent 也无法创建文献任务。
 

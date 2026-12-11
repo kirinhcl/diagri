@@ -214,6 +214,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `literature_run_limit` | 这次运行已经抓满 `fetches_per_run`（15）次或搜满 `web_searches_per_run`（5）次；`tool` 和 `limit` 说明是哪一个。 | 在 `[literature_limits]` 里调高上限，或让任务更窄一些。 |
 | `page_out_of_range` | `read_source` 要的页码超过最后一页（`pages` 是总页数）。 | 没有办法：Agent 会重新读。 |
 | `source_not_read_in_run` | 某张卡或 `read_source` 指向本次运行没读过的来源。 | 没有办法：Agent 必须先抓取或检索。 |
+| `source_file_missing` | 某张卡所依据（或 `read_source` 需要）的来源文件在 `sources/` 里缺失、损坏或读不出来；拒绝里写明它的 `sha256`。提议卡时和工作台下载来源时都会出现。 | 从当初复制 `sources/` 的地方恢复。数据库留着 sha256，所以能分辨是哪一个文件。 |
 | `source_backend_failed` | 论文或网页搜索失败（OpenAlex 或网页搜索工具；`backend` 说明是哪个）。这不是抓取被拒。 | 检查服务器能否连到该服务，然后再试。 |
 
 如果所有工具都回答 `unavailable`，说明服务没有设置好：`literature_search` 是 `false`，或者来源存档缺失。

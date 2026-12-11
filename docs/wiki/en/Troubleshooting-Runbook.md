@@ -214,6 +214,7 @@ Settling marks the attempt `failed` and removes its remote directory. A larger l
 | `literature_run_limit` | The run already made its `fetches_per_run` fetches (15) or `web_searches_per_run` searches (5); `tool` and `limit` say which. | Raise the limit in `[literature_limits]`, or ask for a narrower task. |
 | `page_out_of_range` | `read_source` asked for a page after the last (`pages` is the count). | Nothing: the agent reads again. |
 | `source_not_read_in_run` | A card or `read_source` named a source this run did not read. | Nothing: the agent must fetch or search first. |
+| `source_file_missing` | A source file a card rests on (or `read_source` needs) is missing from `sources/`, damaged or unreadable; the denial names its `sha256`. Raised when a card is proposed and by the workbench source download. | Restore `sources/` from where it was copied. The database keeps the sha256, so you can tell which file is the one. |
 | `source_backend_failed` | A paper or web search failed (OpenAlex or the web search tool; `backend` says which). Not a fetch refusal. | Check that the server reaches the service, then try again. |
 
 If every tool answers `unavailable`, the service is not set up: `literature_search` is `false`, or the source store is missing.
