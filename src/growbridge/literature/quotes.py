@@ -8,6 +8,13 @@ import unicodedata
 
 MIN_QUOTE_CHARS = 20
 MAX_QUOTE_CHARS = 600
+DOI_MAX = 200
+# A DOI, bare or written as a doi.org address or with "doi:" in front.
+DOI_PATTERN = (  # letters spelled out: a tool schema's pattern is ECMA-262, without inline flags
+    r"^$|^(?:[Hh][Tt][Tt][Pp][Ss]?://(?:[Dd][Xx]\.)?[Dd][Oo][Ii]\.[Oo][Rr][Gg]/|[Dd][Oo][Ii]:)?"
+    r"10\.[0-9]+/\S+$"
+)
+_DOI = re.compile(DOI_PATTERN)
 
 _INVISIBLE = re.compile("[­​‌‍⁠﻿]")
 _QUOTES = str.maketrans({c: "'" for c in "‘’‚‛"} | {c: '"' for c in "“”„‟"})
@@ -63,6 +70,12 @@ def value_in_quote(value: float, quote: str) -> bool:
 
 def doi_key(doi: str) -> str:
     return _DOI_PREFIX.sub("", doi.strip()).strip().lower()
+
+
+def plain_doi(doi: str) -> bool:
+    """Whether ``doi`` is a DOI as a card proposal may give one: the pattern, whole, within
+    ``DOI_MAX``. A paper record's DOI is the registrant's choice and is checked by nothing else."""
+    return bool(doi) and len(doi) <= DOI_MAX and _DOI.fullmatch(doi) is not None
 
 
 def title_in_citation(title: str, citation: str) -> bool:

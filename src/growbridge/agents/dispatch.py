@@ -532,10 +532,16 @@ class Dispatcher:
 
     def _outcome(self, task: ResearchTask, state: TaskState, said: str, reason: str) -> str:
         """What the follow-up says of the ended task: its last words (or why it stopped), but
-        for a role that reads web pages a summary code wrote; its words and reason never."""
-        if task.owner_role in WEB_READING_ROLES:
+        for a role that reads web pages a summary code wrote; its words and reason never. When
+        the archive cannot be read, that summary names the state alone, so the follow-up is still
+        written."""
+        if task.owner_role not in WEB_READING_ROLES:
+            return (said or reason)[:OUTCOME_CHARS]
+        try:
             return literature_summary(self.archive, task, state)
-        return (said or reason)[:OUTCOME_CHARS]
+        except Exception:
+            log.exception("literature summary of task %s counted nothing", task.id)
+            return literature_summary(None, task, state)
 
     def _delegated_by_lead(self, task: ResearchTask) -> bool:
         if task.parent_task_id is None:

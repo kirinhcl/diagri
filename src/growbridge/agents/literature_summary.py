@@ -8,12 +8,17 @@ reports (listed values only). The agent's reply is for people, in the workbench 
 
 from __future__ import annotations
 
-from growbridge.agents.literature_cards import NO_SOURCE_TOPICS
+from growbridge.agents.literature_cards import NO_SOURCE_TOPICS, NO_SOURCES_KIND
 from growbridge.archive.models import ResearchTask
 from growbridge.archive.store import Archive
 from growbridge.workflow.states import TaskState
 
-NO_SOURCES_KIND = "no_sources_report"
+OPENINGS = {
+    TaskState.DONE: "The literature task finished.",
+    TaskState.NEEDS_ATTENTION: "The literature task needs attention.",
+    TaskState.NEEDS_REVIEW: "The literature task waits for review.",
+    TaskState.ENDED: "The literature task was stopped.",
+}
 
 
 def reported_topics(archive: Archive, task_id: str) -> tuple[str, ...]:
@@ -39,7 +44,7 @@ def _cards_sentence(cards: tuple[str, ...]) -> str:
 
 def literature_summary(archive: Archive | None, task: ResearchTask, state: TaskState) -> str:
     """One English paragraph on how the literature ``task`` ended, written by code."""
-    opening = f"The literature task ended {state.value}."
+    opening = OPENINGS.get(state, f"The literature task is now {state.value}.")
     closing = "Its own reply is shown to the user in the workbench, not here."
     if archive is None:  # a dispatcher built without the archive: nothing to count
         return f"{opening} Its cards and reports are listed in the workbench. {closing}"

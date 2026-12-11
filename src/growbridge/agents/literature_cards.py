@@ -31,6 +31,8 @@ from growbridge.agents.tools import Tool
 from growbridge.archive.ids import canonical_json, new_id
 from growbridge.archive.models import Artifact, EvidenceCard, EvidenceCheck, ResearchTask
 from growbridge.literature.quotes import (
+    DOI_MAX,
+    DOI_PATTERN,
     MAX_QUOTE_CHARS,
     MIN_QUOTE_CHARS,
     doi_key,
@@ -57,13 +59,8 @@ MAX_PROPOSALS_PER_TASK = 20
 # The same limits as the operator's entry in the workbench (workbench/evidence.py).
 CITATION_MAX = 500
 CLAIM_MAX = 1000
-DOI_MAX = 200
-# A DOI, bare or written as a doi.org address or with "doi:" in front.
-DOI_PATTERN = (  # letters spelled out: a tool schema's pattern is ECMA-262, without inline flags
-    r"^$|^(?:[Hh][Tt][Tt][Pp][Ss]?://(?:[Dd][Xx]\.)?[Dd][Oo][Ii]\.[Oo][Rr][Gg]/|[Dd][Oo][Ii]:)?"
-    r"10\.[0-9]+/\S+$"
-)
 MAX_TOPICS = 10
+NO_SOURCES_KIND = "no_sources_report"  # the artifact kind of a no-sources report
 
 Citation = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=CITATION_MAX)
@@ -336,7 +333,7 @@ async def report_no_sources(deps: Deps, data: NoSourcesInput) -> dict:
     artifact = Artifact(
         id=new_id("nosources"),
         task_id=task.id,
-        kind="no_sources_report",
+        kind=NO_SOURCES_KIND,
         path=str(deps.sources.path(sha)),
         sha256=sha,
         label="descriptive",
