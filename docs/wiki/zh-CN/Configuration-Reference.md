@@ -96,6 +96,8 @@
 
 调度器读取的角色名是 `orchestrator`、`planner`、`researcher`、`auditor` 和 `literature`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；`[roles.auditor]` 只覆盖它写出的字段，没写 `max_calls` 的条目仍保留 8 次。文献 Agent 的默认值是默认模型，每次运行最多 40 次模型调用、600 秒（`LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`）；`[roles.literature]` 同样只覆盖它写出的字段（空条目，或只写 `effort` 的条目，仍保留 40 次调用和 600 秒）（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher` 和 `literature_role`）。
 
+迁移：如果 `[roles.planner]` 的 `tools` 列表里写了已被移除的工具（`lookup_crop_conditions`、`search_and_verify_sources`、`propose_evidence_card`、`propose_evidence_relation`），规划 Agent 的每次运行都会以 `tool_not_allowed` 失败；请把这些名字从列表里删掉。
+
 ## `LiteratureLimits` 字段
 
 共 6 个字段。`literature_limits` 里是一个 `LiteratureLimits`；值超出范围或有未列出的键，加载时会被拒绝。每个上限都按文献 Agent 的一次运行计算；超过上限的调用会以 `literature_run_limit` 被拒绝，运行继续。

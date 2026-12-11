@@ -96,6 +96,8 @@ The setup guide reads the `[roles.guide]` entry; without it the guide uses effor
 
 Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher`, `auditor` and `literature` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry overrides only the fields it sets, so an entry without `max_calls` keeps the 8. The literature agent's default is the default model with at most 40 model calls and 600 seconds per run (`LITERATURE_MAX_CALLS`, `LITERATURE_MAX_SECONDS`); a `[roles.literature]` entry overrides only the fields it sets (an empty entry, or one that sets only `effort`, keeps the 40 calls and the 600 seconds) (`make_dispatcher` and `literature_role` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
 
+Migration: a `[roles.planner]` entry whose `tools` list names a removed tool (`lookup_crop_conditions`, `search_and_verify_sources`, `propose_evidence_card`, `propose_evidence_relation`) makes every planner run fail with `tool_not_allowed`; remove those names from the list.
+
 ## `LiteratureLimits` fields
 
 There are 6 fields. `literature_limits` holds one `LiteratureLimits`; a value out of range, or a key that is not listed, is refused on load. Each limit counts within one run of the literature agent; a call past it is refused with `literature_run_limit` and the run goes on.

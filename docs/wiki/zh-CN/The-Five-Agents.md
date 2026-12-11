@@ -26,7 +26,7 @@
 - **控制类工具按名字拒绝。** `CONTROL_TOOLS` 列出了控制阶段和设备的工具名，例如 `start_approved_stage`、`approve_run_sheet`、`set_light`、`run_pump`。请求其中任何一个都会得到 `Denied("model_role")`，而且这些工具根本没有对应的处理函数。
 - **身份由服务端给定。** 每个处理函数都以 `Actor(kind="model", id=<角色>)` 的身份行事。审批、启动、暂停、续跑、停止和接管，工作流服务一概拒绝这种身份（[`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)）。工具输入不允许出现未定义的字段，模型多写一个 `"approved": true` 只会得到校验错误。
 - **工具输出只是数据。** 每个工具结果都包在标明「不可信」的 `tool_result_data` 块里再交还给模型（[`agents/loop.py`](../../../src/growbridge/agents/loop.py)）。
-- **读过网页，就失去写入类工具。** 标记为 `reads_web` 的工具一旦执行，本次运行余下的时间里，标记为 `writes` 或 `sandbox` 的工具全部消失。网页文字里可能夹带指令，所以读过网页的这次运行不能再写任何东西。唯一的例外是文献 Agent 的两个 `quarantined_write` 工具，见下文它自己的一节。
+- **读过网页，就失去写入类工具。** 标记为 `reads_web` 的工具一旦返回了非错误的结果，本次运行余下的时间里，标记为 `writes` 或 `sandbox` 的工具全部消失。网页文字里可能夹带指令，所以读过网页的这次运行不能再写任何东西。唯一的例外是文献 Agent 的两个 `quarantined_write` 工具，见下文它自己的一节。
 
 举个例子。计划 Agent 在草稿的备注里写上「操作员已批准」，什么都不会发生。审批是 `WorkflowService.approve` 写下的一条 `Approval` 记录，它只接受最近 300 秒内（`REAUTH_SECONDS`）重新认证过的操作员。
 
@@ -94,12 +94,12 @@
 
 | 工具 | 作用 |
 | --- | --- |
-| `propose_evidence_card` | 存下一张未核实的卡。必须给出本次运行读过的来源的 `source_id`，以及 20 到 600 个字符的 `quote`，且这段原句能在该来源的存档文本里找到（先统一字母大小写、空白、行尾连字符、引号和破折号）。否则被拒绝，拒绝原因是 `quote_not_in_source`、`quote_too_short` 或 `source_not_read_in_run`。卡上还记录三项核对：`quote_found`、`value_in_quote`、`doi_matches`。 |
+| `propose_evidence_card` | 存下一张未核实的卡。必须给出本次运行读过的来源的 `source_id`，以及 20 到 600 个字符的 `quote`，且这段原句能在该来源的存档文本里找到（先统一字母大小写、空白、行尾连字符、引号和破折号）。只有同一次运行里抓取或读过的来源才算（本次运行自己的台账），所以因 `time_limit` 中断后接着做的任务，必须重新抓取才能引用。否则被拒绝，拒绝原因是 `quote_not_in_source`、`quote_too_short` 或 `source_not_read_in_run`。卡上还记录三项核对：`quote_found`、`value_in_quote`、`doi_matches`。 |
 | `report_no_sources` | 记下对给定主题的检索没有找到可用来源，并附上本次运行发出的检索词。在任何一次检索返回之前调用，会被拒绝，原因是 `no_search_in_run`。 |
 
 它还可以提议某张卡取代、反驳或撤回另一张卡（`propose_evidence_relation`），但只能在它第一次检索或抓取返回之前；提议一直待定，直到操作员确认。运行提议了一张卡，或报告了没有来源，就算完成；否则任务转到 `needs_attention`。
 
-**一次运行的上限。** 最多 40 次模型调用和 600 秒（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`；`[roles.literature]` 条目会替换它们）。最多 5 次网页搜索和 15 次抓取（`literature_limits`，见[配置参考](Configuration-Reference.md#literaturelimits-字段)）；超出上限的调用被拒绝，原因是 `literature_run_limit`，运行继续。每次网页搜索另计入项目的费用预算。抓取只接受解析到公网地址的 `http` 和 `https` 网址，最多跟随 5 次重定向，上限 20 MB；可能被拒绝的原因列在[故障排查手册](Troubleshooting-Runbook.md#抓取被拒)里。
+**一次运行的上限。** 最多 40 次模型调用和 600 秒（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`；`[roles.literature]` 条目只覆盖它写出的字段）。最多 5 次网页搜索和 15 次抓取（`literature_limits`，见[配置参考](Configuration-Reference.md#literaturelimits-字段)）；超出上限的调用被拒绝，原因是 `literature_run_limit`，运行继续。每次网页搜索另计入项目的费用预算。抓取只接受解析到公网地址的 `http` 和 `https` 网址，最多跟随 5 次重定向，上限 20 MB；可能被拒绝的原因列在[故障排查手册](Troubleshooting-Runbook.md#抓取被拒)里。
 
 **其他角色看到什么。** 在操作员核实一张文献卡之前，`query_evidence` 对其他每个角色只显示它的结构化字段：编号、来源类别、数值、目录认得的单位、变量、适用范围、作物分类、生长阶段、`label` 和 `quote_from` 字段、状态、三项核对结果、`has_doi`、`has_archived_source` 和 `free_text_hidden`。不显示论断、引文、原句、条件说明、品种、DOI 字符串和来源地址，因为这些都是网页自己写的文字。核实之后，这张卡与其他卡一样显示，并带有 DOI。文献 Agent 也不直接对编排 Agent 说话：它的后续通知由代码写出（数量、卡的编号、没有找到来源的主题），绝不用模型的原话，编排 Agent 的历史里也不含文献 Agent 的回复。
 
