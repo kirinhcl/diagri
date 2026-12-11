@@ -28,6 +28,7 @@ class RoleModel(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     max_tokens: int = Field(default=16000, ge=256, le=64000)
     max_calls: int = Field(default=20, ge=1)  # model calls in one run of the role
+    max_seconds: float | None = Field(default=None, gt=0, le=3600)  # wall clock of one run
     tools: list[str] = Field(default_factory=list)  # empty: every tool the role allows
     data: list[str] = Field(default_factory=list)  # data kinds the role may read
     # USD per million tokens of ``model``, for the cost budget. Only the default model has a
@@ -45,6 +46,18 @@ class RoleModel(BaseModel):
                 "output_per_mtok (USD per million tokens)"
             )
         return self
+
+
+class LiteratureLimits(BaseModel):
+    """Per-run limits of the literature role's web tools (design 2026-12-10, §6.2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    web_searches_per_run: int = Field(5, ge=1, le=20)
+    fetches_per_run: int = Field(15, ge=1, le=50)
+    max_source_bytes: int = Field(20_000_000, ge=100_000, le=100_000_000)
+    max_text_chars: int = Field(2_000_000, ge=10_000, le=10_000_000)
+    page_chars: int = Field(8000, ge=1000, le=20_000)
+    fetch_timeout_seconds: float = Field(30, gt=0, le=120)
 
 
 IdleLevels = dict[Channel, int]
@@ -125,6 +138,10 @@ class Settings(BaseModel):
     # when set, so NCBI can reach the operator if the deployment misbehaves.
     ncbi_lookup: bool = True
     ncbi_email: str | None = Field(default=None, pattern=r"^[^@\s]+@[^@\s]+$")
+    # The literature role's paper search (OpenAlex, sent ncbi_email as its contact address),
+    # web search and page fetching; off, those tools answer unavailable.
+    literature_search: bool = True
+    literature_limits: LiteratureLimits = Field(default_factory=LiteratureLimits)
     model_trace: bool = False  # record every model run as a JSONL trace under data_dir
     backup_dir: Path | None = None  # independent media for the SQLite online backups
     backup_interval_seconds: float = Field(default=6 * 3600, ge=60)

@@ -113,35 +113,53 @@ def coded_http_reasons(root: Path) -> set[str]:
     return {reason for _, _, reason in coded_http_sites(root) if reason}
 
 
+# Refusals raised below the tools and turned into a ``Denied`` with the coarse code the registry
+# gives their reason (``as_denied``; the literature tools' translation): where each call gives
+# its params. ``RelationRefused(reason, message, params)``, ``FetchRefused(reason, **params)``;
+# a ``ContentError(reason)`` carries none, the tool adds what its reason needs.
+TRANSLATED_REFUSALS = {
+    "RelationRefused": "third_argument",
+    "ProposalRefused": "third_argument",
+    "FetchRefused": "keywords",
+    "ContentError": "none",
+}
+
+
+def _translated_keys(call: ast.Call, where: str) -> frozenset[str] | None:
+    if where == "third_argument":
+        return _dict_keys(call.args[2]) if len(call.args) > 2 else None
+    if where == "keywords" and all(k.arg is not None for k in call.keywords):
+        return frozenset(k.arg for k in call.keywords if k.arg)
+    return None
+
+
 def relation_refused_sites(root: Path) -> list[Site]:
-    """Each ``RelationRefused`` or ``ProposalRefused`` (reason, message, params) call under
-    ``root`` with a literal reason. The evidence-relation rules and the catalog desk raise them
-    and ``as_denied`` turns each into a ``Denied`` with the coarse code the registry gives the
-    reason, so the site itself names no code."""
+    """Each call of a ``TRANSLATED_REFUSALS`` class under ``root`` with a literal reason. The
+    evidence-relation rules, the catalog desk, the literature fetcher and the text reader raise
+    them, and their callers turn each into a ``Denied`` with the coarse code the registry gives
+    the reason, so the site itself names no code."""
     found: list[Site] = []
     for path in sorted(root.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not (
-                isinstance(node, ast.Call)
-                and getattr(node.func, "id", None) in ("RelationRefused", "ProposalRefused")
-            ):
+            if not isinstance(node, ast.Call):
                 continue
-            reason = _literal(node.args[0]) if node.args else None
+            where = TRANSLATED_REFUSALS.get(getattr(node.func, "id", None) or "")
+            reason = _literal(node.args[0]) if where and node.args else None
             if reason:
-                params = _dict_keys(node.args[2]) if len(node.args) > 2 else None
+                params = _translated_keys(node, where)
                 site = Site(path.relative_to(root).as_posix(), node.lineno, None, reason, params)
                 found.append(site)
     return found
 
 
 def relation_refused_reasons(root: Path) -> set[str]:
-    """The literal reason of every ``RelationRefused(...)`` call under ``root``."""
+    """The literal reason of every ``TRANSLATED_REFUSALS`` call under ``root``."""
     return {site.reason for site in relation_refused_sites(root) if site.reason}
 
 
 def sent_elsewhere() -> set[str]:
     """Reasons sent by ``CodedHTTPError`` calls, by the root app's ``BridgeError`` table and by
-    the evidence-relation rules' ``RelationRefused``."""
+    the ``TRANSLATED_REFUSALS`` raised below the tools."""
     return (
         coded_http_reasons(SRC)
         | {reason for _, reason in BRIDGE_ERROR_CODES.values()}
@@ -223,6 +241,12 @@ def test_every_refusal_names_a_registered_reason_of_its_code() -> None:
         assert DENIAL_CODES[site.reason].of == site.code, site
     for site in relation_refused_sites(SRC):
         assert site.reason in DENIAL_CODES, site
+
+
+def test_the_fetcher_and_text_reader_refusals_are_scanned() -> None:
+    sites = {s.reason: s.keys for s in relation_refused_sites(SRC / "literature")}
+    assert sites["address_not_public"] == {"host"} and sites["fetch_failed"] == frozenset()
+    assert {"no_readable_text", "pdf_unreadable", "content_type_not_allowed"} <= set(sites)
 
 
 def test_every_registered_reason_is_sent_somewhere() -> None:

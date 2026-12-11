@@ -34,6 +34,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "delegate_task",
             "get_task_status",
             "read_artifact",
+            "query_evidence",
         }
     ),
     "planner": frozenset(
@@ -41,15 +42,11 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "read_round_history",
             "get_device_capabilities",
             "find_prior_runs",
-            "lookup_crop_conditions",
-            "search_and_verify_sources",
             "check_experimental_design",
             "estimate_sample_size",
             "validate_run_sheet",
             "save_plan_draft",
             "query_evidence",
-            "propose_evidence_card",
-            "propose_evidence_relation",
         }
     ),
     "researcher": frozenset(
@@ -73,6 +70,19 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "inspect_stage_data",
             "get_stage_records",
             "raise_audit_finding",
+        }
+    ),
+    "literature": frozenset(
+        {
+            "read_round_history",
+            "query_evidence",
+            "search_papers",
+            "search_web",
+            "fetch_source",
+            "read_source",
+            "propose_evidence_card",
+            "report_no_sources",
+            "propose_evidence_relation",
         }
     ),
 }
@@ -108,6 +118,8 @@ class Tool:
     external: bool = False  # reaches outside the machine; replay must never call it
     writes: bool = False
     sandbox: bool = False
+    # a write that stays offered after web content was read (its input is checked elsewhere)
+    quarantined_write: bool = False
 
 
 class ToolOutcome(Model):
@@ -193,7 +205,11 @@ class Toolset:
         return tuple(self._tools)
 
     def _visible(self, restricted: bool) -> list[Tool]:
-        return [t for t in self._tools.values() if not (restricted and (t.sandbox or t.writes))]
+        return [
+            t
+            for t in self._tools.values()
+            if not (restricted and (t.sandbox or (t.writes and not t.quarantined_write)))
+        ]
 
     def schemas(self, restricted: bool = False) -> list[dict]:
         """Tool definitions; ``restricted`` hides sandbox and write tools.

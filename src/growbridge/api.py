@@ -145,11 +145,14 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = (
+        # Every browser enforces every CSP header, so a route's own policy can only tighten this
+        # default: it is always sent, as an added header when the route set one.
+        default_policy = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'self'"
         )
+        response.headers.append("Content-Security-Policy", default_policy)
         return response
 
     web = Path(__file__).parent / "web"

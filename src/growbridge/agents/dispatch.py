@@ -8,6 +8,10 @@ A planner or researcher run counts as finished only when it delivered (a saved d
 report); one that ends with only text has given up or is asking something, and the task goes to
 needs-attention with that text. When a task the orchestrator delegated ends, the orchestrator gets
 a follow-up task, so the round moves on without the orchestrator waiting inside its own run.
+
+A role that reads web pages (the literature agent) never speaks to the orchestrator: the follow-up
+of its task is a summary code writes from the archive, and its replies are left out of the
+conversation the orchestrator is shown (design 2026-12-10, §6.5).
 """
 
 from __future__ import annotations
@@ -25,24 +29,28 @@ from growbridge import __version__
 from growbridge.agents.context import task_language
 from growbridge.agents.conversation import ConversationLog, clip_json
 from growbridge.agents.handlers_common import bind_task
+from growbridge.agents.literature_summary import literature_summary
 from growbridge.agents.llm import DEFAULT_PRICE, ModelClient, ModelReply, TokenPrice
 from growbridge.agents.loop import AgentRun, run_agent
-from growbridge.agents.roles import ROLES, Handoff
+from growbridge.agents.roles import Handoff, system_for
 from growbridge.agents.run_end import (
     DELIVERABLES,
     REPORT_TOOL,
+    WEB_READING_ROLES,
     RunEnd,
     RunInterrupted,
     end_of_denied,
     end_of_error,
     end_of_run,
 )
+from growbridge.agents.run_ledger import RunLedger, bind_ledger
 from growbridge.agents.tools import ROLE_TOOLS, Tool, ToolOutcome, Toolset, build_toolset
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
 from growbridge.archive.datacopy import copy_data_dir
 from growbridge.archive.db import Database
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Model, ResearchTask
+from growbridge.archive.store import Archive
 from growbridge.codes import checked
 from growbridge.config import RoleModel
 from growbridge.ports import Denied
@@ -195,6 +203,8 @@ class Dispatcher:
         context: ContextOf | None = None,
         conversation: ConversationLog | None = None,
         trace: TraceSettings | None = None,
+        archive: Archive | None = None,  # what a literature task's follow-up is written from
+        literature_available: bool = True,  # False: the orchestrator's prompt omits literature
     ):
         self.client = client
         self.roles = roles
@@ -206,6 +216,8 @@ class Dispatcher:
         self.context = context
         self.conversation = conversation
         self.trace = trace
+        self.archive = archive
+        self.literature_available = literature_available
         db.migrate(NAMESPACE, STEPS)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
@@ -267,7 +279,7 @@ class Dispatcher:
         role = task.owner_role
         config = self.roles.get(role)
         schemas = self.schemas_for(role)
-        system = ROLES[role].system
+        system = system_for(role, literature=self.literature_available)
         seq = self.conversation.last_seq(task.project_id) if self.conversation else None
         return {
             "task_id": task.id,
@@ -304,6 +316,7 @@ class Dispatcher:
                     "params": end.params,
                     "denied": end.denied,
                     "turns": run.turns if run else 0,
+                    "stop_reason": run.stop_reason if run else None,
                     "input_tokens": run.input_tokens if run else 0,
                     "output_tokens": run.output_tokens if run else 0,
                     "cache_write_tokens": run.cache_write_tokens if run else 0,
@@ -315,16 +328,34 @@ class Dispatcher:
         except Exception:
             log.exception("cannot finish the model trace %s", trace.path)
 
-    async def replay_run(self, task_id: str, client: ModelClient, wrap: ToolsetWrap) -> ReplayedRun:
+    async def replay_run(
+        self,
+        task_id: str,
+        client: ModelClient,
+        wrap: ToolsetWrap,
+        *,
+        model_calls: int | None = None,
+    ) -> ReplayedRun:
         """Run a task again with ``client`` and a wrapped toolset, in any state. The task is
         not claimed and not ended, but its tools really run and the run's turns are recorded,
-        so this writes state: call it only on a copy of the data."""
+        so this writes state: call it only on a copy of the data. A replay never reads the
+        wall clock for a role's time cap: ``model_calls`` (a recorded cut by the cap) limits the
+        model calls instead."""
         task = self.tasks.get(task_id)
         reviews: list[bool] = []
         deliveries: list[str] = []
         user = self.message_for(task)
         try:
-            run = await self._run(task, user, reviews, deliveries, client=client, wrap=wrap)
+            run = await self._run(
+                task,
+                user,
+                reviews,
+                deliveries,
+                client=client,
+                wrap=wrap,
+                model_calls=model_calls,
+                replaying=True,
+            )
         except RunInterrupted:
             raise
         except Denied as exc:
@@ -368,6 +399,8 @@ class Dispatcher:
         *,
         client: ModelClient,
         wrap: ToolsetWrap,
+        model_calls: int | None = None,
+        replaying: bool = False,
     ) -> AgentRun:
         role = task.owner_role
         config = self.roles.get(role)
@@ -379,16 +412,19 @@ class Dispatcher:
                 params={"role": role},
             )
         toolset = wrap(self._toolset(role, config, reviews))
+        ledger = RunLedger()  # what this run searched and read, learnt from its own results
 
         def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
+            ledger.observe(reply, outcomes)
             deliveries.extend(o.name for o in outcomes if delivered(role, o))
             self._record_turn(task, reply, outcomes)
 
-        with bind_task(task.id):  # the tools learn their task here, never from model output
+        # the tools learn their task and ledger here, never from model output
+        with bind_task(task.id), bind_ledger(ledger):
             return await run_agent(
                 client,
                 config,
-                ROLES[role].system,
+                system_for(role, literature=self.literature_available),
                 user,
                 toolset,
                 self.budget,
@@ -396,7 +432,18 @@ class Dispatcher:
                 max_turns=config.max_calls,
                 price=role_price(config),
                 observe=observe,
+                out_of_time=self._out_of_time(config, model_calls, replaying),
             )
+
+    def _out_of_time(
+        self, config: RoleModel, model_calls: int | None, replaying: bool
+    ) -> Callable[[int], bool] | None:
+        if model_calls is not None:
+            return lambda turn: turn > model_calls
+        if replaying or config.max_seconds is None:
+            return None
+        deadline = self.clock.monotonic() + config.max_seconds
+        return lambda turn: self.clock.monotonic() >= deadline
 
     def schemas_for(self, role: str) -> list[dict] | None:
         """The tool definitions a run of ``role`` is offered; ``None`` when the role has no
@@ -413,7 +460,12 @@ class Dispatcher:
         context = self.context(task) if self.context is not None else None
         history: list[dict] = []
         if self.conversation is not None and task.owner_role == LEAD:
-            entries = self.conversation.recent(task.project_id, HISTORY_KINDS, HISTORY_ENTRIES + 1)
+            entries = self.conversation.recent(
+                task.project_id,
+                HISTORY_KINDS,
+                HISTORY_ENTRIES + 1,
+                skip_roles=tuple(sorted(WEB_READING_ROLES)),  # their words stay with people
+            )
             history = [
                 {"role": e.role, "text": e.text[:HISTORY_CHARS]}
                 for e in entries
@@ -472,13 +524,26 @@ class Dispatcher:
         self._record(task, "status", state.value, reason=reason, code=code, params=detail)
         if task.owner_role == LEAD or not self._delegated_by_lead(task):
             return
-        outcome = (said or reason)[:OUTCOME_CHARS]
+        outcome = self._outcome(task, state, said, reason)
         try:
             created = self.tasks.create(follow_up(task, state, outcome))
         except Denied:
             log.exception("no follow-up for task %s", task.id)
             return
         self._record(task, "status", "follow_up", task_id=created.id)
+
+    def _outcome(self, task: ResearchTask, state: TaskState, said: str, reason: str) -> str:
+        """What the follow-up says of the ended task: its last words (or why it stopped), but
+        for a role that reads web pages a summary code wrote; its words and reason never. When
+        the archive cannot be read, that summary names the state alone, so the follow-up is still
+        written."""
+        if task.owner_role not in WEB_READING_ROLES:
+            return (said or reason)[:OUTCOME_CHARS]
+        try:
+            return literature_summary(self.archive, task, state)
+        except Exception:
+            log.exception("literature summary of task %s counted nothing", task.id)
+            return literature_summary(None, task, state)
 
     def _delegated_by_lead(self, task: ResearchTask) -> bool:
         if task.parent_task_id is None:

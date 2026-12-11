@@ -55,7 +55,8 @@ async def test_the_email_goes_to_ncbi_only_when_configured(db, clock):
 
 def test_dispatcher_ignores_the_guide_role(db, clock, monkeypatch):
     monkeypatch.setattr(
-        "growbridge.runtime_agents.role_tools", lambda runtime, root: {n: [] for n in ROLE_TOOLS}
+        "growbridge.runtime_agents.role_tools",
+        lambda runtime, root, **_: {n: [] for n in ROLE_TOOLS},
     )
     runtime = SimpleNamespace(
         settings=settings(roles={"guide": RoleModel()}),
