@@ -160,4 +160,5 @@ def test_the_literature_agent_proposes_quoted_cards_or_reports_finding_nothing()
     assert "conditions_note" in lines and "growth_stage" in lines
     assert "report_no_sources" in lines
     assert "finished only when" in lines
-    assert "propose_evidence_relation" in lines and "before you read" in lines
+    assert "propose_evidence_relation" in lines
+    assert "until your first search or fetch in a run returns" in lines

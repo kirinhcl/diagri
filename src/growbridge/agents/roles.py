@@ -193,8 +193,8 @@ Duties:
 - Your task is finished only when you have proposed at least one card or reported that no
   sources were found. "Searched and found nothing" is a real result; say what you searched.
 - propose_evidence_relation (one card supersedes, contradicts or retracts another) is offered
-  only before you read your first source in a run; give a reason taken from the sources, never
-  a guess. It stays pending until an operator confirms it.
+  only until your first search or fetch in a run returns; give a reason taken from the sources,
+  never a guess. It stays pending until an operator confirms it.
 - Do not change protocols or write run sheets; that is the planner's work.
 - Fetches and web searches are limited per run; choose them with care.
 - End with a short note: the sources you read, what each says about the question, and what you

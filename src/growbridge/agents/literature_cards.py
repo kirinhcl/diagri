@@ -8,9 +8,10 @@ a paper this run found are stored as warnings for the operator. A card is stored
 uncalibrated, like every model's card.
 
 ``report_no_sources`` records that searching found nothing usable on some topics; it finishes the
-task as a card does. A run that has not searched (no successful search in its ledger) cannot
-report it. Its report, with the run's search queries, is archived under ``sources/``,
-where no other role's artifact reader reaches; the artifact names only the topics.
+task as a card does. A run without a successful search in an earlier turn (its ledger learns at
+the end of each turn) cannot report it. Its report, with the run's search queries, is archived
+under ``sources/``, where no other role's artifact reader reaches; the artifact names only the
+topics.
 
 Both tools stay offered after a web read (``quarantined_write``), so none of their refusals or
 results repeats text a page or the model chose: they name fields, catalog entries and our ids.
@@ -33,6 +34,7 @@ from growbridge.literature.quotes import (
     MAX_QUOTE_CHARS,
     MIN_QUOTE_CHARS,
     doi_key,
+    normalize,
     quote_in_text,
     title_in_citation,
     value_in_quote,
@@ -263,8 +265,22 @@ def _doi_matches(card: EvidenceCard) -> bool | None:
     )
 
 
+def _check_quote_length(quote: str) -> None:
+    """The input bounds count raw characters; padding (spaces, line breaks, zero-width marks)
+    would let a word or a bare number pass the quote check. Count what is matched instead."""
+    if len(normalize(quote)) < MIN_QUOTE_CHARS:
+        raise Denied(
+            "param",
+            f"the quote is shorter than {MIN_QUOTE_CHARS} characters once its spacing is made "
+            "uniform: quote the whole sentence",
+            reason="quote_too_short",
+            params={"min_chars": MIN_QUOTE_CHARS},
+        )
+
+
 async def propose_literature_card(deps: Deps, data: LiteratureCardInput) -> dict:
     task = _may_propose(deps, data.task_id)
+    _check_quote_length(data.quote)
     seen = _seen_source(data.source_id)
     text = await archived_text(deps, seen.text_id)
     if not quote_in_text(data.quote, text):
@@ -298,7 +314,7 @@ async def report_no_sources(deps: Deps, data: NoSourcesInput) -> dict:
         # "Searched and found nothing" is a result; "did not search" is not (ruling R18).
         raise Denied(
             "param",
-            "this run has not searched yet: search with search_papers or search_web first",
+            "no search of this run has returned yet: report after a search in an earlier turn",
             reason="no_search_in_run",
             params={},
         )
@@ -338,8 +354,9 @@ PROPOSE_CARD_DESCRIPTION = (
 )
 REPORT_NO_SOURCES_DESCRIPTION = (
     "Report that searching found no usable source on these topics (each a listed topic, with a "
-    "catalog variable, crop taxon and growth stage where they apply). Only after this run has "
-    "searched. It finishes the task as a card does; the run's search queries are archived with "
+    "catalog variable, crop taxon and growth stage where they apply). Only after a search in an "
+    "earlier turn of this run. It finishes the task as a card does; the run's search queries are "
+    "archived with "
     "it. Pass the literature task_id."
 )
 

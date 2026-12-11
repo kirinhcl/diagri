@@ -6,7 +6,7 @@ sources it archived (``literature_cards``), and the relation tool below is its t
 role that read the sources has grounds to say that one card supersedes, contradicts or retracts
 another. A relation stays pending until an operator confirms it. The relation tool is ``writes``
 without ``quarantined_write``: a run that read web content loses it for the rest of the run, so
-it is used, if at all, before the first source is read.
+it is used, if at all, before the run's first search or fetch returns.
 """
 
 from __future__ import annotations
@@ -104,7 +104,8 @@ def relation_tool(deps: Deps) -> Tool:
         "Propose that card_id supersedes other_card_id (card_id is the newer card), that "
         "the two contradict each other, or that card_id be retracted, with a reason grounded "
         "in the sources, never a guess. It stays pending until an operator confirms it; "
-        "nothing changes before. Offered only until this run first reads a source. Pass the "
+        "nothing changes before. Offered only until the run's first search or fetch returns. "
+        "Pass the "
         "literature task_id you are working on.",
         ProposeRelationInput,
         lambda d: propose_evidence_relation(deps, d),

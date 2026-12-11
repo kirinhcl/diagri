@@ -40,6 +40,7 @@ from growbridge.agents.literature_cards import (
 from growbridge.agents.tools import Toolset, input_schema
 from growbridge.archive.ids import canonical_json
 from growbridge.config import RoleModel
+from growbridge.literature.quotes import MIN_QUOTE_CHARS, normalize
 from growbridge.observer.alerts import AlertBook
 from growbridge.runtime_agents import run_agents
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
@@ -117,6 +118,43 @@ async def test_a_quote_not_in_the_source_is_refused_and_nothing_is_stored(env, t
     assert outcome.is_error and "denied (param)" in outcome.content
     assert "IGNORE" not in str(denied) and "IGNORE" not in outcome.content
     assert env.archive.evidence_ids_from(run.task.id) == ()
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "lettuce" + " " * 13,  # padded at the end
+        "Leaf" + " " * 12 + "area",  # padded inside
+        "200" + "\u200b" * 17,  # padded with zero-width spaces
+        "Leaf area rose by 3 ",  # 20 characters, 19 once the spacing is made uniform
+    ],
+)
+async def test_a_quote_shorter_than_the_minimum_once_normalised_is_refused(env, tmp_path, quote):
+    """Each of these is in the source as normalised; the quote check alone would let it pass."""
+    run, source_id = await card_run(env, tmp_path)
+    fields = card_input(run.task.id, source_id, quote=quote)
+
+    denied = await run.refusal("propose_evidence_card", **fields)
+
+    assert (denied.code, denied.reason, denied.params) == (
+        "param",
+        "quote_too_short",
+        {"min_chars": MIN_QUOTE_CHARS},
+    )
+    assert "lettuce" not in str(denied).lower() and "leaf" not in str(denied).lower()
+    assert env.archive.evidence_ids_from(run.task.id) == ()
+
+
+async def test_a_quote_of_exactly_the_minimum_once_normalised_is_taken(env, tmp_path):
+    run, source_id = await card_run(env, tmp_path)
+    quote = "Leaf area rose by 30"
+    assert len(normalize(quote)) == MIN_QUOTE_CHARS
+
+    body = await run.body(
+        "propose_evidence_card", **card_input(run.task.id, source_id, quote=quote, value=30.0)
+    )
+
+    assert body["checks"] == {"quote_found": True, "value_in_quote": True, "doi_matches": True}
 
 
 async def test_a_quote_matches_across_spacing_and_line_breaks(env, tmp_path):
@@ -381,6 +419,14 @@ def test_only_literature_tools_stay_writable_after_a_web_read(env):
     assert {"propose_evidence_card", "report_no_sources"} <= names
 
 
+def test_the_descriptions_say_when_a_tool_is_offered(env):
+    by_name = {tool.name: tool for tool in env.tools()["literature"]}
+
+    assert "after a search in an earlier turn" in by_name["report_no_sources"].description
+    relation = by_name["propose_evidence_relation"].description
+    assert "until the run's first search or fetch returns" in relation
+
+
 def test_the_planner_can_no_longer_propose_cards(env):
     names = {tool.name for tool in env.tools()["planner"]}
 
@@ -463,6 +509,7 @@ async def test_a_no_sources_report_before_any_search_is_refused_and_writes_nothi
     denied = await run.refusal("report_no_sources", task_id=run.task.id, topics=TOPICS)
 
     assert (denied.code, denied.reason, denied.params) == ("param", "no_search_in_run", {})
+    assert "earlier turn" in str(denied)
     assert env.archive.artifacts(run.task.id) == ()
     assert not [f for f in (tmp_path / "sources").rglob("*") if f.is_file()]
 
@@ -541,6 +588,10 @@ async def test_a_literature_run_with_neither_a_card_nor_a_report_needs_attention
     assert env.tasks.get(task.id).state is TaskState.NEEDS_ATTENTION
     (alert,) = [a for a in runtime.book.open() if a.kind == "agent_task"]
     assert alert.code == "agent_task_attention"
+    reasons = [r["reason"] for r in env.db.execute("SELECT reason FROM task_events").fetchall()]
+    assert reasons and not any("IGNORE" in reason for reason in reasons)
+    alerts = json.dumps([a.model_dump(mode="json") for a in runtime.book.open()])
+    assert "IGNORE" not in alerts
 
 
 def slowed(tools: dict, name: str, clock, seconds: float) -> dict:

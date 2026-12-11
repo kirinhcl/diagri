@@ -2393,6 +2393,13 @@
       "action": false,
       "of": "param"
     },
+    "quote_too_short": {
+      "params": [
+        "min_chars"
+      ],
+      "action": false,
+      "of": "param"
+    },
     "no_search_in_run": {
       "params": [],
       "action": false,
