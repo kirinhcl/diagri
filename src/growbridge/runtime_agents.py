@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from growbridge.agents.context import project_context, task_language
+from growbridge.agents.context import dependency_context, project_context, task_language
 from growbridge.agents.dispatch import Dispatcher, TraceSettings
 from growbridge.agents.handlers import Deps, build_role_tools
 from growbridge.agents.handlers_common import local_time
@@ -21,7 +21,9 @@ from growbridge.agents.tools import ROLE_TOOLS, Tool
 from growbridge.agents.trace import TRACE_DIR
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Budget, ResearchTask
-from growbridge.config import RoleModel
+from growbridge.config import RoleModel, Settings
+from growbridge.literature.backends import build_backends
+from growbridge.literature.store import SOURCES_DIR, SourceStore
 from growbridge.observer.stage_checks import AUDIT_TASK, audit_task_key
 from growbridge.planning.window import data_window
 from growbridge.ports import Denied, StageRuntime
@@ -36,9 +38,39 @@ AUDIT_DEADLINE_SECONDS = 86400.0
 AUDIT_ROLE = "auditor"
 STAGE_REF = "stage:"  # an audit task's input reference to its stage
 AGENT_TASK = "agent_task"  # the alert of a top-level model task that failed or needs attention
+LITERATURE_ROLE = "literature"
+LITERATURE_MAX_CALLS = 40
+LITERATURE_MAX_SECONDS = 600.0
 
 
-def role_tools(runtime: Any, work_root: Path) -> dict[str, list[Tool]]:
+def literature_role(settings: Settings) -> RoleModel:
+    """The literature role's model: as configured, else 40 model calls within ten minutes."""
+    default = RoleModel(max_calls=LITERATURE_MAX_CALLS, max_seconds=LITERATURE_MAX_SECONDS)
+    return configured_role(settings, LITERATURE_ROLE, default)
+
+
+def configured_role(settings: Settings, name: str, default: RoleModel) -> RoleModel:
+    """The role as configured: only the fields the operator set replace the role's default."""
+    configured = settings.roles.get(name)
+    if configured is None:
+        return default
+    return RoleModel(**{**default.model_dump(), **configured.model_dump(exclude_unset=True)})
+
+
+def role_tools(
+    runtime: Any, work_root: Path, *, sources: SourceStore | None = None
+) -> dict[str, list[Tool]]:
+    """Every role's tools on the runtime's services. The literature tools archive what they read
+    in ``sources`` (by default the data directory's source store) and reach the web only while
+    ``literature_search`` is on."""
+    settings = runtime.settings
+    if sources is None:
+        sources = SourceStore(Path(settings.data_dir) / SOURCES_DIR)
+    literature = (
+        build_backends(settings, runtime.clock, literature_role(settings))
+        if settings.literature_search
+        else None
+    )
     deps = Deps(
         workflow=runtime.workflow,
         control=runtime.control,
@@ -49,11 +81,14 @@ def role_tools(runtime: Any, work_root: Path) -> dict[str, list[Tool]]:
         compute=runtime.compute,
         runner=runtime.runner,
         sandbox=runtime.sandbox,
-        search=None,
         holdout=runtime.holdout,
         alerts=runtime.book,
         timezone=runtime.settings.report_timezone,
         memory=memory_sources(runtime),
+        literature=literature,
+        sources=sources,
+        literature_limits=settings.literature_limits,
+        budget=runtime.budget,
     )
     return build_role_tools(deps)
 
@@ -81,14 +116,19 @@ def make_dispatcher(
     roles: Mapping[str, RoleModel] | None = None,
     budget: Any = None,
     tracing: bool = True,
+    sources: SourceStore | None = None,
 ) -> Dispatcher:
     defaults = {AUDIT_ROLE: RoleModel(max_calls=AUDIT_MAX_CALLS)}
     if roles is None:
         roles = {
-            name: runtime.settings.roles.get(name, defaults.get(name, RoleModel()))
+            name: (
+                literature_role(runtime.settings)
+                if name == LITERATURE_ROLE
+                else configured_role(runtime.settings, name, defaults.get(name, RoleModel()))
+            )
             for name in ROLE_TOOLS
         }
-    tools = role_tools(runtime, work_root)
+    tools = role_tools(runtime, work_root, sources=sources)
     args = (client, roles, tools, runtime.tasks, budget or runtime.budget, runtime.clock)
     timezone = runtime.settings.report_timezone
 
@@ -99,7 +139,10 @@ def make_dispatcher(
         shown = {item["round_id"] for item in base["rounds"]}
         sources = replace(memory_sources(runtime), language=language)
         history = build_history(sources, task.project_id, shown)
-        return {**base, "history": history}
+        out = {**base, "history": history}
+        if task.depends_on:
+            out["dependencies"] = dependency_context(runtime.tasks, runtime.archive, task)
+        return out
 
     conversation = getattr(runtime, "conversation", None)
     return Dispatcher(
@@ -108,6 +151,8 @@ def make_dispatcher(
         context=context,
         conversation=conversation,
         trace=trace_settings(runtime) if tracing else None,
+        archive=getattr(runtime, "archive", None),  # a literature follow-up counts its cards
+        literature_available=runtime.settings.literature_search,
     )
 
 
@@ -240,7 +285,7 @@ async def run_agents(runtime: Any, dispatcher: Any) -> int:
     # asked only of a task moved back to in progress.
     close_answered_task_alerts(runtime, AGENT_TASK, lambda task: dispatcher.claimed(task))
     finished = 0
-    for task in runtime.tasks.open_tasks(ROLE_TOOLS):
+    for task in runtime.tasks.ready_tasks(ROLE_TOOLS):
         try:
             run = await dispatcher.run_task(task.id)
         except Exception as error:

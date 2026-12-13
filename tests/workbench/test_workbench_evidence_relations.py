@@ -40,7 +40,9 @@ def propose(bench, kind, card_id, other, project="P", task="t1"):
     request = RelationRequest(
         kind=kind, card_id=card_id, other_card_id=other, reason="model reason"
     )
-    return propose_relation(bench.archive, request, task, project).relation.id
+    return propose_relation(
+        bench.archive, request, task, project, source="model:literature"
+    ).relation.id
 
 
 @pytest.fixture

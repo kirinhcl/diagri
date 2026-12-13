@@ -70,7 +70,7 @@ growbridge [-h] [--version] [--config CONFIG]
 模型轨迹在配置了 `model_trace`（见[配置参考](Configuration-Reference.md)），或开发工作台带 `--trace` 运行时（见[环境搭建、测试与 CI](Development-Setup-Testing-and-CI.md)）才会写。两条命令怎么用，见手册：[模型运行出了问题：看它的轨迹](Troubleshooting-Runbook.md#模型运行出了问题看它的轨迹)。
 
 - `trace show` 还会把 Unicode 格式字符（零宽字符、方向标记）显示成 `<U+XXXX>`，它们就藏不进文字里。不需要配置文件。
-- `trace replay` 把记录下来的模型回复原样交还，所以不调用模型，也不花钱。会访问本机以外的工具（`lookup_crop_conditions`、`search_and_verify_sources`、`submit_compute_job`、`get_compute_job`、`fetch_compute_artifacts`）直接返回当时记录的结果，它们的处理函数不会运行；但工具闸门（受限模式下看得到哪些工具、输入校验）仍然检查。其余工具在副本上真的运行，结果比较前会先屏蔽生成的 id、副本的路径和很小的时钟差。
+- `trace replay` 把记录下来的模型回复原样交还，所以不调用模型，也不花钱。会访问本机以外的工具（`search_papers`、`search_web`、`fetch_source`、`submit_compute_job`、`get_compute_job`、`fetch_compute_artifacts`）直接返回当时记录的结果，它们的处理函数不会运行；但工具闸门（受限模式下看得到哪些工具、输入校验）仍然检查。其余工具在副本上真的运行，结果比较前会先屏蔽生成的 id、副本的路径和很小的时钟差。
 - 恢复出来的备份不是受支持的来源：它没有 `archive/` 和 `agent_work/` 下的文件。请用运行前副本，或运行之前自己复制的数据目录。
 
 ### DiAGRI 模式下的 `serve`

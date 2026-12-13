@@ -14,8 +14,9 @@ def test_role_tool_list_equals_the_registry(env, role):
     assert len(tools) == len(ROLE_TOOLS[role])
 
 
-def test_only_the_four_model_roles_get_tools(env):
-    assert set(env.tools()) == {"orchestrator", "planner", "researcher", "auditor"}
+def test_only_the_five_model_roles_get_tools(env):
+    roles = {"orchestrator", "planner", "researcher", "auditor", "literature"}
+    assert set(env.tools()) == roles
 
 
 def test_the_auditor_gets_exactly_its_tools_and_no_control_tool(env):
@@ -41,8 +42,8 @@ def test_write_and_web_flags_follow_the_rules(env):
     by_name = {t.name: t for tools in env.tools().values() for t in tools}
 
     assert by_name["run_local_analysis"].sandbox
-    for name in ("search_and_verify_sources", "lookup_crop_conditions"):
-        assert by_name[name].reads_web
+    for name in ("search_papers", "search_web", "fetch_source", "read_source"):
+        assert by_name[name].reads_web, name
     for name in (
         "save_plan_draft",
         "create_research_task",

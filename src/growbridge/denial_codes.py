@@ -339,15 +339,50 @@ _register(
     "param",
     ("duplicate_experiment", ("experiment_id",)),
     ("table_invalid", ("detail",)),
-    ("operator_only_evidence", ()),
     ("evidence_card_invalid", ()),
     ("unknown_treatment", ("treatment_id",)),
+    ("dependency_not_found", ("task_id",)),
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
     ("snapshots_mixed_protocol", ()),
     ("snapshots_other_protocol", ("protocol_id",)),
     action=False,
 )
 _register("quota", ("quota_proposal_limit", ("max_proposals",)), action=False)
+
+# --- the literature role's tools (agents/handlers_literature.py, agents/literature_cards.py,
+# agents/run_ledger.py) ---------------------------------------------------------------------------
+# The fetcher's and the text reader's refusals (literature/fetch.py, literature/text.py) keep
+# their reason; a failed paper or web search is source_backend_failed. A card whose quote is not
+# in its source's archived text is quote_not_in_source, and one shorter than the minimum once its
+# spacing is made uniform is quote_too_short; a no-sources report before any search is
+# no_search_in_run.
+_register("quota", ("literature_run_limit", ("tool", "limit")), action=False)
+_register("scope", ("source_not_read_in_run", ("source_id",)), action=False)
+_register(
+    "param",
+    ("quote_not_in_source", ()),
+    ("quote_too_short", ("min_chars",)),
+    ("no_search_in_run", ()),
+    ("scheme_not_allowed", ()),
+    ("address_not_public", ("host",)),
+    ("content_type_not_allowed", ("content_type",)),
+    ("source_too_large", ("max_bytes",)),
+    ("no_readable_text", ()),
+    ("pdf_unreadable", ()),
+    ("page_out_of_range", ("pages",)),
+    action=False,
+)
+_register(
+    "unavailable",
+    ("host_not_resolved", ("host",)),
+    ("http_status", ("status",)),
+    ("too_many_redirects", ()),
+    ("fetch_timeout", ()),
+    ("fetch_failed", ()),
+    ("source_backend_failed", ("backend",)),
+    ("source_file_missing", ("sha256",)),
+    action=False,
+)
 
 # --- evidence relations (archive/evidence_relations.py) ----------------------------------------
 _register("param", ("relation_shape", ("kind",)), ("relation_self", ()))

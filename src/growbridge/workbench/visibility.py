@@ -24,6 +24,7 @@ READ_RULES: dict[str, str] = {
     "/wb/catalog": "public",
     "/wb/evidence": "public",
     "/wb/evidence/relations": "public",
+    "/wb/evidence/{card_id}/source": "public",  # a round card is checked in the route
     "/wb/experiments/{experiment_id}/variables": "project",
     "/wb/guide/sample-size": "public",
     "/wb/guide/sessions/{session_id}": "project",

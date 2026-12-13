@@ -35,7 +35,7 @@
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
 | [`planning/`](../../../src/growbridge/planning) | 纯函数：`design.py` 做实验设计检查，`validate.py` 做运行单校验。 |
 | [`research/`](../../../src/growbridge/research) | 分析库：统计方法、确认性分析的关口、`HoldoutRegistry`、报告发布和代码沙箱。 |
-| [`agents/`](../../../src/growbridge/agents) | 四个模型角色：提示词在 `roles.py`，工具注册表在 `tools.py`，工具处理函数在 `handlers*.py`，此外还有 Agent 循环、`Dispatcher`、`CallBudget`，以及 `llm.py` 里的模型客户端。 |
+| [`agents/`](../../../src/growbridge/agents) | 五个模型角色：提示词在 `roles.py`，工具注册表在 `tools.py`，工具处理函数在 `handlers*.py`，此外还有 Agent 循环、`Dispatcher`、`CallBudget`，以及 `llm.py` 里的模型客户端。 |
 | [`compute/`](../../../src/growbridge/compute) | `ComputeService`：额度检查和作业跟踪。`ComputeBackend` 协议。`FirecrestBackend`，没有对 CSC 验证过。 |
 | [`workbench/`](../../../src/growbridge/workbench) | 操作员使用的 HTTP 路由，都在 `/wb` 下：会话、阶段控制、人工写入和读取在 `api.py`，发起和掌控一轮研究在 `rounds.py`；控制台的读取路由（待办、项目、读数、测量、历史、安全配置）在 `reads.py`。`auth.py` 里是操作员凭据、会话和入口的判定。 |
 | [`sim/`](../../../src/growbridge/sim) | 模拟器和测试数据，测试和 `growbridge simulate` 都用它。 |
@@ -171,7 +171,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 1. **研究目标的网页或命令。** 入口已经有了，是 [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py) 里的工作台路由。它们调用 `WorkflowService` 的 `create_project`、`save_protocol`、`create_round`，调用 `CallBudget.set`，并用 `TaskBoard.create` 建立第一个编排任务。这些路由和只读路由之上是 `/workbench` 的操作员控制台，没有 CLI 命令；还有少数几类读取没有路由，[运行一轮研究](Run-a-Research-Round.md)里列了出来。新路由加在 `rounds.py` 或 `api.py` 里，挂在工作台的 `operator` 或 `fresh` 依赖后面。它在 [`tests/workbench/`](../../../tests/workbench/) 里的测试要证明：角色令牌、没有会话、别处来的 Origin、另一个入口的会话，都会被拒绝。
 2. **计算后端。** 见上文：`serve` 没有传 `compute_backend`。
 3. **心跳端点。** `build_runtime` 的 `heartbeats` 参数接受一对 `Heartbeat` 对象。`serve` 在 [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) 里根据 `GROWBRIDGE_HEARTBEAT_HOST_URL` 和 `GROWBRIDGE_HEARTBEAT_RUN_URL` 构造它们：两个都设或者都不设。想换一个监控服务，就在那里构造一对新的 `Heartbeat`。
-4. **搜索后端。** `runtime_agents.py` 的 `role_tools` 传的是 `search=None`，所以计划 Agent 的两个联网工具 `lookup_crop_conditions` 和 `search_and_verify_sources` 会被拒绝。
+4. **别的文献来源。** 文献 Agent 的后端在 [`literature/backends.py`](../../../src/growbridge/literature/backends.py) 里构建（`build_backends`：OpenAlex 查论文、Anthropic 的网页搜索工具、抓取器），再由 `runtime_agents.py` 的 `role_tools` 通过 `Deps.literature` 交给工具，同时交给工具的还有来源存档（`Deps.sources`，即 `<data_dir>/sources`）和 `literature_limits`。新增来源，就是在那里加一个后端，再在 `agents/handlers_literature.py` 里加一个工具；这个工具必须列进 `ROLE_TOOLS`，以及文档和工作台各自维护的那几张表。只有 `propose_evidence_card` 和 `report_no_sources` 可以标为 `quarantined_write`。
 
 完整的清单在[状态与已知限制](Status-and-Known-Limitations.md)。
 

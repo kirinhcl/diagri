@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+from growbridge.agents.literature_summary import reported_topics
 from growbridge.archive.models import ResearchTask
 from growbridge.planning.measurement_tasks import protocol_variables
 from growbridge.planning.treatment import allocated
@@ -139,3 +140,24 @@ def project_context(
         "protocols": {key: protocol.model_dump(mode="json") for key, protocol in found.items()},
         "variables": _variables(workflow.catalog, found.values(), language),
     }
+
+
+def dependency_context(tasks: TaskBoard, archive: Any, task: ResearchTask) -> list[dict[str, Any]]:
+    """What a task is told about the tasks it waits for: each one's id, role, state and the ids
+    of the cards it proposed and the topics it reported no sources for (so "searched and found
+    nothing" differs from "did not run"). Ids and enums only: a dependency's question, label or
+    reply is text a model (or a web page behind one) wrote, and never travels to the dependent
+    task."""
+    out: list[dict[str, Any]] = []
+    for dep_id in task.depends_on:
+        dep = tasks.get(dep_id)
+        out.append(
+            {
+                "task_id": dep.id,
+                "owner_role": dep.owner_role,
+                "state": dep.state.value,
+                "card_ids": list(archive.evidence_ids_from(dep.id)),
+                "reported_topics": list(reported_topics(archive, dep.id)),
+            }
+        )
+    return out

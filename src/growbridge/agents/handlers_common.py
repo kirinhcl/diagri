@@ -32,8 +32,8 @@ MAX_TEXT = 4000
 
 @dataclass(frozen=True)
 class Deps:
-    """The real services the handlers call; ``compute``, ``runner``, ``sandbox``, ``search`` are
-    optional and their tools return an error result while they are ``None``."""
+    """The real services the handlers call; ``compute``, ``runner``, ``sandbox`` and the literature
+    services are optional and their tools return an error result while they are ``None``."""
 
     workflow: Any
     control: Any
@@ -44,11 +44,14 @@ class Deps:
     compute: Any = None
     runner: Any = None
     sandbox: Any = None
-    search: Any = None
     holdout: Any = None
     alerts: Any = None  # the AlertBook; only the auditor's finding tool uses it
     timezone: str = "UTC"  # the reporting time zone: the models are shown times in it
     memory: Any = None  # MemorySources; read_round_history reads through it
+    literature: Any = None  # LiteratureBackends; None while literature search is off
+    sources: Any = None  # the SourceStore the literature tools archive what they read in
+    literature_limits: Any = None  # LiteratureLimits
+    budget: Any = None  # the CallBudget a web search's fee is charged to
 
 
 def local_time(epoch: float | None, timezone: str) -> str | None:

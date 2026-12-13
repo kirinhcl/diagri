@@ -205,8 +205,8 @@ def test_no_audit_while_paused(db):
 
 
 def test_the_auditor_runs_at_most_audit_max_calls_by_default(monkeypatch, db):
-    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_: {})
-    settings = SimpleNamespace(roles={}, report_timezone="UTC")
+    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_, **__: {})
+    settings = SimpleNamespace(roles={}, report_timezone="UTC", literature_search=False)
     runtime = SimpleNamespace(settings=settings, tasks=None, budget=None, clock=None, agents_db=db)
 
     dispatcher = make_dispatcher(runtime, object(), Path("unused"))
@@ -216,8 +216,10 @@ def test_the_auditor_runs_at_most_audit_max_calls_by_default(monkeypatch, db):
 
 
 def test_a_configured_auditor_keeps_its_own_limit(monkeypatch, db):
-    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_: {})
-    settings = SimpleNamespace(roles={"auditor": RoleModel(max_calls=2)}, report_timezone="UTC")
+    monkeypatch.setattr(runtime_agents, "role_tools", lambda *_, **__: {})
+    settings = SimpleNamespace(
+        roles={"auditor": RoleModel(max_calls=2)}, report_timezone="UTC", literature_search=False
+    )
     runtime = SimpleNamespace(settings=settings, tasks=None, budget=None, clock=None, agents_db=db)
 
     dispatcher = make_dispatcher(runtime, object(), Path("unused"))

@@ -63,14 +63,15 @@ This is what the code does today. From the run sheet onwards, every step exists 
 
 ## The agents
 
-Four agents are model roles: a language model reads data and hands in drafts. Two are deterministic programs: the same input always produces the same action, and they never call a model.
+Five agents are model roles: a language model reads data and hands in drafts. Two are deterministic programs: the same input always produces the same action, and they never call a model.
 
 | Agent | Kind | In code | What it does |
 | --- | --- | --- | --- |
-| Orchestrator | model role | role `orchestrator` | Takes the user's goal, creates research tasks and hands them to the planner or the researcher |
+| Orchestrator | model role | role `orchestrator` | Takes the user's goal, creates research tasks and hands them to the planner, the researcher or the literature agent |
 | Planner | model role | role `planner` | Designs the experiment: drafts the run sheets, and checks them and the design of the research protocol with the validation tools |
 | Researcher | model role | role `researcher` | Freezes the data, runs the analysis and publishes the report |
 | Auditor | model role | role `auditor` | Reads the records of a running stage once per stage day and at its end, compares them with the run sheet, and files advisory findings |
+| Literature | model role | role `literature` | Searches papers and the web, archives what it reads and proposes evidence cards whose quote is found in the archived text |
 | Executor | deterministic program | `ExecutorEngine` | Carries out the approved run sheet and reports stage events |
 | Observer and notifier | deterministic program | `Observer` | Evaluates alert rules, runs the stage checks, and queues notifications and the daily report |
 

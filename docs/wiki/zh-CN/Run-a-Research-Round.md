@@ -183,7 +183,7 @@ POST /wb/evidence/CARD_ID/verify
 
 只有确认这个数值已用本地测量校准过，才传 `"calibrated": true`；否则不要传，`uncalibrated` 提示就会保留。这个证明随核实记录一起保存。第一次核实为准：对已经核实过的卡再传 `"calibrated": true` 不会改变任何东西。你自己录入的卡，保留你录入的 `calibrated` 值。
 
-列表里每张卡都有来源（`operator:<姓名>`；计划 Agent 提议的则是 `model:planner` 加任务 ID）、是否已核实、谁核实的、什么时候核实的。核实是幂等的：再核实一次，保留第一条记录；它不会修改卡片。你自己录入一张卡：
+列表里每张卡都有来源（`operator:<姓名>`；文献 Agent 提议的则是 `model:literature` 加任务 ID，旧记录里还可能是 `model:planner`）、是否已核实、谁核实的、什么时候核实的。核实是幂等的：再核实一次，保留第一条记录；它不会修改卡片。你自己录入一张卡：
 
 ```http
 POST /wb/evidence

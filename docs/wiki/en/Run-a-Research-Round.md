@@ -183,7 +183,7 @@ POST /wb/evidence/CARD_ID/verify
 
 Send `"calibrated": true` only when you know the value was calibrated against a local measurement; leave it out otherwise, and the `uncalibrated` hint stays. The attestation is stored with the verification record. The first verification stays: a later call with `"calibrated": true` on a card you already verified changes nothing. A card you enter yourself keeps the `calibrated` value you entered.
 
-The list shows every card with its source (`operator:<name>`, or `model:planner` with the task id when the planner proposed it), whether it is verified, who verified it and when. Verifying is idempotent: a second call keeps the first record. It does not edit the card. To add a card yourself:
+The list shows every card with its source (`operator:<name>`, or `model:literature` with the task id when the literature agent proposed it; `model:planner` on older records), whether it is verified, who verified it and when. Verifying is idempotent: a second call keeps the first record. It does not edit the card. To add a card yourself:
 
 ```http
 POST /wb/evidence

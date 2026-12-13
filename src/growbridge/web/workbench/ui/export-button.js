@@ -16,7 +16,7 @@ function notReadyText(ctx, reason) {
 }
 
 // Through a temporary link, which the browser saves under the server's file name.
-function save(blob, filename) {
+export function save(blob, filename) {
   const url = URL.createObjectURL(blob);
   const link = h("a", { attrs: { href: url, download: filename, hidden: true } });
   document.body.append(link);

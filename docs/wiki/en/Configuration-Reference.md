@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 40 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 42 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -56,7 +56,9 @@ There are 40 fields. "Required" means the field has no default. The last column 
 | `report_timezone` | string | `"UTC"` | an IANA time zone name known to the host | Time zone of `report_time` and of the report dates. It is also the zone in which the operator console shows and takes times (served as `timezone` by `GET /wb/me`). An unknown name is refused on load. | yes |
 | `roles` | table of `RoleModel` | `{}` | keys are role names | Model configuration of each model role. While it is empty, `serve` builds no model client and no model role runs. | yes |
 | `ncbi_lookup` | boolean | `true` | `true`, `false` | Lets the setup guide check species names against NCBI Taxonomy. Only a scientific name is sent, never project text. `false` turns the lookup off. | yes |
-| `ncbi_email` | string or unset | unset | an email address | Sent to NCBI as the `email` parameter of a lookup, only when set, so NCBI can reach the operator. Unset, no email leaves the machine. | yes |
+| `ncbi_email` | string or unset | unset | an email address | Sent to NCBI as the `email` parameter of a lookup, and to OpenAlex as the `mailto` parameter of the literature agent's paper search, only when set, so either can reach the operator. Unset, no email leaves the machine. | yes |
+| `literature_search` | boolean | `true` | `true` or `false` | Lets the literature agent search OpenAlex for papers, run a web search (Anthropic's web search tool; each search is charged to the project's cost budget) and fetch public web pages and PDFs. Only the search words and the page addresses leave the machine. `false` turns these tools off: they answer that the service is not set up. | yes |
+| `literature_limits` | table of `LiteratureLimits` | the defaults below | see [`LiteratureLimits` fields](#literaturelimits-fields) | Per-run limits of the literature agent's web tools, written as a `[literature_limits]` table. | yes |
 | `model_trace` | boolean | `false` | `true` or `false` | Write a complete JSONL trace of every model role run under `<data_dir>/model_traces` (private directories, mode 0700; files mode 0600). Off means no trace and no change to any run. | yes |
 | `backup_dir` | path or unset | unset | any path; `~` is expanded | Directory for the SQLite online backups. While unset there are no backups and the runtime raises a `backup_unconfigured` warning alert at start. | yes |
 | `backup_interval_seconds` | number | `21600` | 60 or more | Seconds between two backups. | yes |
@@ -75,7 +77,7 @@ A host that appears in both `lan_hosts` and `overlay_hosts` belongs to neither e
 
 ## `RoleModel` fields
 
-There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[roles.<role>]` table. All of them matter in DiAGRI mode only.
+There are 10 fields. Each key of `roles` holds one `RoleModel`, written as a `[roles.<role>]` table. All of them matter in DiAGRI mode only.
 
 | Field | Type | Default | Allowed values | What it does |
 | --- | --- | --- | --- | --- |
@@ -84,6 +86,7 @@ There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[ro
 | `effort` | string | `"medium"` | `low`, `medium`, `high`, `xhigh`, `max` | Sent with every request as `output_config.effort`. |
 | `max_tokens` | integer | `16000` | 256 to 64000 | `max_tokens` of every request. |
 | `max_calls` | integer | `20` | 1 or more | Most model calls in one run of the role (`max_turns` of `run_agent` in [`agents/loop.py`](../../../src/growbridge/agents/loop.py)). A run that reaches it stops with `max_turns` and its task moves to `needs_attention`. The project call budget ([`agents/budget.py`](../../../src/growbridge/agents/budget.py)) applies as well. |
+| `max_seconds` | number or unset | unset | more than 0, at most 3600 | Most wall-clock seconds of one run of the role. Once it has passed, no further model call is made and the run stops with `time_limit`; its task moves to `needs_attention`, except that a role whose task needs a deliverable and has already delivered finishes instead. Unset means no limit. A replay does not read the clock: it ends at the model call where the recorded run ended. |
 | `tools` | list of strings | `[]` | tool names of the role (see [API reference](API-Reference.md#model-role-tools)) | Narrows the tools of the role. Empty means every tool the role may use. A control tool or a tool of another role is refused with `model_role` when the role runs, and the task moves to `needs_attention`. |
 | `data` | list of strings | `[]` | any strings | Checked on load. No code reads it: it does not restrict what a role can read. |
 | `input_per_mtok` | number or unset | unset | 0 or more | Price of `model` in USD per million input tokens, used for the cost budget. Set it together with `output_per_mtok`. Required when `model` is not the default model. |
@@ -91,7 +94,22 @@ There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[ro
 
 The setup guide reads the `[roles.guide]` entry; without it the guide uses effort `low` and `max_tokens` 8192. Each guide model call is limited to 90 seconds and is not retried. The guide is not a role of the dispatcher: it never runs as a task.
 
-Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher` and `auditor` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry replaces that default, so set `max_calls` there if 8 is not what you want (`make_dispatcher` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher`, `auditor` and `literature` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry overrides only the fields it sets, so an entry without `max_calls` keeps the 8. The literature agent's default is the default model with at most 40 model calls and 600 seconds per run (`LITERATURE_MAX_CALLS`, `LITERATURE_MAX_SECONDS`); a `[roles.literature]` entry overrides only the fields it sets (an empty entry, or one that sets only `effort`, keeps the 40 calls and the 600 seconds) (`make_dispatcher` and `literature_role` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+
+Migration: a `[roles.planner]` entry whose `tools` list names a removed tool (`lookup_crop_conditions`, `search_and_verify_sources`, `propose_evidence_card`, `propose_evidence_relation`) makes every planner run fail with `tool_not_allowed`; remove those names from the list.
+
+## `LiteratureLimits` fields
+
+There are 6 fields. `literature_limits` holds one `LiteratureLimits`; a value out of range, or a key that is not listed, is refused on load. Each limit counts within one run of the literature agent; a call past it is refused with `literature_run_limit` and the run goes on.
+
+| Field | Type | Default | Allowed values | What it does |
+| --- | --- | --- | --- | --- |
+| `web_searches_per_run` | integer | `5` | 1 to 20 | Most web searches (`search_web`) in one run. A failed search counts too. |
+| `fetches_per_run` | integer | `15` | 1 to 50 | Most page fetches (`fetch_source`) in one run. A refused fetch counts too. |
+| `max_source_bytes` | integer | `20000000` | 100000 to 100000000 | Largest page or PDF fetched, in bytes. A larger one is refused with `source_too_large` and nothing is stored. |
+| `max_text_chars` | integer | `2000000` | 10000 to 10000000 | Most characters of text kept from one source; the text of a longer one is cut and marked `truncated`. |
+| `page_chars` | integer | `8000` | 1000 to 20000 | Characters per page of `read_source` and of the first page `fetch_source` returns. |
+| `fetch_timeout_seconds` | number | `30` | more than 0, at most 120 | Most seconds one fetch may take, redirects included. |
 
 ## Job template files
 
@@ -210,7 +228,7 @@ token = "REPLACE_WITH_AT_LEAST_24_CHARACTERS"
 data_dir = "/absolute/path/to/data"
 ```
 
-Minimal DiAGRI configuration with both entries, backups and the four model roles on their defaults.
+Minimal DiAGRI configuration with both entries, backups and the model roles on their defaults.
 
 ```toml
 device = "YOUR_SCANNED_ADDRESS"
@@ -229,6 +247,8 @@ backup_dir = "/absolute/path/to/backup"
 [roles.planner]
 
 [roles.researcher]
+
+[roles.literature]
 ```
 
 ## See also

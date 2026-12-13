@@ -495,12 +495,22 @@ def _report(
     )
 
 
+def _recorded_cut(trace: Trace) -> int | None:
+    """The model calls of a run the time cap ended, which a replay must end at as well."""
+    end = trace.end or {}
+    return end.get("turns") if end.get("stop_reason") == "time_limit" else None
+
+
 async def _replay(
-    dispatcher: Dispatcher, task_id: str, client: ReplayClient, wrap: Callable[[Toolset], Any]
+    dispatcher: Dispatcher,
+    task_id: str,
+    client: ReplayClient,
+    wrap: Callable[[Toolset], Any],
+    model_calls: int | None = None,
 ) -> tuple[RunEnd | None, str | None]:
     """The replayed end, or why the replay stopped before the run ended."""
     try:
-        replayed = await dispatcher.replay_run(task_id, client, wrap)
+        replayed = await dispatcher.replay_run(task_id, client, wrap, model_calls=model_calls)
     except (ReplayStop, ReplayExhausted) as exc:
         return None, str(exc)
     return replayed.end, None
@@ -547,5 +557,5 @@ async def replay_trace(
         )
         return made[-1]
 
-    end, stopped = await _replay(dispatcher, task.id, client, wrap)
+    end, stopped = await _replay(dispatcher, task.id, client, wrap, _recorded_cut(trace))
     return _report(trace, warnings, made[-1] if made else None, client, end, stopped)
