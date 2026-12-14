@@ -148,7 +148,7 @@
 | --- | --- | --- |
 | 每个项目的调用次数和费用，五个角色共用 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py) 的 `CallBudget` | 每次模型调用之前先预留额度。额度不够时得到 `Denied("budget")`，任务转到 `needs_attention`。 |
 | 每次监察运行 8 次模型调用（默认，仅监察 Agent） | `RoleModel(max_calls=8)`，在 `runtime_agents.py` 中设置 | 运行中止，监察任务转到 `needs_attention`。 |
-| 每次文献运行 40 次模型调用和 600 秒（默认，仅文献 Agent） | `RoleModel(max_calls=40, max_seconds=600)`，在 `runtime_agents.py` 中设置 | 运行中止（时间到点是 `time_limit`）。已经提议了卡或报告了没有来源之后因时间到点而中止，算作完成；其他情形的中止把任务转到 `needs_attention`。 |
+| 每次文献运行 40 次模型调用和 600 秒（默认，仅文献 Agent） | `RoleModel(max_calls=40, max_seconds=600)`，在 `runtime_agents.py` 中设置 | 运行中止（时间到点是 `time_limit`；到点后这一轮剩下的工具调用以 `time_limit` 拒绝，正在执行的那一个会做完）。已经提议了卡或报告了没有来源之后因时间到点而中止，算作完成；其他情形的中止把任务转到 `needs_attention`。 |
 | 每次运行最多 20 轮模型调用 | `run_agent` 的 `max_turns` | 任务转到 `needs_attention`。 |
 | 委派深度，默认 2 | `Budget.max_delegation_depth`，由 `TaskBoard.create` 检查 | 新任务被拒绝，拒绝码是 `budget`。 |
 | 每个触发事件只运行一次 | `dispatch_claims` | 任务不会再次运行。 |

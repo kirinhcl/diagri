@@ -44,6 +44,7 @@ from growbridge.agents.run_end import (
     end_of_run,
 )
 from growbridge.agents.run_ledger import RunLedger, bind_ledger
+from growbridge.agents.time_limit import RunDeadline, TimeLimitedToolset
 from growbridge.agents.tools import ROLE_TOOLS, Tool, ToolOutcome, Toolset, build_toolset
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
 from growbridge.archive.datacopy import copy_data_dir
@@ -411,7 +412,10 @@ class Dispatcher:
                 reason="no_model",
                 params={"role": role},
             )
-        toolset = wrap(self._toolset(role, config, reviews))
+        # one deadline for the check between turns and the gate inside a turn
+        deadline = self._deadline(config, model_calls, replaying)
+        inner = self._toolset(role, config, reviews)
+        toolset = wrap(TimeLimitedToolset(inner, deadline) if deadline else inner)
         ledger = RunLedger()  # what this run searched and read, learnt from its own results
 
         def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
@@ -432,18 +436,26 @@ class Dispatcher:
                 max_turns=config.max_calls,
                 price=role_price(config),
                 observe=observe,
-                out_of_time=self._out_of_time(config, model_calls, replaying),
+                out_of_time=self._out_of_time(model_calls, deadline),
             )
 
-    def _out_of_time(
+    def _deadline(
         self, config: RoleModel, model_calls: int | None, replaying: bool
+    ) -> RunDeadline | None:
+        """The run's wall-clock deadline; none in a replay, which ends by the recorded count."""
+        if model_calls is not None or replaying or config.max_seconds is None:
+            return None
+        return RunDeadline.start(self.clock, config.max_seconds)
+
+    @staticmethod
+    def _out_of_time(
+        model_calls: int | None, deadline: RunDeadline | None
     ) -> Callable[[int], bool] | None:
         if model_calls is not None:
             return lambda turn: turn > model_calls
-        if replaying or config.max_seconds is None:
+        if deadline is None:
             return None
-        deadline = self.clock.monotonic() + config.max_seconds
-        return lambda turn: self.clock.monotonic() >= deadline
+        return lambda turn: deadline.passed()
 
     def schemas_for(self, role: str) -> list[dict] | None:
         """The tool definitions a run of ``role`` is offered; ``None`` when the role has no
