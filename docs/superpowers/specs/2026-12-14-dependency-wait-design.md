@@ -1,6 +1,7 @@
 # A task waiting on a dependency says so, and a stuck literature task reaches a person
 
-Date: 2026-12-14. Status: approved by the researcher, 2026-12-14.
+Date: 2026-12-14. Status: approved by the researcher, 2026-12-14; amended the same day (see
+**Deadline at the claim**).
 Follow-up T9 of the literature agent (ledger ruling R30, `.local/handover/2026-12-11-literature-agent-ledger.md`).
 
 ## Why
@@ -66,6 +67,18 @@ tools through `Deps` (a new field, `None` meaning no deadline, as in tests and w
 search is off). At expiry the existing path runs: `needs_attention`, the `task_deadline` warning,
 retry or end by a person. A retry keeps `RETRY_DEADLINE_SECONDS` (a day); the comment saying only
 audits have a deadline is updated.
+
+**Deadline at the claim** (the researcher's ruling, 2026-12-14, after the final review; it
+replaces the creation-time deadline above). Runs are serial, so a request that creates several
+literature tasks (one per crop and topic) could see the later ones pass a creation-time deadline
+while still queued: a false `task_deadline` warning, and a planner going ahead without its
+literature. The deadline now starts when the dispatcher claims the run: `claim time + run cap +
+50 minutes` (`LITERATURE_DEADLINE_MARGIN` in `dispatch.py`), written to the task just before the
+claim row (the board and the claims live in different databases, so a crash between the two
+leaves an early deadline, never a claimed task without one). A queued literature task has no
+deadline and never expires; its wait still shows in `waiting_for`. A task with a deadline (a
+retry) keeps it. A literature task claimed by a version without deadlines gets one the next time
+the loop offers it. The allowance no longer travels through `Deps`.
 
 **Expiry during a run.** If a literature task waits in the queue long enough to expire while its
 run is under way, `Dispatcher._end` finds it no longer in progress and records nothing; the cards

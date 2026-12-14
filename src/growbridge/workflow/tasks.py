@@ -232,6 +232,20 @@ class TaskBoard:
             out[task.id] = tuple(w for w in map(wait_on, task.depends_on) if w is not None)
         return out
 
+    def start_deadline(self, task_id: str, deadline: float) -> ResearchTask:
+        """Give a task without a deadline this one; a task that has one (an audit, a retry)
+        keeps it. A literature task's deadline starts when its run is claimed."""
+        with self.db.transaction():
+            task = self.get(task_id)
+            if task.deadline is not None:
+                return task
+            dated = task.model_copy(update={"deadline": deadline})
+            self.db.execute(
+                "UPDATE task_board SET deadline = ?, data = ? WHERE id = ? AND deadline IS NULL",
+                (deadline, dated.model_dump_json(), task_id),
+            )
+            return dated
+
     def expire(self, now: float) -> tuple[ResearchTask, ...]:
         """Move active tasks past their deadline to needs-attention, once per deadline."""
         marks = ",".join("?" for _ in _EXPIRABLE)

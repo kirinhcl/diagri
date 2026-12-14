@@ -12,6 +12,7 @@ from growbridge.agents.context import dependency_context
 from growbridge.agents.dispatch import Dispatcher
 from growbridge.agents.handlers_common import local_time
 from growbridge.agents.roles import ORCHESTRATOR
+from growbridge.config import RoleModel
 from growbridge.observer.alerts import AlertBook
 from growbridge.ports import Denied
 from growbridge.runtime_agents import run_agents
@@ -173,58 +174,74 @@ async def test_create_research_task_takes_dependencies_too(env, tmp_path):
     assert env.tasks.get(body["task_id"]).depends_on == (lit,)
 
 
-async def test_a_delegated_literature_task_gets_a_deadline_from_the_cap(env, tmp_path):
-    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
-
-    body = _payload(await _delegate(env, deps))
-
-    assert env.tasks.get(body["task_id"]).deadline == env.clock.now() + 3600.0
-
-
-async def test_a_created_literature_task_gets_a_deadline_too(env, tmp_path):
-    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
-
-    body = _payload(
-        await env.invoke(
-            "orchestrator",
-            "create_research_task",
-            deps,
-            project_id=env.project_id,
-            owner_role="literature",
-            question="find sources",
-            trigger_event_id="ev-c",
-            correlation_id="c",
-        )
+def _capped(env, client, seconds: float = 600.0) -> Dispatcher:
+    """The env's dispatcher with every role capped at ``seconds`` (the literature role is the
+    only capped one in a real runtime)."""
+    roles = {role: RoleModel(max_seconds=seconds) for role in env.roles}
+    return Dispatcher(
+        client, roles, env.tools(), env.tasks, env.budget, env.clock, env.db, archive=env.archive
     )
 
-    assert env.tasks.get(body["task_id"]).deadline == env.clock.now() + 3600.0
 
-
-async def test_a_planner_task_gets_no_deadline(env, tmp_path):
-    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
-
-    body = _payload(await _delegate(env, deps, to_role="planner", trigger_event_id="ev-p"))
+async def test_a_queued_literature_task_waits_without_a_deadline(env, tmp_path):
+    body = _payload(await _delegate(env, literature_deps(env, tmp_path)))
 
     assert env.tasks.get(body["task_id"]).deadline is None
 
 
-async def test_no_allowance_means_no_deadline(env, tmp_path):
-    deps = literature_deps(env, tmp_path, literature_deadline_seconds=None)
+async def test_a_literature_task_gets_its_deadline_when_its_run_is_claimed(env):
+    lit = env.task("literature", "ev-lit")
+    claimed_at = env.clock.now()
 
-    body = _payload(await _delegate(env, deps))
+    await _capped(env, ScriptedClient([text_reply("none")])).run_task(lit.id)
 
-    assert env.tasks.get(body["task_id"]).deadline is None
+    assert env.tasks.get(lit.id).deadline == claimed_at + 600.0 + 3000.0
 
 
-async def test_a_repeated_request_keeps_the_first_deadline(env, tmp_path):
-    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
-    first = _payload(await _delegate(env, deps))["task_id"]
-    deadline = env.tasks.get(first).deadline
-    env.clock.advance(60)
+async def test_a_longer_cap_gives_a_longer_deadline(env):
+    lit = env.task("literature", "ev-lit")
 
-    again = _payload(await _delegate(env, deps))["task_id"]
+    await _capped(env, ScriptedClient([text_reply("none")]), 3600.0).run_task(lit.id)
 
-    assert again == first and env.tasks.get(again).deadline == deadline
+    assert env.tasks.get(lit.id).deadline == env.clock.now() + 3600.0 + 3000.0
+
+
+async def test_a_claim_that_finds_the_trigger_taken_still_starts_the_deadline(env):
+    """A literature task claimed by a version without deadlines gets one on the next pass."""
+    lit = env.task("literature", "ev-lit")
+    dispatcher = _capped(env, ScriptedClient([]))  # makes the claims table
+    env.db.execute(
+        "INSERT INTO dispatch_claims VALUES (?, ?, ?)", (lit.trigger_event_id, lit.id, 0.0)
+    )
+
+    run = await dispatcher.run_task(lit.id)
+
+    assert run is None
+    assert env.tasks.get(lit.id).deadline == env.clock.now() + 3600.0
+
+
+async def test_a_retried_literature_task_keeps_its_retry_deadline(env):
+    lit = env.task("literature", "ev-lit", deadline=env.clock.now() + 86400.0)
+
+    await _capped(env, ScriptedClient([text_reply("none")])).run_task(lit.id)
+
+    assert env.tasks.get(lit.id).deadline == lit.deadline
+
+
+async def test_an_uncapped_literature_role_starts_no_deadline(env):
+    lit = env.task("literature", "ev-lit")
+
+    await env.dispatcher(ScriptedClient([text_reply("none")])).run_task(lit.id)
+
+    assert env.tasks.get(lit.id).deadline is None
+
+
+async def test_a_planner_task_gets_no_deadline_at_its_claim(env):
+    plan = env.task("planner", "ev-plan")
+
+    await _capped(env, ScriptedClient([text_reply("none")])).run_task(plan.id)
+
+    assert env.tasks.get(plan.id).deadline is None
 
 
 def _waiting_planner(env):

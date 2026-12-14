@@ -152,14 +152,6 @@ def _checked_dependencies(deps: Deps, project_id: str, wanted: tuple[str, ...]) 
     return unique
 
 
-def _deadline_for(deps: Deps, role: str) -> float | None:
-    """A literature task's deadline: past it, ``TaskBoard.expire`` hands the task to a person, so
-    a run that died with the process never holds a dependent task for good. Other tasks: none."""
-    if role != "literature" or deps.literature_deadline_seconds is None:
-        return None
-    return deps.clock.now() + deps.literature_deadline_seconds
-
-
 def _require_literature(deps: Deps, role: str) -> None:
     if role == "literature" and deps.literature is None:
         raise Denied(
@@ -246,7 +238,6 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             depends_on=_checked_dependencies(deps, data.project_id, data.depends_on),
             question=data.question,
             owner_role=data.owner_role,
-            deadline=_deadline_for(deps, data.owner_role),
             budget=data.budget,
             trigger_event_id=data.trigger_event_id,
             correlation_id=data.correlation_id,
@@ -268,7 +259,6 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             depends_on=_checked_dependencies(deps, data.project_id, data.depends_on),
             question=data.goal,
             owner_role=data.to_role,
-            deadline=_deadline_for(deps, data.to_role),
             budget=data.budget,
             trigger_event_id=data.trigger_event_id,
             correlation_id=data.correlation_id,

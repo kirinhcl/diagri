@@ -90,14 +90,14 @@ class StopsDuringTheCall:
         raise KeyboardInterrupt
 
 
-async def claimed_then_stopped(runtime, task):
+async def claimed_then_stopped(runtime, task, config=None):
     """The dispatcher claimed the task's trigger and the process stopped during the run."""
     budget = CallBudget(runtime.agents_db, runtime.clock)
     budget.set(PROJECT, Budget(max_calls=10, max_cost=5.0))
     role = task.owner_role
     dispatcher = Dispatcher(
         StopsDuringTheCall(),
-        {role: RoleModel()},
+        {role: config or RoleModel()},
         {role: []},
         runtime.tasks,
         budget,
@@ -275,14 +275,14 @@ def test_only_the_deadline_alert_of_an_ended_task_closes_in_the_tick(dbs):
 
 async def test_a_stuck_literature_task_is_handed_to_a_person_and_frees_its_dependent(dbs):
     runtime = rig(dbs)
-    deadline = runtime.clock.now() + 3600
-    lit = runtime.tasks.create(
-        make_task("literature", "ev-lit", project_id=PROJECT, deadline=deadline)
-    )
+    lit = runtime.tasks.create(make_task("literature", "ev-lit", project_id=PROJECT))
     plan = runtime.tasks.create(
         make_task("planner", "ev-plan", project_id=PROJECT, depends_on=(lit.id,))
     )
-    await claimed_then_stopped(runtime, lit)
+    claimed_at = runtime.clock.now()
+    await claimed_then_stopped(runtime, lit, RoleModel(max_seconds=600))
+    deadline = runtime.tasks.get(lit.id).deadline
+    assert deadline == claimed_at + 600 + 3000
     assert runtime.tasks.ready_tasks({"planner"}) == ()
 
     runtime.clock.wall = deadline + 1

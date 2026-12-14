@@ -41,22 +41,12 @@ AGENT_TASK = "agent_task"  # the alert of a top-level model task that failed or 
 LITERATURE_ROLE = "literature"
 LITERATURE_MAX_CALLS = 40
 LITERATURE_MAX_SECONDS = 600.0
-# How long a literature task may wait in the queue on top of its run cap before its deadline
-# hands it to a person (design 2026-12-14, dependency wait).
-LITERATURE_QUEUE_SECONDS = 3000.0
 
 
 def literature_role(settings: Settings) -> RoleModel:
     """The literature role's model: as configured, else 40 model calls within ten minutes."""
     default = RoleModel(max_calls=LITERATURE_MAX_CALLS, max_seconds=LITERATURE_MAX_SECONDS)
     return configured_role(settings, LITERATURE_ROLE, default)
-
-
-def literature_deadline_seconds(settings: Settings) -> float | None:
-    """How long after its creation a literature task is handed to a person: its run cap plus
-    ``LITERATURE_QUEUE_SECONDS`` (an hour by default). None when the role has no cap."""
-    cap = literature_role(settings).max_seconds
-    return None if cap is None else cap + LITERATURE_QUEUE_SECONDS
 
 
 def configured_role(settings: Settings, name: str, default: RoleModel) -> RoleModel:
@@ -99,9 +89,6 @@ def role_tools(
         sources=sources,
         literature_limits=settings.literature_limits,
         budget=runtime.budget,
-        literature_deadline_seconds=(
-            literature_deadline_seconds(settings) if settings.literature_search else None
-        ),
     )
     return build_role_tools(deps)
 

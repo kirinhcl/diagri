@@ -96,3 +96,20 @@ def test_ready_tasks_and_waiting_for_agree(board):
 
     assert board.ready_tasks(roles) == tuple(t for t in open_ if not waiting[t.id])
     assert [t.id for t in board.ready_tasks(roles)] == ["a", "p2", "p3"]
+
+
+def test_a_deadline_is_started_once_and_kept(board):
+    board.create(build_task("lit", owner_role="literature"))
+
+    started = board.start_deadline("lit", 5000.0)
+    again = board.start_deadline("lit", 9000.0)
+
+    assert started.deadline == 5000.0 and again.deadline == 5000.0
+    assert board.get("lit").deadline == 5000.0
+    assert board.expire(5001.0)[0].id == "lit"
+
+
+def test_a_task_with_its_own_deadline_keeps_it(board):
+    board.create(build_task("retry", owner_role="literature", deadline=86400.0))
+
+    assert board.start_deadline("retry", 5000.0).deadline == 86400.0

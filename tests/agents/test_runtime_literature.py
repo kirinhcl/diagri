@@ -12,7 +12,6 @@ from growbridge.runtime_agents import (
     LITERATURE_MAX_CALLS,
     LITERATURE_MAX_SECONDS,
     LITERATURE_ROLE,
-    literature_deadline_seconds,
     literature_role,
     make_dispatcher,
 )
@@ -140,29 +139,3 @@ def test_the_dispatcher_follows_the_literature_search_setting(monkeypatch, db, t
         rig.agents_db = db
         dispatcher = make_dispatcher(rig, object(), Path("unused"), tracing=False)
         assert dispatcher.literature_available is on
-
-
-def test_a_literature_task_may_wait_its_run_cap_plus_fifty_minutes(tmp_path):
-    assert literature_deadline_seconds(settings(tmp_path)) == 600.0 + 3000.0
-
-
-def test_a_longer_cap_gives_a_longer_deadline(tmp_path):
-    longest = settings(tmp_path, roles={"literature": {"max_seconds": 3600}})
-
-    assert literature_deadline_seconds(longest) == 3600.0 + 3000.0
-
-
-def test_a_literature_role_without_a_cap_gives_no_deadline(tmp_path):
-    uncapped = settings(tmp_path, roles={"literature": RoleModel(max_seconds=None)})
-
-    assert literature_deadline_seconds(uncapped) is None
-
-
-def test_the_tools_get_the_deadline_allowance_while_literature_is_on(monkeypatch, tmp_path):
-    assert built_deps(monkeypatch, runtime(tmp_path)).literature_deadline_seconds == 3600.0
-
-
-def test_the_tools_get_no_deadline_allowance_while_literature_is_off(monkeypatch, tmp_path):
-    rig = runtime(tmp_path, literature_search=False)
-
-    assert built_deps(monkeypatch, rig).literature_deadline_seconds is None
