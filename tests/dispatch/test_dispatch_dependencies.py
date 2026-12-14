@@ -10,6 +10,7 @@ from literature_support import FakePapers, Run, card_input, card_run, literature
 
 from growbridge.agents.context import dependency_context
 from growbridge.agents.dispatch import Dispatcher
+from growbridge.agents.handlers_common import local_time
 from growbridge.agents.roles import ORCHESTRATOR
 from growbridge.observer.alerts import AlertBook
 from growbridge.ports import Denied
@@ -224,6 +225,58 @@ async def test_a_repeated_request_keeps_the_first_deadline(env, tmp_path):
     again = _payload(await _delegate(env, deps))["task_id"]
 
     assert again == first and env.tasks.get(again).deadline == deadline
+
+
+def _waiting_planner(env):
+    """An orchestrator task with a literature task (deadline in an hour) and a planner task that
+    depends on it, both delegated below it."""
+    orch = env.task("orchestrator", "ev-orch")
+    lit = env.task(
+        "literature",
+        "ev-lit",
+        parent_task_id=orch.id,
+        question="SECRET-QUESTION-TEXT",
+        deadline=env.clock.now() + 3600,
+    )
+    plan = env.task("planner", "ev-plan", parent_task_id=orch.id, depends_on=(lit.id,))
+    return orch, lit, plan
+
+
+async def _status(env, orch, task_id) -> dict:
+    return _payload(
+        await env.invoke_as(orch.id, "orchestrator", "get_task_status", task_id=task_id)
+    )
+
+
+async def test_task_status_names_the_dependencies_still_open(env):
+    orch, lit, plan = _waiting_planner(env)
+
+    status = await _status(env, orch, plan.id)
+
+    assert status["waiting_for"] == [
+        {
+            "task_id": lit.id,
+            "owner_role": "literature",
+            "state": "in_progress",
+            "deadline": local_time(lit.deadline, "UTC"),
+        }
+    ]
+    assert (await _status(env, orch, lit.id))["waiting_for"] == []
+
+
+async def test_task_status_waits_for_nothing_once_the_dependency_ended(env):
+    orch, lit, plan = _waiting_planner(env)
+    env.tasks.transition(lit.id, TaskState.DONE, "ev-done", "done")
+
+    assert (await _status(env, orch, plan.id))["waiting_for"] == []
+
+
+async def test_task_status_never_shows_a_dependency_question(env):
+    orch, _lit, plan = _waiting_planner(env)
+
+    status = await _status(env, orch, plan.id)
+
+    assert "SECRET-QUESTION-TEXT" not in json.dumps(status["waiting_for"])
 
 
 async def test_the_planner_task_sees_the_card_ids_of_its_dependency(env, tmp_path):

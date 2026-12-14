@@ -285,9 +285,20 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
     def task_status(data: TaskStatusInput) -> dict:
         task = _visible_task(deps, data.task_id)
         artifacts = deps.archive.artifacts(task.id)
+        waiting = deps.tasks.waiting_for([task])[task.id]
         return {
             **_task_summary(task),
             "artifacts": [{"id": a.id, "kind": a.kind, "label": a.label} for a in artifacts],
+            # ids, enums and a time only: a dependency's text never reaches this run
+            "waiting_for": [
+                {
+                    "task_id": w.task_id,
+                    "owner_role": w.owner_role,
+                    "state": w.state,
+                    "deadline": local_time(w.deadline, deps.timezone),
+                }
+                for w in waiting
+            ],
         }
 
     def read_artifact(data: ArtifactInput) -> dict:
@@ -326,7 +337,10 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             writes=True,
         ),
         Tool(
-            "get_task_status", "Read a task's state and artifact ids.", TaskStatusInput, task_status
+            "get_task_status",
+            "Read a task's state, artifact ids and the dependencies it still waits for.",
+            TaskStatusInput,
+            task_status,
         ),
         Tool(
             "read_artifact",

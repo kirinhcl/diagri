@@ -324,7 +324,7 @@
 | orchestrator | `get_run_status` | read | `stage_id` | 读取一个阶段的状态和近期历史。 |
 | orchestrator | `create_research_task` | write | `project_id`、`owner_role`、`question`、`trigger_event_id`、`correlation_id` | 给计划 Agent、研究 Agent 或文献 Agent 创建一个研究任务。`depends_on`（同一项目里最多 5 个任务 id）让任务等到它们都结束才运行；不存在或属于别的项目的 id 以 `dependency_not_found` 拒绝。文献搜索关闭时派给 `literature` 以 `unavailable` 拒绝。 |
 | orchestrator | `delegate_task` | write | `project_id`、`to_role`、`goal`、`budget`、`trigger_event_id`、`correlation_id` | 带完整交接信息，给计划 Agent、研究 Agent 或文献 Agent 创建一个研究任务；`depends_on` 的用法同 `create_research_task`。要等待的任务在每个依赖以任何状态结束后才运行，它的上下文列出每个依赖的 id、角色、状态和卡号。 |
-| orchestrator | `get_task_status` | read | `task_id` | 读取正在运行的任务或它下面委派出去的任务的状态，以及它的产物 ID。 |
+| orchestrator | `get_task_status` | read | `task_id` | 读取正在运行的任务或它下面委派出去的任务的状态、它的产物 ID，以及它在等待时所等的前置任务（编号、角色、状态、截止时间）。 |
 | orchestrator | `read_artifact` | read | `artifact_id` | 核对摘要后读取一个已登记的文本产物。 |
 | orchestrator | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索、同一段说明；编排 Agent 在派文献搜索之前，用它查已有的卡是否覆盖某个作物和主题。 |
 | orchestrator | `read_round_history` | read | `round_id` | 读取本项目以前某一轮的完整记录：报告（或它为什么不能用：`invalid`、`held_out`、`unavailable`）、人做的决定，以及该轮运行期间设备上的经历。别的项目的轮次按不存在处理。只作背景。 |
