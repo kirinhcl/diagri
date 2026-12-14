@@ -5,10 +5,10 @@ from dataclasses import replace
 
 import pytest
 from dispatch_helpers import call
-from literature_support import FakeFetcher, literature_deps
-from test_replay import dispatcher, fresh_env, make_for, record
+from literature_support import FakeFetcher, FakePapers, literature_deps
+from test_replay import ExplodingPapers, dispatcher, fresh_env, make_for, record
 
-from growbridge.agents.replay import replay_trace
+from growbridge.agents.replay import GATE_OPENED, replay_trace
 from growbridge.archive.db import Database
 from growbridge.config import RoleModel
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
@@ -41,7 +41,8 @@ def slow_validate(env, seconds: float, ran: list | None = None, tools=None, name
                     result = inner(args)
                     if inspect.isawaitable(result):
                         result = await result
-                    env.clock.advance(seconds)
+                    if seconds:  # a replay's clock is set from the record, never advanced
+                        env.clock.advance(seconds)
                     return result
 
                 tool = replace(tool, handler=handler)
@@ -179,3 +180,51 @@ async def test_a_role_without_max_seconds_runs_every_call(env, tmp_path):
 
     assert [line["is_error"] for line in trace.tools] == [False, False, False]
     assert len(ran) == 3
+
+
+async def test_a_turn_cut_by_the_time_limit_replays_clean(env, replay_db, tmp_path):
+    env.task("planner")
+    trace = await record(
+        env, three_validations(env), tmp_path, roles=capped(env), tools=slow_validate(env, 61)
+    )
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("planner")
+    ran: list = []
+
+    report = await replay_trace(trace, make_for(fresh, tools=slow_validate(fresh, 0, ran)), clock)
+
+    assert report.stopped is None
+    assert all(step.same for step in report.steps) and len(report.steps) == 3
+    assert report.warnings == ()
+    assert len(ran) == 1
+    assert report.replayed_end is not None
+    assert report.replayed_end.params == {"stop_reason": "time_limit"}
+
+
+async def test_a_refused_external_call_replays_without_its_handler(env, replay_db, tmp_path):
+    env.task("literature")
+    deps = literature_deps(env, tmp_path / "recorded", papers=FakePapers())
+    tools = slow_validate(env, 61, tools=env.tools(deps), name="search_papers")
+    client = ScriptedClient(
+        [
+            tool_reply(
+                call("search_papers", "c1", query="lettuce light"),
+                call("fetch_source", "c2", url="https://example.org/paper"),
+            ),
+            text_reply("never reached"),
+        ]
+    )
+    roles = {role: RoleModel(max_seconds=60) for role in env.roles}
+    trace = await record(env, client, tmp_path, roles=roles, tools=tools)
+    assert trace.tools[1]["content"].startswith(REFUSED)
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("literature")
+    exploding, fetcher = ExplodingPapers(), FakeFetcher()
+    replaying = literature_deps(fresh, tmp_path / "replayed", papers=exploding, fetcher=fetcher)
+
+    report = await replay_trace(trace, make_for(fresh, replaying), clock)
+
+    assert [step.same for step in report.steps] == [True, True]
+    assert all(step.note != GATE_OPENED for step in report.steps)
+    assert exploding.queries == [] and fetcher.urls == []
+    assert report.exit_code == 0
