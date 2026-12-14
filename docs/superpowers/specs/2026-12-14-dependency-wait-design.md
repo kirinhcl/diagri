@@ -1,6 +1,6 @@
 # A task waiting on a dependency says so, and a stuck literature task reaches a person
 
-Date: 2026-12-14. Status: draft, awaiting the researcher's approval.
+Date: 2026-12-14. Status: approved by the researcher, 2026-12-14.
 Follow-up T9 of the literature agent (ledger ruling R30, `.local/handover/2026-12-11-literature-agent-ledger.md`).
 
 ## Why
@@ -105,7 +105,7 @@ Helper and field names, how the route batches its query, which existing helper f
 deadline, how a dependency id that no longer exists is shown (`ready_tasks` already treats it as
 not ended), and where the tests live.
 
-## Calls made in this design (not yet confirmed by the researcher)
+## Calls made in this design (approved with the design)
 
 1. The deadline is the literature cap plus 50 minutes, not a flat hour.
 2. The allowance reaches the tools through `Deps`.
