@@ -1,7 +1,7 @@
 from conftest import build_task
 
 from growbridge.workflow.states import TaskState
-from growbridge.workflow.tasks import ENDED_STATES
+from growbridge.workflow.tasks import ENDED_STATES, Waiting
 
 
 def test_a_task_waits_until_its_dependency_has_ended(board):
@@ -50,3 +50,49 @@ def test_the_ended_states_are_the_four_that_release_a_dependent():
         TaskState.DONE,
         TaskState.ENDED,
     }
+
+
+def test_waiting_for_lists_unended_dependencies_in_order(board):
+    board.create(build_task("a", owner_role="literature", deadline=1000.0))
+    board.create(build_task("b", owner_role="literature"))
+    board.create(build_task("c", owner_role="literature"))
+    plan = board.create(build_task("plan", owner_role="planner", depends_on=("c", "a", "b")))
+    board.transition("b", TaskState.DONE, "ev-b", "done")
+    board.transition("c", TaskState.REMOTE_QUEUED, "ev-c1", "queued")
+    board.transition("c", TaskState.COMPUTING, "ev-c2", "computing")
+
+    assert board.waiting_for([plan])[plan.id] == (
+        Waiting("c", "literature", "computing", None),
+        Waiting("a", "literature", "in_progress", 1000.0),
+    )
+
+
+def test_waiting_for_names_a_missing_dependency_by_id_only(board):
+    plan = board.create(build_task("plan", owner_role="planner", depends_on=("gone",)))
+
+    assert board.waiting_for([plan])[plan.id] == (Waiting("gone", None, None, None),)
+
+
+def test_a_task_that_is_not_in_progress_waits_for_nothing(board):
+    board.create(build_task("a", owner_role="literature"))
+    board.create(build_task("plan", owner_role="planner", depends_on=("a",)))
+    board.transition("plan", TaskState.NEEDS_ATTENTION, "ev-attn", "stopped")
+
+    plan = board.get("plan")
+    assert board.waiting_for([plan]) == {"plan": ()}
+
+
+def test_ready_tasks_and_waiting_for_agree(board):
+    board.create(build_task("a", owner_role="literature"))
+    board.create(build_task("b", owner_role="literature"))
+    board.create(build_task("p1", owner_role="planner", depends_on=("a",)))
+    board.create(build_task("p2", owner_role="planner", depends_on=("b",)))
+    board.create(build_task("p3", owner_role="planner"))
+    board.transition("b", TaskState.DONE, "ev-b", "done")
+    roles = {"literature", "planner"}
+
+    open_ = board.open_tasks(roles)
+    waiting = board.waiting_for(open_)
+
+    assert board.ready_tasks(roles) == tuple(t for t in open_ if not waiting[t.id])
+    assert [t.id for t in board.ready_tasks(roles)] == ["a", "p2", "p3"]
