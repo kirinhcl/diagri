@@ -172,6 +172,60 @@ async def test_create_research_task_takes_dependencies_too(env, tmp_path):
     assert env.tasks.get(body["task_id"]).depends_on == (lit,)
 
 
+async def test_a_delegated_literature_task_gets_a_deadline_from_the_cap(env, tmp_path):
+    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
+
+    body = _payload(await _delegate(env, deps))
+
+    assert env.tasks.get(body["task_id"]).deadline == env.clock.now() + 3600.0
+
+
+async def test_a_created_literature_task_gets_a_deadline_too(env, tmp_path):
+    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
+
+    body = _payload(
+        await env.invoke(
+            "orchestrator",
+            "create_research_task",
+            deps,
+            project_id=env.project_id,
+            owner_role="literature",
+            question="find sources",
+            trigger_event_id="ev-c",
+            correlation_id="c",
+        )
+    )
+
+    assert env.tasks.get(body["task_id"]).deadline == env.clock.now() + 3600.0
+
+
+async def test_a_planner_task_gets_no_deadline(env, tmp_path):
+    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
+
+    body = _payload(await _delegate(env, deps, to_role="planner", trigger_event_id="ev-p"))
+
+    assert env.tasks.get(body["task_id"]).deadline is None
+
+
+async def test_no_allowance_means_no_deadline(env, tmp_path):
+    deps = literature_deps(env, tmp_path, literature_deadline_seconds=None)
+
+    body = _payload(await _delegate(env, deps))
+
+    assert env.tasks.get(body["task_id"]).deadline is None
+
+
+async def test_a_repeated_request_keeps_the_first_deadline(env, tmp_path):
+    deps = literature_deps(env, tmp_path, literature_deadline_seconds=3600.0)
+    first = _payload(await _delegate(env, deps))["task_id"]
+    deadline = env.tasks.get(first).deadline
+    env.clock.advance(60)
+
+    again = _payload(await _delegate(env, deps))["task_id"]
+
+    assert again == first and env.tasks.get(again).deadline == deadline
+
+
 async def test_the_planner_task_sees_the_card_ids_of_its_dependency(env, tmp_path):
     run, source_id = await card_run(env, tmp_path)
     proposed = await run.body("propose_evidence_card", **card_input(run.task.id, source_id))

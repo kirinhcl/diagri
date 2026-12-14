@@ -38,7 +38,7 @@
 
 **能读。** 只限正在运行的任务所在的项目：任务、轮次状态和各阶段状态（`get_project_state`）；某个阶段的状态和最近的历史（`get_run_status`）；正在运行的任务和它下面委派出去的任务的状态和产物编号（`get_task_status`）；已登记的文本产物，读取时核对登记的摘要（`read_artifact`）；本项目以前某一轮的完整记录：报告、人做的决定和该轮运行期间设备上的经历（`read_round_history`，所有角色都有）。每个任务记录还带一个服务端算出的 `history`：本项目已结束的轮次（被更正弄成依赖失效、或用过保留集的报告只给标签）、设备反复出现的问题和最近的经历，以及人写的设备日志。它只是背景，不改变角色对当前阶段的判断。
 
-**能做。** 给计划 Agent、研究 Agent 或文献 Agent 创建任务（`create_research_task`、`delegate_task`）。一个任务可以在 `depends_on` 里列出本项目最多 5 个任务的编号：它要等其中每一个都结束（完成、需要关注、需要审阅或已结束，即 [`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py) 的 `ENDED_STATES`）才会开始，开始时会被告知每个前置任务提议了哪些卡。一个永远不结束的前置任务会让它一直等到自己的截止时间，期间没有专门的告警。服务器上 `literature_search = false` 时，请求创建文献任务会被拒绝。它不能编写或提交运行单：运行单只来自计划 Agent，这样设计检查和处理检查都不会被跳过。
+**能做。** 给计划 Agent、研究 Agent 或文献 Agent 创建任务（`create_research_task`、`delegate_task`）。一个任务可以在 `depends_on` 里列出本项目最多 5 个任务的编号：它要等其中每一个都结束（完成、需要关注、需要审阅或已结束，即 [`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py) 的 `ENDED_STATES`）才会开始，开始时会被告知每个前置任务提议了哪些卡。文献任务有截止时间：从创建起算，它的运行上限再加 50 分钟，默认一小时（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `literature_deadline_seconds`）。到截止时间仍未结束的文献任务会交给人（转为 `needs_attention`，并发出 `task_deadline` 告警），被它挡住的任务随后开始运行，并被告知这个状态。其他永远不结束的前置任务会让它一直等到那个任务结束。服务器上 `literature_search = false` 时，请求创建文献任务会被拒绝。它不能编写或提交运行单：运行单只来自计划 Agent，这样设计检查和处理检查都不会被跳过。
 
 **绝对做不了。** 批准运行单、控制阶段、写设备。创建项目、研究协议或轮次也不行，这些方法只接受操作员或工作流身份。
 

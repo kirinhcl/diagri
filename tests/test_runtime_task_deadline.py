@@ -271,3 +271,23 @@ def test_only_the_deadline_alert_of_an_ended_task_closes_in_the_tick(dbs):
     expire_tasks(runtime)
 
     assert open_alerts(runtime) == {("agent_task", task.id)}
+
+
+async def test_a_stuck_literature_task_is_handed_to_a_person_and_frees_its_dependent(dbs):
+    runtime = rig(dbs)
+    deadline = runtime.clock.now() + 3600
+    lit = runtime.tasks.create(
+        make_task("literature", "ev-lit", project_id=PROJECT, deadline=deadline)
+    )
+    plan = runtime.tasks.create(
+        make_task("planner", "ev-plan", project_id=PROJECT, depends_on=(lit.id,))
+    )
+    await claimed_then_stopped(runtime, lit)
+    assert runtime.tasks.ready_tasks({"planner"}) == ()
+
+    runtime.clock.wall = deadline + 1
+    expire_tasks(runtime)
+
+    assert runtime.tasks.get(lit.id).state is TaskState.NEEDS_ATTENTION
+    assert ("task_deadline", lit.id) in open_alerts(runtime)
+    assert [t.id for t in runtime.tasks.ready_tasks({"planner"})] == [plan.id]

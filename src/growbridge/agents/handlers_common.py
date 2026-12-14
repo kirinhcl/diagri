@@ -52,6 +52,8 @@ class Deps:
     sources: Any = None  # the SourceStore the literature tools archive what they read in
     literature_limits: Any = None  # LiteratureLimits
     budget: Any = None  # the CallBudget a web search's fee is charged to
+    # how long a literature task may stay open before a person is asked; None: no deadline
+    literature_deadline_seconds: float | None = None
 
 
 def local_time(epoch: float | None, timezone: str) -> str | None:
