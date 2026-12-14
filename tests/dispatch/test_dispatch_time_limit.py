@@ -6,12 +6,16 @@ from dataclasses import replace
 import pytest
 from dispatch_helpers import call
 from literature_support import FakeFetcher, FakePapers, literature_deps
-from test_replay import ExplodingPapers, dispatcher, fresh_env, make_for, record
+from test_replay import TASK_ID, ExplodingPapers, dispatcher, fresh_env, make_for, record
 
 from growbridge.agents.replay import GATE_OPENED, replay_trace
+from growbridge.agents.run_end import REPORT_TOOL
+from growbridge.agents.time_limit import deliverable_exemptions
+from growbridge.agents.tools import build_toolset
 from growbridge.archive.db import Database
 from growbridge.config import RoleModel
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
+from growbridge.workflow.states import TaskState
 
 REFUSED = "Error: denied (time_limit): "
 
@@ -228,3 +232,44 @@ async def test_a_refused_external_call_replays_without_its_handler(env, replay_d
     assert all(step.note != GATE_OPENED for step in report.steps)
     assert exploding.queries == [] and fetcher.urls == []
     assert report.exit_code == 0
+
+
+async def test_a_deliverable_in_a_late_reply_still_runs_and_the_run_finishes(
+    env, replay_db, tmp_path
+):
+    env.task("planner")
+    sheet = env.sheet_json()
+    reply = tool_reply(
+        call("validate_run_sheet", "c1", run_sheet=sheet),
+        call("save_plan_draft", "c2", round_id=env.round_id, run_sheet=sheet),
+    )
+    client = LateClient(env, ScriptedClient([reply, text_reply("no")]), 61)
+
+    trace = await record(env, client, tmp_path, roles=capped(env))
+
+    assert trace.tools[0]["content"].startswith(REFUSED)
+    assert not trace.tools[1]["is_error"]
+    assert trace.end["stop_reason"] == "time_limit"
+    assert env.tasks.get(TASK_ID).state is TaskState.DONE
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("planner")
+    report = await replay_trace(trace, make_for(fresh), clock)
+    assert [step.same for step in report.steps] == [True, True]
+    assert report.exit_code == 0
+
+
+def test_only_deliverables_that_stay_on_the_machine_run_after_the_time_limit(env):
+    tools = env.tools()
+    researcher = build_toolset("researcher", tools["researcher"], RoleModel().tools)
+    literature = build_toolset("literature", tools["literature"], RoleModel().tools)
+    planner = build_toolset("planner", tools["planner"], RoleModel().tools)
+    orchestrator = build_toolset("orchestrator", tools["orchestrator"], RoleModel().tools)
+    assert {"submit_compute_job", "fetch_compute_artifacts"} <= set(researcher.names)
+
+    assert deliverable_exemptions("researcher", researcher) == {"freeze_dataset", REPORT_TOOL}
+    assert deliverable_exemptions("literature", literature) == {
+        "propose_evidence_card",
+        "report_no_sources",
+    }
+    assert deliverable_exemptions("planner", planner) == {"save_plan_draft"}
+    assert deliverable_exemptions("orchestrator", orchestrator) == frozenset()

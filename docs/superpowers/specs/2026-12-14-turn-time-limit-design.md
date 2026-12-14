@@ -1,6 +1,7 @@
 # A run's time limit also stops the rest of a turn's tool calls
 
-Date: 2026-12-14. Status: approved by the researcher, 2026-12-14.
+Date: 2026-12-14. Status: approved by the researcher, 2026-12-14; amended the same day (see
+**Deliverables after the cap**).
 Follow-up M1 of the literature agent (ledger ruling R30, `.local/handover/2026-12-11-literature-agent-ledger.md`).
 
 ## Why
@@ -58,7 +59,7 @@ ordinary tool line. Without a cap, or while replaying, there is no deadline and 
 the error result `Error: denied (time_limit): ...` with a reason naming the cap, the way
 `Toolset` words any refusal, so `DENIED_PATTERN` reads the code `time_limit`. No handler runs.
 The check also applies to the first call of a turn whose model call ended after the deadline: a
-cap means nothing new starts once it has passed. The refused call is an error, so it does not
+cap means nothing new starts once it has passed, except a deliverable (below). The refused call is an error, so it does not
 count as a delivery and does not restrict web tools. The loop then ends the run with
 `TIME_LIMIT` before the next model call. `gate` reports the same refusal, so the wrapper keeps the
 whole toolset API (`schemas`, `reads_web`, `external`, `gate`, `call`) that the trace and replay
@@ -82,6 +83,15 @@ with `time_limit`; the trace holds all three lines. A reply that arrives after t
 every call refused. A role without `max_seconds` is unaffected. Replaying the first trace is clean
 (no mismatch, no warning) and runs neither refused handler, for an internal and for an external
 tool. An old trace without refusals replays unchanged.
+
+**Deliverables after the cap** (the researcher's ruling, 2026-12-14, after the final review).
+The role's deliverable tools that stay on the machine (`DELIVERABLES` in `run_end.py`, less those
+`external`: the literature role's `propose_evidence_card` and `report_no_sources`, the planner's
+`save_plan_draft`, the researcher's `freeze_dataset` and report) still run after the cap. Without
+this, a reply that arrives after the cap and carries the run's card would be refused and a
+finished run would need attention. A deliverable that reaches outside (`submit_compute_job`,
+`fetch_compute_artifacts`) is refused like any other call. Replay is unchanged: a delivery that
+ran is replayed by running it, a refusal from the record.
 
 ## Left to the builder
 

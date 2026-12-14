@@ -44,7 +44,11 @@ from growbridge.agents.run_end import (
     end_of_run,
 )
 from growbridge.agents.run_ledger import RunLedger, bind_ledger
-from growbridge.agents.time_limit import RunDeadline, TimeLimitedToolset
+from growbridge.agents.time_limit import (
+    RunDeadline,
+    TimeLimitedToolset,
+    deliverable_exemptions,
+)
 from growbridge.agents.tools import ROLE_TOOLS, Tool, ToolOutcome, Toolset, build_toolset
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
 from growbridge.archive.datacopy import copy_data_dir
@@ -414,8 +418,13 @@ class Dispatcher:
             )
         # one deadline for the check between turns and the gate inside a turn
         deadline = self._deadline(config, model_calls, replaying)
-        inner = self._toolset(role, config, reviews)
-        toolset = wrap(TimeLimitedToolset(inner, deadline) if deadline else inner)
+        base = self._toolset(role, config, reviews)
+        limited = (
+            TimeLimitedToolset(base, deadline, deliverable_exemptions(role, base))
+            if deadline is not None
+            else base
+        )
+        toolset = wrap(limited)
         ledger = RunLedger()  # what this run searched and read, learnt from its own results
 
         def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:

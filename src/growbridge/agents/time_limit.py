@@ -4,14 +4,17 @@ The loop checks the cap before each model call; one reply can still carry many t
 the deadline has passed, ``TimeLimitedToolset`` refuses every further call without running its
 handler (the call under way is never cut). It sits inside the trace wrapper, so each refusal is
 an ordinary traced tool line, and a replay refuses the same calls from the record
-(design 2026-12-14, turn time limit).
+(design 2026-12-14, turn time limit). The role's deliverables that stay on the machine still run,
+so a run that delivers in a reply arriving after the cap finishes (researcher's ruling,
+2026-12-14).
 """
 
 from dataclasses import dataclass
 from typing import Any
 
 from growbridge.agents.loop import TIME_LIMIT
-from growbridge.agents.tools import ToolOutcome
+from growbridge.agents.run_end import DELIVERABLES
+from growbridge.agents.tools import ToolOutcome, Toolset
 
 
 @dataclass(frozen=True)
@@ -42,12 +45,27 @@ def time_limit_refusal(name: str, seconds: float) -> ToolOutcome:
     )
 
 
-class TimeLimitedToolset:
-    """A toolset that refuses every call once ``deadline`` has passed; otherwise the inner one."""
+def deliverable_exemptions(role: str, toolset: Toolset) -> frozenset[str]:
+    """The role's deliverable tools that stay on the machine: quick writes, still run after the
+    cap. A deliverable that reaches outside (a compute job) is refused like any other call."""
+    return frozenset(
+        name
+        for name in DELIVERABLES.get(role, {})
+        if name in toolset.names and not toolset.external(name)
+    )
 
-    def __init__(self, inner: Any, deadline: RunDeadline):
+
+class TimeLimitedToolset:
+    """A toolset that refuses every call but ``exempt`` once ``deadline`` has passed; otherwise
+    the inner one."""
+
+    def __init__(self, inner: Any, deadline: RunDeadline, exempt: frozenset[str] = frozenset()):
         self._inner = inner
         self._deadline = deadline
+        self._exempt = exempt
+
+    def _refused(self, name: str) -> bool:
+        return name not in self._exempt and self._deadline.passed()
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -63,11 +81,11 @@ class TimeLimitedToolset:
         return self._inner.external(name)
 
     def gate(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome | None:
-        if self._deadline.passed():
+        if self._refused(name):
             return time_limit_refusal(name, self._deadline.seconds)
         return self._inner.gate(name, raw_input, restricted)
 
     async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
-        if self._deadline.passed():
+        if self._refused(name):
             return time_limit_refusal(name, self._deadline.seconds)
         return await self._inner.call(name, raw_input, restricted)
