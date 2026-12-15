@@ -71,6 +71,13 @@ def test_team_cli_set_state_illegal_move_exits_1(rec, run, capsys):
     assert err.count("\n") == 1 and "cannot move" in err
 
 
+def test_team_cli_record_only_task_ends_done(rec, run, tmp_path):
+    run("new-task", "--title", "Migrate", "--state", "building", "--claims", ".local/team")
+    assert run("set-state", "T-0001", "done", "--note", "finished", "--shift", "s") == 0
+    assert rec.load_tasks(tmp_path)[0].state == "done"
+    assert run("new-task", "--title", "Already done", "--state", "done") == 0
+
+
 def test_team_cli_unknown_task_exits_1(run, capsys):
     assert run("set-state", "T-0042", "ready", "--note", "n", "--shift", "s") == 1
     assert "T-0042" in capsys.readouterr().err

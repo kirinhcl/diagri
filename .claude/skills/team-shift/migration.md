@@ -32,7 +32,7 @@ The work is tracked by the task titled `Migrate ledgers and rulings into the rec
    - no process is working in it: `lsof -d cwd -Fn 2>/dev/null | grep -F "<wt>"` prints nothing;
    - nothing in it changed in the last 24 hours: `find <wt> -type f -newermt "$(date -v-24H '+%Y-%m-%d %H:%M')" -not -path '*/.git*' -print -quit` prints nothing.
 
-   Then `git -C <main> worktree remove <wt>`; never `--force`. Record it: `python3 scripts/team_record.py set-state <T> dropped --note "worktree removed; branch at refs/backup/team/<b>" --shift <shift id>` (or `update <T> --note ...` when the task goes on without the worktree).
+   Then `git -C <main> worktree remove <wt>`; never `--force`. Record it: a task that was only about the worktree is finished, `python3 scripts/team_record.py set-state <T> done --note "worktree removed; branch at refs/backup/team/<b>" --shift <shift id>`; a task whose work goes on without the worktree gets `update <T> --note ...` instead.
 
 ## Step 2. Follow-ups
 
@@ -74,4 +74,4 @@ The migration is finished when all of these hold:
 - #37, #59, #60 and #61 each have a task (their review and merge go on under the normal flow);
 - `python3 scripts/team_record.py validate` prints nothing.
 
-Then `python3 scripts/team_record.py set-state <M> dropped --note "完成：迁移四步都已做完（总账里不改仓库的任务没有 merged 这一终态）" --shift <shift id>`. From then on, SKILL.md step 4 (e) starts new work.
+Then `python3 scripts/team_record.py set-state <M> done --note "迁移四步都已做完" --shift <shift id>` (`done`: record-only work finished, no PR). From then on, SKILL.md step 4 (e) starts new work.

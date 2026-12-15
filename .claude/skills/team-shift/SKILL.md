@@ -22,6 +22,7 @@ You plan, claim paths, dispatch agents, collect reviews, merge, record decisions
 | Usage | either window at or above 90%: start no new work, only finish what is in hand; used up: short report, close |
 | Owner messages | at most one a day, only the three kinds in "Asks and the owner" |
 | Needs deploy | the PR changed a path under `src/`, or `pyproject.toml`, or `constraints-tested.txt`; anything else ends at `merged` |
+| End states | `deployed`; `merged` when no deploy is needed; `done` when record-only work is finished with no code change and no PR (the migration, removing a stale worktree, a charter change); `dropped` when work is abandoned, always with the reason. Never use `dropped` for finished work, or `done` for work that changed the repository. |
 | Safety review | a changed path under `src/growbridge/control/`, `src/growbridge/executor/` or `src/growbridge/workflow/`; `scripts/team_guard.py`; `.claude/settings.json`; or other code that decides what is written to a device (for example `src/growbridge/transport.py`, `src/growbridge/protocol.py`, `src/growbridge/remote_ble.py`) |
 | Areas | the folder under `src/growbridge/` (for example `control`, `workbench`), the module name for a top-level module (for example `transport`, `runtime`), or `docs`, `deploy`, `ci`, `team` for work outside `src/` |
 
@@ -30,6 +31,7 @@ States and their allowed moves are those of `scripts/team_record.py` (`TRANSITIO
 ## Paths and commands
 
 - `<main>` is the main checkout: the parent of the folder that `git rev-parse --path-format=absolute --git-common-dir` prints. `<root>` is the record, `<main>/.local/team`.
+- The record is its own git repository on branch `record`, set up once with `git -C <root> init -b record` and first pushed with `git -C <root> push -u origin record` to the private backup repository. Because its branch is `record`, the guard's rule against pushing `main` never applies to it.
 - Shell variables do not survive between Bash calls. Write `<main>`, `<root>`, the shift id and every number literally into each command.
 - Run the record tool from `<main>` as `python3 scripts/team_record.py <subcommand>`; it finds `<root>` itself. Run `python3 scripts/team_record.py <subcommand> --help` when unsure of an option.
   - `set-state` needs `--note` and `--shift <shift id>`; give `--shift <shift id>` to `new-task` and `update` as well.
@@ -75,11 +77,12 @@ Whenever this procedure says "close early": run step 9 items 2 to 7, with a shor
 
 ## 3. Inbox
 
-`<root>/inbox.md` holds the owner's words as lines `- YYYY-MM-DD 「...」`. A line not yet ending in `→ T-NNNN` is new. For each new line:
+`<root>/inbox.md` holds the owner's words as lines `- YYYY-MM-DD 「...」`. A line not yet ending in a marker (`→ T-NNNN`, `→ charter` or `→ D-NNNN`) is new. For each new line:
 
 1. Restate the idea in one sentence and split it into tasks: `python3 scripts/team_record.py new-task --title "<English title>" --state idea --why "「<the owner's words>」" --done-when "<an observable result>" --area <area> --shift <shift id>`. Move a task to `ready` once its done criterion is clear (`set-state <T> ready --note "..."`).
 2. Append ` → T-NNNN` (all its task ids, comma-separated) to that inbox line with Edit.
 3. If a task needs a fact only the owner knows (experiment design, plants, tents, funding, collaborators), add a question to `asks.md` (step 9). Never ask the owner to rank work unless two wishes truly conflict and only the owner can judge.
+4. A line about how the team itself works (the schedule, the limits, how often the owner is contacted, what to do first) becomes a charter change or a decision instead of tasks: edit `<root>/charter.md` to say the new rule and the owner's words with the date, or record it with `python3 scripts/team_record.py new-decision --title "<short>" --area team --source "inbox <date>"`. Mark the inbox line ` → charter` or ` → D-NNNN`, and say in plain Chinese in the report's `## 给负责人` what changed. Only the owner may loosen a rule, and such a line does that. A new schedule also needs the scheduled task changed (`mcp__scheduled-tasks__update_scheduled_task`, task `diagri-team-shift`). The safety floor (spec §2 anti-goals, the in-session "可以" before a deploy, never typing a password) does not change this way: if a line asks for that, record it, keep the rule, and say so plainly in the summary.
 
 ## 4. Finish before starting
 
@@ -219,9 +222,10 @@ Never a technical question: decide it yourself and record a decision. Every mess
 # 班次 <shift id>
 
 ## 给负责人
-做完了什么：<大白话：温室或工作台上有什么不同了；做完了哪些事>
+做完了什么：<大白话：温室或工作台上有什么不同了；做完了哪些事；照你的意见改了团队的哪些做法>
 等你的：<待答的问题，或"没有">
 下一步：<下一班要做的>
+想提意见或回答问题：在这个项目的任何 Claude 对话里直接说就行；想直接找组长，就说"开工"。
 
 ## 等开工重做
 - <T-NNNN>: <被应用安全检查拦下的确切命令>

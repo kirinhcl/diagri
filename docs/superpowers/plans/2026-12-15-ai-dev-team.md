@@ -42,7 +42,7 @@
 
 **Interfaces:**
 - Produces（`scripts/team_record.py`）：
-  - `STATES: tuple[str, ...] = ("idea", "ready", "designing", "building", "in-review", "merged", "awaiting-deploy", "deployed", "blocked", "dropped")`
+  - `STATES: tuple[str, ...] = ("idea", "ready", "designing", "building", "in-review", "merged", "awaiting-deploy", "deployed", "done", "blocked", "dropped")`（`done`：只改总账、不改仓库的活做完了，2026-12-15 加）
   - `ACTIVE_STATES: frozenset[str] = frozenset({"designing", "building", "in-review"})`
   - `TRANSITIONS: dict[str, frozenset[str]]`（下表）
   - `class RecordError(Exception)`：消息里写明文件名和问题
@@ -91,14 +91,14 @@ decisions = []
 | 从 | 可以到 |
 | --- | --- |
 | idea | ready, dropped |
-| ready | designing, building, blocked, dropped |
-| designing | ready, building, blocked, dropped |
-| building | in-review, blocked, dropped |
+| ready | designing, building, done, blocked, dropped |
+| designing | ready, building, done, blocked, dropped |
+| building | in-review, done, blocked, dropped |
 | in-review | building, merged, blocked, dropped |
 | merged | awaiting-deploy |
 | awaiting-deploy | deployed, blocked |
 | blocked | ready, designing, building, in-review, awaiting-deploy, dropped |
-| deployed, dropped | （无） |
+| deployed, done, dropped | （无） |
 
 - [ ] **Step 1: 写失败的测试** `tests/team/test_team_record_model.py`
 
@@ -540,17 +540,17 @@ def test_team_settings_hook_guards_missing_script():
 在主检出里做，Task 8 合并之后。
 
 - [ ] **Step 1:** `python3 scripts/team_record.py init` → 打印新建的路径
-- [ ] **Step 2:** `git -C .local/team init -b main`；`git -C .local/team remote add origin <kirinhcl/diagri-team 的 SSH 地址>`
+- [ ] **Step 2:** `git -C .local/team init -b record`（总账仓库的分支叫 `record`，拦截 hook 的 main 规则不会碰到它）；`git -C .local/team remote add origin <kirinhcl/diagri-team 的 SSH 地址>`
 - [ ] **Step 3: 写 `charter.md`**，标题依次是：`## 负责人的三种联系时机`（spec §4 三条和消息规则，附原问"只在这三种时候找你、合并也不再问你，可以吗？"、原答"可以，写设计"，2026-12-15）；`## 额度`（原话"额度用完了就暂停呗，不用给我留额度"，2026-12-15；90% 收尾线）；`## 合并规则`（spec §7 第 7 步）；`## 安全底线`（spec §2 反目标）；`## 限额与时间表`（spec §8 的数字）；`## 划定规则`（spec §7 第 5 步和 C7 热点文件清单）；`## 部署连接`（Terminal 面板怎么连到服务器和树莓派：从本项目自动记忆里分开部署、ZeroTier、ProxyCommand 那几条笔记读出主机和用户写在这里）；`## 私有路径`（side-session notes 文件夹、本项目自动记忆文件夹、`.local/handover/` 的绝对路径）；`## 规矩只能由负责人放宽`。
 - [ ] **Step 4: 放进迁移任务**：`python3 scripts/team_record.py new-task --title "Migrate ledgers and rulings into the record" --state ready --area team --why "设计第 11 节第 2、3 步" --done-when "每条未完成的后续事项都成了任务或有理由的放弃；每条仍有效的裁决都成了决定并链接来源"`
 - [ ] **Step 5:** `python3 scripts/team_record.py validate` → 无输出、退出 0；`python3 scripts/team_record.py board`
-- [ ] **Step 6:** `git -C .local/team add -A && git -C .local/team commit -m "chore: start the team record"`；`git -C .local/team push -u origin main`；核对 `git -C .local/team ls-remote origin main` 的哈希等于 `git -C .local/team rev-parse HEAD`
+- [ ] **Step 6:** `git -C .local/team add -A && git -C .local/team commit -m "chore: start the team record"`；`git -C .local/team push -u origin record`；核对 `git -C .local/team ls-remote origin record` 的哈希等于 `git -C .local/team rev-parse HEAD`
 
 ### Task 10: 定时班与第一班
 
 - [ ] **Step 1: 建定时任务**（`mcp__scheduled-tasks__create_scheduled_task`）：`taskId` `diagri-team-shift`，`title` `DiAGRI 团队班次`，`cronExpression` `0 8,13,18 * * *`，不指定 `model`。`prompt` 自成一体：说明这是 DiAGRI 开发团队的定时班；先 `cd` 到主检出的绝对路径；读 `.claude/skills/team-shift/SKILL.md` 并严格照做；无人值守，不部署，不向负责人提技术问题。
 - [ ] **Step 2: 立刻跑一次**（`mcp__scheduled-tasks__run_scheduled_task`），等它结束。
-- [ ] **Step 3: 核对第一班**：`shifts/` 下有这班的报告；`shift.lock` 已不存在；`python3 scripts/team_record.py inventory` 里三个"未点名"列表都为空；`validate` 无问题；`git -C .local/team ls-remote origin main` 等于本地 HEAD。哪一项不满足，就修 skill 或脚本（走 PR），再跑一次。
+- [ ] **Step 3: 核对第一班**：`shifts/` 下有这班的报告；`shift.lock` 已不存在；`python3 scripts/team_record.py inventory` 里三个"未点名"列表都为空；`validate` 无问题；`git -C .local/team ls-remote origin record` 等于本地 HEAD。哪一项不满足，就修 skill 或脚本（走 PR），再跑一次。
 - [ ] **Step 4: 用中文大白话告诉负责人**：团队开始干活了、每天几点开班、第一班做了什么、以后会在什么时候找负责人。
 
 ### Task 11（仅当负责人同意）：团队专用 SSH 密钥

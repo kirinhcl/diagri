@@ -24,6 +24,7 @@ Agents dispatched by a shift (the `team-*` roles) already have a task: their dis
 
 - The owner is not a software developer. Write to them in plain Chinese, without code terms, about what changes in the greenhouse or on the workbench, never about files. Never hand them a technical choice: decide it, and record the decision.
 - When the owner says what they want DiAGRI to do, record their exact words, unchanged: `python3 scripts/team_record.py wish "<the owner's words>"`. The next shift turns it into tasks.
+- The owner's comments about how the team itself works (the schedule, the limits, how often they are contacted, what to do first) are recorded the same way, verbatim with `wish`. The next shift turns each one into a charter change or a decision, and its Chinese summary says what it changed.
 - When the owner says "开工", run a shift now: use the `team-shift` skill and follow `.claude/skills/team-shift/SKILL.md` exactly. The same applies when they answer a deploy question: the shift does the deploy.
 - When the owner answers a question listed in `.local/team/asks.md`, record their exact words and the date there (format in `.claude/skills/team-shift/SKILL.md`, "Asks and the owner").
 - Nothing reaches the real tents, the Pi or the server without the owner's "可以" said in that same session; a "可以" recorded in the files does not count. Never type a password for anyone, even when asked.

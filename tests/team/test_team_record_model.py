@@ -32,6 +32,19 @@ def test_team_illegal_transition_raises(rec, make_task, tmp_path):
         rec.transition(make_task(tmp_path, state="deployed"), "building", "x", "s", "2026-12-16")
 
 
+def test_team_done_ends_record_only_work(rec, make_task, tmp_path):
+    for start in ("ready", "designing", "building"):
+        task = make_task(tmp_path, state=start, claims=("x",))
+        assert rec.transition(task, "done", "finished", "s", "2026-12-16").state == "done"
+    with pytest.raises(rec.RecordError, match="done → building"):
+        rec.transition(make_task(tmp_path, state="done"), "building", "x", "s", "2026-12-16")
+    assert rec.STATES.index("deployed") + 1 == rec.STATES.index("done")
+    assert rec.STATES.index("done") + 1 == rec.STATES.index("blocked")
+    assert rec.TRANSITIONS["done"] == frozenset()
+    assert "done" not in rec.ACTIVE_STATES
+    assert "## done" in rec.render_board([], [], "2026-12-16")
+
+
 def test_team_validate_reports_bad_toml_with_file_name(rec, tmp_path):
     (tmp_path / "tasks").mkdir()
     (tmp_path / "decisions").mkdir()

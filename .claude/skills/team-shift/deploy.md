@@ -12,11 +12,20 @@ All of these must hold, or you do not deploy:
 
 Then, in `asks.md`, move the deploy question to `## 已答` with their words and the date.
 
+### The first team deploy
+
+This method has not yet run on the real machines. If no task has reached `deployed` yet (`grep -l '^state = "deployed"' <root>/tasks/*.md` prints nothing), this is the first team deploy, and three more rules hold:
+
+1. Before step 3, show the owner the exact steps you will run, in plain Chinese, one line each (for example "在服务器上先停下服务，把现在的数据整个复制一份"). Their "可以" in step 0 must come after that list.
+2. Keep every backup and rollback step below (the data copy and the `~/diagri-rollback/<stamp>` copy in steps 4 and 5, step 6 ready to run). Skip none of them.
+3. Mark a task `deployed` (step 7) only after every check in step 5 has passed: `EDGE_PROTOCOL` on the Pi, `systemctl --user status diagri`, `Edge connected` in the journal, and the workbench answering HTTP 200.
+
 ## 1. Connect and read what runs now
 
 - The Bash tool cannot reach the server or the Pi: they are on a private network. Run every command on them through the Terminal panel: load `mcp__terminal__run_in_terminal` and `mcp__terminal__read_terminal` with ToolSearch, run a command with the first, read its output with the second (`wait_for_output_ms` for slow commands).
-- The server and Pi destinations, how the Pi is reached (only through the server), the workbench port and the terminal method are under `## 部署连接` in `<root>/charter.md`. Use them as written there; never copy them into the repository, a commit or a PR. Below, `<server>` and `<pi>` stand for those destinations.
-- Open the connection the way `## 部署连接` says. If a password prompt appears and no team key is set up, write to the owner: "终端里在要登录密码，请你在 Terminal 面板里自己输入，输完告诉我。" Then wait (read the terminal again with `wait_for_output_ms`). Never type a password or put one in a command, even when asked.
+- `## 部署连接` in `<root>/charter.md` names the SSH aliases this Mac uses (today `diagri-server` for the server and `diagri-pi` for the Pi, which is reached through the server) and the workbench port. Below, `<server>` and `<pi>` stand for those aliases. Use only the aliases: never write a machine's address, its real host name or a user name into the repository, a commit or a PR.
+- The team's SSH key lets `ssh <server>` and `ssh <pi>` connect without a password. Check it first in the Terminal panel: `ssh <server> 'systemctl --user is-active diagri'` and `ssh <pi> 'true'`. Run the "on the server" and "on the Pi" commands below either inside an `ssh <server>` (or `ssh <pi>`) session in a Terminal tab, or one at a time as `ssh <server> '<command>'`.
+- Fallback, only when the key fails and a password prompt appears: write to the owner "终端里在要登录密码，请你在 Terminal 面板里自己输入，输完告诉我。", then wait (read the terminal again with `wait_for_output_ms`) and go on in that open connection. Never type a password or put one in a command, even when asked. The key does not replace the owner's "可以": step 0 still holds.
 - On the server: `cat ~/diagri-server/DEPLOYED_FROM.txt`. The commit it names last for the server is `<previous>`; the one for the Pi is `<pi-previous>`. These are the rollback targets: write both into the shift report before you change anything.
 - On the Mac (Bash): `git -C <main> fetch origin`; `<sha>` is `git -C <main> rev-parse origin/main` and `<short>` is `git -C <main> rev-parse --short origin/main`. Every task in `awaiting-deploy` must be in it: `git -C <main> merge-base --is-ancestor $(gh pr view <N> --json mergeCommit --jq .mergeCommit.oid) <sha>` exits 0 for each task's PR `<N>`.
 - If `git -C <main> cat-file -e <previous>^{commit}` (or the same for `<pi-previous>`) fails, the running version is not a commit you know: stop. Tell the owner in plain Chinese that the deploy is paused and why, and write it in the report.
@@ -82,12 +91,13 @@ systemctl --user start diagri
 
 If `pyproject.toml` or `constraints-tested.txt` changed between `<previous>` and `<sha>`, run `~/diagri-server/.venv/bin/python -m pip install -c ~/diagri-server/constraints-tested.txt -e ~/diagri-server` before `start`. The time printed just before `start` is `<started>`.
 
-Checks, all on the server; re-run them for up to five minutes while the service comes up (do not sleep in Bash; read the terminal again):
+Checks, 1 to 4 on the server and 5 on the Pi; re-run them for up to five minutes while the service comes up (do not sleep in Bash; read the terminal again):
 
 1. `systemctl --user status diagri --no-pager` shows `active (running)`.
 2. `journalctl --user -u diagri --since "<started>" --no-pager | grep -c Traceback` prints `0`.
 3. `curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:<port>/workbench` prints `200` (`<port>` from `## 部署连接`).
 4. `journalctl --user -u diagri --since "<started>" --no-pager | grep "Edge connected" | tail -n 3` shows a line `Edge connected: protocol <n>`, with `<n>` the `EDGE_PROTOCOL` value of `<sha>`. `Edge connected: protocol 1, no edge pump-off guard` means the Pi still runs old code: go back to step 4.
+5. On the Pi, `grep -n "^EDGE_PROTOCOL" ~/diagri-edge/src/growbridge/remote_ble.py` prints the same line as for `<sha>` (the step 4 check), also when the Pi was not part of this deploy.
 
 Any check still failing after five minutes: roll back (step 6).
 

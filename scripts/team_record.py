@@ -25,15 +25,16 @@ STATES: tuple[str, ...] = (
     "merged",
     "awaiting-deploy",
     "deployed",
+    "done",  # record-only work finished with no code change (no PR to merge)
     "blocked",
     "dropped",
 )
 ACTIVE_STATES: frozenset[str] = frozenset({"designing", "building", "in-review"})
 TRANSITIONS: dict[str, frozenset[str]] = {
     "idea": frozenset({"ready", "dropped"}),
-    "ready": frozenset({"designing", "building", "blocked", "dropped"}),
-    "designing": frozenset({"ready", "building", "blocked", "dropped"}),
-    "building": frozenset({"in-review", "blocked", "dropped"}),
+    "ready": frozenset({"designing", "building", "done", "blocked", "dropped"}),
+    "designing": frozenset({"ready", "building", "done", "blocked", "dropped"}),
+    "building": frozenset({"in-review", "done", "blocked", "dropped"}),
     "in-review": frozenset({"building", "merged", "blocked", "dropped"}),
     "merged": frozenset({"awaiting-deploy"}),
     "awaiting-deploy": frozenset({"deployed", "blocked"}),
@@ -41,6 +42,7 @@ TRANSITIONS: dict[str, frozenset[str]] = {
         {"ready", "designing", "building", "in-review", "awaiting-deploy", "dropped"}
     ),
     "deployed": frozenset(),
+    "done": frozenset(),
     "dropped": frozenset(),
 }
 
