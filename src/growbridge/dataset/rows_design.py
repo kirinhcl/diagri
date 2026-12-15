@@ -44,6 +44,7 @@ def variable_rows(
                 "max": entry.max,
                 "refs": " ".join(refs),
                 "mapped": bool(refs),
+                "local": entry.id in current.local_ids,
             }
         )
     return tuple(rows)

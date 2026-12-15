@@ -231,3 +231,19 @@ def test_relocate_skips_non_text_columns(tmp_path):
     _make_db(db, "CREATE TABLE t(v BLOB)", [(b"/x/data/a",)])
     assert relocate_paths(tmp_path, "/x/data", "/y/copy") == 0
     assert _values(db) == [(b"/x/data/a",)]
+
+
+def test_the_copy_leaves_out_the_source_store(tmp_path):
+    src = tmp_path / "src"
+    _make_db(src / "archive.sqlite3", "CREATE TABLE t(v TEXT)", [("row",)])
+    (src / "sources").mkdir()
+    (src / "sources" / ("a" * 64)).write_bytes(b"page")
+    (src / "agent_work" / "sources").mkdir(parents=True)
+    (src / "agent_work" / "sources" / "keep.txt").write_text("not the store")
+
+    copy_data_dir(src, tmp_path / "copy")
+
+    copy = tmp_path / "copy"
+    assert not (copy / "sources").exists()
+    assert _values(copy / "archive.sqlite3") == [("row",)]
+    assert (copy / "agent_work" / "sources" / "keep.txt").read_text() == "not the store"

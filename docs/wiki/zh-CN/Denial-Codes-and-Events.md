@@ -34,7 +34,7 @@
 | `budget` | 项目的调用预算或费用预算用完了，或者从未设置；或者任务超过了修订次数上限或委派深度上限。 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py)；`workflow/tasks.py` | 停下来。这个任务需要人来决定。操作员用 `POST /wb/projects/PROJECT_ID/budget` 设置或提高项目的预算；已经进入 `needs_attention` 的任务不会因此恢复。 |
 | `session` | 没有会话，或者会话无效、已过期、早于当前恢复编号；名字或密码不对；或者角色令牌不匹配。 | `workbench/api.py`、[`workbench/auth.py`](../../../src/growbridge/workbench/auth.py) | 用 `POST /wb/login` 重新登录。 |
 | `member` | 提交者没有对应到 CSC 项目成员。 | 计算服务（[`compute/service.py`](../../../src/growbridge/compute/service.py)） | 只在配置了计算服务时才会出现，见下面的说明。 |
-| `quota` | 没有登记任务预算或项目余额；作业会超出任务预算、服务上限或项目余额；或者达到了模板的重试上限。对模型工具来说：一个计划任务已经提议了 20 张证据卡。 | 计算服务、[`agents/handlers_evidence.py`](../../../src/growbridge/agents/handlers_evidence.py) | 计算相关的情况只在配置了计算服务时才会出现：请通过工作台录入余额和任务预算（[启用 DiAGRI](Enable-DiAGRI.md)第 5 步）。提议数量的上限：请操作员自己录入这张卡。 |
+| `quota` | 没有登记任务预算或项目余额；作业会超出任务预算、服务上限或项目余额；或者达到了模板的重试上限。对模型工具来说：一个文献任务已经提议了 20 张证据卡。 | 计算服务、[`agents/handlers_evidence.py`](../../../src/growbridge/agents/handlers_evidence.py) | 计算相关的情况只在配置了计算服务时才会出现：请通过工作台录入余额和任务预算（[启用 DiAGRI](Enable-DiAGRI.md)第 5 步）。提议数量的上限：请操作员自己录入这张卡。 |
 | `param` | 计算作业的模板或模板版本不存在，参数未知或缺失，取值的类型或范围不对（浮点数不是有限的、文本太长、含控制字符，或者不匹配模板里的 pattern），结算请求没有写原因，或者输入不是它所在快照里可用的文件或文件夹（或没有输入根目录或输入检查：带输入的作业此时一律被拒绝）。对证据来说：模型提议 `local` 卡（只有操作员才能记录本地测量）。对报告来说：同一个实验被列进两个轮次，处理不存在，或者测量数据和分配对不上。对冻结的分析脚本来说：脚本为空，或者编译不过（语法错误或含 NUL 字节）。对报告来说：引用的快照来自不止一个协议版本，或者来自别的协议。 | 计算服务；[`agents/handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`agents/handlers_evidence.py`](../../../src/growbridge/agents/handlers_evidence.py) | 改正输入后重新发送。 |
 | `clock_unsynced` | 时钟没有同步，数据不能冻结。 | [`archive/snapshot.py`](../../../src/growbridge/archive/snapshot.py) | 等时钟同步后再冻结。 |
 | `script_hash` | 分析脚本和研究协议里的哈希不一致，或者和这个协议版本已经冻结的脚本不一致（路由 `POST /wb/protocols/{protocol_id}/analysis`）。 | [`research/analysis.py`](../../../src/growbridge/research/analysis.py) | 使用已冻结的脚本。 |
@@ -42,7 +42,7 @@
 | `already_run` | 这个快照上已经跑过确认性分析，或者正在跑（路由 `POST /wb/analysis/runs`）。 | `research/analysis.py` | 不要再跑；确认性分析只运行一次。 |
 | `batches` | 登记留出数据时，开发批次少于 2 个，没有留出批次，同一个批次同时在两边，或者批次名为空或重复（路由 `POST /wb/holdouts`）。 | [`research/holdout.py`](../../../src/growbridge/research/holdout.py) | 登记时至少提供 2 个开发批次和 1 个留出批次。 |
 | `model_unregistered` | 评估之前，模型没有在这份留出数据上登记，或者给出的模型哈希不是登记过的那个。 | `research/holdout.py` | 先登记模型、特征和预处理方式。 |
-| `sandbox_unavailable` | 当前平台没有隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 换到有沙箱的平台上运行分析（这份代码里是 macOS）。 |
+| `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明 Linux 后端为什么被拒绝。 |
 | `unsettled` | 控制服务还没有启动完；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续。 |
 | `cooldown` | 有一次灌溉正在进行，或者距上一次开始还不到 `pump_cooldown_seconds`。 | 控制服务 | 等一等，再重新发送灌溉请求。 |
 | `unavailable` | 某个可选后端没有配置：搜索、计算服务、沙箱或留出数据登记。 | [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) | 调用方无法解决；守护进程构建时就没有这个后端。 |
@@ -61,7 +61,7 @@
 | --- | --- |
 | 工作台的 HTTP 客户端 | 上面说的状态码，以及响应体 `{"detail": {"code": "<code>", "message": "<text>"}}`。 |
 | 操作员控制台（`/workbench`） | 40 个拒绝码各有一条中文或英文的白话提示，并说明下一步该做什么。控制台自己还有三个服务器不会发出的码：`validation`（表单没通过自己的检查，或服务器返回 `422`）、`network`（连不上服务器）和 `reauth_failed`（重新认证对话框里的口令不对）。见 [`web/workbench/`](../../../src/growbridge/web/workbench) 里的 `denials.js`。 |
-| 模型角色（在工具调用里） | 一条错误的工具结果 `Error: denied (<code>): <message>`，最多 500 个字符。 |
+| 模型角色（在工具调用里） | 一条错误的工具结果 `Error: denied (<code>): <message>`，最多 500 个字符。这里还会出现 `time_limit`，它不是 `Denied` 抛出的拒绝码：角色的 `max_seconds` 已经过了，这次调用没有执行（见[配置参考](Configuration-Reference.md)里的 `max_seconds`）。 |
 | 调度器（工具调用之外，例如 `budget`） | 任务转为 `needs_attention`，原因是 `<code>: <message>`。 |
 | 执行 Agent | 这一拍跳过这次写入，并把 `<request_id>: <code>` 记入 `TickReport.denied`。之后的 tick 会再试。 |
 | 工作流服务（处理阶段事件时） | `state` 表示阶段已经往前走了，事件被忽略。其他拒绝码会抛回给上报方。 |
@@ -107,10 +107,10 @@
 
 | 告警 | 级别 | 什么时候 |
 | --- | --- | --- |
-| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
+| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）；设备控制打开后的下一次启动时关闭，它打开期间，执行器对单个通道的 `controls_disabled` 拒绝不再另开告警。读不到阶段的告警保持打开。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
 | `safety_below_minimum` | 严重 | 正在生效的安全设置里有规则把通道设在控制器最低档位（`exhaust_min_level`）以下，它们的保护写入会被拒绝，而且没有 stage 可以为此发出 `write_refused`。这只会发生在设置下限之前批准的安全设置上，新的审批会拒绝这样的规则。每个 tick 检查一次；只有一条告警（键 `safety`），改正后的安全设置生效时关闭。参数 `names`（规则 id）、`channel`、`min`。 |
-| `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。 |
-| `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；阶段不再是 `running` 时关闭。 |
+| `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。运行单需要的本机开关（设备控制、自动浇水）关着时，它的消息码是 `auto_resume_blocked`：写明是哪个开关，而不是承诺会自动恢复，因为开关只有重启才会变。 |
+| `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；产生后立即关闭，通知已经发出：记录是那条历史事件。 |
 | `auto_resume_expired` | 严重 | `max_wait_seconds` 先到了；消息点名最后失败的条件。暂停此后等人处理，所以 `stage_waiting` 同时出现。 |
 | `auto_irrigation_missed` | 严重 | 自动灌溉的准点窗口（到点起两小时内）结束时仍没有运行，而且最后失败的条件不是刻意的状态。系统同时写下一条 `not_run` 作业记录，`not_run_reason` 是那个条件。范围是阶段，每次应执行一条；有人写的记录取代这条 `not_run` 记录，或者该阶段不再是当前阶段时关闭。操作员暂停或接管了阶段（`stage_not_running`），或 `auto_irrigation` 关闭时，只写记录，不发告警；阶段被系统暂停或送进恢复待核对（`stage_paused`）时发出告警。来源：[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)。 |
 

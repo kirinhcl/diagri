@@ -29,3 +29,12 @@ async def test_a_stage_whose_stored_sheet_breaks_the_input_checks_reads_approves
     await world.svc.start_stage("stage-1", world.op)
     assert world.state() == "running"
     assert world.svc.stage("stage-1").run_sheet.digest() == sheet.digest()
+
+
+async def test_the_experiment_timezone_is_that_of_its_first_stage_sheet(world):
+    await world.design()
+    world.svc.submit_run_sheet(world.round_id, world.sheet(timezone="Asia/Tokyo"), world.op)
+
+    store = world.svc.store
+    assert store.experiment_timezone("experiment-stage-1") == "Asia/Tokyo"
+    assert store.experiment_timezone("experiment-unknown") is None

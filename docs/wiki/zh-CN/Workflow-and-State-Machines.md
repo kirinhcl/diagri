@@ -150,7 +150,9 @@ stateDiagram-v2
 
 - `in_progress` → `done`、`needs_review` 或 `needs_attention`：模型的一次运行结束时，由派发器推动（[`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py)）。
 - `in_progress`、`remote_queued`、`computing`、`fetching` → `needs_attention`：`TaskBoard.expire`，每个期限只触发一次，由 tick 调用。
-- 远程作业的那一圈，以及离开 `reconcile`、`needs_attention` 和 `needs_review` 的出路，任务板都允许，但 `src/` 里没有任何代码调用。计算服务只维护自己的作业阶段；操作员处置任务的路由也还没有。
+- `needs_attention` → `ended`：操作员写明理由，通过 `POST /wb/tasks/{task_id}/end`（[`workbench/model_tasks.py`](../../../src/growbridge/workbench/model_tasks.py)，`TaskBoard.end`）。
+- 重试：操作员通过 `POST /wb/tasks/{task_id}/retry`（`TaskBoard.retry`）。它不用任务板的 `needs_attention` → `in_progress`：调度器每个触发只运行一次，任务又留着原来的触发，移回去的任务永远不会再运行。重试会结束原任务（理由是 `retried as NEW_TASK_ID`），并在同一个事务里新建一个问题相同的任务，触发是 `FIRST_TRIGGER:retry:OLD_TASK_ID`，还没有任何一次运行认领过。只有 `needs_attention` 的任务能这样结束或重试。
+- 远程作业的那一圈，以及离开 `reconcile` 和 `needs_review` 的出路，任务板都允许，但 `src/` 里没有任何代码调用。计算服务只维护自己的作业阶段（卡住的作业由操作员用 `POST /wb/compute/attempts/{attempt_id}/settle` 了结）；`needs_review` 的任务等的是对报告中确证性结论的复核，这一步还没有路由。
 
 ## 谁可以触发转换
 

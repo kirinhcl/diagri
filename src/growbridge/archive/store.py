@@ -5,7 +5,7 @@ a record that other results depend on is flagged ("依赖失效") rather than ch
 """
 
 import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ from growbridge.archive.models import (
     ActionRecord,
     Artifact,
     EvidenceCard,
+    EvidenceCheck,
     FrozenPeriod,
     ManualMeasurement,
     Model,
@@ -76,6 +77,8 @@ STEPS = (
     "CREATE TABLE task_records(id TEXT PRIMARY KEY, experiment_id TEXT NOT NULL,"
     " stage_id TEXT NOT NULL, due_at REAL NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL)",
     "CREATE INDEX task_records_by_experiment ON task_records(experiment_id, due_at)",
+    # The automatic checks made when a literature card was proposed, one row per card.
+    "CREATE TABLE evidence_checks(card_id TEXT PRIMARY KEY, body TEXT NOT NULL)",
 )
 
 FROZEN_CLOSE_REASONS = ("value_changed", "no_longer_listed", "nothing_checked")
@@ -403,12 +406,19 @@ class Archive:
         source: str | None = None,
         task_id: str | None = None,
         verified_by: str | None = None,
+        check: EvidenceCheck | None = None,
     ) -> None:
         """Store a card with its source. The card is always stored unverified: a verification
         is its own record, written here only when an operator (``verified_by``) entered it.
 
         A card from a model role is also stored uncalibrated: a model cannot vouch for it. An
-        operator's own value is kept, and is that operator's attestation."""
+        operator's own value is kept, and is that operator's attestation.
+
+        A ``check`` is stored in the same transaction as the card; one for another card is
+        refused before anything is written. Adding an identical card again changes nothing: a
+        repeat keeps the first check."""
+        if check is not None and check.card_id != card.id:
+            raise ValueError(f"check is for card {check.card_id}, not {card.id}")
         stored = card.model_copy(update={"verified": False})
         if source is not None and source.startswith(MODEL_SOURCE):
             stored = stored.model_copy(update={"calibrated": False})
@@ -421,6 +431,11 @@ class Archive:
                     "INSERT INTO evidence_sources(card_id, source, task_id, at)"
                     " VALUES (?, ?, ?, ?)",
                     (stored.id, source, task_id, self.clock.now()),
+                )
+            if check is not None:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO evidence_checks(card_id, body) VALUES (?, ?)",
+                    (stored.id, _body(check)),
                 )
             if verified_by is not None:
                 self.verify_evidence(stored.id, verified_by, calibrated=stored.calibrated)
@@ -490,6 +505,32 @@ class Archive:
             )
             for row in rows
         )
+
+    def evidence_check(self, card_id: str) -> EvidenceCheck | None:
+        row = self.db.one("SELECT body FROM evidence_checks WHERE card_id = ?", (card_id,))
+        return None if row is None else EvidenceCheck.model_validate_json(row["body"])
+
+    def evidence_ids_from(self, task_id: str) -> tuple[str, ...]:
+        """The cards a task proposed, oldest first."""
+        rows = self.db.query(
+            "SELECT e.id FROM evidence e JOIN evidence_sources s ON s.card_id = e.id"
+            " WHERE s.task_id = ? ORDER BY e.seq",
+            (task_id,),
+        )
+        return tuple(row["id"] for row in rows)
+
+    def evidence_source_of(self, ids: Collection[str]) -> dict[str, str]:
+        """Card id to its source; a card with no source record is absent."""
+        wanted = list(ids)
+        found: dict[str, str] = {}
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ", ".join("?" for _ in chunk)
+            rows = self.db.query(
+                f"SELECT card_id, source FROM evidence_sources WHERE card_id IN ({marks})", chunk
+            )
+            found.update({row["card_id"]: row["source"] for row in rows})
+        return found
 
     def evidence_count_from(self, task_id: str) -> int:
         row = self.db.one(

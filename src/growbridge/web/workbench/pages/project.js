@@ -68,6 +68,22 @@ export function budgetView(ctx, project) {
   return h("div", {}, keyValues(rows), note(ctx.t("project.budget.help")));
 }
 
+// One dependency a task still waits for: its role and state, when a person gets it (a literature
+// task's deadline), and its id in the details. A dependency with no task shows its id only.
+function waitLine(ctx, wait) {
+  const ids = techDetails(ctx.t, [[ctx.t("tech.id.task_id"), wait.task_id]]);
+  if (!wait.owner_role) return h("span", { class: "cell-stack" }, h("span", { text: "—" }), ids);
+  const handed = typeof wait.deadline === "number" ? h("span", { text: ctx.t("project.tasks.handedAt", { time: timeText(ctx, wait.deadline) }) }) : null;
+  return h("span", { class: "cell-stack" }, h("span", {}, roleLabel(ctx.t, wait.owner_role), " · ", statePill(ctx.t, wait.state)), handed, ids);
+}
+
+// An older server sends no waiting_for: the task then shows no wait.
+function waitingCell(ctx, row) {
+  const waits = array(row.waiting_for);
+  if (!waits.length) return h("span", { text: "—" });
+  return h("span", { class: "cell-stack" }, waits.map((wait) => waitLine(ctx, wait)));
+}
+
 function tasksTable(ctx, project) {
   const tasks = array(project.tasks);
   if (!tasks.length) return note(ctx.t("project.tasks.empty"));
@@ -75,6 +91,7 @@ function tasksTable(ctx, project) {
     { label: ctx.t("project.tasks.question"), cell: (row) => foldedText(ctx, row.question) },
     { label: ctx.t("project.tasks.owner"), cell: (row) => roleLabel(ctx.t, row.owner_role) },
     { label: ctx.t("col.state"), cell: (row) => statePill(ctx.t, row.state) },
+    { label: ctx.t("project.tasks.waiting"), cell: (row) => waitingCell(ctx, row) },
   ];
   return table(columns, tasks, { label: ctx.t("project.goals.title") });
 }

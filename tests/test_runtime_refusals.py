@@ -149,6 +149,32 @@ def test_a_tick_leaves_an_open_startup_alert_alone(tmp_path):
     assert [a.key for a in runtime.open()] == [key]
 
 
+def test_a_controls_refusal_raises_nothing_while_the_startup_alert_is_open(runtime):
+    startup = f"{STAGE}:startup:controls_disabled"
+    runtime.alert(ALERT_KIND, startup, "startup", "critical", ("stage", STAGE))
+    notified = runtime.notified
+
+    for _ in range(3):
+        refusal_alerts(runtime, refused())  # the startup alert already says so for every channel
+    refusal_alerts(runtime, refused(code="storage_guard"))  # another reason still raises its own
+
+    assert {a.key for a in runtime.open()} == {startup, f"{STAGE}:light:storage_guard"}
+    assert runtime.notified == notified + 1
+
+
+def test_an_alert_stays_open_while_its_stage_cannot_be_read(runtime, caplog):
+    refusal_alerts(runtime, refused())
+
+    def unreadable(_stage_id):
+        raise RuntimeError("database is locked")
+
+    runtime.workflow = SimpleNamespace(stage=unreadable)
+    refusal_alerts(runtime, TickReport(at=0.0))
+
+    assert len(runtime.open()) == 1  # not known to have stopped: the refusal may still go on
+    assert "database is locked" in caplog.text
+
+
 def test_every_lasting_refusal_has_console_text():
     import json
     from pathlib import Path

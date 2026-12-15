@@ -282,6 +282,17 @@ def checked_protocol(protocol: ResearchProtocol) -> ResearchProtocol:
     return protocol
 
 
+def require_budget_left(budget: ProjectBudget, project_id: str) -> None:
+    """Before a task is made that could never call a model."""
+    calls, cost = budget.remaining(project_id)  # refused with ``budget`` when none was set
+    message = f"nothing is left of the call budget of project {project_id}"
+    params = {"project_id": project_id}
+    if calls <= 0:
+        raise Denied("budget", message, reason="budget_calls_exhausted", params=params)
+    if cost <= 0:
+        raise Denied("budget", message, reason="budget_cost_exhausted", params=params)
+
+
 def same_goal(stored: ResearchTask, asked: ResearchTask) -> bool:
     """Whether a repeated request asks for exactly what the stored task already is."""
     fields = {"question", "constraints", "input_refs", "owner_role"}
@@ -416,16 +427,6 @@ def _model_routes(
         owner_project = workflow.store.round(round_id).project_id  # unknown round: refused
         project_write(access, actor, owner_project, lambda: denials.unknown("round", round_id))
 
-    def require_budget_left(project_id: str) -> None:
-        """Before a task is made that could never call a model."""
-        calls, cost = budget.remaining(project_id)  # refused with ``budget`` when none was set
-        message = f"nothing is left of the call budget of project {project_id}"
-        params = {"project_id": project_id}
-        if calls <= 0:
-            raise Denied("budget", message, reason="budget_calls_exhausted", params=params)
-        if cost <= 0:
-            raise Denied("budget", message, reason="budget_cost_exhausted", params=params)
-
     @router.post("/projects/{project_id}/budget")
     async def set_budget(project_id: PathId, body: BudgetIn, actor: Fresh):
         require_project(project_id, actor)
@@ -443,7 +444,7 @@ def _model_routes(
     async def submit_goal(body: GoalIn, actor: Operator):
         require_project(body.project_id, actor)
         require_round(body.round_id, actor)
-        require_budget_left(body.project_id)
+        require_budget_left(budget, body.project_id)
         task = goal_task(body, actor, workflow)
         stored = tasks.create(task)  # one task per trigger: a repeat returns the first
         reused = stored.id != task.id

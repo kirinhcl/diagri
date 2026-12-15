@@ -37,6 +37,9 @@ MAX_STAGES = 20
 # block, and tents keep one block per round.
 MAX_SERIES_ROUNDS = MAX_BLOCKS * MAX_TREATMENTS
 MAX_TENT_BLOCKS = MAX_ROUNDS
+# Blocks (or rounds) of a pilot, sized without knowing the endpoint's spread: a drafted scale with
+# no standard deviation, and the scale editor's "don't know" button (PILOT_BLOCKS, guide-steps.js).
+PILOT_COUNT = 2
 
 # A step whose answer was made from another step's answer must be looked at again when that
 # other answer changes.

@@ -5,6 +5,7 @@ import evidence from "./evidence.zh.js";
 import forms from "./forms.zh.js";
 import guide from "./guide.zh.js";
 import messages from "./messages.zh.js";
+import vocab from "./vocab.zh.js";
 
 export default {
   ...codes,
@@ -14,6 +15,7 @@ export default {
   ...guide,
   ...evidence,
   ...devices,
+  ...vocab,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",
@@ -202,6 +204,8 @@ export default {
   "project.tasks.empty": "还没有研究任务。",
   "project.tasks.question": "问题",
   "project.tasks.owner": "负责角色",
+  "project.tasks.waiting": "等待",
+  "project.tasks.handedAt": "{time} 交给人",
   "project.holdouts.title": "留出批次",
   "project.holdouts.empty": "还没有登记留出批次。",
   "project.holdouts.batches": "留出批次",

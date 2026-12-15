@@ -311,7 +311,10 @@ class NativeTransport(NoEdgeGuard):
             "--command-dir",
             str(self.commands),
         )
-        await asyncio.wait_for(self.ready.wait(), START_TIMEOUT_SECONDS)
+        # not wait_for: on 3.11 it drops a stop that lands as the helper gets ready, and
+        # Bridge.stop only cancels the bridge task, which would then run on
+        async with asyncio.timeout(START_TIMEOUT_SECONDS):
+            await self.ready.wait()
         if self.failure or not self.connected:
             raise self.failure or RuntimeError("Bluetooth connection unavailable")
 
@@ -326,8 +329,9 @@ class NativeTransport(NoEdgeGuard):
         temporary.write_text(json.dumps({"command": command, "transport": "framed"}))
         temporary.chmod(0o600)
         temporary.replace(path)
-        try:
-            await asyncio.wait_for(future, SEND_TIMEOUT_SECONDS)
+        try:  # not wait_for: on 3.11 it drops a stop that lands with the write ack
+            async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
+                await future
         finally:
             self.pending.pop(message_id, None)
 
@@ -359,8 +363,11 @@ class NativeTransport(NoEdgeGuard):
     async def close(self):
         confirmed = await self.halt()
         if confirmed and self.process:
+            # not wait_for: on 3.11 it drops a stop that lands as the helper exits, and the
+            # bridge, closing before it reconnects, would then reconnect after the stop
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self.process.wait(), self.halt_timeout)
+                async with asyncio.timeout(self.halt_timeout):
+                    await self.process.wait()
         if self.server:
             self.server.close()
             await self.server.wait_closed()

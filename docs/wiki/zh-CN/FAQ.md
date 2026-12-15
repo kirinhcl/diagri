@@ -52,7 +52,7 @@
 
 ### 能在 Linux 或树莓派上运行吗？
 
-代码是按两者都支持来写的，但没有在实体树莓派上验证过。在 Linux 上，蓝牙后端是 BlueZ 上的 Bleak（见 [`transport.py`](../../../src/growbridge/transport.py)），[`scripts/install_linux.py`](../../../scripts/install_linux.py) 会安装一个 systemd 用户服务，CI 也在 `ubuntu-latest` 上对着模拟设备运行测试套件。在 macOS 之外，DiAGRI 还多一条限制：没有沙箱，所以本地分析和确认性分析都会被拒绝，拒绝码是 `sandbox_unavailable`。
+代码是按两者都支持来写的，但没有在实体树莓派上验证过。在 Linux 上，蓝牙后端是 BlueZ 上的 Bleak（见 [`transport.py`](../../../src/growbridge/transport.py)），[`scripts/install_linux.py`](../../../scripts/install_linux.py) 会安装一个 systemd 用户服务，CI 也在 `ubuntu-latest` 上对着模拟设备运行测试套件。在 Linux 上，分析沙箱需要 bubblewrap（`bubblewrap` 软件包，提供 `/usr/bin/bwrap`）；没有它，本地分析和确认性分析都会被拒绝，拒绝码是 `sandbox_unavailable`。
 
 详见[状态与已知限制](Status-and-Known-Limitations.md)，以及 [README](../../../README.zh-CN.md) 的「树莓派部署」一节。
 

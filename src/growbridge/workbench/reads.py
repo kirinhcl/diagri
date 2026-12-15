@@ -11,6 +11,7 @@ does not scan the whole stage window every time.
 import copy
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
@@ -133,6 +134,22 @@ def _round_items(workflow: WorkflowService, owner: str | None) -> list[dict[str,
         items.append(
             _item("round_choice", round_id, row["project_id"], round_id, since, detail, names)
         )
+    return items
+
+
+def _catalog_items(workflow: WorkflowService, owner: str | None) -> list[dict[str, Any]]:
+    """Each pending catalog proposal, for the one who confirms them (``owner`` None)."""
+    if owner is not None:
+        return []
+    items = []
+    for record in workflow.catalog_proposals.records():
+        if record.state != "pending":
+            continue
+        proposal = record.proposal
+        entry = proposal.entry
+        detail = {"variable_id": entry.id, "label_en": entry.label_en, "label_zh": entry.label_zh}
+        since, project_id = proposal.at, proposal.origin.project_id
+        items.append(_item("catalog_proposal", proposal.id, project_id, None, since, detail))
     return items
 
 
@@ -347,6 +364,7 @@ def _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, acc
             _stage_items(workflow, view.project)
             + _alert_items(alerts, clock.now(), clock.synced, view.alert)
             + _compute_items(compute, view.task)
+            + _catalog_items(workflow, view.owner)
         )
         fetched = {
             "round_choice": _round_items(workflow, view.owner),
@@ -396,10 +414,17 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None, arch
                 params={"record_kind": "project", "record_id": project_id},
             )
         listed = () if tasks is None else tasks.list(project_id)[:TASK_LIMIT]
+        waiting = {} if tasks is None else tasks.waiting_for(listed)
         return {
             **_with_export(workflow.store, archive, detail),
             "budget": _budget_view(budget, project_id),
-            "tasks": [task.model_dump(mode="json") for task in listed],
+            "tasks": [
+                {
+                    **task.model_dump(mode="json"),
+                    "waiting_for": [asdict(w) for w in waiting.get(task.id, ())],
+                }
+                for task in listed
+            ],
         }
 
 

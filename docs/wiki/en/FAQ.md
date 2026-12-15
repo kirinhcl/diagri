@@ -52,7 +52,7 @@ Detail: [Tutorial: a simulated research round](Tutorial-Simulated-Round.md), [St
 
 ### Does it run on Linux or a Raspberry Pi?
 
-The code is written for both, but it has not been verified on a physical Raspberry Pi. On Linux the Bluetooth backend is Bleak on BlueZ ([`transport.py`](../../../src/growbridge/transport.py)), [`scripts/install_linux.py`](../../../scripts/install_linux.py) installs a systemd user service, and CI runs the test suite on `ubuntu-latest` against the simulated device. DiAGRI has one more limit outside macOS: there is no sandbox, so local analysis and the confirmatory analysis are refused with `sandbox_unavailable`.
+The code is written for both, but it has not been verified on a physical Raspberry Pi. On Linux the Bluetooth backend is Bleak on BlueZ ([`transport.py`](../../../src/growbridge/transport.py)), [`scripts/install_linux.py`](../../../scripts/install_linux.py) installs a systemd user service, and CI runs the test suite on `ubuntu-latest` against the simulated device. On Linux the analysis sandbox needs bubblewrap (the `bubblewrap` package, `/usr/bin/bwrap`); without it local analysis and the confirmatory analysis are refused with `sandbox_unavailable`.
 
 Detail: [Status and known limitations](Status-and-Known-Limitations.md), and "Deploy on Raspberry Pi" in the [README](../../../README.md).
 

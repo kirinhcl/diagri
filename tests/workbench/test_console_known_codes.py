@@ -157,7 +157,7 @@ def test_console_lists_every_finding_source_and_problem_kind():
     sources = yielded_source_kinds(tree, "_actions") | yielded_source_kinds(tree, "_evidence_refs")
     problems = strings(calls([Path(treatment_module.__file__)]), "_problem", 0)
     assert sources == set(SOURCE_ENGLISH)  # every kind the checks yield has English wording
-    assert problems == {"not_host", "no_action", "other_levels"}
+    assert problems == {"not_host", "no_action", "other_levels", "daily_hours"}
     codes = known()
     assert sources <= codes["findingSource"] and set(SOURCE_ENGLISH) <= codes["findingSource"]
     assert problems <= codes["findingProblem"]

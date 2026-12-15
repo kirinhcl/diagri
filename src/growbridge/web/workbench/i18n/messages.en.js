@@ -75,7 +75,7 @@ export default {
     "Open the stage page, deal with the reason shown, then continue the stage.",
   "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
   "msg.alert.write_refused.action":
-    "Remove that reason (for example, switch device control on); the alert closes once that channel is written again.",
+    "Remove that reason (for example, switch device control on and restart the service); the alert closes once that channel is written again. The alert raised at startup for every channel closes at the next start with device control on.",
   "msg.alert.safety_below_minimum": "Approved safety rules set a level the controller does not hold: {names}. {channel}: it runs only from {min}, so these protection writes would be refused.",
   "msg.alert.safety_below_minimum.action":
     "Approve a safety set whose rules use 0 (off) or {min} or more; the alert closes once it is in force.",
@@ -83,6 +83,10 @@ export default {
     "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
   "msg.alert.auto_resume_pending.action":
     "To keep it paused, use “Take over by hand” on the stage page.",
+  "msg.alert.auto_resume_blocked":
+    "A stage paused by an outage, stale readings or a restart does not resume by itself until this holds: {condition}.",
+  "msg.alert.auto_resume_blocked.action":
+    "Switch it on in the local configuration and restart the service, or resume the stage or take it over by hand on the stage page.",
   "msg.alert.auto_resumed":
     "A stage resumed by itself after the device stayed reachable again. Gap: {gap_seconds}. Channels put back to the run sheet: {channels}.",
   "msg.alert.auto_resumed.action":
@@ -92,7 +96,7 @@ export default {
   "msg.alert.auto_resume_expired.action":
     "Open the stage page, deal with that condition, then resume the stage or take it over.",
   "msg.alert.auto_irrigation_missed":
-    "An automatic irrigation due at {due_at} did not run within its two-hour window. {condition}",
+    "An automatic irrigation due at {due_at} did not run within its two-hour window. {not_run_reason}",
   "msg.alert.auto_irrigation_missed.action":
     "Water by hand if the plants need it, or start it from the stage's task list if it may still be made up; then deal with the condition.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",

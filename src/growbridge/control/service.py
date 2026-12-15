@@ -637,8 +637,9 @@ class ControlService:
         on the event loop's clock, the one the wait runs on."""
         loop = asyncio.get_running_loop()
         began = loop.time()
-        try:
-            await asyncio.wait_for(cycle.wait(), timeout=seconds)
+        try:  # not wait_for: on 3.11 it drops a cancel that lands as the cycle ends
+            async with asyncio.timeout(seconds):
+                await cycle.wait()
         except TimeoutError:
             return {"ran_seconds": seconds, "ended_early": None}
         ran = min(seconds, loop.time() - began)

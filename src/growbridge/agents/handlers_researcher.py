@@ -12,11 +12,6 @@ import asyncio
 
 from pydantic import Field
 
-from growbridge.agents.evidence_query import (
-    QUERY_EVIDENCE_DESCRIPTION,
-    EvidenceInput,
-    query_cards,
-)
 from growbridge.agents.handlers_common import (
     Deps,
     ToolInput,
@@ -27,6 +22,7 @@ from growbridge.agents.handlers_common import (
     scoped_snapshot,
     unavailable,
 )
+from growbridge.agents.handlers_evidence import query_evidence_tool
 from growbridge.agents.handlers_report import PublishInput, own_task, publish
 from growbridge.agents.tools import Tool
 from growbridge.archive import snapshot as snapshots
@@ -339,12 +335,7 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
             lambda d: _freeze(deps, d),
             writes=True,
         ),
-        Tool(
-            "query_evidence",
-            QUERY_EVIDENCE_DESCRIPTION,
-            EvidenceInput,
-            lambda d: query_cards(deps, d),
-        ),
+        query_evidence_tool(deps),
         Tool(
             "run_local_analysis",
             "Run an exploratory Python script in the sandbox on a snapshot of your task's project. "

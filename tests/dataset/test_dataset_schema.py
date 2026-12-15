@@ -12,7 +12,7 @@ DEVICE = (
 ).split()
 COLUMNS = {
     "variables.csv": (
-        "variable_id kind label_en quantity unit_ucum unit_uo method min max refs mapped"
+        "variable_id kind label_en quantity unit_ucum unit_uo method min max refs mapped local"
     ).split(),
     "treatments.csv": "treatment_id name is_control variable_id value".split(),
     "units.csv": "round block unit treatment_id".split(),

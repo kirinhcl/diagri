@@ -152,7 +152,10 @@ class Bridge:
             self.pending[key] = future
             try:
                 await self.transport.send(command)
-                return await asyncio.wait_for(future, timeout=self.request_timeout)
+                # not wait_for: on 3.11 it drops a cancel that lands with the reply, so a stopped
+                # pump run would go on to hold the pump on
+                async with asyncio.timeout(self.request_timeout):
+                    return await future
             except TimeoutError as error:
                 raise BridgeError(f"No matched device reply for {method}") from error
             finally:

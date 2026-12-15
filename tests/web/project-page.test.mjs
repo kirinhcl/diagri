@@ -168,6 +168,37 @@ test("the task table names the owner role", async () => {
   assert.deepEqual(owners, PROJECT.tasks.map((task) => zh[`chat.role.${task.owner_role}`] ?? "missing"));
 });
 
+const DEADLINE = 1_800_000_000;
+const WAIT = { task_id: "task_lit", owner_role: "literature", state: "in_progress", deadline: DEADLINE };
+
+function waitingCells(element) {
+  const tasks = elements(sectionTitled(element, "目标与任务"), "table")[0];
+  return elements(tasks, "tr").slice(1).map((tr) => elements(tr, "td")[3]);
+}
+
+test("the task table shows what a task waits for", async () => {
+  const [first, ...rest] = PROJECT.tasks;
+  const project = { ...PROJECT, tasks: [{ ...first, waiting_for: [WAIT] }, ...rest] };
+  const { element } = await renderPage("project", PARAMS, { lang: "zh", fixtures: { "project.json": project } });
+  const [waiting, ...others] = waitingCells(element);
+  const text = visibleText(waiting);
+  assert.ok(text.includes(zh["chat.role.literature"]), text);
+  assert.ok(text.includes(zh["state.in_progress"]), text);
+  assert.ok(text.includes("交给人"), text);
+  assert.ok(visibleTextIncludingDetails(waiting).includes("task_lit"));
+  assert.ok(others.length > 0 && others.every((cell) => visibleText(cell).trim() === "—"));
+});
+
+test("a dependency with no task shows its id", async () => {
+  const [first, ...rest] = PROJECT.tasks;
+  const gone = { task_id: "task_gone", owner_role: null, state: null, deadline: null };
+  const project = { ...PROJECT, tasks: [{ ...first, waiting_for: [gone] }, ...rest] };
+  const { element } = await renderPage("project", PARAMS, { lang: "en", fixtures: { "project.json": project } });
+  const tasks = elements(sectionTitled(element, en["project.goals.title"]), "table")[0];
+  const cell = elements(elements(tasks, "tr")[1], "td")[3];
+  assert.ok(visibleTextIncludingDetails(cell).includes("task_gone"));
+});
+
 test("budget numbers carry no float noise", () => {
   const ctx = testCtx({ lang: "zh" });
   const view = budgetView(ctx, { budget: { calls_left: 1234, cost_left: 1.8300000000000001 } });

@@ -4,7 +4,7 @@
 // param shows a dash; a key or a code is never printed as text.
 import { METRICS } from "./chart-math.js";
 import { formatDuration, formatNumber, levelText } from "./format.js";
-import { hasLabel, labelOr, textOr } from "./i18n.js";
+import { labelOr, textOr } from "./i18n.js";
 import { unitText } from "./pages/safety-text.js";
 import { h } from "./ui/dom.js";
 import { roleLabel } from "./ui/names.js";
@@ -52,11 +52,12 @@ function sensorValue(ctx, v, params) {
 const ALL_CHANNELS = "*";
 const channelText = guarded(isText, (ctx, v) => (v === ALL_CHANNELS ? ctx.t("writeRefused.allChannels") : labelOr(ctx.t, "channel", v)));
 
-// The condition an alert names: an auto-resume condition (auto_resume_expired), or the condition
-// an automatic irrigation's not_run record names (auto_irrigation_missed). The two lists share no
-// name (tests/test_auto_irrigation.py checks it).
-function conditionText(ctx, v) {
-  return hasLabel(ctx.t, "autoResume.condition", v) ? labelOr(ctx.t, "autoResume.condition", v) : labelOr(ctx.t, "tasks.notRun", v);
+// Hours to at most two decimals (9, 9.5, 9.08), as the research notes print them.
+function hoursText(ctx, v) {
+  if (!isNum(v)) return DASH;
+  const rounded = Math.round(v * 100) / 100;
+  const decimals = rounded === Math.round(rounded) ? 0 : Math.round(rounded * 10) / 10 === rounded ? 1 : 2;
+  return formatNumber(rounded, decimals, ctx.lang);
 }
 
 function problem(ctx, p) {
@@ -65,6 +66,8 @@ function problem(ctx, p) {
     channel: labelOr(ctx.t, "channel", p.channel),
     level: level(ctx, p.level, p),
     other: level(ctx, p.other, p),
+    hours: hoursText(ctx, p.hours),
+    wanted: hoursText(ctx, p.wanted),
   };
   return textOr(ctx.t, "findingProblem", p.kind, vars) ?? DASH;
 }
@@ -108,7 +111,10 @@ const EXACT = {
   task_kind: labelled("tasks.kind"),
   source_kind: labelled("findingSource"),
   step: labelled("tickStep"),
-  condition: guarded(isText, conditionText),
+  // one name per condition (readiness.py), worded for its alert: the auto-resume condition that
+  // should have held (auto_resume_expired), or what kept an automatic irrigation from running
+  condition: labelled("autoResume.condition"),
+  not_run_reason: labelled("tasks.notRun"),
   refusal: labelled("writeRefused.reason"),
   signal: labelled("heartbeat"),
   failures: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "probe", x) : DASH)),

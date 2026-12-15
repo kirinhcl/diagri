@@ -610,6 +610,57 @@ code {
   .guide-save-area { padding: 14px 16px; }
 }
 
+/* Catalog proposals (design 2026-12-08): an entry as one summary, the form that proposes one with the entry as it
+   will read, a proposal's state with its buttons. Shared by the catalog page and the guide's measures gap. */
+.catalog-entry { display: grid; gap: 8px; min-width: 0; }
+.catalog-entry-head { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-weight: 600; overflow-wrap: anywhere; }
+.catalog-entry-head code { overflow-wrap: anywhere; }
+.catalog-entry .kv { grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); gap: 8px 18px; }
+.catalog-form {
+  max-width: none;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: 14px 18px;
+}
+.catalog-form > .field:has(textarea),
+.catalog-form > .catalog-preview,
+.catalog-form > .block-note,
+.catalog-form > .form-status,
+.catalog-form > .form-actions { grid-column: 1 / -1; }
+.catalog-preview { display: grid; gap: 6px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg); }
+.catalog-preview > p { margin: 0; }
+.catalog-status { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.catalog-status > p { margin: 0; }
+.catalog-status > .catalog-conflict, .catalog-status > .tech-details, .catalog-status > .action, .catalog-status > .row-form { justify-self: stretch; }
+.catalog-proposal { gap: 10px; }
+.catalog-new-body { display: grid; gap: 12px; padding-top: 4px; }
+
+/* The guide's measures gap: the drafted entries and the proposals of this session, each framed like an evidence
+   card; an open form framed like a step card opened in place. */
+.guide-block-body > .button, .guide-factor-wait { justify-self: start; }
+.guide-gap-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.guide-gap-entry, .guide-gap-proposal {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  min-width: 0;
+}
+.guide-gap-entry > .catalog-entry, .guide-gap-proposal > .catalog-entry, .guide-gap-proposal > .catalog-status, .guide-gap-form { justify-self: stretch; }
+.guide-gap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.guide-gap-status { overflow-wrap: anywhere; }
+.guide-gap-form:empty { display: none; }
+.guide-gap-form > .catalog-form {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--green) 35%, var(--line));
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 12px 28px -20px var(--shadow);
+}
+.guide-gap-next { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
 /* Device tests on the Greenhouses page (design 2026-11-27) */
 .device-tests { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
 .device-tests:first-of-type { border-top: 0; }

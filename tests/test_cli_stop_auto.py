@@ -58,6 +58,7 @@ def served(monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvic
         stop=stop,
         workbench=lambda role_tokens=None, client=None: object(),
         _auto_irrigation=irrigation,
+        control=SimpleNamespace(irrigating=lambda: False),  # no person's run in flight
     )
 
     def create_app(settings, bridge=None, workbench=None, on_shutdown=None):

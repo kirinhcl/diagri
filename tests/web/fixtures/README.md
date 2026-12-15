@@ -62,7 +62,7 @@ against the server's enums and literals.
 | greenhouse-devices.json | `/greenhouses/{id}/devices` (manual device panel, a hand session; see below) |
 | admin-operators.json | `/admin/operators` (multi-user; synthetic) |
 | admin-locks.json | `/admin/locks` (multi-user; synthetic) |
-| guide-session.json | `/guide/sessions/{session_id}` (just drafted: the question chosen, and a `sheet` of six blocks, five drafted and the treatments block a catalog gap; shape of the real answer, synthetic ids) |
+| guide-session.json | `/guide/sessions/{session_id}` (just drafted: the question chosen, and a `sheet` of six blocks, five drafted and the treatments block a catalog gap, the scale counted from the AI's standard deviation (`sizing`); shape of the real answer, synthetic ids) |
 | guide-options-crop.json | `/guide/sessions/{session_id}/steps/crop` (four of the real crop options; `guide-options-question.json` is the real answer for the question step, with no options; other steps read `guide-options-<step>.json`, which a test supplies) |
 | conversation.json | `/projects/{project_id}/conversation?after=0` |
 | round.json | `/rounds/{round_id}` (delivered round) |
@@ -140,3 +140,9 @@ times on the other fixtures' day, and on each action `right_kind` `hand` with `s
 `confirmed_at`, `settled_at` and `confirmed_level` as the real controller fills them (the bench's
 fake records leave them empty). Added 2026-12-08: `min_running_levels` `{}`, the bench's answer
 with no controller minimum set (asserted in `tests/workbench/test_workbench_devices.py`).
+
+catalog-page.json is synthetic, written by hand to the shape of `GET /catalog` (`src/growbridge/workbench/catalog.py`
+`listing` and `proposal_view`): two packaged entries, two waiting proposals (one the viewer may review and
+withdraw, drafted by the guide model with a session link; one by another operator with no buttons) and one
+confirmed proposal with its review. Proposers and reviewers are named `operator:<id>`, as the ledger
+stores them; no proposal is in conflict (`conflict` is null). It is not a captured answer.

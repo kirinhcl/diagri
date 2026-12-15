@@ -127,7 +127,9 @@ Only part of it is triggered by code today:
 
 - `in_progress` → `done`, `needs_review` or `needs_attention`: the dispatcher, when a model run ends ([`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py)).
 - `in_progress`, `remote_queued`, `computing`, `fetching` → `needs_attention`: `TaskBoard.expire`, once per deadline, called from the tick.
-- The remote-job cycle and the ways out of `reconcile`, `needs_attention` and `needs_review` are allowed by the board, but nothing in `src/` calls them. The compute service keeps its own attempt phase, and there is no operator route for resolving a task yet.
+- `needs_attention` → `ended`: an operator, with a reason, through `POST /wb/tasks/{task_id}/end` ([`workbench/model_tasks.py`](../../../src/growbridge/workbench/model_tasks.py), `TaskBoard.end`).
+- A retry: an operator, through `POST /wb/tasks/{task_id}/retry` (`TaskBoard.retry`). It does not use the board's `needs_attention` → `in_progress`: the dispatcher runs each trigger once and the task keeps its trigger, so a task moved back would never run. The retry ends the task (reason `retried as NEW_TASK_ID`) and, in the same transaction, creates a task with the same question under the trigger `FIRST_TRIGGER:retry:OLD_TASK_ID`, which no run has claimed. Only a task in `needs_attention` is ended or retried this way.
+- The remote-job cycle and the ways out of `reconcile` and `needs_review` are allowed by the board, but nothing in `src/` calls them. The compute service keeps its own attempt phase (an operator settles a stuck attempt with `POST /wb/compute/attempts/{attempt_id}/settle`), and a task in `needs_review` waits on a review of its report's confirmatory claims, which has no route yet.
 
 ## Who may trigger a transition
 

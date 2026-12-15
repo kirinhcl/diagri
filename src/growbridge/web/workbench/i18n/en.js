@@ -5,6 +5,7 @@ import evidence from "./evidence.en.js";
 import forms from "./forms.en.js";
 import guide from "./guide.en.js";
 import messages from "./messages.en.js";
+import vocab from "./vocab.en.js";
 
 export default {
   ...codes,
@@ -14,6 +15,7 @@ export default {
   ...guide,
   ...evidence,
   ...devices,
+  ...vocab,
   "app.title": "DiAGRI Workbench",
   "app.subtitle": "Workbench",
   "common.hello": "Hello, {name}",
@@ -202,6 +204,8 @@ export default {
   "project.tasks.empty": "There is no research task yet.",
   "project.tasks.question": "Question",
   "project.tasks.owner": "Owner role",
+  "project.tasks.waiting": "Waiting for",
+  "project.tasks.handedAt": "to a person at {time}",
   "project.holdouts.title": "Holdouts",
   "project.holdouts.empty": "No holdout is registered.",
   "project.holdouts.batches": "Held-out batches",

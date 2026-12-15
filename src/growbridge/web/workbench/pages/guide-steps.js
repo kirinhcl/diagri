@@ -270,18 +270,20 @@ function factorItems(ctx, options) {
   });
 }
 
-// The factors of a carried treatment other than the one being edited: kept as they were, shown read-only.
-const otherFactors = (row, picked) => Object.fromEntries(Object.entries(row.factors || {}).filter(([key]) => key !== picked));
+// The factors of a treatment other than the one being edited: kept as they were, shown read-only.
+const otherFactors = (factors, picked) => Object.fromEntries(Object.entries(factors || {}).filter(([key]) => key !== picked));
 
-function keptFactors(ctx, { options, rowsBefore, picked }) {
+function factorName(ctx, options, key) {
+  const found = options.find((o) => o.id === key);
+  return found ? labelOf(ctx, found) : key;
+}
+
+// rows() gives each treatment's name and factors as the card holds them.
+function keptFactors(ctx, { options, rows, picked }) {
   const holder = h("div", { class: "guide-kept-factors" });
-  const nameOf = (key) => {
-    const found = options.find((o) => o.id === key);
-    return found ? labelOf(ctx, found) : key;
-  };
   const redraw = () => {
-    const lines = rowsBefore
-      .map((row) => [row.name, Object.entries(otherFactors(row, picked())).map(([key, value]) => `${nameOf(key)} ${value}`)])
+    const lines = rows()
+      .map((row) => [row.name, Object.entries(otherFactors(row.factors, picked())).map(([key, value]) => `${factorName(ctx, options, key)} ${value}`)])
       .filter(([, parts]) => parts.length > 0)
       .map(([name, parts]) => h("li", { text: `${name}: ${parts.join(ctx.t("common.listSep"))}` }));
     holder.replaceChildren(...(lines.length ? [note(ctx.t("guide.treatments.others")), h("ul", { class: "guide-kept-list" }, lines)] : []));
@@ -290,16 +292,61 @@ function keptFactors(ctx, { options, rowsBefore, picked }) {
   return { element: holder, redraw };
 }
 
+// Each treatment's factor levels by treatment id, as the card holds them: the saved levels, then the level column
+// of a factor as it was typed when another factor was chosen. A typed level that is not a number is kept as its
+// text, so that saving refuses it instead of dropping that factor from the treatment.
+function holdColumn(held, texts, factor) {
+  const next = new Map(held);
+  for (const text of texts) {
+    const id = text.id.trim();
+    if (!id) continue;
+    const typed = text.level.trim();
+    const level = typed !== "" && Number.isFinite(Number(typed)) ? Number(typed) : typed;
+    next.set(id, { ...(next.get(id) || {}), [factor]: level });
+  }
+  return next;
+}
+
+const levelText = (level) => (level === undefined || level === null ? "" : String(level));
+
+// The first treatment without a number for a factor, with that factor; null when none is missing. Every treatment
+// needs a number for every factor any treatment has, so a factor is never dropped from a treatment that was added
+// or whose ID was changed after the levels were held.
+function levelMissing(treatments) {
+  const keys = [...new Set(treatments.flatMap((treatment) => Object.keys(treatment.factors)))];
+  for (const treatment of treatments) {
+    const key = keys.find((name) => typeof treatment.factors[name] !== "number");
+    if (key !== undefined) return { treatment, key };
+  }
+  return null;
+}
+
 function treatmentsBody(ctx, { session, options, post, box }) {
   const before = answerOf(session, "treatments");
   const rowsBefore = array(before.treatments);
   const factorKey = Object.keys((rowsBefore[0] && rowsBefore[0].factors) || {})[0];
+  let held = new Map(rowsBefore.map((row) => [row.id, { ...(row.factors || {}) }]));
+  let shown = factorKey; // the factor whose levels the level column holds
   let kept = null;
-  const onFactor = () => kept && kept.redraw();
-  const factor = choiceGroup({ name: "factor", legend: ctx.t("guide.treatments.factor"), items: factorItems(ctx, options), selected: factorKey ? [factorKey] : [], onChange: onFactor });
-  kept = keptFactors(ctx, { options, rowsBefore, picked: () => factor.chosen()[0] || factorKey });
-  const control = selectField(ctx, { name: "control", label: ctx.t("guide.treatments.control"), picked: before.control_treatment_id || "" });
   let group = null;
+  // Choosing another factor moves the level column over to it: the column as typed is held for the factor it
+  // showed, and the chosen factor's held levels are shown. Levels typed before any factor was chosen stay.
+  const onFactor = () => {
+    const [next] = factor.chosen();
+    if (group && next && next !== shown) {
+      const texts = group.draft();
+      if (shown) {
+        held = holdColumn(held, texts, shown);
+        group.restore(texts.map((text) => ({ ...text, level: levelText((held.get(text.id.trim()) || {})[next]) })));
+      }
+      shown = next;
+    }
+    if (kept) kept.redraw();
+  };
+  const factor = choiceGroup({ name: "factor", legend: ctx.t("guide.treatments.factor"), items: factorItems(ctx, options), selected: factorKey ? [factorKey] : [], onChange: onFactor });
+  const heldRows = () => (group ? group.draft().map((text) => ({ name: text.name, factors: held.get(text.id.trim()) || {} })) : rowsBefore);
+  kept = keptFactors(ctx, { options, rows: heldRows, picked: () => factor.chosen()[0] || factorKey });
+  const control = selectField(ctx, { name: "control", label: ctx.t("guide.treatments.control"), picked: before.control_treatment_id || "" });
   const refreshControl = () => {
     if (!group) return;
     const ids = inputsNamed(group.element, "id").map((input) => input.value.trim()).filter(Boolean);
@@ -327,8 +374,12 @@ function treatmentsBody(ctx, { session, options, post, box }) {
     control.fail("");
     if (!found) return null;
     if (!control.value()) return control.fail(ctx.t("guide.treatments.noControl"));
-    const prior = new Map(rowsBefore.map((row) => [row.id, row]));
-    const treatments = found.map((row) => ({ id: row.id, name: row.name, description: row.description ?? "", factors: { ...otherFactors(prior.get(row.id) || {}, picked), [picked]: row.level } }));
+    const treatments = found.map((row) => ({ id: row.id, name: row.name, description: row.description ?? "", factors: { ...otherFactors(held.get(row.id), picked), [picked]: row.level } }));
+    const missing = levelMissing(treatments);
+    if (missing) {
+      const factorLabel = factorName(ctx, options, missing.key);
+      return refuse(box, ctx.t("guide.treatments.noLevel", { treatment: missing.treatment.name, factor: factorLabel }));
+    }
     return post({ treatments, control_treatment_id: control.value() }, [picked]);
   };
   return { content: [factor.element, group.element, kept.element, control.row], submit };

@@ -45,9 +45,10 @@
     "search_and_verify_sources", "check_experimental_design", "estimate_sample_size", "validate_run_sheet",
     "save_plan_draft", "query_evidence", "propose_evidence_card", "propose_evidence_relation", "inspect_stage_data", "freeze_dataset",
     "run_local_analysis", "submit_compute_job", "get_compute_job", "fetch_compute_artifacts",
-    "publish_research_report", "get_stage_records", "raise_audit_finding"
+    "publish_research_report", "get_stage_records", "raise_audit_finding", "search_papers", "search_web",
+    "fetch_source", "read_source", "report_no_sources"
   ],
-  "chat.role": ["user", "orchestrator", "planner", "researcher", "auditor"],
+  "chat.role": ["user", "orchestrator", "planner", "researcher", "auditor", "literature"],
   "safety.op": [">", ">=", "<", "<="],
   "diff.field": ["level", "mode"],
   "channel": ["light", "exhaust", "fan", "pump"],
@@ -66,13 +67,13 @@
   "report.conclusions": ["supported", "not_supported", "uncertain"],
   "analysis.runState": ["none", "running", "succeeded", "failed"],
   "inbox.kind": [
-    "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task"
+    "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task", "catalog_proposal"
   ],
   "tickStep": [
     "archive", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "report", "backup", "health"
   ],
   "autoResume.condition": [
-    "link", "readings", "interlock", "controls", "clock", "state_unreadable", "unsettled", "refused", "window"
+    "link_down", "readings_stale", "interlocked", "controls_disabled", "auto_irrigation_disabled", "clock", "device_unreadable", "unsettled", "refused", "window"
   ],
   "writeRefused.reason": [
     "controls_disabled", "storage_guard", "readback_failing", "right_invalid", "scope", "host_unregistered"
@@ -83,7 +84,7 @@
   ],
   "heartbeat": ["host", "run"],
   "findingSource": ["timed_action", "feedback_rule", "feedback_release", "care_step", "end_action", "protection_rule"],
-  "findingProblem": ["not_host", "no_action", "other_levels"],
+  "findingProblem": ["not_host", "no_action", "other_levels", "daily_hours"],
   "_sources": {
     "_how": "Codes the console can receive from the server, gathered from src/growbridge on 2026-11-16 (branch feat/console-usability). tests/web/catalog.test.mjs checks that each one has text in en.js and zh.js; tests/workbench/test_console_known_codes.py checks that the enumerable ones are all listed here. Paths below are relative to src/growbridge.",
     "state": "workflow/states.py: every StageState, RoundState and TaskState value. compute/phases.py: the Phase literal (prepared, queued, running, reconcile, fetching, needs_review, failed, done, cancelled). Conversation status entries: agents/dispatch.py _end records state.value (a TaskState) and 'follow_up' (grep -n '_record(task, \"status\"' agents/dispatch.py). Not listed: 'awaiting_choice', which the console makes up itself (it has text and a colour group).",
@@ -103,7 +104,7 @@
     "severity": "observer/alerts.py Severity literal.",
     "tasks.status": "planning/manual_tasks.py Status literal.",
     "tasks.kind": "archive/models.py TaskKind literal.",
-    "tasks.notRun": "auto_irrigation.py CONDITIONS: the not_run_reason of a not_run task record the automatic irrigation writes, and the condition param of its auto_irrigation_missed alert (the console labels that param from autoResume.condition first, so the two lists share no name).",
+    "tasks.notRun": "auto_irrigation.py CONDITIONS: the not_run_reason of a not_run task record the automatic irrigation writes, and the not_run_reason param of its auto_irrigation_missed alert (a condition AutoResume looks at too has the same name: readiness.py CONDITIONS).",
     "entry": "archive/models.py Entry (workbench/api.py /me sends entry.value, or null, which the console shows as entry.unknown).",
     "evidence.class": "archive/models.py EvidenceCard.source_class literal.",
     "report.labels": "archive/models.py Label literal.",
@@ -115,7 +116,7 @@
     "autoResume.condition": "runtime_auto.py CONDITIONS: the condition param of an auto_resume_expired alert (the auto-resume condition that failed last).",
     "writeRefused.reason": "runtime_refusals.py PERSISTENT_CODES: the refusal param of a write_refused alert (the lasting reason a write is refused; tests/test_runtime_refusals.py checks the list).",
     "findingSource": "planning/findings.py SOURCE_ENGLISH: the source kinds of a run sheet finding (validate.py _actions and _evidence_refs yield them); the finding's source param is the entry's own name, shown quoted.",
-    "findingProblem": "planning/treatment.py _problem(kind, ...): why a sheet does not apply a treatment (not_host, no_action, other_levels); the console words each item of a treatment_not_applied finding's problems param with findingProblem.<kind>.",
-    "inbox.kind": "workbench/reads.py: STAGE_KINDS values, and _item(\"alert\" / \"compute_stuck\" / \"round_choice\" / \"task\", ...) (grep -n '_item(' workbench/reads.py)."
+    "findingProblem": "planning/treatment.py _problem(kind, ...): why a sheet does not apply a treatment (not_host, no_action, other_levels, daily_hours); the console words each item of a treatment_not_applied finding's problems param with findingProblem.<kind>.",
+    "inbox.kind": "workbench/reads.py: STAGE_KINDS values, and _item(\"alert\" / \"compute_stuck\" / \"round_choice\" / \"task\" / \"catalog_proposal\", ...) (grep -n '_item(' workbench/reads.py)."
   }
 }
