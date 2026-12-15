@@ -11,7 +11,7 @@ import re
 import subprocess
 import tempfile
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -509,3 +509,102 @@ def release_lock(root: Path, session: str) -> None:
     if holder != session:
         raise RecordError(f"shift lock is held by {holder}, not {session}")
     path.unlink()
+
+
+Runner = Callable[[list[str], Path], str]
+
+
+def run_command(args: list[str], cwd: Path) -> str:
+    """Run a command and return stdout; failure raises RecordError with command and stderr."""
+    command = " ".join(args)
+    try:
+        done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise RecordError(f"cannot run `{command}`: {exc}") from exc
+    if done.returncode != 0:
+        raise RecordError(
+            f"`{command}` failed with exit code {done.returncode}: {done.stderr.strip()}"
+        )
+    return done.stdout
+
+
+@dataclass(frozen=True)
+class BranchInfo:
+    name: str
+    ahead: int
+    pr: int
+    pr_state: str
+
+
+@dataclass(frozen=True)
+class Inventory:
+    unnamed_branches: tuple[BranchInfo, ...]
+    unnamed_worktrees: tuple[str, ...]
+    unnamed_prs: tuple[int, ...]
+    merged_prs: tuple[int, ...]
+
+
+def _list_branches(repo: Path, run: Runner) -> list[str]:
+    out = run(["git", "for-each-ref", "--format=%(refname:short)", "refs/heads"], repo)
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _list_worktrees(repo: Path, run: Runner) -> list[str]:
+    out = run(["git", "worktree", "list", "--porcelain"], repo)
+    return [line[len("worktree ") :] for line in out.splitlines() if line.startswith("worktree ")]
+
+
+def _list_prs(repo: Path, run: Runner) -> list[dict]:
+    args = ["gh", "pr", "list", "--state", "all", "--limit", "1000"]
+    out = run([*args, "--json", "number,headRefName,state"], repo)
+    try:
+        prs = json.loads(out)
+        return [
+            {"number": int(p["number"]), "head": str(p["headRefName"]), "state": str(p["state"])}
+            for p in prs
+        ]
+    except (ValueError, TypeError, KeyError) as exc:
+        raise RecordError(f"gh pr list returned unreadable output: {exc}") from exc
+
+
+def _resolved(path: str) -> str:
+    return str(Path(path).resolve())
+
+
+def take_inventory(repo: Path, tasks: Iterable[Task], run: Runner = run_command) -> Inventory:
+    """List branches, worktrees and PRs that no task names, and merged PRs still in review."""
+    tasks = list(tasks)
+    named_branches = {t.branch for t in tasks if t.branch}
+    named_worktrees = {_resolved(t.worktree) for t in tasks if t.worktree}
+    named_prs = {t.pr for t in tasks if t.pr}
+
+    prs = _list_prs(repo, run)
+    latest_by_branch: dict[str, dict] = {}
+    for pr in prs:
+        known = latest_by_branch.get(pr["head"])
+        if known is None or pr["number"] > known["number"]:
+            latest_by_branch[pr["head"]] = pr
+
+    branches = []
+    for name in _list_branches(repo, run):
+        if name == "main" or name in named_branches:
+            continue
+        ahead = int(run(["git", "rev-list", "--count", f"origin/main..{name}"], repo).strip())
+        if ahead <= 0:
+            continue
+        pr = latest_by_branch.get(name)
+        branches.append(
+            BranchInfo(name, ahead, pr["number"] if pr else 0, pr["state"] if pr else "")
+        )
+
+    worktrees = tuple(
+        path for path in _list_worktrees(repo, run)[1:] if _resolved(path) not in named_worktrees
+    )
+    unnamed_prs = tuple(
+        pr["number"] for pr in prs if pr["state"] == "OPEN" and pr["number"] not in named_prs
+    )
+    merged_numbers = {pr["number"] for pr in prs if pr["state"] == "MERGED"}
+    merged = tuple(
+        t.pr for t in tasks if t.state == "in-review" and t.pr and t.pr in merged_numbers
+    )
+    return Inventory(tuple(branches), worktrees, unnamed_prs, merged)
