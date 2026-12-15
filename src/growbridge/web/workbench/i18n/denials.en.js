@@ -536,6 +536,7 @@ export default {
   "msg.denial.account_change_refused": "The account change was refused.",
   "msg.denial.account_change_refused.action": "The technical details give the reason; correct it and try again.",
   "msg.denial.model_drafts_through_tools": "Model roles file run sheets through their own tools.",
+  "msg.denial.role_token_unscoped": "AI role tokens cannot read operators' data when several operators share the workbench.",
   "msg.validation.missing": "This is required.",
   "msg.validation.extra_forbidden": "This entry is not allowed here.",
   "msg.validation.string_type": "Must be text.",

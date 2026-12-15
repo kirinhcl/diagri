@@ -266,7 +266,7 @@ def test_the_list_shows_each_holdout_with_its_reads_and_needs_no_reauthenticatio
     made = register(seeded, operator).json()
     holdout_id = made["holdout_id"]
     seeded.holdout.register_model(holdout_id, "m" * 64, "f" * 64, "p" * 64)
-    seeded.holdout.evaluate(holdout_id, "script-a", "m" * 64)
+    seeded.holdout.evaluate(holdout_id, "script-a", "m" * 64, seeded.project_id)
     seeded.clock.advance(3600)  # the reauthentication is old; reading does not need it
 
     response = listing(seeded, operator)

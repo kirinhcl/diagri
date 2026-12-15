@@ -13,6 +13,10 @@ checks each rule's routes with two operators. A new read route needs an entry an
   is public too; it hides a proposal's guide session and project from all but its proposer and
   administrators.
 - self: the caller's own session and locks. admin: administrators only.
+
+A model role token reaches only ``/wb/me`` and the stage, experiment-variables, receipt and alert
+reads; with multi-user on, those four refuse it (``model_role``, ``role_token_unscoped``): the
+token is bound to no task, so there is no project it could be scoped to.
 """
 
 READ_RULES: dict[str, str] = {

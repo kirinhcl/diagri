@@ -92,28 +92,44 @@ def test_features_after_prediction_time_are_listed(registry):
 
 def test_evaluating_an_unregistered_model_is_denied_and_not_logged(registered):
     with pytest.raises(Denied) as caught:
-        registered.evaluate("hold-1", "evaluator", "m" * 64)
+        registered.evaluate("hold-1", "evaluator", "m" * 64, "project-1")
 
     assert caught.value.code == "model_unregistered"
     assert registered.reads("hold-1") == []
 
 
+def test_a_holdout_of_another_project_reads_as_an_unknown_one(registered):
+    """Its single confirmatory read stays unspent: nothing is logged."""
+    registered.register_model("hold-1", "m" * 64, "f" * 64, "p" * 64)
+    with pytest.raises(Denied) as unknown:
+        registered.evaluate("nope", "evaluator", "m" * 64, "project-1")
+
+    with pytest.raises(Denied) as foreign:
+        registered.evaluate("hold-1", "evaluator", "m" * 64, "project-2")
+
+    assert foreign.value.code == unknown.value.code == "state"
+    assert foreign.value.reason == unknown.value.reason == "record_not_found"
+    assert foreign.value.params == {"record_kind": "holdout", "record_id": "hold-1"}
+    assert registered.reads("hold-1") == []
+    assert registered.evaluate("hold-1", "evaluator", "m" * 64, "project-1") == "confirmatory"
+
+
 def test_first_evaluation_is_confirmatory_and_later_ones_exploratory(registered, clock):
     registered.register_model("hold-1", "m" * 64, "f" * 64, "p" * 64)
 
-    first = registered.evaluate("hold-1", "script-a", "m" * 64)
+    first = registered.evaluate("hold-1", "script-a", "m" * 64, "project-1")
     clock.advance(60)
-    second = registered.evaluate("hold-1", "script-b", "m" * 64)
-    third = registered.evaluate("hold-1", "script-a", "m" * 64)
+    second = registered.evaluate("hold-1", "script-b", "m" * 64, "project-1")
+    third = registered.evaluate("hold-1", "script-a", "m" * 64, "project-1")
 
     assert (first, second, third) == ("confirmatory", "exploratory", "exploratory")
 
 
 def test_every_read_is_logged_with_time_and_reader(registered, clock):
     registered.register_model("hold-1", "m" * 64, "f" * 64, "p" * 64)
-    registered.evaluate("hold-1", "script-a", "m" * 64)
+    registered.evaluate("hold-1", "script-a", "m" * 64, "project-1")
     clock.advance(60)
-    registered.evaluate("hold-1", "script-b", "m" * 64)
+    registered.evaluate("hold-1", "script-b", "m" * 64, "project-1")
 
     reads = registered.reads("hold-1")
 
@@ -127,8 +143,8 @@ def test_holdouts_count_reads_independently(registered):
     for holdout in ("hold-1", "hold-2"):
         registered.register_model(holdout, "m" * 64, "f" * 64, "p" * 64)
 
-    assert registered.evaluate("hold-1", "a", "m" * 64) == "confirmatory"
-    assert registered.evaluate("hold-2", "a", "m" * 64) == "confirmatory"
+    assert registered.evaluate("hold-1", "a", "m" * 64, "project-1") == "confirmatory"
+    assert registered.evaluate("hold-2", "a", "m" * 64, "project-1") == "confirmatory"
 
 
 def test_registering_a_model_for_an_unknown_holdout_is_denied(registry):
@@ -144,13 +160,13 @@ def test_registrations_survive_reopening_the_database(tmp_path, clock):
     registry = HoldoutRegistry(first, clock, catalog=TEST_CATALOG)
     registry.register("project-1", "hold-1", ("b3",), OUTCOMES, development_batch_ids=DEV)
     registry.register_model("hold-1", "m" * 64, "f" * 64, "p" * 64)
-    registry.evaluate("hold-1", "a", "m" * 64)
+    registry.evaluate("hold-1", "a", "m" * 64, "project-1")
     first.close()
 
     second = Database(path)
     try:
         reopened = HoldoutRegistry(second, clock, catalog=TEST_CATALOG)
-        assert reopened.evaluate("hold-1", "b", "m" * 64) == "exploratory"
+        assert reopened.evaluate("hold-1", "b", "m" * 64, "project-1") == "exploratory"
     finally:
         second.close()
 
@@ -159,11 +175,11 @@ def test_evaluate_is_bound_to_the_registered_model_hash(registered):
     registered.register_model("hold-1", "m" * 64, "f" * 64, "p" * 64)
 
     with pytest.raises(Denied) as caught:
-        registered.evaluate("hold-1", "script-a", "x" * 64)
+        registered.evaluate("hold-1", "script-a", "x" * 64, "project-1")
 
     assert caught.value.code == "model_unregistered"
     assert registered.reads("hold-1") == []
-    assert registered.evaluate("hold-1", "script-a", "m" * 64) == "confirmatory"
+    assert registered.evaluate("hold-1", "script-a", "m" * 64, "project-1") == "confirmatory"
     assert registered.reads("hold-1")[0].model_sha == "m" * 64
 
 

@@ -317,6 +317,10 @@ class ComputeService:
             data[key] = json.loads(data[key])
         return Attempt(**data)
 
+    def attempt_task(self, attempt_id: str, submitter: str) -> str:
+        """The task an attempt was submitted under, read here without asking the backend."""
+        return self._owned(attempt_id, submitter).task_id
+
     def _owned(self, attempt_id: str, submitter: str) -> Attempt:
         self._member(submitter)
         attempt = self._load(attempt_id)

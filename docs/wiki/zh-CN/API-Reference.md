@@ -90,10 +90,10 @@
 | `POST` | `/wb/stages/{stage_id}/manual-tasks/irrigate` | 操作员 | 仅局域网 | 否 | `entry`（不在局域网入口上）、`scope`（不是计划内浇水）、`state`（阶段不在 `running`、未到期、已过截止时间、已完成，或这次任务已经开过泵）、`cooldown`、写入类拒绝码 |
 | `POST` | `/wb/measurements` | 操作员 | 局域网、覆盖网络 | 否 | `scope`、`param` |
 | `POST` | `/wb/safety/approve` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`host_unregistered`、`state` |
-| `GET` | `/wb/stages/{stage_id}` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`state` |
-| `GET` | `/wb/experiments/{experiment_id}/variables` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`scope` |
-| `GET` | `/wb/receipts/{request_id:path}` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry` |
-| `GET` | `/wb/alerts` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry` |
+| `GET` | `/wb/stages/{stage_id}` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`state`，打开 `multi_user` 时角色令牌得到 `model_role` |
+| `GET` | `/wb/experiments/{experiment_id}/variables` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`scope`，打开 `multi_user` 时角色令牌得到 `model_role` |
+| `GET` | `/wb/receipts/{request_id:path}` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`，打开 `multi_user` 时角色令牌得到 `model_role` |
+| `GET` | `/wb/alerts` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`，打开 `multi_user` 时角色令牌得到 `model_role` |
 | `POST` | `/wb/alerts/{event_id}/read` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/devices/{device_id}/notes` | 操作员 | 局域网、覆盖网络 | 否 | `state`（不是本机设备）、`not_lock_holder` |
 | `POST` | `/wb/devices/{device_id}/notes` | 操作员 | 局域网、覆盖网络 | 否 | `state`（不是本机设备）、`not_lock_holder` |
@@ -269,7 +269,7 @@
 
 ### 多用户路由
 
-打开 `multi_user` 时挂载（[`workbench/greenhouses.py`](../../../src/growbridge/workbench/greenhouses.py)、[`workbench/admin.py`](../../../src/growbridge/workbench/admin.py)）。此时其余每个路由也检查调用者：操作员只看到并操作自己拥有的项目，动阶段还要锁着它的温室；别人的对象按"不存在的编号"回答。`GET /wb/me` 增加 `multi_user`、`role`、`greenhouses`。`POST /wb/drafts/run-sheet` 拒绝角色令牌（`model_role`）：模型只能通过绑定任务的工具起草运行单。每个读取路由遵循哪条规则，列在 [`workbench/visibility.py`](../../../src/growbridge/workbench/visibility.py)。
+打开 `multi_user` 时挂载（[`workbench/greenhouses.py`](../../../src/growbridge/workbench/greenhouses.py)、[`workbench/admin.py`](../../../src/growbridge/workbench/admin.py)）。此时其余每个路由也检查调用者：操作员只看到并操作自己拥有的项目，动阶段还要锁着它的温室；别人的对象按"不存在的编号"回答。`GET /wb/me` 增加 `multi_user`、`role`、`greenhouses`。`POST /wb/drafts/run-sheet` 拒绝角色令牌（`model_role`）：模型只能通过绑定任务的工具起草运行单。阶段、实验变量、回执和告警这四个读取也拒绝角色令牌（`model_role`，原因 `role_token_unscoped`），而且在查找任何对象之前就拒绝：角色令牌不绑定任务，没有可以限定的项目。`GET /wb/me` 仍然回答角色令牌。每个读取路由遵循哪条规则，列在 [`workbench/visibility.py`](../../../src/growbridge/workbench/visibility.py)。
 
 | 方法与路径 | 谁可以 | 请求体 | 回答 | 拒绝码 |
 | --- | --- | --- | --- | --- |
@@ -341,9 +341,9 @@
 | researcher | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索，说明也相同。 |
 | researcher | `run_local_analysis` | sandbox | `task_id`、`snapshot_id`、`script` | 在沙箱里对一个数据快照运行探索性脚本。 |
 | researcher | `submit_compute_job` | write | `task_id`、`template_id` | 按已登记的模板提交一个计算作业。 |
-| researcher | `get_compute_job` | read | `attempt_id` | 读取计算作业的状态。 |
-| researcher | `fetch_compute_artifacts` | write | `attempt_id` | 取回并校验计算作业的输出。 |
-| researcher | `publish_research_report` | write | `task_id`、`protocol_id`、`treatment_id`、`snapshots` | 发布本轮的报告；带 `round_id` 且报告为最终版时，还会交付轮次。返回 `treatment_check`：设备记录的档位和分配处理不符的轮次（按方案偏离计算），以及样本里没有档位、无法核对的轮次；`manual_task_check`：每轮计划的人工任务数和没有按时完成的次数；`server_notes`：服务器加进报告的每条说明，含中英文。 |
+| researcher | `get_compute_job` | read | `task_id`、`attempt_id` | 读取任务所属项目的计算作业的状态。 |
+| researcher | `fetch_compute_artifacts` | write | `task_id`、`attempt_id` | 取回并校验任务所属项目的计算作业的输出。 |
+| researcher | `publish_research_report` | write | `task_id`、`protocol_id`、`treatment_id`、`snapshots` | 发布本轮的报告；带 `round_id` 且报告为最终版时，还会交付轮次。返回 `treatment_check`：设备记录的档位和分配处理不符的轮次（按方案偏离计算），以及样本里没有档位、无法核对的轮次；`manual_task_check`：每轮计划的人工任务数和没有按时完成的次数；`server_notes`：服务器加进报告的每条说明，含中英文。别的项目的留出集 `holdout_id` 按不存在的留出集拒绝，它的那一次读取不会被用掉。 |
 | researcher | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | auditor | `get_project_state` | read | `project_id` | 与编排 Agent 相同。 |
 | auditor | `get_run_status` | read | `stage_id` | 与编排 Agent 相同。 |
@@ -371,7 +371,7 @@
 
 另外两个角色以同样的方式绑定。编排和计划 Agent 调用里的每个 `project_id`、`round_id`、`stage_id` 和 `experiment_id`，都必须属于正在运行的任务所在的项目，而且该实验必须只有一个所属项目。`get_task_status` 只回答正在运行的任务和它下面委派出去的任务；`read_artifact` 只回答本项目任务的产物；`delegate_task` 只接受正在运行的任务作为 `parent_task_id`。以上情况都以 `scope` 拒绝。
 
-`growbridge serve` 构建的守护进程里，`literature_search` 打开时（默认打开，见[配置参考](Configuration-Reference.md)）文献 Agent 的 `search_papers`、`search_web` 和 `fetch_source` 可用；关闭时它们返回 `denied (unavailable)`。它们读到的一切都存档在 `<data_dir>/sources` 下，以 sha256 命名，并在任务上记一个 `source_snapshot` 产物。`submit_compute_job`、`get_compute_job` 和 `fetch_compute_artifacts` 只在配置了计算服务时才可用（见[启用 DiAGRI](Enable-DiAGRI.md)第 5 步），否则同样返回 `denied (unavailable)`。计算输入的 `ref` 是 `<快照 id>` 或 `<快照 id>/<文件>`，服务只接受任务所属项目的、已通过校验且不含留出结果的快照；其他一律在任何字节离开本机之前被拒绝。工作台的四个计算路由只在有计算服务时存在。沙箱在 macOS（`sandbox-exec`）和装了 bubblewrap 的 Linux（`/usr/bin/prlimit` 下的 `/usr/bin/bwrap`，运行在 `systemd-run --user` 的 scope 里）上可用；在其他系统上，或者 Linux 的自检没有通过时，`run_local_analysis` 返回 `denied (sandbox_unavailable)`。
+`growbridge serve` 构建的守护进程里，`literature_search` 打开时（默认打开，见[配置参考](Configuration-Reference.md)）文献 Agent 的 `search_papers`、`search_web` 和 `fetch_source` 可用；关闭时它们返回 `denied (unavailable)`。它们读到的一切都存档在 `<data_dir>/sources` 下，以 sha256 命名，并在任务上记一个 `source_snapshot` 产物。`submit_compute_job`、`get_compute_job` 和 `fetch_compute_artifacts` 只在配置了计算服务时才可用（见[启用 DiAGRI](Enable-DiAGRI.md)第 5 步），否则同样返回 `denied (unavailable)`。计算输入的 `ref` 是 `<快照 id>` 或 `<快照 id>/<文件>`，服务只接受任务所属项目的、已通过校验且不含留出结果的快照；其他一律在任何字节离开本机之前被拒绝。`get_compute_job` 和 `fetch_compute_artifacts` 对别的项目的任务提交的作业，回答和不存在的作业完全一样，而且在询问后端或创建文件夹之前就回答。工作台的四个计算路由只在有计算服务时存在。沙箱在 macOS（`sandbox-exec`）和装了 bubblewrap 的 Linux（`/usr/bin/prlimit` 下的 `/usr/bin/bwrap`，运行在 `systemd-run --user` 的 scope 里）上可用；在其他系统上，或者 Linux 的自检没有通过时，`run_local_analysis` 返回 `denied (sandbox_unavailable)`。
 
 `agents/tools.py` 的 `CONTROL_TOOLS` 列出了 14 个阶段和设备控制类的工具名，任何模型角色都拿不到它们。这些名字都没有对应的处理函数。
 

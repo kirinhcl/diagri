@@ -2922,6 +2922,11 @@
       "action": false,
       "of": "model_role"
     },
+    "role_token_unscoped": {
+      "params": [],
+      "action": false,
+      "of": "model_role"
+    },
     "guide_not_owner": {
       "params": [],
       "action": false,

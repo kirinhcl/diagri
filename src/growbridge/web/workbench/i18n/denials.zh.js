@@ -536,6 +536,7 @@ export default {
   "msg.denial.account_change_refused": "账号修改被拒绝。",
   "msg.denial.account_change_refused.action": "技术细节里写了原因；改正后再试。",
   "msg.denial.model_drafts_through_tools": "AI 角色只能通过自己的工具提交运行单。",
+  "msg.denial.role_token_unscoped": "多操作员模式下，AI 角色令牌不能读取操作员的数据。",
   "msg.validation.missing": "必须填写",
   "msg.validation.extra_forbidden": "这一项在这里不能出现",
   "msg.validation.string_type": "必须是文字",

@@ -299,7 +299,7 @@ def test_holdout_already_registered_carries_the_holdout(holdouts):
 
 def test_an_unregistered_holdout_is_a_record_not_found_of_kind_holdout(holdouts):
     refused(
-        lambda: holdouts.evaluate("nope", "reader", "m" * 64),
+        lambda: holdouts.evaluate("nope", "reader", "m" * 64, "project-1"),
         "state",
         "record_not_found",
         {"record_kind": "holdout", "record_id": "nope"},
@@ -309,7 +309,7 @@ def test_an_unregistered_holdout_is_a_record_not_found_of_kind_holdout(holdouts)
 def test_model_unregistered_carries_no_params(holdouts):
     register(holdouts)()
     refused(
-        lambda: holdouts.evaluate("hold-1", "reader", "m" * 64),
+        lambda: holdouts.evaluate("hold-1", "reader", "m" * 64, "project-1"),
         "model_unregistered",
         "model_unregistered",
         {},

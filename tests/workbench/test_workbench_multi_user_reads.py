@@ -94,3 +94,56 @@ def test_projects_list_only_own(world):
     assert names(world.user("alice")) == [world.project_id]
     assert names(world.user("bob")) == []
     assert names(world.user("root")) == [world.project_id]
+
+
+# --- model role tokens -----------------------------------------------------------------------
+# A role token is bound to no task, so with several operators it has no project to be scoped to.
+
+ROLE_TOKEN_READS = (
+    "/wb/stages/stage-1",
+    "/wb/experiments/experiment-stage-1/variables",
+    "/wb/receipts/req-alice-1",
+    "/wb/alerts",
+)
+
+
+@pytest.mark.parametrize("path", ROLE_TOKEN_READS)
+@pytest.mark.parametrize("role", ["planner", "analyst"])
+def test_a_role_token_is_refused_on_operator_reads_with_several_operators(world, path, role):
+    world.alerts.raise_alert("threshold", "too_hot", "critical", "31 C", scope=("stage", "stage-1"))
+
+    response = world.lan.get(path, headers=world.model(role))
+
+    assert response.status_code == 403, response.text
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("model_role", "role_token_unscoped")
+    assert world.project_id not in response.text
+
+
+def test_an_unknown_id_is_refused_the_same_way_for_a_role_token(world):
+    """The refusal comes before any lookup, so it says nothing about which ids exist."""
+    known = world.lan.get("/wb/stages/stage-1", headers=world.model())
+    unknown = world.lan.get("/wb/stages/stage-none", headers=world.model())
+
+    assert (known.status_code, known.json()) == (unknown.status_code, unknown.json())
+
+
+def test_a_role_token_still_reads_its_own_identity_with_several_operators(world):
+    response = world.lan.get("/wb/me", headers=world.model())
+
+    assert response.status_code == 200 and response.json()["kind"] == "model"
+
+
+@pytest.mark.parametrize("path", ROLE_TOKEN_READS)
+def test_a_role_token_reads_as_before_with_a_single_operator(tmp_path, path):
+    bench = Bench(tmp_path)
+    bench.seed_round_as("alice")
+    bench.workflow.submit_run_sheet(bench.round_id, bench.sheet("stage-1"), bench.actor("alice"))
+    bench.alerts.raise_alert("threshold", "too_hot", "critical", "31 C", scope=("stage", "stage-1"))
+
+    response = bench.lan.get(path, headers=bench.model())
+
+    if path.startswith("/wb/receipts/"):  # no write was made here: an unknown request id
+        assert response.json()["detail"]["reason"] == "unknown_request"
+    else:
+        assert response.status_code == 200, response.text
