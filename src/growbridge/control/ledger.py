@@ -45,7 +45,10 @@ FLAG_TRANSPORT_STOPPED = "transport_stopped"
 META_RECOVERY = "recovery"
 META_LAST_IRRIGATION = "last_irrigation_at"
 EDGE_PUMP_OFF = "edge_pump_off"  # the edge's reports, recorded by pump_guard.py (its EVENT)
+INTERLOCK, PUMP_OFF, ONSITE_CHECK = "interlock", "pump_off", "onsite_check"  # their events
 CHAIN_LIMIT = 50  # supersedes steps from an interlock's action back to its pump run
+Event = tuple[float, str, dict[str, Any]]  # a control event: server time, kind, detail
+Timed = tuple[float, dict[str, Any]]  # one of them without its kind
 
 
 class Ledger:
@@ -96,12 +99,14 @@ class Ledger:
             (at, kind, json.dumps(detail, sort_keys=True, default=str)),
         )
 
-    def timed_events(self, kind: str) -> list[tuple[float, dict[str, Any]]]:
-        """Every control event of ``kind`` as (server time, detail), oldest first."""
+    def timed_events(self, *kinds: str) -> list[tuple[float, str, dict[str, Any]]]:
+        """Every control event of ``kinds`` as (server time, kind, detail), in recorded order."""
+        marks = ", ".join("?" for _ in kinds)
         rows = self.db.query(
-            "SELECT at, detail FROM control_events WHERE kind = ? ORDER BY id", (kind,)
+            f"SELECT at, kind, detail FROM control_events WHERE kind IN ({marks}) ORDER BY id",
+            kinds,
         )
-        return [(float(row["at"]), json.loads(row["detail"])) for row in rows]
+        return [(float(row["at"]), str(row["kind"]), json.loads(row["detail"])) for row in rows]
 
     def events(self, kind: str) -> list[dict[str, Any]]:
         """The details of every control event of ``kind``, oldest first."""
@@ -233,35 +238,23 @@ def pump_off_clearance(ledger: Ledger, since: float, now: float) -> PumpOffClear
     when the ledger cannot be read. ``since`` is when the stage entered recovery."""
     if ledger.flag(FLAG_INTERLOCK):
         return None
-    readback = next(
-        (
-            (at, detail)
-            for at, detail in reversed(ledger.timed_events("pump_off"))
-            if detail.get("confirmed") is True
-            and detail.get("trigger") == "interlock"
-            and at >= since
-        ),
-        None,
-    )
-    if readback is None:
+    events = ledger.timed_events(INTERLOCK, PUMP_OFF, ONSITE_CHECK, EDGE_PUMP_OFF)
+    episode = _episode(events, since)
+    if episode is None:
         return None
-    request_id = readback[1].get("request_id")
+    (interlock_at, interlock), (readback_at, readback) = episode
+    request_id = readback.get("request_id")
     evidence = PumpOffClearance(
         pump_off_request_id=request_id if isinstance(request_id, str) else None,
-        pump_off_at=readback[0],
+        pump_off_at=readback_at,
     )
-    # the interlock this recovery began with: the latest one set before the stage entered it
-    interlocks = reversed(ledger.timed_events("interlock"))
-    interlock = next(((at, d) for at, d in interlocks if at <= since), None)
-    run = None if interlock is None else _run_of(ledger, interlock[1].get("request_id"))
-    if interlock is None or run is None:
+    run = _run_of(ledger, interlock.get("request_id"))
+    if run is None:
         return evidence
     evidence = replace(evidence, run_request_id=run)
-    report = next(
-        (d for _, d in reversed(ledger.timed_events(EDGE_PUMP_OFF)) if d.get("request_id") == run),
-        None,
-    )
-    if report is None or not _sent_between(report, interlock[0], now):
+    reports = [d for _, kind, d in events if kind == EDGE_PUMP_OFF and d.get("request_id") == run]
+    report = reports[-1] if reports else None  # the last one received decides
+    if report is None or not _sent_between(report, interlock_at, now):
         return evidence
     off_at = report.get("at")
     return replace(
@@ -282,6 +275,35 @@ def _run_of(ledger: Ledger, request_id: Any) -> str | None:
             return found[0].request_id
         request_id = found[0].supersedes
     return None
+
+
+def _episode(events: list[Event], since: float) -> tuple[Timed, Timed] | None:
+    """The interlock a recovery that began at ``since`` is about, and the read-back that cleared
+    it. The interlock is the latest interlock event at or before ``since``; the first event after
+    it that clears an interlock (a confirmed pump-off of either trigger, or an on-site check)
+    must be the interlock path's confirmed pump-off, at or after ``since``. None otherwise: an
+    interlock cleared before the stage entered recovery belongs to another episode."""
+    starts = [i for i, (at, kind, _) in enumerate(events) if kind == INTERLOCK and at <= since]
+    if not starts:
+        return None
+    clearing = next((e for e in events[starts[-1] + 1 :] if _clears(e[1], e[2])), None)
+    if clearing is None or clearing[0] < since or not _readback(clearing[1], clearing[2]):
+        return None
+    interlock_at, _, interlock = events[starts[-1]]
+    return (interlock_at, interlock), (clearing[0], clearing[2])
+
+
+def _clears(kind: str, detail: dict[str, Any]) -> bool:
+    """An event that can clear the interlock (``service.py``): an on-site check, or a confirmed
+    pump-off of either trigger."""
+    return kind == ONSITE_CHECK or (kind == PUMP_OFF and detail.get("confirmed") is True)
+
+
+def _readback(kind: str, detail: dict[str, Any]) -> bool:
+    """The interlock path's confirmed pump-off: the read-back that counts as evidence."""
+    return (
+        kind == PUMP_OFF and detail.get("confirmed") is True and detail.get("trigger") == INTERLOCK
+    )
 
 
 def _sent_between(report: dict[str, Any], start: float, end: float) -> bool:

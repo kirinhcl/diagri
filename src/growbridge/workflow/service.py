@@ -42,7 +42,13 @@ from growbridge.vocab.desk import CatalogDesk
 from growbridge.vocab.proposals import CatalogProposals
 from growbridge.workflow import denials, device_test_denials
 from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
-from growbridge.workflow.auto_resume import auto_resume_reason, pause_cause, pause_gap_seconds
+from growbridge.workflow.auto_resume import (
+    PUMP_OFF_CLEARED,
+    Cleared,
+    auto_resume_reason,
+    pause_cause,
+    pause_gap_seconds,
+)
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
@@ -602,16 +608,22 @@ class WorkflowService(StageRecovery):
         return self._outage_reason(stage_id, pause_cause)
 
     def _outage_reason(
-        self, stage_id: str, read: Callable[[Sequence[dict]], str | None]
+        self, stage_id: str, read: Callable[[Sequence[dict], Cleared], str | None]
     ) -> str | None:
         history = self.store.history(stage_id)
-        reason = read(history)
+        reason = read(history, self.pump_off_cleared)  # the evidence is looked at again
         if reason is None:
             return None
         left = next((r["at"] for r in reversed(history) if r["from"] == "running"), None)
         if left is None:
             return reason
         kinds = {kind.value for kind in PAUSE_KINDS}
+        if reason == PUMP_OFF_CLEARED:  # its run's unknown result, dropped in recovery, was
+            kinds.discard(K.RESULT_UNKNOWN.value)  # settled before the exit: none was left
+            exits = [row["at"] for row in history if row["event"] == "recovery_exit"]
+            left_recovery = exits[-1] if exits else left
+            if self.store.dropped_events_since(stage_id, {K.RESULT_UNKNOWN.value}, left_recovery):
+                return None
         if self.store.dropped_events_since(stage_id, kinds, left):
             return None
         return reason
@@ -632,6 +644,7 @@ class WorkflowService(StageRecovery):
         }
         if (gap := pause_gap_seconds(history)) is not None:
             detail["gap_seconds"] = gap
+        detail |= self.pump_off_evidence(stage_id)  # what a read-back-only pause resumed on
         return await self._resume(stage, None, "auto_resume", detail, reason)
 
     async def _resume(

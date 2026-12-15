@@ -12,6 +12,8 @@ import pytest
 from test_control_edge_guard import EdgeSession, build, edge  # noqa: F401
 from test_control_interlock import PUMP_SECONDS
 
+from growbridge.control.ledger import FLAG_INTERLOCK
+
 RUN = "run-1"
 
 
@@ -177,6 +179,49 @@ async def test_a_readback_before_the_recovery_began_does_not_count(edge):  # noq
     report(edge)
 
     assert edge.service.pump_off_clearance(edge.clock.now() + 1) is None
+
+
+@pytest.mark.parametrize("clearing", ["pump_off", "onsite_check"])
+async def test_an_interlock_cleared_before_the_recovery_began_is_another_episode(
+    edge,  # noqa: F811
+    clearing,
+):
+    """The last interlock event before the stage entered recovery was cleared before it did:
+    the interlock came back with no event of its own (as a startup sets it), so the edge's
+    report of that earlier run says nothing about this recovery."""
+    await interlocked_run(edge)
+    if clearing == "pump_off":
+        await cleared(edge)
+    else:
+        await edge.service.onsite_check("alice", "checked the tent")
+    edge.service.ledger.set_flag(FLAG_INTERLOCK, True)
+    edge.clock.advance(1)
+    since = edge.clock.now()
+
+    await cleared(edge)
+    report(edge)
+
+    assert edge.service.pump_off_clearance(since) is None
+
+
+async def test_the_readback_is_the_one_that_cleared_this_interlock(edge):  # noqa: F811
+    since = await interlocked_run(edge)
+    await cleared(edge)
+    first_off = edge.control_events("pump_off")[-1]["request_id"]
+    first_at = edge.clock.now() - 1
+    edge.clock.advance(60)  # a later run is cut off and cleared again while the stage waits
+    await edge.bridge.request("getDevSta")  # fresh telemetry for the write
+    edge.session.fail_off = True
+    await edge.service.irrigate(edge.pump(edge.manual_right(), "run-2"), PUMP_SECONDS)
+    assert edge.service.interlocked() is True
+    await cleared(edge)
+    report(edge)
+
+    clearance = edge.service.pump_off_clearance(since)
+
+    assert clearance is not None and clearance.edge_confirmed is True
+    assert (clearance.pump_off_request_id, clearance.pump_off_at) == (first_off, first_at)
+    assert clearance.run_request_id == RUN
 
 
 async def test_an_unreadable_ledger_gives_no_evidence(edge, monkeypatch):  # noqa: F811

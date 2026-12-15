@@ -227,7 +227,7 @@ export default {
   "history.field.off_at": "边缘设备关泵的时间（边缘设备的时钟）",
   "history.field.sent": "边缘设备已发出",
   "history.field.error": "错误",
-  "history.field.clearance": "确认水泵已关的方式（edge_confirmed：读回加边缘设备报告，自动离开；readback_only：仅读回，需人恢复）",
+  "history.field.clearance": "确认水泵已关的方式（edge_confirmed：读回加边缘设备报告，阶段自动恢复；readback_only：暂时只有读回，边缘设备报告到达后自动恢复，否则需人恢复）",
   "history.field.pump_off_request_id": "服务器读回确认的关泵",
   "history.field.pump_off_at": "读回水泵已关的时间",
   "history.field.run_request_id": "被中断的浇水",

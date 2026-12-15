@@ -227,7 +227,7 @@ export default {
   "history.field.off_at": "Switched off by the edge at (edge clock)",
   "history.field.sent": "Sent by the edge",
   "history.field.error": "Error",
-  "history.field.clearance": "How the pump was confirmed off (edge_confirmed: read back and reported by the edge, left by itself; readback_only: read back only, a person resumes)",
+  "history.field.clearance": "How the pump was confirmed off (edge_confirmed: read back and reported by the edge, the stage resumes by itself; readback_only: read back only so far, it resumes by itself once the edge's report arrives, otherwise a person resumes it)",
   "history.field.pump_off_request_id": "Pump-off read back by the server",
   "history.field.pump_off_at": "Pump read back as off at",
   "history.field.run_request_id": "Watering run that was cut off",

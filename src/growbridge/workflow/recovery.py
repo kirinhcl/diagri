@@ -8,12 +8,15 @@ A restart's recovery, and a pump-off-unconfirmed one whose pump the interlock pa
 off and the edge reported switched off (``ControlPort.pump_off_clearance``), may leave a running
 stage, or one an outage paused, despite differences: the resume path puts them back. The
 ``recovery_exit`` row of a pump-off-unconfirmed recovery records that evidence (``clearance``).
+The runtime takes the edge's reports after the recovery check, so a matching device usually
+leaves on the read-back alone (``readback_only``); that pause looks at the evidence again each
+time automatic resume is considered (``pump_off_cleared``), and resumes once it holds.
 
 ``StageRecovery`` is a mixin of ``WorkflowService``: it uses the service's ``store``, ``control``
 and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant`` and ``_runtime`` helpers.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -25,6 +28,7 @@ from growbridge.workflow.auto_resume import (
     EDGE_CONFIRMED,
     PUMP_OFF_UNCONFIRMED,
     READBACK_ONLY,
+    evidence_entry,
     recovery_entry,
     recovery_entry_event,
 )
@@ -104,6 +108,27 @@ class StageRecovery:
         if plan is None:
             return self._runtime(stage)
         return self._runtime(await self._apply(stage, plan))
+
+    def pump_off_cleared(self, entry: Mapping[str, Any]) -> bool:
+        """For a pause a pump-off-unconfirmed recovery left on the read-back alone, asked each
+        time automatic resume is considered: the edge's report of the run has come in since and
+        the interlock is still off (``ControlPort.pump_off_clearance`` since ``entry``)."""
+        clearance = self.control.pump_off_clearance(float(entry["at"]))
+        return clearance is not None and clearance.edge_confirmed
+
+    def awaits_pump_off_evidence(self, stage_id: str) -> bool:
+        """The stage is paused, and whether its pause may end by itself depends on that
+        evidence: the automatic resume asks about it again, it may still come."""
+        if self.store.stage(stage_id).state is not S.PAUSED:
+            return False
+        return evidence_entry(self.store.history(stage_id)) is not None
+
+    def pump_off_evidence(self, stage_id: str) -> dict[str, Any]:
+        """What the ``auto_resume`` row records of the evidence its pause depended on (the
+        fields of ``recovery_exit``); empty when the history alone decided."""
+        entry = evidence_entry(self.store.history(stage_id))
+        found = None if entry is None else self.control.pump_off_clearance(float(entry["at"]))
+        return {} if found is None else _clearance_detail(found)
 
     def _pump_off_clearance(self, stage: StageRow) -> PumpOffClearance | None:
         """For a pump-off-unconfirmed recovery nobody checked on site: the control service's
