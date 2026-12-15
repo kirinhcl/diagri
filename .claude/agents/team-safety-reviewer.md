@@ -45,6 +45,13 @@ Above all of these: nothing may give a model role control of a stage or of the d
 
 Every behavior change in these paths needs a test against the simulated AC5 that fails without the change (tests in `tests/control/`, `tests/executor/`, `tests/workflow/` and similar). The tests were written first (CONTRIBUTING); a safety change without its test is a required change. CI runs Python 3.11 and 3.13 while the local `.venv` is 3.14: look hard at asyncio timing and cancellation on 3.11.
 
+## Checks and CONTRIBUTING (spec C5, C8)
+
+A safety change that breaks these is not ready either; note each break as a numbered comment:
+
+- How the developer must have run the checks in their worktree: `PYTHONPATH=src` plus bare `pytest` (not `python -m pytest`, which hides import errors), without xdist (`-n`), and `ruff --no-cache` for `check` and `format --check`. You do not run the suite yourself (CI does, and you change nothing in the checkout); a finding that needs a test run to confirm goes under `## 没做完或存疑`.
+- CONTRIBUTING: the work is on its own branch with base `main`; a wiki page changed in `docs/wiki/en/` has its twin in `docs/wiki/zh-CN/` changed in the same commit (`git show --stat <commit>`); every commit message is a conventional commit, `<type>: <description>` with type `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf` or `ci`.
+
 ## Team guard and settings
 
 When the pull request touches `scripts/team_guard.py` or `.claude/settings.json`, check it against the team's safety floor (design `docs/superpowers/specs/2026-12-15-ai-dev-team-design.md`, §2 anti-goals and §7 step 7):

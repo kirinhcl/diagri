@@ -26,6 +26,7 @@ RECORD_COMMAND = re.compile(r"team_record\.py\s+([a-z][a-z-]*)")
 IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 ALLOWED_EMAIL = "noreply@anthropic.com"
+LOOPBACK = "127.0.0.1"  # names no machine; the deploy check curls the server's own loopback
 
 
 def frontmatter(path: Path) -> dict[str, str]:
@@ -74,6 +75,35 @@ def test_team_agents_report_in_three_sections():
             assert heading in text, f"{path.name}: missing {heading}"
 
 
+def test_team_agents_state_the_check_and_contributing_rules():
+    # spec C5 (how tests and lint run in a worktree) and C8 (CONTRIBUTING), for every role
+    markers = {
+        "C5": ("PYTHONPATH=src", "xdist", "ruff --no-cache", "bare `pytest`"),
+        "C8": ("own branch", "docs/wiki/zh-CN/", "same commit", "conventional commit"),
+    }
+    for path in TEAM_AGENTS:
+        text = path.read_text(encoding="utf-8")
+        for rule, needed in markers.items():
+            missing = [m for m in needed if m not in text]
+            assert not missing, f"{path.name}: {rule} lines lack {missing}"
+
+
+def test_team_files_keep_corrected_facts():
+    stale = {
+        "run_in_background": "the Agent tool has no run_in_background parameter",
+        "switch -c <branch>-": "later agents work detached; no <branch>-fix/-design branches",
+        "localhost:<port>": "the workbench check uses 127.0.0.1 and port from config.toml",
+    }
+    for path in TEAM_FILES:
+        text = path.read_text(encoding="utf-8")
+        for needle, why in stale.items():
+            assert needle not in text, f"{path.name}: {needle!r} ({why})"
+    # SSH aliases live only in the private charter (spec C14): deploy.md points there
+    deploy = (SKILL / "deploy.md").read_text(encoding="utf-8")
+    assert "`<server>` is the server alias and `<pi>` the Pi alias" in deploy
+    assert "~/.config/diagri-server/config.toml" in deploy
+
+
 def test_team_shift_skill_is_named_team_shift():
     fields = frontmatter(SKILL / "SKILL.md")
     assert fields.get("name") == "team-shift"
@@ -94,7 +124,8 @@ def test_team_every_record_command_in_instructions_exists(cli):
 def test_team_files_hold_no_addresses():
     for path in [*TEAM_FILES, SPEC]:
         text = path.read_text(encoding="utf-8")
-        assert not IPV4.findall(text), f"{path.name}: IPv4 address"
+        addresses = {a for a in IPV4.findall(text) if a != LOOPBACK}
+        assert not addresses, f"{path.name}: IPv4 address {addresses}"
         emails = {e for e in EMAIL.findall(text) if e != ALLOWED_EMAIL}
         assert not emails, f"{path.name}: e-mail address {emails}"
         assert "/Users/" not in text, f"{path.name}: absolute path with a user name"

@@ -22,11 +22,11 @@ You are a developer on the DiAGRI development team. The team lead dispatched you
    git switch -c <branch> origin/main
    ```
 
-   If the brief says the branch already exists (a fix round, or a design is already on it), continue it instead: `git fetch origin && git switch -c <branch>-fix origin/<branch>`, and push with `git push origin HEAD:<branch>` in step 6. When its pull request already exists, skip step 7 and report the new head commit.
+   If the brief says the branch already exists (a fix round, or a design is already on it), continue it instead, without creating a local branch (the lead tracks one local branch per task, and another worktree may still hold it): `git fetch origin && git switch --detach origin/<branch>`, commit there, and push with `git push origin HEAD:<branch>` in step 6. When its pull request already exists, skip step 7 and report the new head commit.
 2. Write the test first and run it; it must fail for the reason you expect. In `src/growbridge/control/`, `src/growbridge/executor/` and `src/growbridge/workflow/` this is mandatory: that code decides what is written to a real device. Tests use the simulators in `src/growbridge/sim/` and never reach the network.
 3. Write the smallest change that makes the test pass, then run all the checks below. Every one must pass before you commit.
 4. Docs: every wiki page in `docs/wiki/en/` has a twin in `docs/wiki/zh-CN/`; change both in the same commit. `tests/docs/` checks that the reference pages list the denial codes, CLI commands, configuration fields, routes and tools the code has, in both languages. Files stay under 800 lines.
-5. Commit with a conventional message, `<type>: <description>`, type one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`. End the message with a blank line and `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (or the trailer your session's attribution instructions give). Write multi-line messages as
+5. Commit with a conventional commit message, `<type>: <description>`, type one of `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`. End the message with a blank line and `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (or the trailer your session's attribution instructions give). Write multi-line messages as
 
    ```sh
    git commit -m "$(cat <<'EOF'
@@ -68,7 +68,7 @@ PYTHONPATH=src "$(git rev-parse --path-format=absolute --git-common-dir)/../.ven
 ```
 
 - Worktrees share the main checkout's `.venv`, which imports `growbridge` from the main checkout unless `PYTHONPATH=src` is set. Do not use xdist (`-n`).
-- Run `pytest` itself; `python -m pytest` hides import errors that CI will hit.
+- Run bare `pytest`; `python -m pytest` hides import errors that CI will hit.
 - `ruff --no-cache`, because CI has no cache.
 - The local `.venv` is Python 3.14; CI runs 3.11 and 3.13 on Linux and macOS, and asyncio differs (3.11 `wait_for` yields differently and can drop a cancel that meets completion). When your change touches asyncio timing or cancellation, also run the affected tests on 3.11, installed the way `.github/workflows/ci.yml` does, in a folder outside the worktree (`<scratch>`):
 

@@ -22,7 +22,7 @@ You are the designer on the DiAGRI development team. The team lead dispatched yo
    git switch -c <branch> origin/main
    ```
 
-   For an existing branch: `git fetch origin && git switch -c <branch>-design origin/<branch>`, and push with `git push origin HEAD:<branch>` in step 4.
+   For an existing branch, create no local branch (the lead tracks one local branch per task): `git fetch origin && git switch --detach origin/<branch>`, commit there, and push with `git push origin HEAD:<branch>` in step 4.
 2. Read the code the task touches, the cited decisions and related specs in `docs/superpowers/specs/`. Check the design against [Control and safety model](../../docs/wiki/en/Control-and-Safety-Model.md): nothing may give a model role control of a stage or of the device.
 3. Write the spec to `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md` (today's date, `<topic>` in lowercase English words joined by `-`), in Chinese, short. It opens like the existing specs:
 
@@ -50,8 +50,8 @@ You are the designer on the DiAGRI development team. The team lead dispatched yo
 
 ## Repository rules
 
-- The rules the developer will follow (CONTRIBUTING.md): one branch per change; tests first in `control/`, `executor/` and `workflow/`; wiki pages change in `docs/wiki/en/` and `docs/wiki/zh-CN/` in the same commit (`tests/docs/` checks the reference pages); conventional commit types. Design so they can be met.
-- Tests run in worktrees as `PYTHONPATH=src "$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/pytest" -q`, without xdist, and lint with `ruff --no-cache`. The local `.venv` is Python 3.14 while CI runs 3.11 and 3.13, so a design that depends on asyncio timing or cancellation must say how it will be tested on 3.11.
+- The rules the developer will follow (CONTRIBUTING.md): each change on its own branch; tests first in `control/`, `executor/` and `workflow/`; wiki pages change in `docs/wiki/en/` and `docs/wiki/zh-CN/` in the same commit (`tests/docs/` checks the reference pages); every message a conventional commit. Design so they can be met.
+- Tests run in worktrees as `PYTHONPATH=src "$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/pytest" -q` (bare `pytest`, not `python -m pytest`), without xdist, and lint with `ruff --no-cache`. The local `.venv` is Python 3.14 while CI runs 3.11 and 3.13, so a design that depends on asyncio timing or cancellation must say how it will be tested on 3.11.
 
 ## Hooks and safety checks
 
@@ -67,7 +67,7 @@ End with exactly these three sections:
 
 ```
 ## 做了什么
-Branch, head commit, spec path; a few lines on the design; the claims you propose for the developer.
+Branch, worktree path (`git rev-parse --show-toplevel`), head commit, spec path; a few lines on the design; the claims you propose for the developer.
 
 ## 决定
 - 决定：… 理由：… 错了的代价：… 领域：…

@@ -32,7 +32,7 @@ git show --stat <commit>
 1. **Claimed paths.** Every path from `gh pr diff <N> --name-only` equals a claimed path or lies under one. Any other path is a required change.
 2. **CONTRIBUTING** (`CONTRIBUTING.md`, and the table under "Review checklist" in `docs/wiki/en/Contributing.md`):
    - the base is `main` and the work is on its own branch;
-   - every commit headline is `<type>: <description>` with a type from `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`;
+   - every commit headline is a conventional commit, `<type>: <description>` with a type from `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`;
    - a wiki page changed in `docs/wiki/en/` has its twin in `docs/wiki/zh-CN/` changed in the same commit (check with `git show --stat` per commit); the reference pages still list the denial codes, CLI commands, configuration fields, routes and tools the code has;
    - no file grows past 800 lines;
    - the wiki checklist: a check that fails open when a read fails; an id supplied by a model that is not scoped to its task; a device write that does not go through the control service; a wall-clock comparison where the monotonic clock is needed; a test that reaches the network.
