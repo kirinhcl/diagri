@@ -45,3 +45,19 @@ def make_task(rec):
         return rec.Task(**values)
 
     return factory
+
+
+CLI_SCRIPT = SCRIPT.with_name("team_record_cli.py")
+
+
+@pytest.fixture(scope="module")
+def cli(rec):
+    # `rec` registers the core as "team_record", so the CLI's import gets the same module.
+    spec = importlib.util.spec_from_file_location("team_record_cli", CLI_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        yield module
+    finally:
+        sys.modules.pop(spec.name, None)

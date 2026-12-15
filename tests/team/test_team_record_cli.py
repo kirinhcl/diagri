@@ -1,6 +1,9 @@
 """Command-line tests: main(argv) runs in-process against a temporary record."""
 
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -8,22 +11,22 @@ TODAY = "2026-12-16"
 
 
 @pytest.fixture
-def run(rec, tmp_path, capsys):
+def run(cli, tmp_path, capsys):
     base = ["--root", str(tmp_path), "--today", TODAY]
 
     def call(*args: str) -> int:
-        return rec.main([*base, *args])
+        return cli.main([*base, *args])
 
     assert call("init") == 0
     capsys.readouterr()
     return call
 
 
-def test_team_cli_new_task_then_set_state(rec, tmp_path, capsys):
+def test_team_cli_new_task_then_set_state(rec, cli, tmp_path, capsys):
     base = ["--root", str(tmp_path), "--today", TODAY]
-    assert rec.main([*base, "init"]) == 0
+    assert cli.main([*base, "init"]) == 0
     assert (
-        rec.main(
+        cli.main(
             [
                 *base,
                 "new-task",
@@ -40,7 +43,7 @@ def test_team_cli_new_task_then_set_state(rec, tmp_path, capsys):
     assert capsys.readouterr().out.strip().endswith("T-0001")
     assert (tmp_path / "tasks" / "T-0001-light-dark-alert.md").exists()
     argv = [*base, "set-state", "T-0001", "building", "--note", "go", "--shift", "s"]
-    assert rec.main(argv) == 0
+    assert cli.main(argv) == 0
     task = rec.load_tasks(tmp_path)[0]
     assert task.state == "building"
     assert "ready → building: go" in task.body
@@ -74,9 +77,9 @@ def test_team_cli_unknown_task_exits_1(run, capsys):
     assert run("check-claims", "T-0042") == 1
 
 
-def test_team_cli_usage_error_exits_2(rec, tmp_path):
+def test_team_cli_usage_error_exits_2(cli, tmp_path):
     with pytest.raises(SystemExit) as info:
-        rec.main(["--root", str(tmp_path), "new-task"])
+        cli.main(["--root", str(tmp_path), "new-task"])
     assert info.value.code == 2
 
 
@@ -171,7 +174,7 @@ def test_team_cli_inventory_prints_json(rec, run, capsys, monkeypatch):
     assert data["unnamed_worktrees"] == [] and data["merged_prs"] == []
 
 
-def test_team_cli_inventory_default_repo_is_two_levels_above_root(rec, tmp_path, monkeypatch):
+def test_team_cli_inventory_default_repo_is_two_levels_above_root(rec, cli, tmp_path, monkeypatch):
     seen = []
 
     def fake(args, cwd):
@@ -181,5 +184,13 @@ def test_team_cli_inventory_default_repo_is_two_levels_above_root(rec, tmp_path,
     monkeypatch.setattr(rec, "run_command", fake)
     root = tmp_path / "main" / ".local" / "team"
     rec.init_record(root)
-    assert rec.main(["--root", str(root), "inventory"]) == 0
+    assert cli.main(["--root", str(root), "inventory"]) == 0
     assert set(seen) == {tmp_path / "main"}
+
+
+def test_team_cli_documented_entry_point_runs_as_subprocess(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "scripts" / "team_record.py"
+    argv = [sys.executable, str(script), "--root", str(tmp_path), "--today", "2026-12-15", "init"]
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "tasks").is_dir()
