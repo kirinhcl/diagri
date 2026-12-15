@@ -65,7 +65,7 @@ def served(monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvic
         assert bridge == "the runtime's bridge"
         return SimpleNamespace(on_shutdown=on_shutdown)
 
-    async def listeners(app, settings):
+    async def listeners(app, settings, stop_signals=None):
         while "tick" not in order:  # serving
             await asyncio.sleep(0)
         await uvicorn_stop(app)
