@@ -250,7 +250,8 @@ async def test_due_automatic_irrigation_runs_once(rig):
     (record,) = rig.records()
     assert (record.outcome, record.operator) == ("done", "system:auto-irrigation")
     assert record.irrigation_request_id == planned_request_id(STAGE, "water", DUE, 1)
-    assert record.ran_seconds == PUMP_SECONDS and record.done_at is not None
+    assert PUMP_SECONDS <= record.ran_seconds < PUMP_SECONDS + 1.0  # measured on the loop clock
+    assert record.done_at is not None
     receipt = rig.control.receipt(record.irrigation_request_id)
     assert (receipt.operator, receipt.trigger) == (AUTO_OPERATOR, "automatic irrigation water")
     await rig.tick(ON_TIME_SECONDS + 600, step=60)

@@ -2,9 +2,11 @@
 
 ``build_runtime`` creates one SQLite file per owner under ``settings.data_dir`` and wires the
 services together through their public surfaces. ``Runtime.tick`` is the once-a-second loop:
-archive ingestion, executor, recovery follow-ups, observer, notifications, task deadlines, the
-daily report and the run-health check. Every step runs on its own: a failing step raises an alert
-and the later steps still run. ``tick`` never calls a model.
+archive ingestion, executor, recovery follow-ups, observer, task deadlines, the daily report,
+backups and the run-health check, in order. Notification delivery, compute recovery and the
+external heartbeat wait on services outside this host, so the tick only starts them as background
+jobs (``runtime_background``). Every step runs on its own: a failing step raises an alert and the
+later steps still run. ``tick`` never calls a model.
 """
 
 import asyncio
@@ -46,7 +48,7 @@ from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.observer.episodes import report_recurring
-from growbridge.observer.health import BeatStatus, ExternalMonitor, Heartbeat, RunHealthCheck
+from growbridge.observer.health import ExternalMonitor, Heartbeat, RunHealth, RunHealthCheck
 from growbridge.observer.metrics import compute_daily_metrics, day_bounds
 from growbridge.observer.outbox import Outbox
 from growbridge.observer.report import (
@@ -73,9 +75,10 @@ from growbridge.runtime_access import (
 from growbridge.runtime_agents import make_dispatcher, role_tools, run_agents
 from growbridge.runtime_alerts import expire_tasks, stage_alerts
 from growbridge.runtime_auto import auto_step
+from growbridge.runtime_background import JOB_LIMITS, Background, within
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
-from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE
+from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_mirror import InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.service import Bridge
@@ -98,7 +101,6 @@ LINK_WAIT_SECONDS = 20.0  # real seconds start() waits for the device to identif
 LINK_POLL_SECONDS = 0.05
 INGEST_BATCH = 500
 INGEST_BATCHES_PER_TICK = 10
-HEARTBEAT_SECONDS = 60.0  # external heartbeats go out this often, not on every 1 Hz tick
 OUTBOX_BASE_SECONDS = 30.0
 OUTBOX_CAP_SECONDS = 1800.0
 GIB = 1024**3
@@ -235,6 +237,8 @@ class Runtime:
     failing: set[str] = field(default_factory=set)
     stopped: bool = False
     last_beat: tuple[float, bool] | None = None  # (monotonic, run health) of the last signal
+    last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
+    background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
@@ -281,6 +285,7 @@ class Runtime:
         if self.stopped:
             return
         self.stopped = True
+        await self.background.close()  # a queued notification stays queued for the next start
         await self.backups.close()
         await self.bridge.stop()
         for db in self.databases:
@@ -356,6 +361,8 @@ class Runtime:
     # --- the tick ------------------------------------------------------------------------------
 
     async def tick(self) -> None:
+        """The steps in order. A step in ``JOB_LIMITS`` waits on a service outside this host, so
+        the tick starts it as a background job and goes on (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", self._ingest),
             ("executor", lambda: execute_step(self)),
@@ -369,9 +376,22 @@ class Runtime:
             ("report", self._daily_report),
             ("backup", self.backups.step),
             ("health", self._check_health),
+            ("heartbeat", self._send_beat),
         )
         for name, step in steps:
-            await self._guarded(name, step)
+            if name in JOB_LIMITS:
+                self._in_background(name, step)
+            else:
+                await self._guarded(name, step)
+
+    def _in_background(self, name: str, step: Step) -> None:
+        """Start ``step`` as job ``name`` unless it still runs; it fails like any step does."""
+        limit = JOB_LIMITS[name]
+        self.background.start(name, lambda: self._guarded(name, lambda: within(limit, step())))
+
+    async def settle(self) -> None:
+        """Wait for the background jobs the tick has started (tests, diagnostics)."""
+        await self.background.settle()
 
     async def _guarded(self, name: str, step: Step) -> None:
         try:
@@ -538,42 +558,21 @@ class Runtime:
             return self.settings.stale_seconds
         return stage.run_sheet.sampling.max_gap_seconds
 
-    async def _check_health(self) -> None:
+    def _check_health(self) -> None:
+        self.last_health = (
+            None  # a check that raises leaves nothing to beat with: silence is noticed
+        )
         self.health.limits["capture"] = self._capture_limit()
-        health = self.health.check()
+        health = self.last_health = self.health.check()
         if health.ok:
             self.book.resolve("run_health", "run")
         else:
             message = "Run health failing: " + ", ".join(health.failures)
             params = {"failures": list(health.failures)}
             self._alert("run_health", "run", message, code="run_health", params=params)
-        if self.monitor is not None and self._beat_due(health.ok):
-            self._monitor_alerts(await self.monitor.beat(health))
 
-    def _beat_due(self, ok: bool) -> bool:
-        """External signals go out once per interval, and at once when the run health turns."""
-        mono = self.clock.monotonic()
-        last = self.last_beat
-        if last is not None and last[1] == ok and mono - last[0] < HEARTBEAT_SECONDS:
-            return False
-        self.last_beat = (mono, ok)
-        return True
-
-    def _monitor_alerts(self, status: BeatStatus) -> None:
-        signals = {"host": status.host_ok, "run": status.run_ok}
-        for name, delivered in signals.items():
-            if delivered is False:
-                message = f"The external {name} heartbeat could not be delivered"
-                self._alert(
-                    "external_monitor",
-                    name,
-                    message,
-                    "warning",
-                    code="external_monitor",
-                    params={"signal": name},
-                )
-            elif delivered:
-                self._safely(lambda n=name: self.book.resolve("external_monitor", n))
+    async def _send_beat(self) -> None:
+        await send_beat(self)
 
 
 # --- assembly ------------------------------------------------------------------------------------

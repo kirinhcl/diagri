@@ -6,8 +6,10 @@ import getpass
 import json
 import logging
 import os
+import signal
 import sys
-from collections.abc import Mapping
+import threading
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
 from . import __version__
@@ -117,7 +119,58 @@ async def _agents_forever(runtime, client) -> None:
         await asyncio.sleep(AGENT_SECONDS)
 
 
-async def _serve_listeners(app, settings) -> None:
+def _server_class(stop_signals: list[int] | None):
+    """uvicorn's server, or, given a list, one that records the stop signals it receives there
+    instead of raising them again when it returns, so the caller can finish its own stop first."""
+    import uvicorn
+    from uvicorn.server import HANDLED_SIGNALS
+
+    if stop_signals is None:
+        return uvicorn.Server
+
+    class HoldsStopSignals(uvicorn.Server):
+        @contextlib.contextmanager
+        def capture_signals(self):
+            if threading.current_thread() is not threading.main_thread():
+                yield
+                return
+            original = {sig: signal.signal(sig, self.handle_exit) for sig in HANDLED_SIGNALS}
+            try:
+                yield
+            finally:
+                for sig, handler in original.items():
+                    signal.signal(sig, handler)
+
+        def handle_exit(self, sig, frame) -> None:
+            stop_signals.append(sig)
+            super().handle_exit(sig, frame)
+
+    return HoldsStopSignals
+
+
+def _raise_again(stop_signals: list[int]) -> None:
+    """End the process the way the held stop signals end it, last one first (as uvicorn does)."""
+    for signum in reversed(stop_signals):
+        signal.raise_signal(signum)
+
+
+def _once(hook: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+    """``hook`` run at most once to its end: a later call waits for the first call's run (and
+    gets its outcome) instead of starting another; a run that was cancelled before its end is
+    started again. Cancelling a caller cancels the run it waits for, so a further stop signal
+    still ends the process."""
+    run: asyncio.Future[None] | None = None
+
+    async def call() -> None:
+        nonlocal run
+        if run is None or run.cancelled():
+            run = asyncio.ensure_future(hook())
+        await run
+
+    return call
+
+
+async def _serve_listeners(app, settings, stop_signals: list[int] | None = None) -> None:
     """The loopback listener (behind the overlay proxy), plus the on-site listener when both
     ``lan_bind`` and ``lan_port`` are set. The entry of a request follows the listener that
     accepted it, so both serve the same app in this one event loop.
@@ -125,9 +178,13 @@ async def _serve_listeners(app, settings) -> None:
     The loopback listener owns the signals and the lifespan. On a stop (SIGTERM, SIGINT) the
     on-site listener drains first, then the loopback one, each for at most
     ``GRACEFUL_SHUTDOWN_SECONDS``; only then does the lifespan shutdown run the shutdown hook and
-    stop the bridge, so no request still runs on a stopped bridge. (uvicorn raises the signal
-    again when the loopback listener returns, so nothing after it runs on a signalled stop.)"""
+    stop the bridge, so no request still runs on a stopped bridge. Without ``stop_signals``
+    uvicorn raises the signal again when the loopback listener returns, so nothing after it runs
+    on a signalled stop; with it, the signals are appended there and this returns normally, and
+    the caller raises them again (``_raise_again``) once its own stop is done."""
     import uvicorn
+
+    server = _server_class(stop_signals)
 
     def config(host: str, port: int, **extra) -> "uvicorn.Config":
         return uvicorn.Config(
@@ -140,7 +197,7 @@ async def _serve_listeners(app, settings) -> None:
         )
 
     if not (settings.lan_bind and settings.lan_port):
-        await uvicorn.Server(config("127.0.0.1", settings.port)).serve()
+        await server(config("127.0.0.1", settings.port)).serve()
         return
     lan = uvicorn.Server(config(settings.lan_bind, settings.lan_port, lifespan="off"))
     lan.capture_signals = contextlib.nullcontext  # the main server owns the signals
@@ -150,7 +207,7 @@ async def _serve_listeners(app, settings) -> None:
         lan.should_exit = True
         await asyncio.gather(lan_task, return_exceptions=True)
 
-    class DrainsOnSiteFirst(uvicorn.Server):
+    class DrainsOnSiteFirst(server):
         async def shutdown(self, sockets=None) -> None:
             await drain_on_site()
             await super().shutdown(sockets)
@@ -161,10 +218,20 @@ async def _serve_listeners(app, settings) -> None:
         await drain_on_site()  # when the loopback listener ended without its shutdown
 
 
-async def _serve_auto_research(settings) -> None:
+def _run_auto_research(settings) -> None:
+    """``serve`` with automatic research: a stop signal ends the process only after the runtime
+    stopped (backups finished, databases closed), still with that signal's usual exit status."""
+    _raise_again(asyncio.run(_serve_auto_research(settings)))
+
+
+async def _serve_auto_research(settings) -> list[int]:
+    """Serve until stopped; return the stop signals held back meanwhile (see ``_raise_again``).
+
+    On a stop the lifespan shutdown runs the shutdown hook, then stops the bridge; uvicorn's
+    re-raise of the signal is held back, so the ``finally`` here then stops the runtime."""
     from .api import create_app
     from .runtime import build_runtime
-    from .runtime_auto import before_bridge_closes, stop_auto
+    from .runtime_auto import before_bridge_closes
     from .runtime_compute import ComputeConfigError, compute_options, install_input_guard
     from .runtime_heartbeat import heartbeats_from_env
 
@@ -187,20 +254,24 @@ async def _serve_auto_research(settings) -> None:
     ticker = asyncio.create_task(_tick_forever(runtime))
     agents = None if client is None else asyncio.create_task(_agents_forever(runtime, client))
     # the lifespan shutdown (uvicorn runs it on SIGTERM and SIGINT) stops the ticker and an
-    # automatic run in flight before it stops the bridge, so that run's pump-off goes out
-    stopping = before_bridge_closes(runtime, ticker)
+    # automatic run in flight before it stops the bridge, so that run's pump-off goes out; a
+    # second Ctrl-C while the listeners drain skips the lifespan shutdown, so the ``finally``
+    # below calls the same hook (once: a later call waits for the first one's run)
+    stopping = _once(before_bridge_closes(runtime, ticker))
     app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stopping)
+    stop_signals: list[int] = []
     try:
-        await _serve_listeners(app, settings)
+        await _serve_listeners(app, settings, stop_signals)
     finally:
         background = [t for t in (ticker, agents) if t is not None]
         for background_task in background:
             background_task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
         try:
-            await stop_auto(runtime)  # done by then unless the lifespan shutdown was skipped
+            await stopping()  # done by then unless the lifespan shutdown was skipped
         finally:
             await runtime.stop()
+    return stop_signals
 
 
 def _export_dataset(settings, args) -> None:
@@ -401,7 +472,7 @@ def main():
                 parser.error("A daemon already owns this data directory")
             configure_logging()  # also keeps httpx from logging request URLs (secrets)
             if settings.auto_research:
-                asyncio.run(_serve_auto_research(settings))
+                _run_auto_research(settings)
                 return
             uvicorn.run(
                 create_app(settings), host="127.0.0.1", port=settings.port, log_level="info"

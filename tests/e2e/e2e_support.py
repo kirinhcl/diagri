@@ -78,6 +78,7 @@ class World:
         self.clock.advance(seconds)
         await runtime.bridge.request("getDevSta")
         await runtime.tick()
+        await runtime.settle()  # delivery, heartbeat and compute recovery run in the background
 
     async def shutdown(self) -> None:
         """As ``serve`` stops: an automatic run in flight ends first, then the runtime."""
