@@ -18,6 +18,7 @@ export default {
   "devices.readback": "控制器：{level}",
   "devices.chosen": "设定为：{level}",
   "devices.outletOff": "电源插座已关闭",
+  "devices.belowMinimum": "控制器只从 {min} 起运行{channel}：请选 0（关）或不低于 {min} 的档位。中间的档位不会发出。",
   "devices.protected": "安全规则正在控制这个设备。",
   "devices.outlets": "电源插座",
   "devices.outlet.label": "O{number} {device}",

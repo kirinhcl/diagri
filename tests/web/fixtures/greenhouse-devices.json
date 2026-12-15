@@ -77,6 +77,7 @@
    10
   ]
  },
+ "min_running_levels": {},
  "max_pump_seconds": 5,
  "pump_cooldown_seconds": 60,
  "protected": [],

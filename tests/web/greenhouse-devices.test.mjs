@@ -173,6 +173,63 @@ test("queues only the latest value while one is in flight", async () => {
   assert.ok(ctx.api.calls.some((call) => call.method === "GET" && call.path === "/greenhouses/gh-01/devices"));
 });
 
+const exhaustSlider = (element) => sliders(element).find((el) => el.getAttribute("name") === "exhaust");
+const withMinimum = { ...VIEW, min_running_levels: { exhaust: 25 } };
+
+test("the exhaust slider sends nothing between off and the controller's minimum", async () => {
+  const ctx = testCtx({ lang: "en" });
+  const element = devicesSection(ctx, ROW, withMinimum);
+  const exhaust = exhaustSlider(element);
+  const levels = () => posts(ctx).map((call) => call.body.level);
+
+  exhaust.value = "20";
+  exhaust.dispatchEvent(new Event("input"));
+  exhaust.dispatchEvent(new Event("change"));
+  await flush();
+  assert.deepEqual(levels(), []);
+  assert.match(visibleText(element), /The controller runs Exhaust only from 25 %/);
+
+  for (const value of ["25", "0"]) {
+    exhaust.value = value;
+    exhaust.dispatchEvent(new Event("change"));
+    await flush();
+  }
+  assert.deepEqual(levels(), [25, 0]);
+});
+
+test("moving the exhaust slider back to a level it runs at clears the minimum note", () => {
+  const element = devicesSection(testCtx({ lang: "en" }), ROW, withMinimum);
+  const exhaust = exhaustSlider(element);
+
+  exhaust.value = "20";
+  exhaust.dispatchEvent(new Event("input"));
+  exhaust.value = "40";
+  exhaust.dispatchEvent(new Event("input"));
+
+  assert.doesNotMatch(visibleText(element), /only from/);
+});
+
+test("without a stated minimum every exhaust level is sent", async () => {
+  const ctx = testCtx({ lang: "en" });
+  const exhaust = exhaustSlider(devicesSection(ctx, ROW, VIEW));
+
+  exhaust.value = "20";
+  exhaust.dispatchEvent(new Event("change"));
+  await flush();
+
+  assert.deepEqual(posts(ctx).map((call) => call.body.level), [20]);
+});
+
+test("the minimum note reads in Chinese", () => {
+  const element = devicesSection(testCtx({ lang: "zh" }), ROW, withMinimum);
+  const exhaust = exhaustSlider(element);
+
+  exhaust.value = "20";
+  exhaust.dispatchEvent(new Event("input"));
+
+  assert.match(visibleText(element), /控制器只从 25 % 起运行排风/);
+});
+
 test("the pump runs at most max_pump_seconds and asks first", async () => {
   const ctx = testCtx({ lang: "en" });
   const element = devicesSection(ctx, ROW, VIEW);
