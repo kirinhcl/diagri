@@ -8,11 +8,19 @@ entry decided by the server) does not change when the credential type does.
 
 Session tokens are random, are only ever stored as SHA-256 and expire. Failed logins are
 rate-limited per operator name with the injected clock.
+
+The web routes use the ``*_async`` methods: they derive the key in a small thread pool, so the
+event loop that also runs the executor tick and times the pump hold never waits on scrypt. The
+database is read and written on the event loop only.
 """
 
+import asyncio
 import hashlib
 import hmac
 import secrets
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
@@ -33,6 +41,9 @@ SCRYPT_P = 1
 KEY_BYTES = 32
 SALT_BYTES = 16
 NAME_LIMIT = 64
+MAX_DERIVATIONS = 2  # scrypt derivations that may run at once; more requests wait their turn
+# Its own pool, not the default one that backups and e-mail delivery use.
+_DERIVATIONS = ThreadPoolExecutor(MAX_DERIVATIONS, thread_name_prefix="growbridge-scrypt")
 NAMESPACE = "workbench"
 
 STEPS = (
@@ -56,6 +67,28 @@ ROLES = ("user", "admin")
 
 _NO_SALT = bytes(SALT_BYTES)  # stands in for an unknown name so the work done stays the same
 _NO_HASH = bytes(KEY_BYTES)
+
+
+async def _off_loop(derive: Callable[[str, bytes, int], bytes], *args) -> bytes:
+    return await asyncio.get_running_loop().run_in_executor(_DERIVATIONS, derive, *args)
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    """A credential check that passed the lockout and was counted; its key is still to come."""
+
+    name: str
+    key: str  # the name as the failure count stores it
+    source: str
+    salt: bytes
+    expected: bytes
+    cost: int
+    secret: str = field(repr=False)  # what is hashed: empty for an over-long secret
+    refused: bool  # unknown name, disabled account or over-long secret: same work, then denied
+
+    @property
+    def derive_args(self) -> tuple[str, bytes, int]:
+        return self.secret, self.salt, self.cost
 
 
 def _token_hash(token: str) -> str:
@@ -85,12 +118,26 @@ class Operators:
     def add(self, name: str, secret: str, role: str = "user", *, by: str | None = None) -> None:
         """Register an operator; ``ValueError`` for a duplicate, empty name, weak secret or an
         unknown role."""
+        name = self._new_name(name, role)
+        self._insert(name, *self._hashed(secret), role, by)
+
+    async def add_async(
+        self, name: str, secret: str, role: str = "user", *, by: str | None = None
+    ) -> None:
+        """``add`` with the key derived off the event loop."""
+        name = self._new_name(name, role)
+        self._insert(name, *await self._hashed_async(secret), role, by)
+
+    @staticmethod
+    def _new_name(name: str, role: str) -> str:
         name = name.strip()
         if not name or len(name) > NAME_LIMIT:
             raise AccountRefused("name_length", f"an operator name is 1..{NAME_LIMIT} characters")
         if role not in ROLES:
             raise AccountRefused("role", f"a role is one of {', '.join(ROLES)}")
-        salt, key = self._hashed(secret)
+        return name
+
+    def _insert(self, name: str, salt: bytes, key: bytes, role: str, by: str | None) -> None:
         with self.db.transaction():
             if self.db.one("SELECT 1 FROM operators WHERE name = ?", (name,)) is not None:
                 raise AccountRefused("name_taken", f"operator {name!r} already exists")
@@ -102,12 +149,20 @@ class Operators:
             self._record(name, "add", by, role)
 
     def _hashed(self, secret: str) -> tuple[bytes, bytes]:
+        salt = self._new_salt(secret)
+        return salt, self._derive(secret, salt, self.scrypt_n)
+
+    async def _hashed_async(self, secret: str) -> tuple[bytes, bytes]:
+        salt = self._new_salt(secret)
+        return salt, await _off_loop(self._derive, secret, salt, self.scrypt_n)
+
+    @staticmethod
+    def _new_salt(secret: str) -> bytes:
         if not MIN_SECRET_LENGTH <= len(secret) <= MAX_SECRET_LENGTH:
             raise AccountRefused(
                 "secret_length", f"a secret is {MIN_SECRET_LENGTH}..{MAX_SECRET_LENGTH} characters"
             )
-        salt = secrets.token_bytes(SALT_BYTES)
-        return salt, self._derive(secret, salt, self.scrypt_n)
+        return secrets.token_bytes(SALT_BYTES)
 
     def role(self, name: str) -> str | None:
         row = self.db.one("SELECT role FROM operators WHERE name = ?", (name,))
@@ -145,7 +200,13 @@ class Operators:
 
     def reset_secret(self, name: str, secret: str, *, by: str | None = None) -> None:
         """Replace an operator's secret and end their sessions; recorded with ``by``."""
-        salt, key = self._hashed(secret)
+        self._replace_secret(name, *self._hashed(secret), by)
+
+    async def reset_secret_async(self, name: str, secret: str, *, by: str | None = None) -> None:
+        """``reset_secret`` with the key derived off the event loop."""
+        self._replace_secret(name, *await self._hashed_async(secret), by)
+
+    def _replace_secret(self, name: str, salt: bytes, key: bytes, by: str | None) -> None:
         with self.db.transaction():
             self._require_known(name)
             self.db.execute(
@@ -212,6 +273,21 @@ class Operators:
         operator out for the others; a higher per-name cap bounds distributed guessing.
         """
         self._verify(name, secret, source)
+        return self._open_session(name, entry, recovery_number)
+
+    async def login_async(
+        self,
+        name: str,
+        secret: str,
+        entry: Entry,
+        recovery_number: int | None = None,
+        source: str = "",
+    ) -> str:
+        """``login`` with the key derived off the event loop."""
+        await self._verify_async(name, secret, source)
+        return self._open_session(name, entry, recovery_number)
+
+    def _open_session(self, name: str, entry: Entry, recovery_number: int | None) -> str:
         token = secrets.token_urlsafe(32)
         now = self.clock.now()
         with self.db.transaction():
@@ -232,9 +308,22 @@ class Operators:
         return token
 
     def reauthenticate(self, token: str, secret: str) -> None:
-        row = self._session(token)
-        # Failures here count against this session only; logins from elsewhere do not block it.
-        self._verify(row["name"], secret, SESSION_SOURCE + _token_hash(token)[:16], session=True)
+        name, source = self._reauth_subject(token)
+        self._verify(name, secret, source, session=True)
+        self._mark_reauth(token)
+
+    async def reauthenticate_async(self, token: str, secret: str) -> None:
+        """``reauthenticate`` with the key derived off the event loop."""
+        name, source = self._reauth_subject(token)
+        await self._verify_async(name, secret, source, session=True)
+        self._mark_reauth(token)
+
+    def _reauth_subject(self, token: str) -> tuple[str, str]:
+        """The operator of the session, and the source its failures count against: this session
+        only, so logins from elsewhere do not block it."""
+        return self._session(token)["name"], SESSION_SOURCE + _token_hash(token)[:16]
+
+    def _mark_reauth(self, token: str) -> None:
         self.db.execute(
             "UPDATE operator_sessions SET reauth_at = ? WHERE token_hash = ?",
             (self.clock.now(), _token_hash(token)),
@@ -282,24 +371,62 @@ class Operators:
     # --- credential check and rate limit -------------------------------------------------------
 
     def _verify(self, name: str, secret: str, source: str, session: bool = False) -> None:
+        attempt = self._prepare(name, secret, source, session)
+        self._conclude(attempt, self._derive(*attempt.derive_args))
+
+    async def _verify_async(
+        self, name: str, secret: str, source: str, session: bool = False
+    ) -> None:
+        attempt = self._prepare(name, secret, source, session)
+        self._conclude(attempt, await _off_loop(self._derive, *attempt.derive_args))
+
+    def _prepare(self, name: str, secret: str, source: str, session: bool) -> _Attempt:
+        """Check the lockout, count the attempt as a failure, and read the account.
+
+        The attempt counts before its key is derived and stops counting when it succeeds: with
+        the derivation off the event loop, concurrent attempts would otherwise all pass the
+        lockout check before any of them had recorded its failure.
+        """
         key = name[:NAME_LIMIT]
         source = source[: NAME_LIMIT * 2]
         now = self.clock.now()
         self._require_unlocked(key, source, now, session)
-        row = self.db.one(
-            "SELECT salt, hash, n, disabled_at FROM operators WHERE name = ?", (name,)
-        )
+        self._record_failure(key, source, now)
+        row = self._credential(name)
         if row is None:
             salt, expected, cost = _NO_SALT, _NO_HASH, self.scrypt_n
         else:
             salt, expected, cost = bytes(row["salt"]), bytes(row["hash"]), row["n"]
         fits = len(secret) <= MAX_SECRET_LENGTH
-        derived = self._derive(secret if fits else "", salt, cost)
-        refused = row is None or row["disabled_at"] is not None  # same work either way
-        if refused or not fits or not hmac.compare_digest(derived, expected):
-            self._record_failure(key, source, now)
+        refused = row is None or row["disabled_at"] is not None or not fits  # same work anyway
+        secret = secret if fits else ""
+        return _Attempt(name, key, source, salt, expected, cost, secret, refused)
+
+    def _credential(self, name: str):
+        return self.db.one(
+            "SELECT salt, hash, n, disabled_at FROM operators WHERE name = ?", (name,)
+        )
+
+    def _changed(self, attempt: _Attempt) -> bool:
+        """Whether the account was disabled, or its secret reset, while the key was derived."""
+        row = self._credential(attempt.name)
+        if row is None or row["disabled_at"] is not None:
+            return True
+        return (bytes(row["salt"]), bytes(row["hash"]), row["n"]) != (
+            attempt.salt,
+            attempt.expected,
+            attempt.cost,
+        )
+
+    def _conclude(self, attempt: _Attempt, derived: bytes) -> None:
+        """Compare the key, then read the account again: a session must not open on a secret
+        that was reset, or for an account that was disabled, while the key was derived. Nothing
+        awaits between this and the caller opening the session."""
+        matches = not attempt.refused and hmac.compare_digest(derived, attempt.expected)
+        if not matches or self._changed(attempt):
             raise Denied("session", "invalid credentials", reason="bad_credentials")
-        self.db.execute("DELETE FROM login_failures WHERE name = ? AND source = ?", (key, source))
+        pair = (attempt.key, attempt.source)
+        self.db.execute("DELETE FROM login_failures WHERE name = ? AND source = ?", pair)
 
     def _failures(self, condition: str, params: tuple) -> int:
         row = self.db.one(
