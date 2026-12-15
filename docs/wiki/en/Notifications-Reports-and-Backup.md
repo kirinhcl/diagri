@@ -88,7 +88,7 @@ There is no command that clears the queue. A notification that used up its 20 at
 What is implemented, in [`observer/health.py`](../../../src/growbridge/observer/health.py) and [`observer/channels.py`](../../../src/growbridge/observer/channels.py):
 
 - Two signals: a host heartbeat sent with every beat, and a run heartbeat sent only while the run health is good. When the run health is bad, a failure signal is sent instead and the run heartbeat stops.
-- The runtime beats once every 60 seconds (`HEARTBEAT_SECONDS` in [`runtime.py`](../../../src/growbridge/runtime.py)), and at once when the run health turns good or bad. An outside monitor needs a grace period longer than 60 seconds.
+- The runtime beats once every 60 seconds (`HEARTBEAT_SECONDS` in [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py)), and at once when the run health turns good or bad. An outside monitor needs a grace period longer than 60 seconds.
 - `HeartbeatChannel` requests a URL read from an environment variable for a heartbeat, and the same URL followed by `/fail` for a failure.
 - A signal that cannot be delivered raises the alert `external_monitor` with the key `host` or `run`.
 

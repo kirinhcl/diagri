@@ -1,7 +1,9 @@
+import asyncio
 import logging
 
 import pytest
 
+from growbridge.observer import outbox as outbox_module
 from growbridge.observer.outbox import Outbox
 
 BASE = 10.0
@@ -174,3 +176,24 @@ async def test_backoff_exponent_is_capped_so_it_cannot_overflow(db, clock):
     row = db.one("SELECT attempts, next_at FROM observer_outbox")
     assert row["attempts"] == 5001
     assert row["next_at"] == clock.now() + CAP
+
+
+class SilentChannel:
+    """A channel whose sends never answer."""
+
+    async def send(self, text):
+        await asyncio.Event().wait()
+
+
+async def test_a_send_that_does_not_answer_in_time_is_unknown_and_the_next_is_still_tried(
+    outbox, monkeypatch
+):
+    monkeypatch.setattr(outbox_module, "SEND_LIMIT_SECONDS", 0.05)
+    outbox.queue_notification("e1", "slow", "first")
+    outbox.queue_notification("e2", "fast", "second")
+
+    channels = {"slow": SilentChannel(), "fast": FakeChannel("accepted")}
+    await asyncio.wait_for(outbox.deliver(channels), 2.0)
+
+    assert outbox.results("e1", "slow") == ("unknown",)  # backs off like any unknown outcome
+    assert outbox.status("e2", "fast") == "accepted"
