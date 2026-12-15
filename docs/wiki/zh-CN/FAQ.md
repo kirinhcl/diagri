@@ -8,7 +8,7 @@
 
 ### 模型能开水泵吗？能改设备的其他设置吗？
 
-不能。阶段控制和设备控制的工具（包括 `run_pump` 和 `set_light`）都列在 `CONTROL_TOOLS` 里，会从每个模型角色的工具集中剔除（见 [`agents/tools.py`](../../../src/growbridge/agents/tools.py)）。水泵还有另外几道限制：运行单里只要有会启动水泵的动作，校验就不通过；执行 Agent 也拒绝开泵。只有操作员在人工接管期间、从局域网入口调用 `/wb/irrigation`，水泵才会启动，而且每次最长不超过 `max_pump_seconds`。
+不能。阶段控制和设备控制的工具（包括 `run_pump` 和 `set_light`）都列在 `CONTROL_TOOLS` 里，会从每个模型角色的工具集中剔除（见 [`agents/tools.py`](../../../src/growbridge/agents/tools.py)）。水泵还有另外几道限制：运行单里只要有会启动水泵的动作，校验就不通过；执行 Agent 也拒绝开泵。水泵只通过灌溉路径启动，每次最长不超过 `max_pump_seconds`：局域网入口上的操作员在人工接管期间调用 `/wb/irrigation`，或在阶段页启动计划内灌溉；或者系统在两道开关都打开时启动标为 `automatic` 的计划内灌溉（配置文件里的 `auto_irrigation`，默认关闭，加上任务自己的标记）。经 SSH 边缘设备时，每次运行都有一条关泵指令作守护，边缘设备与服务器断开时会发出；它不覆盖 Pi 到 AC5 的蓝牙中断，也不覆盖 Pi 崩溃。
 
 详见[控制与安全模型](Control-and-Safety-Model.md)和[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。
 
@@ -52,7 +52,7 @@
 
 ### 能在 Linux 或树莓派上运行吗？
 
-代码是按两者都支持来写的，但没有在实体树莓派上验证过。在 Linux 上，蓝牙后端是 BlueZ 上的 Bleak（见 [`transport.py`](../../../src/growbridge/transport.py)），[`scripts/install_linux.py`](../../../scripts/install_linux.py) 会安装一个 systemd 用户服务，CI 也在 `ubuntu-latest` 上对着模拟设备运行测试套件。在 macOS 之外，DiAGRI 还多一条限制：没有沙箱，所以本地分析和确认性分析都会被拒绝，拒绝码是 `sandbox_unavailable`。
+代码是按两者都支持来写的，但没有在实体树莓派上验证过。在 Linux 上，蓝牙后端是 BlueZ 上的 Bleak（见 [`transport.py`](../../../src/growbridge/transport.py)），[`scripts/install_linux.py`](../../../scripts/install_linux.py) 会安装一个 systemd 用户服务，CI 也在 `ubuntu-latest` 上对着模拟设备运行测试套件。在 Linux 上，分析沙箱需要 bubblewrap（`bubblewrap` 软件包，提供 `/usr/bin/bwrap`）；没有它，本地分析和确认性分析都会被拒绝，拒绝码是 `sandbox_unavailable`。
 
 详见[状态与已知限制](Status-and-Known-Limitations.md)，以及 [README](../../../README.zh-CN.md) 的「树莓派部署」一节。
 

@@ -1,4 +1,4 @@
-"""Tool refusals in the orchestrator, planner, evidence and researcher roles carry a reason and
+"""Tool refusals in the orchestrator, planner, literature and researcher roles carry a reason and
 params (the tool result a model reads is unchanged: see tests/agents)."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from test_dispatch_report_frozen import _runner, _save_v2
 from test_dispatch_report_frozen import _snapshot as frozen_snapshot
 from test_dispatch_researcher import PUBLISH_FIELDS, _rounds
 
-from growbridge.agents import handlers_evidence, handlers_report
+from growbridge.agents import handlers_report, literature_cards
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workflow.states import TaskState
 
@@ -71,29 +71,19 @@ async def test_an_artifact_outside_the_known_roots_is_not_this_run(env, tmp_path
     assert (exc.code, exc.reason, exc.params) == ("scope", "not_this_run", {})
 
 
-async def test_operator_only_evidence_has_no_params(env):
-    task = env.task("planner")
-
-    exc = await env.refusal(
-        "planner", "propose_evidence_card", task_id=task.id, **{**CARD, "source_class": "local"}
-    )
-
-    assert (exc.code, exc.reason, exc.params) == ("param", "operator_only_evidence", {})
-
-
 async def test_an_evidence_card_from_another_kind_of_task_is_refused(env):
     task = env.task("researcher")
 
-    exc = await env.refusal("planner", "propose_evidence_card", task_id=task.id, **CARD)
+    exc = await env.refusal("literature", "propose_evidence_card", task_id=task.id, **CARD)
 
     assert (exc.code, exc.reason, exc.params) == ("scope", "wrong_task_kind", {"task_kind": None})
 
 
 async def test_quota_proposal_limit_carries_the_limit(env, monkeypatch):
-    monkeypatch.setattr(handlers_evidence, "MAX_PROPOSALS_PER_TASK", 0)
-    task = env.task("planner")
+    monkeypatch.setattr(literature_cards, "MAX_PROPOSALS_PER_TASK", 0)
+    task = env.task("literature")
 
-    exc = await env.refusal("planner", "propose_evidence_card", task_id=task.id, **CARD)
+    exc = await env.refusal("literature", "propose_evidence_card", task_id=task.id, **CARD)
 
     assert (exc.code, exc.reason) == ("quota", "quota_proposal_limit")
     assert exc.params == {"max_proposals": 0}

@@ -9,8 +9,9 @@ from dataclasses import replace
 import pytest
 from dispatch_env import Env
 from dispatch_helpers import call
+from literature_support import FakePapers, literature_deps, paper
 
-from growbridge.agents import handlers_common, handlers_planner
+from growbridge.agents import handlers_common, handlers_literature, handlers_planner
 from growbridge.agents.conversation import ConversationLog
 from growbridge.agents.dispatch import Dispatcher, TraceSettings
 from growbridge.agents.llm import ModelReply
@@ -23,6 +24,8 @@ from growbridge.agents.replay import (
     replay_trace,
     same_result,
 )
+from growbridge.agents.roles import system_for
+from growbridge.agents.time_limit import TimeLimitedToolset
 from growbridge.agents.tools import ToolOutcome, Toolset
 from growbridge.agents.trace import Trace, TracingToolset, read_trace
 from growbridge.archive.db import Database
@@ -48,24 +51,28 @@ class MovingClock(FakeClock):
         return self.wall
 
 
-class FakeSearch:
-    def search(self, query: str, limit: int = 5) -> list[dict]:
-        return [{"title": "Handbook", "url": "https://example.test/h", "snippet": "lettuce"}]
-
-
-class ExplodingSearch:
+class ExplodingPapers:
     def __init__(self):
         self.queries: list[str] = []
 
-    def search(self, query: str, limit: int = 5) -> list[dict]:
+    async def search(self, query: str, limit: int) -> tuple:
         self.queries.append(query)
         raise AssertionError("an external tool ran during a replay")
 
 
+def recording_deps(env, tmp_path):
+    return literature_deps(env, tmp_path / "recorded", papers=FakePapers([paper()]))
+
+
+def replaying_deps(env, tmp_path, papers: ExplodingPapers):
+    return literature_deps(env, tmp_path / "replayed", papers=papers)
+
+
 def dispatcher(
-    env, client, *, budget=None, roles=None, deps=None, tools=None, trace=None
+    env, client, *, budget=None, roles=None, deps=None, tools=None, trace=None, literature=True
 ) -> Dispatcher:
-    """A dispatcher as the runtime builds one: context names the round, conversation is kept."""
+    """A dispatcher as the runtime builds one: context names the round, conversation is kept,
+    and ``literature`` stands for the ``literature_search`` setting."""
     return Dispatcher(
         client,
         env.roles if roles is None else roles,
@@ -77,18 +84,23 @@ def dispatcher(
         context=lambda task: {"round_id": env.round_id},
         conversation=ConversationLog(env.db, env.clock),
         trace=trace,
+        literature_available=literature,
     )
 
 
-def make_for(env, deps=None, tools=None):
+def make_for(env, deps=None, tools=None, literature=True):
     return lambda client, budget, roles: dispatcher(
-        env, client, budget=budget, roles=roles, deps=deps, tools=tools
+        env, client, budget=budget, roles=roles, deps=deps, tools=tools, literature=literature
     )
 
 
-async def record(env, client, tmp_path, *, roles=None, deps=None, tools=None) -> Trace:
+async def record(
+    env, client, tmp_path, *, roles=None, deps=None, tools=None, literature=True
+) -> Trace:
     settings = TraceSettings(root=tmp_path / "traces", data_dir=tmp_path / "data")
-    traced = dispatcher(env, client, roles=roles, deps=deps, tools=tools, trace=settings)
+    traced = dispatcher(
+        env, client, roles=roles, deps=deps, tools=tools, trace=settings, literature=literature
+    )
     await traced.run_task(TASK_ID)
     (path,) = sorted((tmp_path / "traces").rglob("*.jsonl"))
     return read_trace(path)
@@ -213,37 +225,34 @@ async def test_keep_going_reports_every_mismatch(env, replay_db, tmp_path, monke
 
 
 async def test_external_handlers_are_never_called(env, replay_db, tmp_path):
-    env.task("planner")
+    env.task("literature")
     client = ScriptedClient(
-        [
-            tool_reply(call("search_and_verify_sources", query="lettuce light")),
-            text_reply("read"),
-        ]
+        [tool_reply(call("search_papers", query="lettuce light")), text_reply("read")]
     )
-    trace = await record(env, client, tmp_path, deps=env.make_deps(search=FakeSearch()))
+    trace = await record(env, client, tmp_path, deps=recording_deps(env, tmp_path))
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
-    fresh.task("planner")
-    exploding = ExplodingSearch()
+    fresh.task("literature")
+    exploding = ExplodingPapers()
 
-    report = await replay_trace(trace, make_for(fresh, fresh.make_deps(search=exploding)), clock)
+    deps = replaying_deps(fresh, tmp_path, exploding)
+    report = await replay_trace(trace, make_for(fresh, deps), clock)
 
     assert exploding.queries == []
     (step,) = report.steps
-    assert step.name == "search_and_verify_sources" and step.external and step.same
+    assert step.name == "search_papers" and step.external and step.same
     assert step.replayed == trace.tools[0]["content"]
     assert report.exit_code == 0
 
 
-class StricterSearchInput(handlers_planner.SearchInput):
+class StricterPapersInput(handlers_literature.PapersInput):
     source: str  # a new required field: the call recorded without it is now refused
 
 
-def searching_then_saving(env) -> ScriptedClient:
-    sheet = env.sheet_json()
+def searching_then_writing() -> ScriptedClient:
     return ScriptedClient(
         [
-            tool_reply(call("search_and_verify_sources", query="lettuce light")),
-            tool_reply(call("save_plan_draft", "c2", round_id=env.round_id, run_sheet=sheet)),
+            tool_reply(call("search_papers", query="lettuce light")),
+            tool_reply(call("query_evidence", "c2", text="lettuce")),
             text_reply("done"),
         ]
     )
@@ -253,55 +262,54 @@ async def test_a_gate_that_now_opens_is_a_mismatch_and_runs_no_external_handler(
     env, replay_db, tmp_path
 ):
     """A web read hides the write tools for the rest of the run. No role holds both a web tool
-    and an external write tool (submit_compute_job), so save_plan_draft is marked external here
-    to stand in for one."""
-    env.task("planner")
+    and an external write tool (submit_compute_job), so the literature role's query_evidence is
+    marked an external write here to stand in for one."""
+    env.task("literature")
     recorded_tools = with_tool(
-        env.tools(env.make_deps(search=FakeSearch())), "save_plan_draft", external=True
+        env.tools(recording_deps(env, tmp_path)), "query_evidence", writes=True, external=True
     )
-    trace = await record(env, searching_then_saving(env), tmp_path, tools=recorded_tools)
+    trace = await record(env, searching_then_writing(), tmp_path, tools=recorded_tools)
     assert trace.tools[1]["is_error"] and "is not available" in trace.tools[1]["content"]
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
-    fresh.task("planner")
+    fresh.task("literature")
     saved: list = []
     replay_tools = with_tool(
-        fresh.tools(fresh.make_deps(search=ExplodingSearch())),
-        "save_plan_draft",
+        fresh.tools(replaying_deps(fresh, tmp_path, ExplodingPapers())),
+        "query_evidence",
+        writes=True,
         external=True,
-        handler=lambda data: saved.append(data) or {"saved": True},
+        handler=lambda data: saved.append(data) or {"cards": []},
     )
 
     unchanged = await replay_trace(trace, make_for(fresh, tools=replay_tools), clock)
     regressed = await replay_trace(
         trace,
-        make_for(
-            fresh, tools=with_tool(replay_tools, "search_and_verify_sources", reads_web=False)
-        ),
+        make_for(fresh, tools=with_tool(replay_tools, "search_papers", reads_web=False)),
         clock,
     )
 
     assert [s.same for s in unchanged.steps] == [True, True] and unchanged.exit_code == 0
     assert [s.same for s in regressed.steps] == [True, False]
     step = regressed.steps[-1]
-    assert step.name == "save_plan_draft" and step.external and step.replayed is None
+    assert step.name == "query_evidence" and step.external and step.replayed is None
     assert "gate" in step.note and "not run" in step.note
     assert regressed.stopped is not None and regressed.exit_code == 1
     assert saved == []  # the external handler never ran in either replay
 
 
 async def test_a_stricter_gate_is_a_mismatch_and_runs_no_external_handler(env, replay_db, tmp_path):
-    env.task("planner")
+    env.task("literature")
     client = ScriptedClient(
-        [tool_reply(call("search_and_verify_sources", query="lettuce light")), text_reply("x")]
+        [tool_reply(call("search_papers", query="lettuce light")), text_reply("x")]
     )
-    trace = await record(env, client, tmp_path, deps=env.make_deps(search=FakeSearch()))
+    trace = await record(env, client, tmp_path, deps=recording_deps(env, tmp_path))
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
-    fresh.task("planner")
-    exploding = ExplodingSearch()
+    fresh.task("literature")
+    exploding = ExplodingPapers()
     stricter = with_tool(
-        fresh.tools(fresh.make_deps(search=exploding)),
-        "search_and_verify_sources",
-        input_model=StricterSearchInput,
+        fresh.tools(replaying_deps(fresh, tmp_path, exploding)),
+        "search_papers",
+        input_model=StricterPapersInput,
     )
 
     report = await replay_trace(trace, make_for(fresh, tools=stricter), clock)
@@ -316,7 +324,7 @@ async def test_a_stricter_gate_is_a_mismatch_and_runs_no_external_handler(env, r
 def test_toolset_wrappers_offer_the_whole_toolset_api():
     public = {name for name in dir(Toolset) if not name.startswith("_")}
     assert {"call", "gate", "schemas", "external", "reads_web", "names"} <= public
-    for wrapper in (TracingToolset, ReplayToolset):
+    for wrapper in (TracingToolset, ReplayToolset, TimeLimitedToolset):
         assert public <= set(dir(wrapper)), wrapper
 
 
@@ -376,6 +384,40 @@ async def test_model_error_replays_as_model_unavailable(env, replay_db, tmp_path
     assert report.replayed_end is not None and report.replayed_end.code == "model_unavailable"
     assert "RuntimeError: overloaded" in report.replayed_end.reason
     assert report.exit_code == 0
+
+
+async def test_an_orchestrator_run_with_literature_off_replays_without_a_prompt_warning(
+    env, replay_db, tmp_path
+):
+    """With literature search off the orchestrator's prompt omits the literature agent; the
+    replay compares the record with that prompt, not with the literature-on default."""
+    env.task("orchestrator")
+    trace = await record(env, ScriptedClient([text_reply("noted")]), tmp_path, literature=False)
+    assert trace.run["system"] == system_for("orchestrator", literature=False)
+    assert trace.run["system"] != system_for("orchestrator", literature=True)
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("orchestrator")
+
+    report = await replay_trace(trace, make_for(fresh, literature=False), clock)
+
+    assert report.warnings == ()
+    assert report.replayed_end is not None and report.replayed_end.code == "run_finished"
+    assert report.exit_code == 0
+
+
+async def test_an_orchestrator_run_replayed_with_literature_switched_on_warns(
+    env, replay_db, tmp_path
+):
+    """The prompt really differs when the setting changed since the recording: still a warning."""
+    env.task("orchestrator")
+    trace = await record(env, ScriptedClient([text_reply("noted")]), tmp_path, literature=False)
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("orchestrator")
+
+    report = await replay_trace(trace, make_for(fresh, literature=True), clock)
+
+    assert "the system prompt differs from the recorded one" in report.warnings
+    assert report.exit_code == 0  # warnings never change the exit code
 
 
 async def test_newer_state_warns(env, tmp_path):

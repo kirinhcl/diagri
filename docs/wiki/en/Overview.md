@@ -63,14 +63,15 @@ This is what the code does today. From the run sheet onwards, every step exists 
 
 ## The agents
 
-Four agents are model roles: a language model reads data and hands in drafts. Two are deterministic programs: the same input always produces the same action, and they never call a model.
+Five agents are model roles: a language model reads data and hands in drafts. Two are deterministic programs: the same input always produces the same action, and they never call a model.
 
 | Agent | Kind | In code | What it does |
 | --- | --- | --- | --- |
-| Orchestrator | model role | role `orchestrator` | Takes the user's goal, creates research tasks and hands them to the planner or the researcher |
+| Orchestrator | model role | role `orchestrator` | Takes the user's goal, creates research tasks and hands them to the planner, the researcher or the literature agent |
 | Planner | model role | role `planner` | Designs the experiment: drafts the run sheets, and checks them and the design of the research protocol with the validation tools |
 | Researcher | model role | role `researcher` | Freezes the data, runs the analysis and publishes the report |
 | Auditor | model role | role `auditor` | Reads the records of a running stage once per stage day and at its end, compares them with the run sheet, and files advisory findings |
+| Literature | model role | role `literature` | Searches papers and the web, archives what it reads and proposes evidence cards whose quote is found in the archived text |
 | Executor | deterministic program | `ExecutorEngine` | Carries out the approved run sheet and reports stage events |
 | Observer and notifier | deterministic program | `Observer` | Evaluates alert rules, runs the stage checks, and queues notifications and the daily report |
 
@@ -82,7 +83,7 @@ These limits are enforced in code. They are not conventions that a prompt asks a
 
 - **A model role never controls the device or a stage.** The names of the stage and device control tools are listed in `CONTROL_TOOLS` and are removed from every role's tool set, whatever the configuration says ([`agents/tools.py`](../../../src/growbridge/agents/tools.py)). A model hands in drafts, tasks and reports. Nothing said in a conversation counts as an approval.
 - **A stage does not start without an operator's approval** of that version of the run sheet ([`workflow/service.py`](../../../src/growbridge/workflow/service.py)).
-- **Nothing automatic starts the pump.** Validation blocks a run sheet whose action would start the pump ([`planning/validate.py`](../../../src/growbridge/planning/validate.py)), and the executor refuses such an action ([`executor/engine.py`](../../../src/growbridge/executor/engine.py)). The pump starts only when an authenticated operator, connected through the LAN entry, starts it: through the irrigation route during a manual takeover ([`workbench/api.py`](../../../src/growbridge/workbench/api.py)), or as a planned irrigation from the stage page, under the right of that stage only ([`workbench/manual_tasks.py`](../../../src/growbridge/workbench/manual_tasks.py)). Each run is limited by `max_pump_seconds` and `pump_cooldown_seconds`.
+- **The pump starts only through one guarded path.** Validation blocks a run sheet whose action would start the pump ([`planning/validate.py`](../../../src/growbridge/planning/validate.py)), and the executor refuses such an action ([`executor/engine.py`](../../../src/growbridge/executor/engine.py)). The pump starts only through the irrigation path ([`control/service.py`](../../../src/growbridge/control/service.py)): by an authenticated operator on the LAN entry, during a manual takeover ([`workbench/api.py`](../../../src/growbridge/workbench/api.py)) or as a planned irrigation from the stage page under the right of that stage only ([`workbench/manual_tasks.py`](../../../src/growbridge/workbench/manual_tasks.py)); or by the system, for a planned irrigation marked `automatic`, only when both switches are on (`auto_irrigation` in the configuration file, off by default, and the task's mark) ([`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)). Each run is limited by `max_pump_seconds` and `pump_cooldown_seconds`, and behind an SSH edge the edge holds its pump-off and sends it if the session with the server is lost. That does not cover a Bluetooth drop between the Pi and the AC5, or a Pi crash.
 - **Safety does not wait for a model.** The tick that runs the executor, the protection rules and the pump interlock never calls a model ([`runtime.py`](../../../src/growbridge/runtime.py)). When the model API is down, an approved stage keeps running.
 
 One thing is outside the system's reach: the AC5 panel and the vendor app can still change the device directly. DiAGRI can only notice such a change by read-back. The pump is the exception: if it is on while DiAGRI is not irrigating, the watchdog switches it off, raises a critical alert and records an intervention against the active stage (with no active stage, only the ledger record and the alert). Switching it off also resets the outlet mode to manual, which clears a timer set on the panel. [Control and safety model](Control-and-Safety-Model.md) explains the reasoning.

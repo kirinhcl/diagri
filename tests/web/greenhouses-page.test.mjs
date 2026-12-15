@@ -220,3 +220,12 @@ test("each greenhouse says whether this installation drives its device", async (
   assert.match(text, /Connected/);
 });
 
+
+test("a hand session says the tests wait for the devices to be handed back", async () => {
+  const { element } = await renderPage("greenhouses", {}, { lang: "en", fixtures: withRow({ testable: false, test_by_hand: true }) });
+  const text = visibleText(element);
+
+  assert.equal(testButtons(element).length, 0);
+  assert.match(text, /Hand them back to run a device test/);
+  assert.doesNotMatch(text, /A round has started/);
+});

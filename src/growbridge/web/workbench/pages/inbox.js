@@ -19,6 +19,7 @@ export const KIND_ORDER = [
   "stage_manual",
   "stage_paused",
   "round_choice",
+  "catalog_proposal",
   "compute_stuck",
   "task",
 ];
@@ -30,6 +31,7 @@ export function inboxTarget(item) {
   if (item.kind === "round_choice") return hrefFor("round", { roundId: item.id });
   if (item.kind === "alert") return hrefFor("alerts", { focus: item.id });
   if (item.kind === "compute_stuck") return hrefFor("compute");
+  if (item.kind === "catalog_proposal") return hrefFor("catalog");
   if (item.kind === "task") {
     return item.project_id ? hrefFor("project", { projectId: item.project_id }) : hrefFor("projects");
   }
@@ -111,6 +113,10 @@ export const DESCRIBERS = {
       ],
     };
   },
+  catalog_proposal: (ctx, item, d) => ({
+    title: ctx.t("inbox.title.catalog", { name: (ctx.lang === "zh" ? d.label_zh : d.label_en) || d.variable_id || "—" }),
+    meta: [],
+  }),
   compute_stuck: (ctx, item, d) => ({
     title: ctx.t("inbox.title.stuck", { phase: labelOr(ctx.t, "state", d.phase) }),
     pill: statePill(ctx.t, d.phase, BARE),

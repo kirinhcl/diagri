@@ -13,7 +13,7 @@ from growbridge.archive.models import (
     SafetyConfig,
     WriteRight,
 )
-from growbridge.control.service import snapshot_digest
+from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,
@@ -34,7 +34,9 @@ class FakeControl:
     def __init__(self, clock=None):
         self.clock = clock
         self.recovery = 1
+        self.outlet_states: dict[int, bool] = {}  # O<n> on/off read_state shows
         self.capability_version = "caps-1"
+        self.min_running_levels: dict[Channel, int] = {}  # the controller's minimums, if any
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
         self._last_pump_off: str | None = None
@@ -44,6 +46,8 @@ class FakeControl:
         self.reconcile_leaves: tuple[ActionRecord, ...] | None = None  # None: settle nothing
         self.conflicts: tuple[str, ...] = ()
         self.is_connected = True
+        self.controls: bool = True  # controls_enabled(): the local configuration's switch
+        self.auto_irrigation: bool = False  # auto_irrigation_enabled(): the second switch
         self.safety_config: SafetyConfig | None = make_safety(approved_by="op-1", approved_at=1.0)
         self.highest_version: int | None = self.safety_config.version  # settable, like the rest
         self.levels: dict[Channel, int] = {}
@@ -86,6 +90,7 @@ class FakeControl:
             sensors={"temp": "C", "humi": "%"},
             level_ranges=dict(LEVEL_RANGES),
             outlets={},
+            min_running_levels=dict(self.min_running_levels),
         )
 
     def connected(self) -> bool:
@@ -95,7 +100,9 @@ class FakeControl:
         return ()
 
     async def read_state(self) -> DeviceState:
-        return DeviceState(levels=dict(self.levels), modes={}, at=self._now())
+        return DeviceState(
+            levels=dict(self.levels), modes={}, at=self._now(), outlets=dict(self.outlet_states)
+        )
 
     async def differences(self, expected: Mapping[Channel, int]) -> tuple[Difference, ...]:
         if self.differences_error is not None:
@@ -163,6 +170,12 @@ class FakeControl:
         self.log.append(("pump_off", trigger))
         return True
 
+    async def take_edge_events(self) -> tuple[dict, ...]:
+        return ()  # no edge between this control and its device
+
+    def recorded_edge_events(self) -> tuple[dict, ...]:
+        return ()
+
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
 
@@ -183,6 +196,12 @@ class FakeControl:
 
     def interlocked(self) -> bool:
         return self.interlock
+
+    def controls_enabled(self) -> bool:
+        return self.controls
+
+    def auto_irrigation_enabled(self) -> bool:
+        return self.auto_irrigation
 
     async def onsite_check(self, operator: str, note: str) -> None:
         self.unsettled = ()
@@ -224,13 +243,20 @@ class WritingFakeControl(FakeControl):
         self.refuse: dict[str, Exception] = {}
         self.snapshot_gate: asyncio.Event | None = None
         self.handover_gate: asyncio.Event | None = None
+        self.receipts: dict[str, ActionRecord] = {}  # every receipt returned, by request id
+
+    def receipt(self, request_id: str) -> ActionRecord | None:
+        return self.receipts.get(request_id)
 
     async def submit(self, request: ActionRequest) -> ActionRecord:
         self._maybe_refuse("submit")
         self.log.append(("submit", request.channel, request.level, request.request_id))
         if self.not_taken:
             return self._receipt(request, ActionState.FAILED, "not_sent")
-        self.levels[request.channel] = request.level
+        if request.outlet is not None:  # a power outlet: the level stays as it was
+            self.outlet_states[request.outlet] = request.level == 1
+        else:
+            self.levels[request.channel] = request.level
         return self._receipt(request, ActionState.CONFIRMED)
 
     async def irrigate(
@@ -280,7 +306,7 @@ class WritingFakeControl(FakeControl):
         self, request: ActionRequest, state: ActionState, error_code: str | None = None
     ) -> ActionRecord:
         right = self.rights[request.right_number]
-        return ActionRecord(
+        record = ActionRecord(
             error_code=error_code,
             request_id=request.request_id,
             state=state,
@@ -291,4 +317,9 @@ class WritingFakeControl(FakeControl):
             trigger=request.trigger,
             created_at=self._now(),
             operator=request.operator or right.operator,
+            experiment_id=request.experiment_id or right.experiment_id,
+            stage_id=request.stage_id or right.stage_id,
+            outlet=request.outlet,
         )
+        self.receipts[request.request_id] = record
+        return record

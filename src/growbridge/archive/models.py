@@ -132,6 +132,7 @@ class RightKind(StrEnum):
     CARE = "care"
     TEST = "test"  # an operator's short on-site device test on an idle greenhouse
     PROTECTION = "protection"
+    HAND = "hand"  # an operator's hand control of an idle greenhouse (manual device panel)
 
 
 class ActionState(StrEnum):
@@ -161,6 +162,12 @@ def check_level(channel: Channel, level: int) -> int:
     if not low <= level <= high:
         raise ValueError(f"{channel.value} level {level} is outside {low}..{high}")
     return level
+
+
+def below_minimum(level: int, minimum: int) -> bool:
+    """A running level under the controller's minimum (design 2026-12-07-exhaust-minimum): the
+    controller would run the channel at its minimum instead. 0 is off, never below it."""
+    return 0 < level < minimum
 
 
 # --- run sheet --------------------------------------------------------------------------------
@@ -357,30 +364,43 @@ TaskKind = Literal["irrigation", "measurement", "photo"]
 class ManualTask(Model):
     """A task someone on site does each day at ``at`` (project-local time).
 
-    An irrigation with ``seconds`` is a planned pump run: it is still started by a person on
-    the LAN entry (no automatic path starts the pump), from the stage page, without taking the
-    stage over. Without ``seconds`` it is watering by hand.
+    An irrigation with ``seconds`` is a planned pump run: a person on the LAN entry starts it
+    from the stage page without taking the stage over, or, when ``automatic`` is set and the
+    local ``auto_irrigation`` switch is on, the host starts it at its time. Without ``seconds``
+    it is watering by hand.
     """
 
     id: str
-    kind: TaskKind
+    # the description reaches the planner through the run sheet tools' input schemas
+    kind: TaskKind = Field(
+        description='"irrigation": watering, by hand or as a pump run of "seconds". '
+        '"measurement": a person on site measures and enters a value; every protocol variable '
+        'recorded by hand needs one. "photo": a person takes a picture; it records no value, '
+        "so it never stands in for a measurement."
+    )
     at: str = Field(pattern=TIME_OF_DAY)
     make_up_allowed: bool = False
     seconds: float | None = Field(default=None, gt=0, le=MAX_PLANNED_IRRIGATION_SECONDS)
+    automatic: bool = False  # the host starts this planned pump run itself (needs the local switch)
 
     @model_validator(mode="after")
     def _pump_run_is_irrigation(self) -> "ManualTask":
         if self.seconds is not None and self.kind != "irrigation":
             raise ValueError("only an irrigation task has a pump run time (seconds)")
+        if self.automatic and (self.kind != "irrigation" or self.seconds is None):
+            raise ValueError("only a planned irrigation (with seconds) can be automatic")
         return self
 
     @model_serializer(mode="wrap")
     def _without_unset_seconds(self, handler):
         # A task without a pump run dumps as it did before the field existed, so the digest
-        # of a run sheet approved earlier stays the same.
+        # of a run sheet approved earlier stays the same; so does a task that is not automatic.
         data = handler(self)
-        if isinstance(data, dict) and data.get("seconds") is None:
-            data.pop("seconds", None)
+        if isinstance(data, dict):
+            if data.get("seconds") is None:
+                data.pop("seconds", None)
+            if not data.get("automatic"):
+                data.pop("automatic", None)
         return data
 
 
@@ -390,7 +410,8 @@ class TaskRecord(Model):
     ``due_at`` names the occurrence (UTC); ``done_at`` is when it was done, as the operator
     states it, never later than when it was recorded. A planned irrigation run from the stage
     page records the action request in ``irrigation_request_id`` and the seconds the pump ran;
-    a run cut short or not confirmed is ``partial``, with why in ``ended_early``.
+    a run cut short or not confirmed is ``partial``, with why in ``ended_early``. ``not_run`` is
+    the system saying a run did not happen (``not_run_reason``); ``skipped`` is a person's decision.
     """
 
     id: str
@@ -399,7 +420,7 @@ class TaskRecord(Model):
     task_id: str
     kind: TaskKind
     due_at: float
-    outcome: Literal["done", "skipped", "partial"]
+    outcome: Literal["done", "skipped", "partial", "not_run"]
     done_at: float | None = None
     operator: str
     recorded_at: float
@@ -410,11 +431,17 @@ class TaskRecord(Model):
     # a message code for ended_early (task_end family); old records have none
     ended_early_code: str | None = None
     ended_early_params: dict[str, Any] = Field(default_factory=dict)
+    # ``not_run``: the system did not run it (not a person skipping it), and the condition why
+    not_run_reason: str | None = None
 
     @model_validator(mode="after")
     def _done_has_a_time(self) -> "TaskRecord":
-        if (self.outcome != "skipped") != (self.done_at is not None):
-            raise ValueError("a done or partial task has a done_at time, a skipped one has none")
+        if (self.outcome not in ("skipped", "not_run")) != (self.done_at is not None):
+            raise ValueError(
+                "a done or partial task has a done_at time, a skipped or not-run one has none"
+            )
+        if (self.outcome == "not_run") != bool(self.not_run_reason):
+            raise ValueError("a not-run task names the condition why, and only a not-run one")
         if (self.outcome == "partial") != (self.ended_early is not None):
             raise ValueError("a partial task says why it ended early, and only a partial one")
         require_finite(self, "Task record")
@@ -606,6 +633,8 @@ class ActionRecord(Model):
     ended_early: str | None = None  # an irrigation ended before its time: why
     ended_early_code: str | None = None  # the same as a message code (task_end family)
     ended_early_params: dict[str, Any] = Field(default_factory=dict)
+    # a power outlet switch: the outlet's number; ``channel`` is what it powers, level 1 on, 0 off
+    outlet: int | None = None
 
 
 class ManualMeasurement(Model):
@@ -647,6 +676,13 @@ class EvidenceCard(Model):
     cultivar: str = ""
     growth_stage: str = ""
     conditions_note: str = ""
+    # Where a literature card came from: the archived source file and the quote taken from it.
+    source_url: str = ""
+    doi: str = ""
+    source_sha256: str = ""
+    quote: str = ""
+    quote_from: Literal["", "full_text", "abstract"] = ""
+    accessed_at: str = ""  # YYYY-MM-DD
 
     @model_serializer(mode="wrap")
     def _without_empty_fields(self, handler):
@@ -660,10 +696,27 @@ class EvidenceCard(Model):
                 "cultivar",
                 "growth_stage",
                 "conditions_note",
+                "source_url",
+                "doi",
+                "source_sha256",
+                "quote",
+                "quote_from",
+                "accessed_at",
             ):
                 if not data.get(name):
                     data.pop(name, None)
         return data
+
+
+class EvidenceCheck(Model):
+    """The automatic checks made when a card was proposed, stored beside the card."""
+
+    card_id: str
+    at: float
+    source_kind: Literal["web", "openalex"]
+    quote_found: bool
+    value_in_quote: bool | None = None  # None: the card has no value
+    doi_matches: bool | None = None  # None: the card has no DOI
 
 
 class Snapshot(Model):

@@ -38,3 +38,33 @@ async def test_writing_fake_control_writes_snapshots_and_restores():
     assert back.state is ActionState.CONFIRMED and control.levels[Channel.LIGHT] == 20
     control.fail_restore = True
     assert (await control.restore(request(20, "again"), snapshot)).state is ActionState.FAILED
+
+
+async def test_writing_fake_control_switches_outlets_and_keeps_the_stage():
+    from growbridge.archive.models import ActionState, Channel, RightKind
+    from growbridge.ports import ActionRequest, RightScope
+    from growbridge.sim.control import WritingFakeControl
+
+    control = WritingFakeControl()
+    control.levels[Channel.EXHAUST] = 40
+    scope = RightScope(device_id="SIMULATED", channels=(Channel.EXHAUST,))
+    number = control.grant(RightKind.HAND, scope, operator="alice")
+    request = ActionRequest(
+        request_id="o1",
+        right_number=number,
+        channel=Channel.EXHAUST,
+        level=0,
+        trigger="hand:s1",
+        outlet=2,
+        stage_id="stage-1",
+        experiment_id="exp-1",
+    )
+
+    record = await control.submit(request)
+    state = await control.read_state()
+
+    assert record.state is ActionState.CONFIRMED
+    assert (record.outlet, record.stage_id, record.experiment_id) == (2, "stage-1", "exp-1")
+    assert state.outlets[2] is False
+    assert state.levels[Channel.EXHAUST] == 40  # an outlet switch leaves the level alone
+    assert ("submit", Channel.EXHAUST, 0, "o1") in control.log

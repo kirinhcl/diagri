@@ -537,3 +537,18 @@ test("hand back says so and sends renew_approval when the review says so", async
   assert.match(text, /灯的电源插座 O1 随灯开关/);
   assert.deepEqual(posts, [[path, { accept_as_intervention: false, renew_approval: true }]]);
 });
+
+test("the manual form refuses a level under the controller's minimum and says where the channel starts", async () => {
+  const { env, sent } = manualEnv("en", { ...CAPS, min_running_levels: { exhaust: 25 } });
+  const group = manualGroup(env);
+  const form = elements(group, "form")[0];
+  const select = elements(form, "select")[0];
+  select.value = "exhaust";
+  select.dispatchEvent(new Event("change"));
+  assert.match(visibleText(group), /Exhaust takes 0 to 100\. Runs only from 25; 0 is off\./);
+  byName(form, "level").value = "20";
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle();
+  assert.deepEqual(sent, []);
+  assert.match(visibleText(form), /The controller runs this only from 25: enter 0 \(off\) or 25 or more\./);
+});

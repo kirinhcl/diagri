@@ -4,7 +4,7 @@ builds its text from; the coarse code and the English message stay as they were.
 import pytest
 from test_workflow_reconcile import unknown_action
 
-from growbridge.archive.models import Channel
+from growbridge.archive.models import Channel, ManualTask
 from growbridge.ports import Denied, Difference, Finding
 from growbridge.workflow.states import StageState
 from growbridge.workflow.store import Plan
@@ -351,3 +351,78 @@ async def test_round_already_ended_carries_the_round_and_its_state(world):
     exc = await refused(world.svc.abort_round(world.round_id, world.op), "state")
     assert exc.reason == "round_already_ended"
     assert exc.params == {"round_id": world.round_id, "state": "aborted"}
+
+
+# --- device control switched off in the local configuration -------------------------------------
+
+
+def observe_only_sheet(world):
+    from growbridge.archive.models import ChannelPlan, Ownership
+
+    return {
+        "channels": (
+            ChannelPlan(channel=Channel.LIGHT, ownership=Ownership.DEVICE),
+            ChannelPlan(channel=Channel.EXHAUST, ownership=Ownership.DEVICE),
+            ChannelPlan(channel=Channel.FAN, ownership=Ownership.DEVICE),
+            ChannelPlan(channel=Channel.PUMP, ownership=Ownership.HOST, retained_level=0),
+        ),
+        "timed_actions": (),
+        "care_rules": (),
+        "end_actions": (),
+    }
+
+
+async def test_start_refused_when_controls_disabled(world, control):
+    await world.approved()
+    before = world.state()
+    control.controls = False
+    exc = await refused(world.svc.start_stage("stage-1", world.op), "controls_disabled")
+    assert exc.reason == "controls_disabled" and exc.params == {}
+    assert world.state() == before
+
+
+def auto_water_sheet() -> dict:
+    task = ManualTask(id="water", kind="irrigation", at="09:00", seconds=5, automatic=True)
+    return {"manual_tasks": (task,)}
+
+
+async def test_start_refused_when_auto_irrigation_disabled(world, control):
+    await world.approved(**auto_water_sheet())
+    before = world.state()
+    control.controls = True
+    control.auto_irrigation = False
+    exc = await refused(world.svc.start_stage("stage-1", world.op), "auto_irrigation_disabled")
+    assert exc.reason == "auto_irrigation_disabled" and exc.params == {}
+    assert world.state() == before
+
+
+async def test_start_allowed_with_both_switches(world, control):
+    await world.approved(**auto_water_sheet())
+    control.controls = True
+    control.auto_irrigation = True
+    await world.svc.start_stage("stage-1", world.op)
+    assert world.state() == "running"
+
+
+async def test_observe_only_sheet_starts_with_controls_disabled(world, control):
+    await world.approved(**observe_only_sheet(world))
+    control.controls = False
+    await world.svc.start_stage("stage-1", world.op)
+    assert world.state() == "running"
+
+
+async def test_resume_refused_when_controls_disabled(world, control):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    control.controls = False
+    await refused(world.svc.resume_stage("stage-1", world.op), "controls_disabled")
+    assert world.state() == "paused"
+
+
+async def test_handback_refused_keeps_stage_manual(world, control):
+    await world.running()
+    await world.svc.takeover("stage-1", world.op)
+    assert world.state() == "manual"
+    control.controls = False
+    await refused(world.svc.handback("stage-1", world.op, False), "controls_disabled")
+    assert world.state() == "manual"

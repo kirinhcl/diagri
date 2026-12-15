@@ -18,6 +18,7 @@ from growbridge.agents.memory_sources import MemorySources
 from growbridge.archive.ids import file_digest
 from growbridge.planning.treatment import allocated
 from growbridge.workflow import denials
+from growbridge.workflow.naming import protocol_name
 from growbridge.workflow.states import RoundState
 
 MAX_ROUNDS = 5
@@ -67,6 +68,7 @@ def _base(src: MemorySources, rnd: Any) -> dict:
         "round_id": rnd.id,
         "state": rnd.state.value,
         "protocol_id": rnd.protocol_id,
+        "protocol_name": protocol_name(rnd.protocol_id, src.language),  # what the operator sees
         "protocol_version": rnd.protocol_version,
         "protocol_round": number,
         "treatment": None if treatment is None else treatment.model_dump(mode="json"),

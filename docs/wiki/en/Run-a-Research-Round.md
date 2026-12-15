@@ -183,7 +183,7 @@ POST /wb/evidence/CARD_ID/verify
 
 Send `"calibrated": true` only when you know the value was calibrated against a local measurement; leave it out otherwise, and the `uncalibrated` hint stays. The attestation is stored with the verification record. The first verification stays: a later call with `"calibrated": true` on a card you already verified changes nothing. A card you enter yourself keeps the `calibrated` value you entered.
 
-The list shows every card with its source (`operator:<name>`, or `model:planner` with the task id when the planner proposed it), whether it is verified, who verified it and when. Verifying is idempotent: a second call keeps the first record. It does not edit the card. To add a card yourself:
+The list shows every card with its source (`operator:<name>`, or `model:literature` with the task id when the literature agent proposed it; `model:planner` on older records), whether it is verified, who verified it and when. Verifying is idempotent: a second call keeps the first record. It does not edit the card. To add a card yourself:
 
 ```http
 POST /wb/evidence
@@ -370,11 +370,22 @@ The request is refused before the sandbox starts, in this order:
 5. `snapshot_incomplete`: the snapshot is incomplete, or a file no longer matches its manifest.
 6. `scope`: the snapshot holds an outcome of a held-out batch. Held-out data goes into no analysis. `state`: a manual measurement in the snapshot was recorded before the script was frozen (the archive's own recording time counts, not the `measured_at` you typed in), or has no recording time because it predates the archive keeping one.
 7. `already_run`: this snapshot was run before. A run that failed or timed out also used up the attempt.
-8. `sandbox_unavailable`: this platform has no sandbox (it exists on macOS only). The attempt is not used up.
+8. `sandbox_unavailable`: this host has no usable sandbox (it needs macOS, or Linux with bubblewrap). The attempt is not used up.
 
 A report is analysed under the protocol version its data was collected under, read from the rounds of the snapshots it cites; snapshots of more than one version are refused with `param`. While a script is frozen for that version, the researcher's `publish_research_report` is refused with `state` as long as the run of any snapshot it cites is `none` or `running`. If every run has ended, the report is published: it can be confirmatory when all runs succeeded and nothing else lowers the label, and it is exploratory when one run failed. Without a frozen script nothing changes: the report is exploratory.
 
-There is **no route** to read the report, to read or list research tasks, or to settle a task in `needs_review` or `needs_attention`. An alert of kind `agent_task` in `GET /wb/alerts` tells you that a model task failed or needs attention; for an audit it is `audit_task`, a warning, one per stage.
+An alert of kind `agent_task` in `GET /wb/alerts` tells you that a model task failed or needs attention; for an audit it is `audit_task`, a warning, one per stage. The inbox lists the tasks in `needs_attention` and `needs_review`. Settle a task in `needs_attention` in one of two ways:
+
+```sh
+# end it, saying why
+curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
+  -H 'Content-Type: application/json' -d '{"reason": "keeping the partial results"}' \
+  "$BASE/wb/tasks/TASK_ID/end"
+# or run its question again, as a new task
+curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/wb/tasks/TASK_ID/retry"
+```
+
+Both need a recent re-authentication. The retry answers with `retry_task_id`: the new task, which the model loop runs on its next pass. The old task's `agent_task` alert closes on that pass too. There is **no route** to read or list research tasks, or to settle a task in `needs_review`.
 
 ## Export the results
 
@@ -402,6 +413,7 @@ The zip never holds the raw snapshot files, evidence cards, the conversation wit
 - List projects or rounds, or read a saved research protocol.
 - Read the call budget without setting it.
 - Read a research task or list the tasks of a project.
+- Settle a task in `needs_review`: publish its report as it is, or downgrade its claims.
 - Read the stage history or the reason for a pause.
 - Revoke an approval, or switch the run sheet of a live stage.
 - Register a model for a holdout, or score one.

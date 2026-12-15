@@ -11,20 +11,36 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from growbridge.archive.models import Model
+from growbridge.archive.models import Channel, Model
 from growbridge.guide.ncbi import MAX_NAME_LENGTH, MAX_NAMES, ScientificName
 from growbridge.guide.options import DEFAULT_ANALYSIS, DEFAULT_EXPERIMENTAL_UNIT
-from growbridge.guide.steps import MAX_UNITS, StepId, answer_problems, parse_answer
-from growbridge.vocab.catalog import Catalog
+from growbridge.guide.steps import (
+    MAX_BLOCKS,
+    MAX_ROUNDS,
+    MAX_UNITS,
+    PILOT_COUNT,
+    StepId,
+    answer_problems,
+    parse_answer,
+)
+from growbridge.planning.design import estimate_sample_size
+from growbridge.vocab.catalog import MEASURES, QUANTITIES, Catalog
+from growbridge.vocab.proposal_checks import ENTRY_FIELDS, proposal_problems
 
 TOOL_NAME = "draft"
 GAP_CHARS = 200
 REASON_CHARS = 500
 DROPPED_CHARS = 500
+DROPPED_ID_CHARS = 64  # what is kept of a dropped entry's id (a valid id is shorter)
 RAW_CHARS = 4000  # what is kept of the model's own input, for tracing a failure
 LEFT_OUT = "the draft left this block out"
 NO_HYPOTHESIS = "the draft has no hypothesis"
 BLANK_GAP = "the draft gave a gap without saying what is missing"
+
+MAX_DRAFTED_ENTRIES = 3
+EntryKind = Literal["manual", "factor"]
+_TEXT_ENTRY_FIELDS = ("id", "label_en", "label_zh", "quantity", "unit", "method")
+_NUMBER_ENTRY_FIELDS = ("min", "max")
 
 DRAFTED: tuple[StepId, ...] = ("question", "treatments", "measures", "analysis", "scale")
 
@@ -43,6 +59,64 @@ _GAP = {
 }
 
 
+# the pump is left out: a run sheet may not start it automatically (planning/validate.py
+# ``pump_action``), so a pump factor could never be applied
+_APPLIES_CHANNELS = [c.value for c in Channel if c is not Channel.PUMP]
+_APPLIES_PROPERTIES = {
+    "applies_channel": {"type": "string", "enum": _APPLIES_CHANNELS},
+    "applies_measure": {"type": "string", "enum": list(MEASURES)},
+}
+
+
+def _entry_gap(description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "description": "Use instead of an answer when the catalog cannot express what is wanted.",
+        "properties": {
+            "gap": {
+                "type": "object",
+                "properties": {
+                    "wanted": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "entries": {
+                        "type": "array",
+                        "maxItems": MAX_DRAFTED_ENTRIES,
+                        "description": description,
+                        "items": {
+                            "type": "object",
+                            "properties": properties,
+                            "required": required,
+                        },
+                    },
+                },
+                "required": ["wanted", "reason"],
+            }
+        },
+        "required": ["gap"],
+    }
+
+
+_ENTRY_PROPERTIES = {
+    "id": {"type": "string"},
+    "label_en": {"type": "string"},
+    "label_zh": {"type": "string"},
+    "quantity": {"type": "string", "enum": sorted(QUANTITIES)},
+    "unit": {"type": "string"},
+    "method": {"type": "string"},
+    "min": {"type": ["number", "null"]},
+    "max": {"type": ["number", "null"]},
+}
+_MEASURES_GAP = _entry_gap(
+    "Drafts of the missing manual variables.", _ENTRY_PROPERTIES, list(_TEXT_ENTRY_FIELDS)
+)
+_TREATMENTS_GAP = _entry_gap(
+    "Drafts of the missing treatment factors, each with the device channel and measure that "
+    "apply it.",
+    {**_ENTRY_PROPERTIES, **_APPLIES_PROPERTIES},
+    [name for name in (*_TEXT_ENTRY_FIELDS, *_APPLIES_PROPERTIES) if name != "method"],
+)
+
+
 def _block(description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     return {
         "description": description,
@@ -53,10 +127,10 @@ def _block(description: str, properties: dict[str, Any], required: list[str]) ->
     }
 
 
-def _with_gap(block: dict[str, Any]) -> dict[str, Any]:
+def _with_gap(block: dict[str, Any], gap: dict[str, Any] = _GAP) -> dict[str, Any]:
     return {
         "description": block["description"],
-        "anyOf": [*block["anyOf"][:1], _GAP, {"type": "null"}],
+        "anyOf": [*block["anyOf"][:1], gap, {"type": "null"}],
     }
 
 
@@ -120,8 +194,8 @@ DRAFT_TOOL: dict[str, Any] = {
                 },
                 ["scientific_names"],
             ),
-            "treatments": _with_gap(_TREATMENTS),
-            "measures": _with_gap(_MEASURES),
+            "treatments": _with_gap(_TREATMENTS, _TREATMENTS_GAP),
+            "measures": _with_gap(_MEASURES, _MEASURES_GAP),
             "analysis": _block(
                 "How the treatments are compared.",
                 {
@@ -133,25 +207,52 @@ DRAFT_TOOL: dict[str, Any] = {
                 ["method", "target_effect", "reason"],
             ),
             "scale": _block(
-                "The size of the experiment; units are named by the program.",
+                "The size of the experiment. Units are named and the blocks or rounds counted by "
+                "the program: from `sd` and the analysis's target effect, or as a pilot when "
+                "`sd` is null.",
                 {
                     "layout": {"type": "string", "enum": ["series", "tents"]},
-                    "blocks": {"type": ["integer", "null"], "minimum": 1},
-                    "rounds": {"type": ["integer", "null"], "minimum": 1},
                     "unit_count": {
                         "type": ["integer", "null"],
                         "minimum": 1,
                         "maximum": MAX_UNITS,
                     },
                     "stages": {"type": "array", "items": {"type": "string"}},
+                    "sd": {
+                        "type": ["number", "null"],
+                        "exclusiveMinimum": 0,
+                        "description": (
+                            "Your estimate of the standard deviation of the primary endpoint, in "
+                            "its unit; for paired blocks, of the differences within a block. It "
+                            "is the spread between whole rounds, not between plants inside one "
+                            "tent. Null when you cannot estimate it."
+                        ),
+                    },
+                    "sd_basis": {
+                        "type": ["string", "null"],
+                        "description": "One sentence on where the estimate comes from.",
+                    },
                     "reason": _NULLABLE_REASON,
                 },
-                ["layout", "stages", "reason"],
+                ["layout", "stages", "sd", "reason"],
             ),
         },
         "required": ["hypothesis"],
     },
 }
+
+
+class ScaleSizing(Model):
+    """How the program sized a drafted scale: from the standard deviation the model estimated and
+    the analysis's target effect by ``estimate_sample_size``, or as a pilot when either is missing.
+    ``count`` is the blocks of a series or the rounds of tents."""
+
+    sd: float | None = None
+    sd_basis: str = ""
+    effect: float | None = None
+    design: Literal["paired_block", "two_group"] | None = None
+    count: int
+    pilot: bool
 
 
 class DraftBlock(Model):
@@ -163,6 +264,9 @@ class DraftBlock(Model):
     kept: bool = False
     option_ids: tuple[str, ...] = ()
     raw: Any = None  # a dropped block: what the model sent for it, bounded (``bounded_raw``)
+    entries: tuple[dict[str, Any], ...] = ()  # a measures gap: checked catalog entry drafts
+    entries_dropped: tuple[dict[str, str], ...] = ()  # each {"id", "problem"}
+    sizing: ScaleSizing | None = None  # a drafted scale only
 
 
 class CropDraft(Model):
@@ -184,6 +288,7 @@ class _Raw(BaseModel):
 class _Gap(_Raw):
     wanted: str
     reason: str = ""
+    entries: Any = ()  # read item by item in ``_gap_block``; one bad entry drops only itself
 
 
 class _RawCrop(_Raw):
@@ -222,11 +327,13 @@ class _RawAnalysis(_Raw):
 
 
 class _RawScale(_Raw):
+    """Counts the model gives are not read: the program sizes the scale (``_sizing``)."""
+
     layout: Literal["series", "tents"]
-    blocks: int | None = None
-    rounds: int | None = None
     unit_count: int | None = None
     stages: tuple[str, ...] = ()
+    sd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    sd_basis: str | None = None
     reason: str = ""
 
 
@@ -263,17 +370,102 @@ def _checked(
     return DraftBlock(answer=parsed.model_dump(mode="json"), reason=_cut(reason, REASON_CHARS))
 
 
-def _gap_block(gap: _Gap) -> DraftBlock:
-    """A gap says what the catalog lacks; one that does not would leave a silently empty block."""
+def _entry_type_problem(item: Any) -> str | None:
+    """The first wrong type in a drafted entry, as ``field: code``, or None."""
+    if not isinstance(item, dict):
+        return "entry: not_an_object"
+    for name in _TEXT_ENTRY_FIELDS:
+        if name in item and not isinstance(item[name], str):
+            return f"{name}: wrong_type"
+    for name in _NUMBER_ENTRY_FIELDS:
+        value = item.get(name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int | float)):
+            return f"{name}: wrong_type"
+    return None
+
+
+def _kind_problem(item: dict[str, Any], kind: EntryKind) -> str | None:
+    """A drafted entry may leave out its kind or give the one its gap drafts; a factor in a
+    measures gap is dropped with the code ``proposal_problems`` uses, any other kind as not
+    allowed."""
+    given = item.get("kind")
+    given = given.strip() if isinstance(given, str) else given
+    if given is None or given == kind:
+        return None
+    return "kind: factor_deferred" if given == "factor" else "kind: kind_not_allowed"
+
+
+def _own_fields(item: dict[str, Any], kind: EntryKind) -> dict[str, Any]:
+    """The entry without fields its gap's schema does not define: manual entries have no
+    ``applies_*``."""
+    if kind == "factor":
+        return dict(item)
+    return {k: v for k, v in item.items() if k not in _APPLIES_PROPERTIES}
+
+
+def _read_entries(
+    raw: Any, catalog: Catalog, kind: EntryKind
+) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, str], ...]]:
+    """The entries of a measures (manual) or treatments (factor) gap that pass the proposal
+    checks, and why each other was dropped."""
+    if raw is None or (isinstance(raw, tuple) and not raw):
+        return (), ()
+    if not isinstance(raw, list | tuple):
+        return (), ({"id": "", "problem": "entries: not_a_list"},)
+    kept: list[dict[str, Any]] = []
+    dropped: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw:
+        entry_id = item.get("id", "") if isinstance(item, dict) else ""
+        entry_id = _cut(entry_id.strip(), DROPPED_ID_CHARS) if isinstance(entry_id, str) else ""
+        problem = _entry_type_problem(item)
+        if problem is None and len(kept) >= MAX_DRAFTED_ENTRIES:
+            problem = "too_many"
+        if problem is None and entry_id in seen:
+            problem = "id: duplicate"
+        if problem is None:
+            problem = _kind_problem(item, kind)
+        if problem is None:
+            fields = {**_own_fields(item, kind), "kind": kind}
+            found = proposal_problems(fields, catalog)
+            if found:
+                problem = f"{found[0].field}: {found[0].code}"
+        if problem is not None:
+            dropped.append({"id": entry_id, "problem": problem})
+            continue
+        seen.add(entry_id)
+        kept.append(
+            {
+                name: fields[name].strip()
+                if isinstance(fields.get(name), str)
+                else fields.get(name)
+                for name in ENTRY_FIELDS
+                if name in fields
+            }
+        )
+    return tuple(kept), tuple(dropped)
+
+
+def _gap_block(gap: _Gap, catalog: Catalog | None = None, kind: EntryKind = "manual") -> DraftBlock:
+    """A gap says what the catalog lacks; one that does not would leave a silently empty block.
+    Given a ``catalog`` (measures and treatments only), it also keeps the entry drafts that pass."""
     if not gap.wanted.strip():
         return DraftBlock(dropped=BLANK_GAP)
-    return DraftBlock(gap=_cut(gap.wanted, GAP_CHARS), reason=_cut(gap.reason, REASON_CHARS))
+    entries, dropped = (
+        _read_entries(gap.entries, catalog, kind) if catalog is not None else ((), ())
+    )
+    return DraftBlock(
+        gap=_cut(gap.wanted, GAP_CHARS),
+        reason=_cut(gap.reason, REASON_CHARS),
+        entries=entries,
+        entries_dropped=dropped,
+    )
 
 
 def _treatments(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
     read = _RawTreatments.model_validate(raw)
     if read.gap is not None:
-        return _gap_block(read.gap)
+        return _gap_block(read.gap, catalog, "factor")
     answer = {
         "treatments": [t.model_dump() for t in read.treatments],
         "control_treatment_id": read.control_treatment_id,
@@ -292,7 +484,7 @@ def _catalog_order(ids: Sequence[str], catalog: Catalog) -> tuple[str, ...]:
 def _measures(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
     read = _RawMeasures.model_validate(raw)
     if read.gap is not None:
-        return _gap_block(read.gap)
+        return _gap_block(read.gap, catalog)
     variables = _catalog_order(read.variables, catalog)
     answer = {"variables": variables, "primary_endpoint": read.primary_endpoint}
     return _checked("measures", answer, read.reason, catalog, declared)
@@ -318,31 +510,89 @@ def _units(layout: str, unit_count: int | None) -> tuple[str, ...]:
     return tuple(f"tent-{n}" for n in range(1, count + 1))
 
 
-def _scale(raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+def _sizing(read: _RawScale, analysis: Mapping[str, Any] | None) -> ScaleSizing:
+    """The blocks (series) or rounds (tents) of a drafted scale, counted by the program as the
+    scale editor's helper counts them: ``estimate_sample_size`` from the model's standard deviation
+    and the analysis's target effect, or a pilot when either is missing. ``ValueError`` when the
+    numbers give no estimate or one larger than the guide composes."""
+    effect = None if analysis is None else analysis.get("target_effect")
+    design = None if analysis is None else analysis.get("method")
+    known = {"sd": read.sd, "sd_basis": _cut(read.sd_basis or "", REASON_CHARS)}
+    known.update(effect=effect, design=design)
+    if read.sd is None or effect is None or design is None:
+        return ScaleSizing(**known, count=PILOT_COUNT, pilot=True)
+    try:
+        # The estimate is two-sided, so the direction of the effect does not change it.
+        count = estimate_sample_size(abs(effect), read.sd, design=design)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f"no sample size for these numbers: {exc}") from None
+    most, name = (MAX_BLOCKS, "blocks") if read.layout == "series" else (MAX_ROUNDS, "rounds")
+    if count > most:
+        raise ValueError(
+            f"the estimate is {count} {name}, more than the guide allows ({most}): check that "
+            "the target effect and the standard deviation are in the same unit"
+        )
+    return ScaleSizing(**known, count=count, pilot=False)
+
+
+def _even_tents(units: tuple[str, ...], treatments: int | None) -> None:
+    """``ValueError`` when tents side by side cannot hold every treatment equally often in a
+    round, the check the sheet makes when it is saved (``randomize_tents``). Not checked without
+    a count."""
+    if treatments and len(units) % treatments != 0:
+        raise ValueError(
+            f"tents side by side must be a multiple of the {treatments} treatments, not "
+            f"{len(units)}; with one tent, run the treatments in series"
+        )
+
+
+def _scale(
+    raw: Any,
+    catalog: Catalog,
+    declared: frozenset[str],
+    analysis: Mapping[str, Any] | None,
+    treatments: int | None = None,
+) -> DraftBlock:
     read = _RawScale.model_validate(raw)
+    sizing = _sizing(read, analysis)
+    series = read.layout == "series"
+    units = _units(read.layout, read.unit_count)
+    if not series:
+        _even_tents(units, treatments)
     answer = {
         "layout": read.layout,
-        "units": _units(read.layout, read.unit_count),
-        "blocks": read.blocks,
-        "rounds": read.rounds,
+        "units": units,
+        "blocks": sizing.count if series else None,
+        "rounds": None if series else sizing.count,
         "stages": read.stages,
         "experimental_unit": DEFAULT_EXPERIMENTAL_UNIT,
     }
-    return _checked("scale", answer, read.reason, catalog, declared)
+    block = _checked("scale", answer, read.reason, catalog, declared)
+    return block if block.answer is None else block.model_copy(update={"sizing": sizing})
 
 
 _READERS: Mapping[StepId, Callable[[Any, Catalog, frozenset[str]], DraftBlock]] = {
     "treatments": _treatments,
     "measures": _measures,
     "analysis": _analysis,
-    "scale": _scale,
 }
 
 
-def _read_block(step: StepId, raw: Any, catalog: Catalog, declared: frozenset[str]) -> DraftBlock:
+def _read_block(
+    step: StepId,
+    raw: Any,
+    catalog: Catalog,
+    declared: frozenset[str],
+    analysis: Mapping[str, Any] | None = None,
+    treatments: int | None = None,
+) -> DraftBlock:
+    """One drafted block; ``analysis`` is the answer the scale is sized from and ``treatments``
+    the number of treatments its tents are checked against."""
     if raw is None:
         return DraftBlock(dropped=LEFT_OUT)
     try:
+        if step == "scale":
+            return _scale(raw, catalog, declared, analysis, treatments)
         return _READERS[step](raw, catalog, declared)
     except ValueError as exc:
         return DraftBlock(dropped=_cut(str(exc), DROPPED_CHARS))
@@ -375,6 +625,31 @@ def _read_crop(raw: Any) -> CropDraft | None:
     )
 
 
+def _sized_from(
+    blocks: Mapping[StepId, DraftBlock],
+    kept: frozenset[StepId],
+    kept_analysis: Mapping[str, Any] | None,
+) -> Mapping[str, Any] | None:
+    """The analysis a drafted scale is sized from: the kept one, else the drafted one when it
+    passed its checks. ``DRAFTED`` reads the analysis before the scale."""
+    if "analysis" in kept:
+        return kept_analysis
+    return blocks["analysis"].answer
+
+
+def _treatment_count(
+    blocks: Mapping[StepId, DraftBlock],
+    kept: frozenset[StepId],
+    kept_treatments: Mapping[str, Any] | None,
+) -> int | None:
+    """The number of treatments a drafted scale's tents are checked against: the kept ones, else
+    the drafted ones when they passed their checks; ``None`` when neither is known. ``DRAFTED``
+    reads the treatments before the scale."""
+    answer = kept_treatments if "treatments" in kept else blocks["treatments"].answer
+    treatments = (answer or {}).get("treatments")
+    return len(treatments) if treatments else None
+
+
 def read_draft(
     raw: Mapping[str, Any],
     *,
@@ -383,10 +658,14 @@ def read_draft(
     kept: frozenset[StepId],
     catalog: Catalog,
     declared_before: frozenset[str],
+    kept_analysis: Mapping[str, Any] | None = None,
+    kept_treatments: Mapping[str, Any] | None = None,
 ) -> tuple[dict[StepId, DraftBlock], CropDraft | None]:
     """One checked block per drafted step, and the crop the model proposed (``None`` when it
-    gave none or an unreadable one). A dropped block keeps what the model sent for it.
-    ``ValueError`` when ``raw`` is not an object."""
+    gave none or an unreadable one). A dropped block keeps what the model sent for it. The scale
+    is sized from ``kept_analysis`` when the analysis is kept, else from the drafted analysis,
+    and its tents are checked against ``kept_treatments`` when the treatments are kept, else
+    against the drafted treatments. ``ValueError`` when ``raw`` is not an object."""
     if not isinstance(raw, Mapping):
         raise ValueError("a draft is an object")
     blocks: dict[StepId, DraftBlock] = {}
@@ -397,6 +676,9 @@ def read_draft(
         elif step in kept:
             blocks[step] = DraftBlock(kept=True)
         else:
-            read = _read_block(step, raw.get(step), catalog, declared_before)
+            scale = step == "scale"
+            analysis = _sized_from(blocks, kept, kept_analysis) if scale else None
+            count = _treatment_count(blocks, kept, kept_treatments) if scale else None
+            read = _read_block(step, raw.get(step), catalog, declared_before, analysis, count)
             blocks[step] = with_raw(read, raw.get(step))
     return blocks, _read_crop(raw.get("crop"))

@@ -45,6 +45,15 @@ def test_without_samples_there_is_no_reading_and_no_trend(operator):
 
     assert body["latest"] is None and body["stage"] is None
     assert body["readings"]["samples"] == []
+    assert body["min_running_levels"] == {}
+
+
+def test_the_view_lists_the_controller_minimums(bench, operator):
+    bench.control.min_running_levels = {Channel.EXHAUST: 25}
+
+    body = operator.get("/wb/environment").json()
+
+    assert body["min_running_levels"] == {"exhaust": 25}
 
 
 def test_the_newest_sample_gives_readings_levels_and_its_age(bench, operator, monkeypatch):

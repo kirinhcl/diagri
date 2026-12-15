@@ -78,6 +78,32 @@ export default {
   "msg.alert.stage_waiting": "A stage stopped by itself. Cause: {event}. State now: {state}.",
   "msg.alert.stage_waiting.action":
     "Open the stage page, deal with the reason shown, then continue the stage.",
+  "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
+  "msg.alert.write_refused.action":
+    "Remove that reason (for example, switch device control on and restart the service); the alert closes once that channel is written again. The alert raised at startup for every channel closes at the next start with device control on.",
+  "msg.alert.safety_below_minimum": "Approved safety rules set a level the controller does not hold: {names}. {channel}: it runs only from {min}, so these protection writes would be refused.",
+  "msg.alert.safety_below_minimum.action":
+    "Approve a safety set whose rules use 0 (off) or {min} or more; the alert closes once it is in force.",
+  "msg.alert.auto_resume_pending":
+    "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
+  "msg.alert.auto_resume_pending.action":
+    "To keep it paused, use “Take over by hand” on the stage page.",
+  "msg.alert.auto_resume_blocked":
+    "A stage paused by an outage, stale readings or a restart does not resume by itself until this holds: {condition}.",
+  "msg.alert.auto_resume_blocked.action":
+    "Switch it on in the local configuration and restart the service, or resume the stage or take it over by hand on the stage page.",
+  "msg.alert.auto_resumed":
+    "A stage resumed by itself after the device stayed reachable again. Gap: {gap_seconds}. Channels put back to the run sheet: {channels}.",
+  "msg.alert.auto_resumed.action":
+    "Nothing to do; the stage history lists what was put back.",
+  "msg.alert.auto_resume_expired":
+    "A stage did not resume by itself before its longest wait ran out. Condition that failed last: {condition}.",
+  "msg.alert.auto_resume_expired.action":
+    "Open the stage page, deal with that condition, then resume the stage or take it over.",
+  "msg.alert.auto_irrigation_missed":
+    "An automatic irrigation due at {due_at} did not run within its two-hour window. {not_run_reason}",
+  "msg.alert.auto_irrigation_missed.action":
+    "Water by hand if the plants need it, or start it from the stage's task list if it may still be made up; then deal with the condition.",
   "msg.alert.task_deadline": "A research task is past its deadline and needs attention.",
   "msg.alert.task_deadline.action": "Open this task in its project; finish it or close it.",
   "msg.alert.device_test_restore_failed": "A device test could not put the settings back: {channel}.",
@@ -124,6 +150,10 @@ export default {
     "{source_kind} {source} sets a level the device does not accept. {channel}: {level}, outside the range {min} to {max}.",
   "msg.finding.level_range.action":
     "Change it to a level inside that range.",
+  "msg.finding.level_below_minimum":
+    "{source_kind} {source} sets a level the controller does not hold. {channel}: {level}, but it runs only from {min}, so it would run at {min} instead and the stage would pause.",
+  "msg.finding.level_below_minimum.action":
+    "Use 0 (off) or a level from {min} to {max}.",
   "msg.finding.pump_device_owned":
     "The run sheet leaves the pump to the device timer or leaves it out, but the pump must be host-controlled.",
   "msg.finding.pump_device_owned.action":
@@ -192,6 +222,10 @@ export default {
     "Someone must be on site every day at {at_local} to start a {seconds} watering run.",
   "msg.finding.manual_task.irrigation.action":
     "Make sure someone is there at that time to start it from the stage page.",
+  "msg.finding.manual_task.automatic_irrigation":
+    "The host starts a {seconds} watering run by itself every day at {at_local}, if automatic irrigation is on in the local configuration.",
+  "msg.finding.manual_task.automatic_irrigation.action":
+    "Check that automatic irrigation is turned on locally and that the run is safe to start without anyone present.",
   "msg.finding.no_evidence":
     "{source_kind} {source} has no evidence card or user input behind it.",
   "msg.finding.no_evidence.action":
@@ -284,6 +318,10 @@ export default {
     "The run sheet applies none of the protocol's treatments ({treatments}).",
   "msg.finding.treatment_not_applied.none.action":
     "Add timed actions for the levels of the treatment this round needs.",
+  "msg.finding.measurement_task_missing":
+    "The protocol records {variables} by hand, but the run sheet has no measurement task, so no value of it is recorded in this stage.",
+  "msg.finding.measurement_task_missing.action":
+    "Add a measurement task at the time the protocol measures it; a photo task records no value.",
   "msg.receipt.not_sent": "The command was never sent, so the device is unchanged.",
   "msg.receipt.not_sent.action": "Check the connection, then try again.",
   "msg.receipt.device_rejected": "The device refused the command, so it is unchanged.",
@@ -334,6 +372,11 @@ export default {
   "msg.receipt.settled_not_applied":
     "{channel}: a read-back found it at {level} in mode {mode}, so the command did not take effect.",
   "msg.receipt.settled_not_applied.action": "Submit it again if it is still needed.",
+  "msg.receipt.outlet_settled_applied":
+    "Power outlet O{outlet}: a read-back found it switched as asked, so the command took effect.",
+  "msg.receipt.outlet_settled_not_applied":
+    "Power outlet O{outlet}: a read-back did not find it switched as asked, so the command did not take effect.",
+  "msg.receipt.outlet_settled_not_applied.action": "Look at the outlet, and switch it again if it is still needed.",
   "msg.task_end.handover": "Control was handed over, so the irrigation ended early.",
   "msg.task_end.protection_write":
     "{channel}: a safety protection took over, so the irrigation ended early.",
@@ -342,6 +385,10 @@ export default {
   "msg.task_end.pump_off_interlock.action": "Find out why the interlock acted.",
   "msg.task_end.pump_off_watchdog": "The pump watchdog switched the pump off, so the irrigation ended early.",
   "msg.task_end.pump_off_watchdog.action": "Find out why the watchdog acted.",
+  "msg.task_end.pump_off_command": "A pump-off command ended the irrigation early.",
+  "msg.task_end.edge_pump_off":
+    "The edge switched the pump off at {off_at} (edge clock) when it lost the server, so the irrigation ended early.",
+  "msg.task_end.edge_pump_off.action": "Check the link to the edge; water by hand if the plants need it.",
   "msg.task_end.pump_off_unconfirmed":
     "The pump was not confirmed off, so it may still be on; the interlock keeps the pump locked.",
   "msg.task_end.pump_off_unconfirmed.action": "Switch the pump off by hand on site.",

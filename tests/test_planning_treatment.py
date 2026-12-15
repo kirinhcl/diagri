@@ -73,6 +73,17 @@ def test_a_protocol_without_level_factors_checks_nothing():
     assert allocated(PROTOCOL, 1) == HIGH and allocated(PROTOCOL, 5) is None
 
 
+def test_a_round_whose_treatment_fixes_no_level_checks_nothing():
+    """A level-less control beside a levelled treatment: its round may ramp the light freely."""
+    level_less = CONTROL.model_copy(update={"factors": {}})
+    mixed = PROTOCOL.model_copy(
+        update={"treatments": tuple(level_less if t == CONTROL else t for t in PROTOCOL.treatments)}
+    )
+
+    assert allocated(mixed, 2) == level_less
+    assert check_treatment(light(30, 50, 0), mixed, 2) == ()
+
+
 def reading(level):
     return {"light": {"level": level, "on": 1}, "sensor": {"temp": 22.0}}
 

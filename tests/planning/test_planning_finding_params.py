@@ -122,6 +122,22 @@ def test_a_level_outside_the_range_carries_the_range() -> None:
     }
 
 
+def test_a_level_below_the_controller_minimum_carries_the_minimum() -> None:
+    low = TimedAction(id="exhaust-low", channel=Channel.EXHAUST, at="08:00", level=20)
+    sheet = make_run_sheet(timed_actions=(*make_run_sheet().timed_actions, low))
+    caps = CAPS.model_copy(update={"min_running_levels": {Channel.EXHAUST: 25}})
+    found = one(validate_run_sheet(sheet, caps), "level_below_minimum")
+    assert found.blocking
+    assert found.params == {
+        "source_kind": "timed_action",
+        "source": "exhaust-low",
+        "channel": "exhaust",
+        "level": 20,
+        "min": 25,
+        "max": 100,
+    }
+
+
 def test_a_pump_left_to_the_device_has_no_params() -> None:
     found = one(validated(with_plan(Channel.PUMP, ownership=Ownership.DEVICE)), "pump_device_owned")
     assert found.params == {}

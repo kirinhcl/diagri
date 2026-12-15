@@ -18,21 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import (
-    LEVEL_RANGES,
-    Channel,
-    Entry,
-    ManualMeasurement,
-    RunSheet,
-    SafetyConfig,
-    check_level,
-)
+from growbridge.archive.models import Channel, Entry, ManualMeasurement, RunSheet, SafetyConfig
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
 from growbridge.export.service import ExportService, ExportSources, LazyPseudonym
 from growbridge.guide.services import GuideServices
 from growbridge.jsonsafe import json_safe
+from growbridge.literature.store import SOURCES_DIR, SourceStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
 from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
@@ -49,8 +42,10 @@ from growbridge.workbench.auth import (
     entry_for,
     host_only,
 )
+from growbridge.workbench.catalog import add_catalog_routes
 from growbridge.workbench.common import REQUEST_ID, Body, rejected
 from growbridge.workbench.compute import add_compute_routes
+from growbridge.workbench.devices import DeviceParts, checked_level
 from growbridge.workbench.evidence import add_evidence_routes
 from growbridge.workbench.evidence_relations import add_evidence_relation_routes
 from growbridge.workbench.export import add_export_routes
@@ -58,6 +53,7 @@ from growbridge.workbench.greenhouses import add_greenhouse_routes
 from growbridge.workbench.guide import add_guide_routes
 from growbridge.workbench.holdouts import add_holdout_routes
 from growbridge.workbench.manual_tasks import add_manual_task_routes
+from growbridge.workbench.model_tasks import add_model_task_routes
 from growbridge.workbench.reads import add_read_routes
 from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
@@ -65,6 +61,7 @@ from growbridge.workbench.scope import project_read, project_write, stage_read, 
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.device_test import DeviceTests
+from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
@@ -252,6 +249,7 @@ class Workbench:
         notes: DeviceNotes | None = None,
         guide: GuideServices | None = None,
         tests: DeviceTests | None = None,
+        hand: HandControl | None = None,
     ):
         self.access = access  # multi-user rules; None when multi_user is off
         self.locks = locks
@@ -303,8 +301,11 @@ class Workbench:
             holdout=holdout,
         )
         self._export_routes(archive, runner, holdout)
-        add_evidence_routes(self.router, self.operator, archive, workflow, access)
+        sources = SourceStore(self.settings.data_dir / SOURCES_DIR, writable=False)
+        add_evidence_routes(self.router, self.operator, archive, workflow, access, sources)
         add_evidence_relation_routes(self.router, self.operator, archive, access)
+        store = None if guide is None else guide.store
+        add_catalog_routes(self.router, self.operator, self.fresh, workflow, store, access)
         add_round_card_routes(self.router, self.operator, archive, workflow, holdout, access)
         if guide is not None:
             add_guide_routes(self.router, self.operator, workflow, guide, access)
@@ -318,9 +319,12 @@ class Workbench:
             add_holdout_routes(self.router, self.operator, self.fresh, workflow, holdout, access)
         if compute is not None and tasks is not None:
             add_compute_routes(self.router, self.operator, self.fresh, compute, tasks, access)
+        if tasks is not None and budget is not None:
+            add_model_task_routes(self.router, self.fresh, tasks, budget, access)
         if access is not None and locks is not None:
+            devices = None if hand is None else DeviceParts(self.on_site, hand, control, settings)
             add_greenhouse_routes(
-                self.router, self.operator, self.fresh, locks, access, self.device_tests
+                self.router, self.operator, self.fresh, locks, access, self.device_tests, devices
             )
             routes = (self.router, self.operator, self.fresh, operators, locks, workflow.store)
             add_admin_routes(*routes, access)
@@ -580,12 +584,7 @@ class Workbench:
 
         @router.post("/manual/{channel}")
         async def manual(channel: Channel, body: ManualWrite, actor: Operator):
-            try:
-                check_level(channel, body.level)
-            except ValueError as error:
-                low, high = LEVEL_RANGES[channel]
-                params = {"channel": channel.value, "level": body.level, "min": low, "max": high}
-                raise rejected(str(error), reason="level_out_of_range", params=params) from error
+            checked_level(channel, body.level)
             if channel is Channel.PUMP and body.level != 0:
                 raise Denied(
                     "pump_on_forbidden",
@@ -779,6 +778,7 @@ def create_workbench(
     notes: DeviceNotes | None = None,
     guide: GuideServices | None = None,
     tests: DeviceTests | None = None,
+    hand: HandControl | None = None,
 ) -> APIRouter:
     """The ``/wb`` router. ``alerts`` adds the alert list and mark-as-read routes when given;
     ``tasks`` and ``budget`` together add the call budget and research goal routes; ``runner``
@@ -787,6 +787,5 @@ def create_workbench(
     the goal routes) records each goal and adds the project conversation read."""
     args = (workflow, control, archive, operators, settings, role_tokens)
     more = (alerts, tasks, budget, runner, holdout, compute, conversation)
-    return Workbench(
-        *args, *more, access=access, locks=locks, notes=notes, guide=guide, tests=tests
-    ).router
+    users = {"access": access, "locks": locks, "tests": tests, "hand": hand}
+    return Workbench(*args, *more, notes=notes, guide=guide, **users).router

@@ -17,8 +17,8 @@ from growbridge.agents.tools import (
 from growbridge.ports import Denied
 
 
-def test_role_tools_cover_exactly_the_four_model_roles():
-    assert set(ROLE_TOOLS) == {"orchestrator", "planner", "researcher", "auditor"}
+def test_role_tools_cover_exactly_the_five_model_roles():
+    assert set(ROLE_TOOLS) == {"orchestrator", "planner", "researcher", "auditor", "literature"}
 
 
 def test_no_role_can_ever_hold_a_control_tool():
@@ -177,6 +177,17 @@ def test_restricted_schemas_drop_sandbox_and_write_tools():
     assert [s["name"] for s in toolset.schemas(restricted=True)] == ["get_project_state"]
 
 
+def test_a_quarantined_write_stays_visible_after_a_web_read():
+    registry = [
+        make_tool("create_research_task", writes=True),
+        make_tool("delegate_task", writes=True, quarantined_write=True),
+        make_tool("get_task_status", sandbox=True),
+        make_tool("get_project_state"),
+    ]
+    names = {s["name"] for s in build_toolset("orchestrator", registry).schemas(restricted=True)}
+    assert names == {"delegate_task", "get_project_state"}
+
+
 async def test_call_valid_input_returns_serialised_result():
     toolset = build_toolset("orchestrator", [make_tool("get_project_state")])
     out = await toolset.call("get_project_state", {"text": "ab", "count": 2})
@@ -281,8 +292,8 @@ def test_a_handler_error_or_a_result_is_no_gate_refusal():
 
 
 def test_reads_web_flag_is_exposed():
-    toolset = build_toolset("planner", [make_tool("search_and_verify_sources", reads_web=True)])
-    assert toolset.reads_web("search_and_verify_sources") is True
+    toolset = build_toolset("literature", [make_tool("search_web", reads_web=True)])
+    assert toolset.reads_web("search_web") is True
     assert toolset.reads_web("nonexistent") is False
 
 

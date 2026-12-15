@@ -69,16 +69,19 @@ class Env:
     def tools(self, deps: Deps | None = None):
         return build_role_tools(deps or self.deps)
 
-    def dispatcher(self, client, deps: Deps | None = None, budget=None, trace=None) -> Dispatcher:
+    def dispatcher(
+        self, client, deps: Deps | None = None, budget=None, trace=None, tools=None
+    ) -> Dispatcher:
         return Dispatcher(
             client,
             self.roles,
-            self.tools(deps),
+            self.tools(deps) if tools is None else tools,
             self.tasks,
             budget or self.budget,
             self.clock,
             self.db,
             trace=trace,
+            archive=self.archive,
         )
 
     async def invoke(self, role: str, name: str, deps: Deps | None = None, /, **fields):

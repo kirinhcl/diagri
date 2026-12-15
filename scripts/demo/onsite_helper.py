@@ -11,7 +11,7 @@ records each manual-task occurrence as done when it falls due:
   occurrence, so the frozen data window really holds the planned daily measurements.
 
 Every note and every measurement's ``method`` says the values come from this simulation. The
-plants are simulated; the values are a seeded growth curve, not lettuce data.
+plants are simulated; the values are a seeded growth curve, not plant data.
 """
 
 import argparse
@@ -26,9 +26,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-BASE = "http://localhost:8770"
+from growbridge.vocab import load_catalog, packaged_text
+
+BASE = "http://localhost:8770"  # dev_workbench.py's on-site entry; --base for another address
 SECRET_VARIABLE = "GROWBRIDGE_DEV_SECRET"  # the same secret dev_workbench.py signs `dev` in with
-HEADERS = {"Origin": BASE, "X-GrowBridge-UI": "1", "Content-Type": "application/json"}
+HEADERS = {"X-GrowBridge-UI": "1", "Content-Type": "application/json"}  # plus Origin, per client
 POLL_SECONDS = 0.2
 STAGE_SCAN_SECONDS = 2.0
 PLANTS = 6
@@ -37,14 +39,29 @@ NOTE = "demo helper: simulated person on site"
 WATER_NOTE = "watered by hand (demo helper; planned pump runs are not used under fast-forward)"
 METHOD = "top-view image (simulated)"
 METRIC = "canopy_area_growth"
-UNIT = "cm2/day"
+
+
+def catalog_unit(metric: str) -> str:
+    """The unit the workbench stores ``metric`` in, from the packaged catalog. Never copied: a
+    copied "cm2/day" outlived the catalog's move to "cm2/d", and every measurement was refused."""
+    entry = load_catalog(packaged_text()).get(metric)
+    if entry is None:
+        raise SystemExit(f"the packaged variable catalog has no {metric!r}: update METRIC")
+    return entry.unit
+
+
+UNIT = catalog_unit(METRIC)
 BATCH = "batch-1"
 LAYOUT = "layout-1"
 DAY_SECONDS = 86400.0
 
 
 class Client:
-    def __init__(self, secret: str):
+    def __init__(self, secret: str, base: str = BASE):
+        """Signs in at ``base``, the workbench address as a browser would open it: the workbench
+        accepts a write only when its Origin names that very address."""
+        self.base = base.rstrip("/")
+        self.headers = {**HEADERS, "Origin": self.base}
         self.jar = http.cookiejar.CookieJar()
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self.post("/wb/login", {"name": "dev", "secret": secret})
@@ -59,11 +76,11 @@ class Client:
             raise RuntimeError(message) from error
 
     def get(self, path: str) -> dict:
-        return self._send(urllib.request.Request(BASE + path))
+        return self._send(urllib.request.Request(self.base + path))
 
     def post(self, path: str, body: dict) -> dict:
         data = json.dumps(body).encode()
-        return self._send(urllib.request.Request(BASE + path, data=data, headers=HEADERS))
+        return self._send(urllib.request.Request(self.base + path, data=data, headers=self.headers))
 
 
 def running_stages(client: Client) -> list[str]:
@@ -80,7 +97,7 @@ def running_stages(client: Client) -> list[str]:
 
 
 def growth_value(rng: random.Random, plant_factor: float, day: float) -> float:
-    """Daily canopy growth (cm2/day) of a young lettuce under 70 % light: rises with leaf area."""
+    """Daily canopy growth (in UNIT) of a simulated young plant: rises with leaf area."""
     rate = 3.0 * math.exp(0.1 * day)
     return round(rate * plant_factor * rng.gauss(1.0, 0.05), 2)
 
@@ -174,12 +191,15 @@ class Helper:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--log", type=Path, required=True, help="JSONL file, one line per record")
+    parser.add_argument(
+        "--base", default=BASE, help=f"workbench address as a browser opens it (default {BASE})"
+    )
     args = parser.parse_args()
     secret = os.environ.get(SECRET_VARIABLE, "")
     if not secret:
         print(f"{SECRET_VARIABLE} must be set (the dev operator's secret)", file=sys.stderr)
         return 2
-    client = Client(secret)
+    client = Client(secret, args.base)
     print("helper: signed in; watching running stages", flush=True)
     try:
         Helper(client, args.log).run()

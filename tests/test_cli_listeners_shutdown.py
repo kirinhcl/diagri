@@ -1,0 +1,220 @@
+"""``serve`` stops within systemd's stop timeout, and drains the on-site listener first.
+
+systemd sends SIGTERM and kills the service ``TimeoutStopSec`` later (30 s in
+``scripts/install_linux.py``, 45 s in ``scripts/bootstrap_split.py``). In that time uvicorn drains
+the listeners' requests, then the lifespan shutdown runs the shutdown hook (it ends an automatic
+irrigation in flight, so its pump-off goes out) and stops the bridge. Every part has a bound, so a
+request that never ends cannot keep the hook from running; and the on-site listener is drained
+before the lifespan shutdown, so none of its requests still runs when the bridge stops.
+"""
+
+import asyncio
+import logging
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+from growbridge import cli, runtime_auto
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICE_SCRIPTS = ("scripts/install_linux.py", "scripts/bootstrap_split.py")
+LIMIT = 20.0  # real seconds for the subprocess to start or stop
+STOP_MARGIN = 5.0  # what the budgets leave for bridge.stop and runtime.stop
+
+SERVED = r"""
+import asyncio
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+
+from growbridge import cli
+
+log = Path(sys.argv[1])
+cli.GRACEFUL_SHUTDOWN_SECONDS = 1  # a request that never ends costs this test one second
+
+
+def note(text):
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+
+
+@asynccontextmanager
+async def lifespan(app):  # as create_app's: the hook, then the bridge stops
+    note("bridge started")
+    yield
+    note("hook ran")
+    note("bridge stopped")
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/slow")
+async def slow():
+    note("slow request started")
+    await asyncio.sleep(0.5)
+    note("slow request answered")
+    return {}
+
+
+@app.get("/hang")
+async def hang():
+    note("hanging request started")
+    await asyncio.Event().wait()
+
+
+settings = SimpleNamespace(port=int(sys.argv[2]), lan_bind="127.0.0.1", lan_port=int(sys.argv[3]))
+asyncio.run(cli._serve_listeners(app, settings))
+"""
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def listening(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def lines(log: Path) -> list[str]:
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+def request_in_flight(port: int, path: str) -> threading.Thread:
+    def ask():
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=LIMIT).read()
+        except OSError:
+            pass  # a request cut off at the stop
+
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    return asking
+
+
+def stopped_while(tmp_path, path: str, on_site: bool) -> list[str]:
+    """Serve both listeners, have ``path`` in flight on one of them, send SIGTERM: the order."""
+    log, port, lan_port = tmp_path / "order.log", free_port(), free_port()
+    args = [sys.executable, "-c", SERVED, str(log), str(port), str(lan_port)]
+    served = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + LIMIT
+        while not (listening(port) and listening(lan_port)):
+            assert served.poll() is None, served.stderr.read().decode()
+            assert time.monotonic() < deadline, "the listeners did not start"
+            time.sleep(0.05)
+        asking = request_in_flight(lan_port if on_site else port, path)
+        while not any(line.endswith("request started") for line in lines(log)):
+            assert time.monotonic() < deadline, "the request did not start"
+            time.sleep(0.01)
+
+        served.send_signal(signal.SIGTERM)  # what systemd sends on stop and restart
+        served.wait(timeout=LIMIT)
+        asking.join(timeout=LIMIT)
+    finally:
+        if served.poll() is None:
+            served.kill()
+            served.wait()
+    return lines(log)
+
+
+def test_an_on_site_request_is_answered_before_the_bridge_stops(tmp_path):
+    order = stopped_while(tmp_path, "/slow", on_site=True)
+
+    assert order == [
+        "bridge started",
+        "slow request started",
+        "slow request answered",
+        "hook ran",
+        "bridge stopped",
+    ]
+
+
+def test_a_request_that_never_ends_does_not_keep_the_hook_from_running(tmp_path):
+    order = stopped_while(tmp_path, "/hang", on_site=False)
+
+    assert order == ["bridge started", "hanging request started", "hook ran", "bridge stopped"]
+
+
+def test_a_hook_that_does_not_finish_in_its_budget_gives_way_to_the_bridge_stop(
+    monkeypatch, caplog
+):
+    class Irrigation:  # ending the run in flight never returns: the device does not answer
+        async def stop(self) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime_auto, "SHUTDOWN_HOOK_SECONDS", 0.05)
+    runtime = SimpleNamespace(_auto_irrigation=Irrigation(), control=Control(irrigating=False))
+    hook = runtime_auto.before_bridge_closes(runtime)
+
+    async def bounded() -> None:
+        await asyncio.wait_for(hook(), timeout=LIMIT / 4)
+
+    with caplog.at_level(logging.ERROR, logger="growbridge.runtime_auto"):
+        asyncio.run(bounded())
+
+    assert "pump may still be on" in caplog.text
+
+
+class Control:
+    def __init__(self, irrigating: bool):
+        self.running = irrigating
+
+    def irrigating(self) -> bool:
+        return self.running
+
+
+def test_the_hook_lets_a_cancelled_run_switch_the_pump_off_before_the_bridge_stops():
+    """uvicorn cancels the requests still open after its drain and does not wait for them: a
+    person's irrigation request is then switching the pump off, over the bridge still open."""
+    order: list[str] = []
+    control = Control(irrigating=True)
+    hook = runtime_auto.before_bridge_closes(SimpleNamespace(control=control))
+
+    async def pump_off_of_the_cancelled_run() -> None:
+        await asyncio.sleep(0.05)
+        order.append("pump off confirmed")
+        control.running = False
+
+    async def stopping() -> None:
+        finishing = asyncio.create_task(pump_off_of_the_cancelled_run())
+        await asyncio.wait_for(hook(), timeout=LIMIT / 4)
+        order.append("hook done: the bridge stops next")
+        await finishing
+
+    asyncio.run(stopping())
+
+    assert order == ["pump off confirmed", "hook done: the bridge stops next"]
+
+
+def stop_timeouts() -> list[int]:
+    found = []
+    for script in SERVICE_SCRIPTS:
+        text = (ROOT / script).read_text(encoding="utf-8")
+        found += [int(seconds) for seconds in re.findall(r"TimeoutStopSec=(\d+)", text)]
+    return found
+
+
+def test_the_stop_fits_in_the_services_stop_timeout():
+    timeouts = stop_timeouts()
+    # the on-site listener drains, then the loopback one, then the hook runs
+    worst = 2 * cli.GRACEFUL_SHUTDOWN_SECONDS + runtime_auto.SHUTDOWN_HOOK_SECONDS
+
+    assert len(timeouts) == len(SERVICE_SCRIPTS)
+    assert worst + STOP_MARGIN <= min(timeouts)

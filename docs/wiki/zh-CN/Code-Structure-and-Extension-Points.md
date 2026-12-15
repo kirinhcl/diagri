@@ -35,7 +35,7 @@
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
 | [`planning/`](../../../src/growbridge/planning) | 纯函数：`design.py` 做实验设计检查，`validate.py` 做运行单校验。 |
 | [`research/`](../../../src/growbridge/research) | 分析库：统计方法、确认性分析的关口、`HoldoutRegistry`、报告发布和代码沙箱。 |
-| [`agents/`](../../../src/growbridge/agents) | 四个模型角色：提示词在 `roles.py`，工具注册表在 `tools.py`，工具处理函数在 `handlers*.py`，此外还有 Agent 循环、`Dispatcher`、`CallBudget`，以及 `llm.py` 里的模型客户端。 |
+| [`agents/`](../../../src/growbridge/agents) | 五个模型角色：提示词在 `roles.py`，工具注册表在 `tools.py`，工具处理函数在 `handlers*.py`，此外还有 Agent 循环、`Dispatcher`、`CallBudget`，以及 `llm.py` 里的模型客户端。 |
 | [`compute/`](../../../src/growbridge/compute) | `ComputeService`：额度检查和作业跟踪。`ComputeBackend` 协议。`FirecrestBackend`，没有对 CSC 验证过。 |
 | [`workbench/`](../../../src/growbridge/workbench) | 操作员使用的 HTTP 路由，都在 `/wb` 下：会话、阶段控制、人工写入和读取在 `api.py`，发起和掌控一轮研究在 `rounds.py`；控制台的读取路由（待办、项目、读数、测量、历史、安全配置）在 `reads.py`。`auth.py` 里是操作员凭据、会话和入口的判定。 |
 | [`sim/`](../../../src/growbridge/sim) | 模拟器和测试数据，测试和 `growbridge simulate` 都用它。 |
@@ -142,11 +142,11 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 其他平台的沙箱
 
 - **文件。** [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py)。
-- **契约。** `Sandbox` 协议：`run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`。子进程不能联网，对快照只读，只能写 `out_dir`，环境变量是空的。
-- **装配。** 选择后端的函数有两个：同一文件里的 `make_sandbox`，和 `runtime.py` 里的 `make_runtime_sandbox`。两者在没有可用后端时都退回 `RefusingSandbox`，也就是什么都不运行。这个兜底要保留。
-- **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里仅在 macOS 上运行的那些测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止。
+- **契约。** `Sandbox` 协议：`run(script, snapshot_dir, out_dir, timeout) -> SandboxResult`。子进程不能联网，对快照只读，只能写 `out_dir`，环境变量是空的，也没有标准输入。两个后端都通过 `execute_captured` 运行它，每个输出流最多保留 1 MiB（开头和结尾），运行结束后再把脚本留在 `out_dir` 里的链接和特殊文件全部删掉，并在 stderr 里注明。`run` 返回时 `out_dir` 已经不会再变：在 macOS 上脚本不能启动其他进程，在 Linux 上 `run` 会等到沙箱的 PID 命名空间结束。如果无法确认这一点，它会删除 `out_dir`，过程中不跟随任何链接（删除失败时，剩下的内容以 `<out_dir>.unsafe` 的名字锁住，权限为 000），并抛出 `UnsafeOutput`，运行器把这次运行记为失败。
+- **装配。** 同一文件里的 `make_sandbox` 选择后端；`runtime.py` 里的 `make_runtime_sandbox` 带着运行时的禁读列表调用它。没有可用后端时返回 `RefusingSandbox`，也就是什么都不运行。这个兜底要保留。
+- **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 macOS 测试和 [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 Linux 测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止。
 
-目前只有 macOS 有可用的后端（`SeatbeltSandbox`）。在 Linux 上，包括树莓派，分析脚本会被拒绝执行。
+现在有两个后端：macOS 上的 `SeatbeltSandbox` 和 Linux 上的 `BubblewrapSandbox`。Linux 后端需要 `/usr/bin/bwrap`、`/usr/bin/prlimit` 和 `/usr/bin/systemd-run`，每个脚本都在一个临时的用户 scope 里运行，它的 cgroup 限制内存（4 GiB，不用交换区）和进程加线程数（256）；每个进程先用一个探测脚本证明自己确实隔离，并且 cgroup 正好在两个上限处拦住探测脚本，而不只是在某处拦住它；做不到时分析脚本会被拒绝，日志里写明原因。解释器所在的安装目录以只读方式挂载；通往解释器的路上若有符号链接不在任何挂载里，会在沙箱里照原样重建。例如 uv 虚拟环境的 `.python/cpython-3.12-<platform>` 指向带完整版本号的目录。没有这个链接，虚拟环境的 `python` 在沙箱里根本启动不了，探测也就会拒绝这个后端。
 
 ### 新增控制台页面
 
@@ -171,7 +171,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 1. **研究目标的网页或命令。** 入口已经有了，是 [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py) 里的工作台路由。它们调用 `WorkflowService` 的 `create_project`、`save_protocol`、`create_round`，调用 `CallBudget.set`，并用 `TaskBoard.create` 建立第一个编排任务。这些路由和只读路由之上是 `/workbench` 的操作员控制台，没有 CLI 命令；还有少数几类读取没有路由，[运行一轮研究](Run-a-Research-Round.md)里列了出来。新路由加在 `rounds.py` 或 `api.py` 里，挂在工作台的 `operator` 或 `fresh` 依赖后面。它在 [`tests/workbench/`](../../../tests/workbench/) 里的测试要证明：角色令牌、没有会话、别处来的 Origin、另一个入口的会话，都会被拒绝。
 2. **计算后端。** 见上文：`serve` 没有传 `compute_backend`。
 3. **心跳端点。** `build_runtime` 的 `heartbeats` 参数接受一对 `Heartbeat` 对象。`serve` 在 [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) 里根据 `GROWBRIDGE_HEARTBEAT_HOST_URL` 和 `GROWBRIDGE_HEARTBEAT_RUN_URL` 构造它们：两个都设或者都不设。想换一个监控服务，就在那里构造一对新的 `Heartbeat`。
-4. **搜索后端。** `runtime_agents.py` 的 `role_tools` 传的是 `search=None`，所以计划 Agent 的两个联网工具 `lookup_crop_conditions` 和 `search_and_verify_sources` 会被拒绝。
+4. **别的文献来源。** 文献 Agent 的后端在 [`literature/backends.py`](../../../src/growbridge/literature/backends.py) 里构建（`build_backends`：OpenAlex 查论文、Anthropic 的网页搜索工具、抓取器），再由 `runtime_agents.py` 的 `role_tools` 通过 `Deps.literature` 交给工具，同时交给工具的还有来源存档（`Deps.sources`，即 `<data_dir>/sources`）和 `literature_limits`。新增来源，就是在那里加一个后端，再在 `agents/handlers_literature.py` 里加一个工具；这个工具必须列进 `ROLE_TOOLS`，以及文档和工作台各自维护的那几张表。只有 `propose_evidence_card` 和 `report_no_sources` 可以标为 `quarantined_write`。
 
 完整的清单在[状态与已知限制](Status-and-Known-Limitations.md)。
 

@@ -19,7 +19,7 @@ This page is for an operator whose stage has stopped doing what the run sheet sa
 
 How to send workbench requests is in [Run a research round](Run-a-Research-Round.md).
 
-**The reason for a pause is in an alert.** A stage that is paused or put into the recovery check by the system raises the alert `stage_waiting`, and the alert is sent on the configured channels. Its message names the stage, the state, the event and what the event carried, for example:
+**The reason for a pause is in an alert.** A stage that is paused or put into the recovery check by the system raises the alert `stage_waiting`, and the alert is sent on the configured channels. A pause that ends by itself (an outage, stale readings or a restart) raises `auto_resume_pending` instead, and `stage_waiting` only once it reached its longest wait. Its message names the stage, the state, the event and what the event carried, for example:
 
 ```text
 Stage STAGE_ID is paused after external_change: {"differences": [{"actual": 5, "channel": "light", "expected": 60, "field": "level"}]}
@@ -39,14 +39,15 @@ Event names are the values of `StageEventKind` in [`ports.py`](../../../src/grow
 
 ## What every pause has in common
 
-When the system pauses a `running` stage, it revokes the stage write right and voids its queued writes. The stage keeps its care write right, so care rules go on, and protection rules go on. Nothing resumes by itself.
+When the system pauses a `running` stage, it revokes the stage write right and voids its queued writes. The stage keeps its care write right, so care rules go on, and protection rules go on. A pause caused by an outage, stale readings or a restart ends by itself once the device has been reachable for a stable window (see "BLE disconnect during a running stage"); every other pause waits for an operator.
 
 To continue, send `POST /wb/stages/STAGE_ID/resume` after a re-authentication. Resume is refused when:
 
 | Code and message | What to do |
 | --- | --- |
 | `state`, `actions with unknown results must be settled first` | See "A write with result unknown". |
-| `state`, `device differs from the run sheet: ...` | Take over and hand back: `POST .../takeover`, then `POST .../handback`. The answer lists the differences and the executor then brings the channels back to the run sheet. See [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md). |
+| `controls_disabled` | Device control is switched off and the run sheet writes. See "Device control switched off". |
+| `state`, `device differs from the run sheet: ...` | Only for a pause that an outage, stale readings or a restart did not cause (for example `external_change` or an operator pause); after an outage, stale readings or a restart, resume puts the channels back and records the intervention `realigned`, also once the pause reached `max_wait_expired`. Take over and hand back: `POST .../takeover`, then `POST .../handback`. The answer lists the differences and the executor then brings the channels back to the run sheet. See [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md). |
 | `interlock` | See "Pump-off unconfirmed". |
 | `approval_invalid` | The approval no longer fits. When only the device capabilities changed (`capabilities_changed` with `renewable` true), resume or hand back the stage and confirm the renewal in the dialog: the same run sheet gets a new approval (password needed recently). For any other reason (run sheet, target, recovery number) a started stage cannot be approved again, and switching its run sheet has **no route**; the only request left for the stage is `stop`. Then choose `redo` with `POST /wb/rounds/ROUND_ID/choice` and file a new run sheet, or abort the round; see [Run a research round](Run-a-Research-Round.md). |
 | `not_connected` | The device state cannot be read. Wait for the link. |
@@ -59,7 +60,7 @@ A stage paused longer than the run sheet's `max_wait_seconds` gets the event `ma
 
 **The system has.** Reconnected by itself, without replaying any command. Written nothing for the stage while offline. On the first tick with the link back, checked four things: a level change in the run sheet fell inside the outage (`due_action`), the device differs from what was applied or cannot be read (`device_differs`), a write has an unknown result (`unknown_result`), the outage was longer than the run sheet's `sampling.max_gap_seconds` (`gap_too_long`). Any one of them pauses the stage. None: the gap is recorded and the stage continues.
 
-**You do.** Nothing if the stage is `running`. If it is `paused`, check the device and resume. If the link does not come back, check the AC5 and the distance to it on site. The device is told nothing while the link is down, so it keeps its last settings.
+**You do.** Nothing if the stage is `running`. If it is `paused` with `disconnect_affects`, the system resumes it by itself once device control is on (when the run sheet writes to the device) and automatic irrigation is on (when the run sheet has an automatic irrigation), the link is connected, readings are fresh, the pump interlock is clear, the server clock has not stepped, the device state is readable and nothing is unsettled, and this has held for the run sheet's `sampling.interval_seconds` (checks on the device at most every 30 seconds). A switch that is off is named in the pause notice instead of a promised resume (code `auto_resume_blocked`): switch it on in the local configuration and restart the service, or resume by hand. It puts back any channel that differs from the run sheet and records an `outage_realign` intervention. You see the info alerts `auto_resume_pending` and then `auto_resumed`. To keep the stage paused, take it over. If the longest wait (`max_wait_seconds`) runs out first, the critical alert `auto_resume_expired` names the condition that failed last; check the device and resume by hand. If the link does not come back, check the AC5 and the distance to it on site. The device is told nothing while the link is down, so it keeps its last settings.
 
 ## Readings stale
 
@@ -67,11 +68,11 @@ A stage paused longer than the run sheet's `max_wait_seconds` gets the event `ma
 
 **The system has.** Found no valid reading for longer than the run sheet's `sampling.max_gap_seconds`, and paused the stage.
 
-**You do.** Check that `growbridge status` shows current sensor values, and check the sensor on site. Resume only once readings are fresh: otherwise the stage is paused again on the next tick.
+**You do.** Check that `growbridge status` shows current sensor values, and check the sensor on site. A stage paused for stale readings resumes by itself once the conditions have held for the stable window, as after an outage. If you resume by hand, do it only once readings are fresh: otherwise the stage is paused again on the next tick.
 
 ## Device state unreadable while connected
 
-**You see.** The stage is `paused` with the event `readings_stale`. The `stage_waiting` alert and the `wf_history` row carry `"reason": "state_unreadable"`; in `wf_events` the event id contains `state-unreadable`.
+**You see.** The stage is `paused` with the event `readings_stale`, and the alert `auto_resume_pending` (the pause may end by itself; `stage_waiting` only after its longest wait). The `wf_history` row carries `"reason": "state_unreadable"`; in `wf_events` the event id contains `state-unreadable`.
 
 **The system has.** Kept the link and fresh readings, but failed to read the device state (levels and modes) back. A failure shorter than `sampling.max_gap_seconds` is tolerated and the schedule continues; any successful read restarts the count. Once the failure outlasted the limit, the executor reported it and the stage was paused. A protection level that cannot be read back is sent again, at most every 30 seconds. After an outage, an unreadable state counts as a difference and gives `disconnect_affects` instead.
 
@@ -109,6 +110,14 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You do.** Decide whether the change should stay. To return to the run sheet, take over and hand back; the handback answer lists the differences, and `{"accept_as_intervention": true}` records them. The executor's next writes also put the channel back into manual mode on the device. If writes keep failing, check the device and its wiring before you resume.
 
+## An exhaust level the controller does not hold
+
+**You see.** A write of the exhaust at a low level (for example 20) fails with "read-back level differs from 20", the device shows 25, and the stage is `paused` with `external_change`. Or, with `exhaust_min_level` set, the run-sheet check reports `level_below_minimum`, a write is refused with `scope` (`level_below_minimum`), or startup refuses the idle exhaust.
+
+**The system has.** The SF-GGS-PS5 runs its blower at 25 when it is written 1 to 24 (seen on 2026-12-07; 25, 35 and 40 to 100 read back exactly). Without `exhaust_min_level` DiAGRI does not know this: the write is sent, the read-back shows 25 and the executor pauses. With it, such a level is blocked in the run sheet and refused before anything is sent; 0 (off) is always allowed.
+
+**You do.** Set `exhaust_min_level = 25` in the [configuration](Configuration-Reference.md) and restart, after changing any idle exhaust between 1 and 24 to 0 or 25. Check the approved safety rules too: a rule that sets the exhaust between 1 and 24 raises `safety_below_minimum` and its protection would be refused, so approve a corrected set (a new set with such a rule is refused). Plan the exhaust at 0 or from 25. A stage approved before needs a renewed approval, which is refused while its run sheet still sets the exhaust below 25: stop it and file a run sheet with 0 or 25 and more (`redo`). A stage that already paused this way without the setting: take over and hand back; the executor writes the run sheet's current level, so a stage still at the low step pauses again.
+
 ## Clock anomaly
 
 **You see.** The stage is `paused` with the event `clock_anomaly`.
@@ -121,9 +130,17 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You see.** After `serve` starts, every stage that was `pending_review`, `running`, `paused` or `manual` is in `recovery_check`, with `prior_state` set and no write rights.
 
-**The system has.** Revoked every write right. Marked writes that may have been sent as `unknown`, without sending them again, and voided queued ones. Asked the transport to confirm that the old write path is stopped. Set the interlock if a pump action is unsettled. Kept the approvals. On every tick it tries to leave the recovery check, which needs: the old write path confirmed stopped, no interlock, no unknown action left after a read-back and, for a stage that was `running` or `paused`, a device that matches the run sheet. Care rules run again once the old write path is confirmed stopped and no interlock is set, except for a stage that was `manual`.
+**The system has.** Revoked every write right. Marked writes that may have been sent as `unknown`, without sending them again, and voided queued ones. Asked the transport to confirm that the old write path is stopped. Set the interlock if a pump action is unsettled. Kept the approvals. On every tick it tries to leave the recovery check, which needs: the old write path confirmed stopped, no interlock, no unknown action left after a read-back and, for a stage that was `running` or `paused`, a device state that can be read and, when the recovery was started by the restart, no further condition on what it shows (a device that differs is put back when the stage resumes). A recovery started by an unconfirmed pump-off, an unconfirmed transport, unconfirmed end actions or a recovery-number change still needs a device that matches the run sheet. Care rules run again once the old write path is confirmed stopped and no interlock is set, except for a stage that was `manual`.
 
-**You do.** Read the stage. A stage that was `running` or `paused` comes out as `paused`: resume it. One that was `manual` comes out as `manual` with a new manual right. One that was `pending_review` comes out as `pending_review`: approve and start it as usual. If the stage stays in `recovery_check`, one condition fails: go to the device, check it, and send the on-site check. Your session survives a restart.
+**You do.** Read the stage. A stage that was `running` or `paused` comes out as `paused`, and when the restart caused the pause it resumes by itself after the stable window (alerts `auto_resume_pending`, `auto_resumed`). If you want it to stay paused, take it over; otherwise you can resume it yourself. One that was `manual` comes out as `manual` with a new manual right. One that was `pending_review` comes out as `pending_review`: approve and start it as usual. If the stage stays in `recovery_check`, one condition fails: go to the device, check it, and send the on-site check. Your session survives a restart.
+
+## Device control switched off
+
+**You see.** Start, resume and handback are refused with `controls_disabled` when the run sheet writes to the device (a run sheet that only observes still starts). A refused handback leaves the stage in `manual`. A running stage that is refused again and again raises the critical alert `write_refused` (one per stage, channel and reason). After a restart, a stage in `recovery_check` that was `running`, `paused` or `manual` and whose run sheet writes raises `write_refused` at once, with the key `STAGE_ID:startup:controls_disabled`. While control is off, a pause that would end by itself stays paused (the condition `controls` fails).
+
+**The system has.** Written nothing to the device. The other persistent refusals (`storage_guard`, `readback_failing`, `right_invalid`, `scope`, `host_unregistered`) raise the same alert; short ones (a link down, an interlock, stale readings) do not.
+
+**You do.** Set `controls_enabled = true` in the configuration (or start with `--enable-controls`) and restart. The alert for a channel closes when that channel is written again or the stage is no longer running; the startup alert closes at the next start with control on. Then resume or hand back.
 
 ## Restore from backup or a new write host
 
@@ -175,9 +192,38 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 
 Settling marks the attempt `failed` and removes its remote directory. A larger limit needs a new template version with a higher `max_storage_gb`.
 
+## A fetch was refused
+
+**You see.** A literature task ended `needs_attention` with the reason "ended without proposing an evidence card or reporting that no sources were found", or its trace shows `fetch_source` answering with a denial that names a reason. The literature agent reads a page only through `fetch_source`, and a refused fetch archives nothing.
+
+**The system has.** Every refusal names its reason (the `reason` of the denial, registered in [`denial_codes.py`](../../../src/growbridge/denial_codes.py), with a text in the workbench in both languages). A run goes on after a refusal and may try another source. Because a web server can write words even within a host name or a media type, a refusal repeats a host only when it is the host of the address the agent passed (a host that a redirect chose is shown as `redirect`) and a content type only from a fixed list of common types; anything else is shown as `unrecognised`.
+
+| Reason | Meaning | What you can do |
+| --- | --- | --- |
+| `scheme_not_allowed` | The address is not `http` or `https`, or it carries a user name or password. | Nothing: this is never fetched. Ask for a task on another source. |
+| `host_not_resolved` | The host name did not resolve to any address. | Check the spelling; the site may be down or the name wrong. Try again later. |
+| `address_not_public` | The host, or a redirect, resolves to an address that is not public (private, loopback, link-local and similar). | Nothing, by design: the server never fetches an internal address. |
+| `http_status` | The final answer was not 200; `status` gives the code. | A 404 or 403 means the page is gone or closed to programs. Use another source; a 5xx may pass. |
+| `too_many_redirects` | More than 5 redirects. | Find the page's final address and name it in the task. |
+| `content_type_not_allowed` | The page is not HTML, plain text or PDF. | Find a text or PDF version of the source. |
+| `source_too_large` | The page or file is over the size limit (`max_source_bytes`, 20 MB by default). | Raise the limit in `[literature_limits]`, or use a shorter source. |
+| `fetch_timeout` | The server did not answer in time. | Try again later. |
+| `fetch_failed` | Any other failure of the fetch: a malformed address, a redirect without a target, a compressed answer that is broken or of an unsupported kind, a connection that failed. | Try again; if it repeats, the page cannot be fetched this way. |
+| `no_readable_text` | The page held no text that could be read (an empty page, a page that needs a script, a scanned PDF). | Use another source or a text version. |
+| `pdf_unreadable` | The PDF could not be read: damaged, encrypted, too complex, or its text extraction hit the time or memory cap of its child process. | Use another source. |
+| `literature_run_limit` | The run already made its `fetches_per_run` fetches (15) or `web_searches_per_run` searches (5); `tool` and `limit` say which. | Raise the limit in `[literature_limits]`, or ask for a narrower task. |
+| `page_out_of_range` | `read_source` asked for a page after the last (`pages` is the count). | Nothing: the agent reads again. |
+| `source_not_read_in_run` | A card or `read_source` named a source this run did not read. | Nothing: the agent must fetch or search first. |
+| `source_file_missing` | A source file a card rests on (or `read_source` needs) is missing from `sources/`, damaged or unreadable; the denial names its `sha256`. Raised when a card is proposed and by the workbench source download. | Restore `sources/` from where it was copied. The database keeps the sha256, so you can tell which file is the one. |
+| `source_backend_failed` | A paper or web search failed (OpenAlex or the web search tool; `backend` says which). Not a fetch refusal. | Check that the server reaches the service, then try again. |
+
+If every tool answers `unavailable`, the service is not set up: `literature_search` is `false`, or the source store is missing.
+
+**You do.** Read the denial in the task's trace or in the conversation, apply the row above, and start a new literature task with a better source or a different topic. Verification of what the run did propose is yours too: open the evidence page of the workbench (`/workbench`, Evidence), where a literature card shows its quote, the source address, the three checks (`quote_found`, `value_in_quote`, `doi_matches`) and a button to download the archived source (always as a file, never opened in the page), and verify the card only when the quote supports the claim. Until you do, the other roles see none of its words.
+
 ## A model run went wrong: use its trace
 
-**You see.** A model task (orchestrator, planner, researcher, auditor) ended `needs_attention`, gave a wrong answer or called a tool in a way you did not expect, and the log does not say why.
+**You see.** A model task (orchestrator, planner, researcher, auditor, literature) ended `needs_attention`, gave a wrong answer or called a tool in a way you did not expect, and the log does not say why.
 
 **The system has.** Nothing, unless `model_trace` was on. With `model_trace = true` in the configuration, each model role run writes one JSONL file, `<data_dir>/model_traces/<YYYY-MM-DD>/<task_id>-<HHMMSS>-<4 hex>.jsonl` (directories mode 0700, files mode 0600). Its first line records the run's settings, all but the `token`. A failure to write a trace never changes the run. The trace is not an archive record: see [Data, archive and traceability](Data-Archive-and-Traceability.md).
 
@@ -195,7 +241,8 @@ Settling marks the attempt `failed` and removes its remote directory. A larger l
 
 **Known limitations.**
 
-- Tools that reach outside the machine return their recorded result and their handlers do not run (`lookup_crop_conditions`, `search_and_verify_sources`, `submit_compute_job`, `get_compute_job`, `fetch_compute_artifacts`). What `submit_compute_job` and `fetch_compute_artifacts` write does not happen in a replay, so a later local step that reads their output can show a difference that is not a change in the code.
+- Tools that reach outside the machine return their recorded result and their handlers do not run (`search_papers`, `search_web`, `fetch_source`, `submit_compute_job`, `get_compute_job`, `fetch_compute_artifacts`). `read_source` is not one of them: it runs for real, against the archived sources.
+- The replay reads the original data directory's `sources/` (the configured or recorded `data_dir`), read-only, and never copies or writes it. Replay with `--data-dir` pointing at a moved or backed-up copy, or on another machine, and `sources/` is not there unless you carried it along: `read_source` then shows an `unavailable` difference that names the sha256 of the missing file (no crash, nothing written). Copy `sources/` together with the data directory. What `submit_compute_job` and `fetch_compute_artifacts` write does not happen in a replay, so a later local step that reads their output can show a difference that is not a change in the code.
 - A restored backup is not a supported source: it has no files under `archive/` and `agent_work/`.
 - The replay does not change the database contents of its source, but SQLite may create `-wal` and `-shm` side files next to a live database it reads. A pre-run copy stays byte-identical.
 
@@ -220,12 +267,19 @@ Settling marks the attempt `failed` and removes its remote directory. A larger l
 | `audit_finding` | The auditor found something a person should act on. Info or warning; it pauses nothing. The message says what. | Read the finding and the auditor's note in the project conversation, then act on the stage yourself if needed. |
 | `audit_schedule` (key `schedule`) | Scheduling the audits raised an error. The other model tasks still ran. | Read the log. Audits resume when scheduling works. |
 | `audit_task` (key `audit:stage`) | An auditor run failed or ended needing attention. Warning, one per stage: later failed audits of the same stage add to its count. It pauses nothing; stage execution is not affected. | Read the log and the task the message names, and check the SDK and credentials. It resolves when an audit of that stage ends `done`, or once the stage is no longer the active one. |
-| `stage_waiting` | The system paused a stage or put it into the recovery check. The message names the event and its detail. | Find the event in the sections above. The alert resolves when the stage leaves that state. |
+| `write_refused` (key `STAGE_ID:CHANNEL:CODE`, or `STAGE_ID:startup:controls_disabled`) | Writes to a channel keep being refused for a lasting reason: `controls_disabled`, `storage_guard`, `readback_failing`, `right_invalid`, `scope` or `host_unregistered`. Critical. | See "Device control switched off" for `controls_disabled`; for the others fix the cause named in the message. Resolves when the channel is written again or the stage is no longer running; a stage that cannot be read keeps it open. The startup alert (channel `*`) resolves at the next start with device control on; while it is open, no per-channel `controls_disabled` alert opens. |
+| `safety_below_minimum` (key `safety`) | The safety set in force has rules that set a channel below the controller's minimum, so those protection writes would be refused. Critical. | Approve a safety set whose rules use 0 or the minimum and more (see "An exhaust level the controller does not hold"). Resolves once it is in force. |
+| `auto_resume_pending` | A pause that ends by itself is waiting for its stable window. Info. When its text says it does not resume by itself (code `auto_resume_blocked`), a local switch the run sheet needs is off. | Nothing, or take the stage over to keep it paused. If a switch is named: switch it on in the local configuration and restart the service, or resume the stage yourself. Resolves when the pause ends. |
+| `auto_resumed` | The system resumed the stage and put back the channels the message names. Info. | Check the recorded `outage_realign` intervention if you care what changed. Resolves as soon as it is sent. |
+| `auto_resume_expired` | The longest wait ran out before the stage could resume by itself. The message names the condition that failed last (`link`, `readings`, `interlock`, `controls`, `clock`, `state_unreadable`, `unsettled`, `refused` or `window`). Critical. | Fix that condition, check the device and resume by hand. Resolves when the stage moves on. |
+| `stage_waiting` | The system paused a stage or put it into the recovery check, and the stage waits for a person (a pause that ends by itself raises `auto_resume_pending` instead, until its longest wait ran out). The message names the event and its detail. | Find the event in the sections above. The alert resolves when the stage leaves that state. |
 | `backup`, `backup_unconfigured` | A backup failed, or no `backup_dir` is set. | [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |
 | `notify_unconfigured` | No notification channel is configured. Alerts are recorded but not sent. | [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |
 | `monitor_unconfigured` | Neither heartbeat URL is set, so nobody is told if the host or the run stops. | Set `GROWBRIDGE_HEARTBEAT_HOST_URL` and `GROWBRIDGE_HEARTBEAT_RUN_URL`; see [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). |
 | `external_monitor` (key `host` or `run`) | A heartbeat or failure signal was not delivered. | Check the monitor URL and the network; see the same page. |
-| `model_client`, `agent_task`, `task_deadline` | Model roles are off, or a model task failed or is overdue (a failed audit is `audit_task`, above). Stage execution is not affected. | Check the SDK and credentials. There is **no route** to settle a task. |
+| `model_client` | Model roles are off. Stage execution is not affected. | Check the SDK and credentials. |
+| `task_deadline` (key = task id) | A model task was still open at its deadline, so it was moved to `needs_attention`. Warning. Audits and literature tasks have a deadline. An audit's is a day after it opens: an audit here is one whose run never finished, because the process stopped during the run or the run raised (then `audit_task`, above, says so too). A literature task's starts when its run starts and lies the literature run cap plus 50 minutes later (one hour by default); a task still in the queue has none, so a literature task here is one the process stopped during. The task that depended on it has already been released and goes ahead without its sources (its context says the dependency needs attention); a retry makes a new literature task that nothing waits on. Stage execution is not affected. | Read the log and the task the message names. It resolves at the next tick (within a second) once the task no longer waits on a person: it ended or finished, or it was moved back to `in_progress` and can still be run (it runs while model roles are on). It stays open while the task is in `needs_attention`, or moved back but never run again (the dispatcher runs a task once per trigger, and a task passes its deadline only once). Settle it with `POST /wb/tasks/TASK_ID/end` (with a reason) or `POST /wb/tasks/TASK_ID/retry`, which ends it and creates a new task with the same question and a fresh deadline (a day) that the loop runs; either way the alert closes at the next tick. A retry that passes its deadline again raises its own alert, keyed by the new task's id. |
+| `agent_task` (key = task id) | A model task other than an audit failed (code `agent_task_failed`) or ended needing attention (`agent_task_attention`). Critical. Stage execution is not affected. | Read the log and the task the message names, and check the SDK and credentials. It resolves at the next pass of the model loop once the task no longer waits on a person: it ended or finished, or it was moved back to `in_progress` and will be run again. It stays open while the task is in `needs_attention`, still `in_progress` after the run that failed, or moved back but never run again (the dispatcher runs a task once per trigger). A retry that runs and needs attention again opens a new alert. Settle a task in `needs_attention` with `POST /wb/tasks/TASK_ID/end` (with a reason) or `POST /wb/tasks/TASK_ID/retry`, which ends it and creates a new task with the same question that the loop runs; either way the alert closes at the next pass. A retry that needs attention again raises its own alert, keyed by the new task's id. |
 
 **Latched watchdog alerts.** `pump_unreadable` and `pump_watchdog` are stored again every 5 minutes for as long as their cause is there. A read mark is kept, but an alert closed by hand (resolved in the database) while the cause is still there comes back within 5 minutes as a new alert, with a new notification. Fix the cause instead; the alert then resolves by itself. See [Control and safety model](Control-and-Safety-Model.md).
 

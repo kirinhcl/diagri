@@ -83,6 +83,40 @@ def test_projects_and_project_detail(bench, operator):
     assert detail["tasks"] == []
 
 
+def _project_task(bench, task_id: str, role: str, **fields) -> ResearchTask:
+    return bench.tasks.create(
+        ResearchTask(
+            id=task_id,
+            project_id=bench.project_id,
+            question=f"question of {task_id}",
+            owner_role=role,
+            budget=Budget(max_calls=5, max_cost=1.0),
+            trigger_event_id=f"ev-{task_id}",
+            correlation_id="corr-1",
+            **fields,
+        )
+    )
+
+
+def test_project_detail_names_what_each_task_waits_for(bench, operator):
+    bench.seed_round()
+    lit = _project_task(bench, "task-lit", "literature", deadline=bench.clock.now() + 3600)
+    _project_task(bench, "task-plan", "planner", depends_on=(lit.id,))
+
+    detail = operator.get(f"/wb/projects/{bench.project_id}").json()
+
+    shown = {task["id"]: task["waiting_for"] for task in detail["tasks"]}
+    assert shown["task-plan"] == [
+        {
+            "task_id": lit.id,
+            "owner_role": "literature",
+            "state": "in_progress",
+            "deadline": lit.deadline,
+        }
+    ]
+    assert shown["task-lit"] == []
+
+
 def test_an_unknown_project_is_a_state_refusal(operator):
     response = operator.get("/wb/projects/nope")
     assert response.status_code == 409 and response.json()["detail"]["code"] == "state"
@@ -448,6 +482,17 @@ def test_capabilities_answers_level_ranges_sensors_and_the_pump_cap(bench, opera
     assert body["level_ranges"] == {c.value: list(r) for c, r in LEVEL_RANGES.items()}
     assert body["sensors"] == bench.control.capabilities().sensors
     assert body["max_pump_seconds"] == bench.settings.max_pump_seconds
+    assert body["min_running_levels"] == {}
+
+
+def test_capabilities_answer_the_controller_minimums(bench, operator):
+    from growbridge.archive.models import Channel
+
+    bench.control.min_running_levels = {Channel.EXHAUST: 25}
+
+    body = operator.get("/wb/capabilities").json()
+
+    assert body["min_running_levels"] == {"exhaust": 25}
 
 
 def test_a_review_says_whether_the_current_run_sheet_is_approved(bench, operator):

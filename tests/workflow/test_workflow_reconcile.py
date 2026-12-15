@@ -1,7 +1,7 @@
 import pytest
 
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
-from growbridge.ports import Denied, Difference
+from growbridge.ports import Denied
 from growbridge.ports import StageEventKind as Kind
 
 CARE = RightKind.CARE
@@ -148,7 +148,7 @@ async def test_stage_care_is_restored_when_recovery_is_polled(world, control):
     control.stopped = False
     await world.svc.on_restart()
     control.stopped = True
-    control.diffs = (Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0),)
+    control.unsettled = (unknown_action(world),)
     runtime = await world.svc.try_exit_recovery("stage-1")
     assert runtime.state.value == "recovery_check" and runtime.care_right is not None
 

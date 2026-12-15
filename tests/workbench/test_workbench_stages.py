@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from workbench_support import SECRET, Bench
 
+from growbridge.sim.fixtures import HIGH_LIGHT, light_day
 from growbridge.workbench.api import runtime_json
 
 STAGE_ACTIONS = ("approve", "start", "pause", "resume", "stop", "takeover", "handback")
@@ -290,6 +291,20 @@ def test_a_draft_that_skips_the_rounds_treatment_is_not_saved(checked_bench):
     found = [(item["code"], item["blocking"]) for item in response.json()["findings"]]
     assert response.status_code == 200 and ("treatment_not_applied", True) in found
     assert checked_bench.workflow.store.find_stage("stage-1") is None
+
+
+def test_the_review_says_no_measurement_task_records_the_hand_measured_variable(checked_bench):
+    checked_bench.operators.add("alice", SECRET)
+    assert checked_bench.login(checked_bench.lan).status_code == 200
+    round_id = checked_bench.seed_round()  # all three variables are "manual" in TEST_CATALOG
+    treated = checked_bench.sheet().model_copy(update={"timed_actions": light_day(HIGH_LIGHT)})
+    checked_bench.workflow.submit_run_sheet(round_id, treated, checked_bench.designer)
+
+    review = checked_bench.lan.get("/wb/stages/stage-1/run-sheet").json()
+
+    (hint,) = [item for item in review["findings"] if item["code"] == "measurement_task_missing"]
+    assert hint["blocking"] is False and review["blocking"] is False
+    assert hint["params"]["variable_ids"] == ["canopy_area_growth", "height", "yield_g"]
 
 
 def test_a_model_role_other_than_the_planner_may_not_file_a_draft(bench):
