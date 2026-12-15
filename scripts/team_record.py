@@ -6,10 +6,13 @@ Stdlib only. Every function returns new objects; nothing here mutates a task in 
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from pathlib import Path
 
 STATES: tuple[str, ...] = (
@@ -367,3 +370,94 @@ def render_board(tasks: Sequence[Task], decisions: Sequence[Decision], today: st
         lines += [f"- {d.id} {d.title}" for d in by_area[area]]
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+RECORD_FOLDERS: tuple[str, ...] = ("tasks", "decisions", "shifts")
+RECORD_FILES: dict[str, str] = {
+    "charter.md": "# 团队章程\n",
+    "inbox.md": "# 收件箱\n",
+    "asks.md": "# 待问负责人\n",
+    "board.md": "# 看板\n",
+}
+LOCK_NAME = "shift.lock"
+DEFAULT_LOCK_HOURS = 4.0
+
+
+def default_root(cwd: Path) -> Path:
+    """The team record lives in the main checkout, even when called from a worktree."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError) as exc:
+        raise RecordError(f"{cwd} is not inside a git repository") from exc
+    return Path(result.stdout.strip()).resolve().parent / ".local" / "team"
+
+
+def init_record(root: Path) -> list[Path]:
+    """Create whatever is missing under root; never overwrite. Returns what was created."""
+    created: list[Path] = []
+    for name in RECORD_FOLDERS:
+        folder = root / name
+        if not folder.is_dir():
+            folder.mkdir(parents=True)
+            created.append(folder)
+    for name, title in RECORD_FILES.items():
+        path = root / name
+        try:
+            with path.open("x", encoding="utf-8") as handle:
+                handle.write(title)
+        except FileExistsError:
+            continue
+        created.append(path)
+    return created
+
+
+def append_wish(root: Path, text: str, today: str) -> None:
+    """Add the owner's words to the inbox exactly as given."""
+    with (root / "inbox.md").open("a", encoding="utf-8") as handle:
+        handle.write(f"- {today} 「{text}」\n")
+
+
+def _lock_payload(session: str, now: datetime) -> str:
+    return json.dumps({"session": session, "started": now.isoformat()})
+
+
+def _read_lock(path: Path) -> tuple[str, datetime]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data["session"], datetime.fromisoformat(data["started"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RecordError(f"{path}: shift lock is unreadable") from exc
+
+
+def acquire_lock(
+    root: Path, session: str, now: datetime, max_hours: float = DEFAULT_LOCK_HOURS
+) -> bool:
+    """Take the shift lock. Free, own or stale locks are taken; a live foreign lock is not."""
+    path = root / LOCK_NAME
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        holder, started = _read_lock(path)
+        if holder != session and now - started <= timedelta(hours=max_hours):
+            return False
+        path.write_text(_lock_payload(session, now), encoding="utf-8")
+        return True
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(_lock_payload(session, now))
+    return True
+
+
+def release_lock(root: Path, session: str) -> None:
+    """Remove the lock if it is ours; refuse another session's lock."""
+    path = root / LOCK_NAME
+    if not path.exists():
+        return
+    holder, _ = _read_lock(path)
+    if holder != session:
+        raise RecordError(f"shift lock is held by {holder}, not {session}")
+    path.unlink()
