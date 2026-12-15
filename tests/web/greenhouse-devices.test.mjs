@@ -197,6 +197,30 @@ test("the exhaust slider sends nothing between off and the controller's minimum"
   assert.deepEqual(levels(), [25, 0]);
 });
 
+test("letting go below the minimum drops a queued level but lets the write in flight finish", async () => {
+  let release;
+  const answers = { "/greenhouses/gh-01/devices/level/exhaust": () => new Promise((resolve) => (release = resolve)) };
+  const ctx = testCtx({ lang: "en", answers });
+  const exhaust = exhaustSlider(devicesSection(ctx, ROW, withMinimum));
+  const levels = () => posts(ctx).map((call) => call.body.level);
+
+  for (const value of ["40", "50", "20"]) {
+    exhaust.value = value;
+    exhaust.dispatchEvent(new Event("change"));
+  }
+  await flush();
+  assert.deepEqual(levels(), [40]);
+  release({});
+  await flush();
+  assert.deepEqual(levels(), [40]);
+  assert.ok(ctx.api.calls.some((call) => call.method === "GET" && call.path === "/greenhouses/gh-01/devices"));
+
+  exhaust.value = "60";
+  exhaust.dispatchEvent(new Event("change"));
+  await flush();
+  assert.deepEqual(levels(), [40, 60]);
+});
+
 test("moving the exhaust slider back to a level it runs at clears the minimum note", () => {
   const element = devicesSection(testCtx({ lang: "en" }), ROW, withMinimum);
   const exhaust = exhaustSlider(element);

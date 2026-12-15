@@ -29,10 +29,11 @@ export function hasDevices(row) {
 }
 
 // One write in flight per control: a value set meanwhile waits, and only the latest one is sent.
+// drop() forgets the waiting value; the write in flight still finishes.
 export function latestOnly(send) {
   let busy = false;
   let waiting = null;
-  return async (value) => {
+  const write = async (value) => {
     waiting = { value };
     if (busy) return;
     busy = true;
@@ -47,6 +48,10 @@ export function latestOnly(send) {
       waiting = null; // a refused write drops what waited behind it
     }
   };
+  write.drop = () => {
+    waiting = null;
+  };
+  return write;
 }
 
 // The panel's state across re-reads: its writers and how many writes are under way.
@@ -171,7 +176,9 @@ function levelRow(panel, view, channel) {
   });
   slider.addEventListener("change", () => {
     const level = Number(slider.value);
-    if (!tooLow.judge(level)) panel.run(() => send(level));
+    // A held-back level replaces the choice, so a level still waiting is not sent after it.
+    if (tooLow.judge(level)) send.drop();
+    else panel.run(() => send(level));
   });
   const outlet = switchOutlet(view, channel);
   const notes = [

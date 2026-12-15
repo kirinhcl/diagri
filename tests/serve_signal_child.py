@@ -1,9 +1,14 @@
 """Child process of ``test_serve_signals``: runs ``serve``'s automatic-research path on loopback
 ports with a stand-in runtime that writes what happens, in order, to a marks file.
 
-Usage: python serve_signal_child.py <marks file> <data dir> <port> [<on-site port>]
+Usage: python serve_signal_child.py [--pump-stays-on] <marks> <data dir> <port> [<on-site port>]
+
+``GET /hold`` marks "request running" and then never answers, so a stop has a request to drain.
+With ``--pump-stays-on`` the stand-in's irrigation never reports its pump off, so the shutdown
+hook keeps waiting until its time is up (or the process is ended).
 """
 
+import asyncio
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,30 +32,45 @@ class Marks:
 class StandInBridge:
     def __init__(self, mark: Marks):
         self.mark = mark
+        self.stopped = False
 
     async def start(self) -> None:
         pass
 
-    async def stop(self) -> None:
-        self.mark("bridge stopped")
+    async def stop(self) -> None:  # like the real bridge, stopping it again does nothing
+        if not self.stopped:
+            self.stopped = True
+            self.mark("bridge stopped")
 
 
 class StandInRuntime:
-    """What ``serve`` uses of the runtime; its stop stands for closing backups and databases."""
+    """What ``serve`` uses of the runtime; its stop stands for closing backups and databases and,
+    like the real runtime's, stops the bridge."""
 
     compute = None
 
-    def __init__(self, mark: Marks):
+    def __init__(self, mark: Marks, pump_stays_on: bool):
         self.mark = mark
+        self.pump_stays_on = pump_stays_on
+        self.asked = False
         self.bridge = StandInBridge(mark)
         self.control = SimpleNamespace(irrigating=self.irrigating)
 
     def irrigating(self) -> bool:  # the shutdown hook asks this before the bridge stops
-        self.mark("shutdown hook ran")
-        return False
+        if not self.asked:
+            self.asked = True
+            self.mark("shutdown hook ran")
+        return self.pump_stays_on
 
     def workbench(self, role_tokens=None, client=None) -> APIRouter:
-        return APIRouter()
+        router = APIRouter()
+
+        @router.get("/hold")
+        async def hold() -> None:
+            self.mark("request running")
+            await asyncio.Event().wait()
+
+        return router
 
     async def start(self) -> None:
         self.mark("started")
@@ -59,24 +79,26 @@ class StandInRuntime:
         pass
 
     async def stop(self) -> None:
+        await self.bridge.stop()
         self.mark("runtime stopped")
 
 
-def main(marks: Path, data_dir: Path, port: int, lan_port: int | None) -> None:
-    runtime = StandInRuntime(Marks(marks))
+def main(args: list[str]) -> None:
+    pump_stays_on = "--pump-stays-on" in args
+    marks, data_dir, port, *lan = [each for each in args if each != "--pump-stays-on"]
+    runtime = StandInRuntime(Marks(Path(marks)), pump_stays_on)
     growbridge.runtime.build_runtime = lambda settings, **options: runtime
-    on_site = {"lan_bind": "127.0.0.1", "lan_port": lan_port} if lan_port else {}
+    on_site = {"lan_bind": "127.0.0.1", "lan_port": int(lan[0])} if lan else {}
     settings = Settings(
         device="SIMULATED",
         token="x" * 32,
-        data_dir=data_dir,
+        data_dir=Path(data_dir),
         auto_research=True,
-        port=port,
+        port=int(port),
         **on_site,
     )
     cli._run_auto_research(settings)
 
 
 if __name__ == "__main__":
-    lan = int(sys.argv[4]) if len(sys.argv) > 4 else None
-    main(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]), lan)
+    main(sys.argv[1:])
