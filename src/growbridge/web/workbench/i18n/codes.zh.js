@@ -288,6 +288,7 @@ export default {
   "tickStep.report": "每日报告",
   "tickStep.backup": "备份",
   "tickStep.health": "健康检查",
+  "tickStep.heartbeat": "外部心跳",
   "probe.growbridge_response": "设备桥接有响应",
   "probe.executor_evaluation": "执行器在评估",
   "probe.capture": "数据采集",

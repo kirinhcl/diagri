@@ -6,8 +6,13 @@ before ``serve``'s ``finally`` could stop the runtime. ``serve`` therefore holds
 the shutdown hook runs first (it waits for a pump-off), then the bridge stops, then the runtime
 stops once, and only then is the signal raised again, so the process still ends the way that
 signal ends it.
+
+A second Ctrl-C while the listeners drain makes uvicorn skip its lifespan shutdown; ``serve``
+then runs the same shutdown hook itself before the runtime stops (and the bridge with it). A
+third Ctrl-C still ends the process without waiting out the hook.
 """
 
+import asyncio
 import os
 import signal
 import socket
@@ -17,6 +22,8 @@ import time
 from pathlib import Path
 
 import pytest
+
+from growbridge import cli
 
 CHILD = Path(__file__).with_name("serve_signal_child.py")
 LIMIT = 20.0  # real seconds for the child to start or to stop
@@ -66,3 +73,103 @@ def test_a_stop_signal_stops_the_runtime_after_the_hook_and_the_bridge(tmp_path,
 
     assert lines == ["started", "shutdown hook ran", "bridge stopped", "runtime stopped"], stderr
     assert status == -signum, stderr  # still ended by the signal, as without the fix
+
+
+async def test_the_stopping_hook_runs_once_when_both_the_lifespan_and_serve_call_it():
+    runs: list[str] = []
+
+    async def hook() -> None:
+        runs.append("hook")
+
+    stopping = cli._once(hook)
+    await stopping()  # the lifespan shutdown
+    await stopping()  # serve's finally: quick and harmless
+
+    assert runs == ["hook"]
+
+
+async def test_a_cancelled_run_of_the_stopping_hook_runs_again_on_the_next_call():
+    runs: list[str] = []
+    gate = asyncio.Event()
+
+    async def hook() -> None:
+        runs.append("hook")
+        await gate.wait()
+
+    stopping = cli._once(hook)
+    first = asyncio.ensure_future(stopping())
+    while not runs:
+        await asyncio.sleep(0)
+    first.cancel()  # a further stop signal ends the wait, and the run with it
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    gate.set()
+    await stopping()
+
+    assert runs == ["hook", "hook"]
+
+
+def marks_in(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def wait_until(condition, child: subprocess.Popen, what: str) -> None:
+    deadline = time.monotonic() + LIMIT
+    while not condition():
+        assert child.poll() is None, f"serve ended before {what}"
+        assert time.monotonic() < deadline, f"serve did not reach: {what}"
+        time.sleep(0.05)
+
+
+def forced_while_draining(
+    tmp_path: Path, pump_stays_on: bool, third_signal: bool
+) -> tuple[int, list[str], str, float]:
+    """Run ``serve`` in a child with a request it cannot finish; SIGINT once it runs, SIGINT
+    again while the listener drains it (uvicorn then skips its lifespan shutdown), and, with
+    ``third_signal``, SIGINT a third time once the shutdown hook is waiting for the pump.
+    Returns the exit status, the marks, stderr and the seconds from the last signal to the exit."""
+    marks, port = tmp_path / "marks.txt", free_port()
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GROWBRIDGE_")}
+    flags = ["--pump-stays-on"] if pump_stays_on else []
+    command = [sys.executable, str(CHILD), *flags, str(marks), str(tmp_path / "data"), str(port)]
+    child = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        wait_until(lambda: listening(port), child, "listening")
+        held = socket.create_connection(("127.0.0.1", port), timeout=LIMIT)
+        with held:
+            held.sendall(b"GET /hold HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            wait_until(lambda: "request running" in marks_in(marks), child, "the request")
+            child.send_signal(signal.SIGINT)
+            # the listening socket closes as the drain begins; the held request keeps it waiting
+            wait_until(lambda: not listening(port), child, "the drain")
+            child.send_signal(signal.SIGINT)
+            if third_signal:
+                wait_until(lambda: "shutdown hook ran" in marks_in(marks), child, "the hook")
+                child.send_signal(signal.SIGINT)
+            last_signal = time.monotonic()
+            _, stderr = child.communicate(timeout=LIMIT)
+            took = time.monotonic() - last_signal
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+    return child.returncode, marks_in(marks), stderr.decode(), took
+
+
+def test_a_second_sigint_while_draining_still_runs_the_hook_before_the_bridge_stops(tmp_path):
+    status, lines, stderr, _ = forced_while_draining(tmp_path, False, third_signal=False)
+
+    expected = ["started", "request running", "shutdown hook ran", "bridge stopped"]
+    assert lines == [*expected, "runtime stopped"], stderr
+    assert status == -signal.SIGINT, stderr
+
+
+def test_a_third_sigint_ends_serve_while_the_hook_waits_for_the_pump(tmp_path):
+    from growbridge.runtime_auto import SHUTDOWN_HOOK_SECONDS
+
+    status, lines, stderr, took = forced_while_draining(tmp_path, True, third_signal=True)
+
+    assert lines[:3] == ["started", "request running", "shutdown hook ran"], stderr
+    assert lines[-1] == "runtime stopped", stderr  # the runtime still stops on the way out
+    assert status == -signal.SIGINT, stderr
+    assert took < SHUTDOWN_HOOK_SECONDS / 2, stderr  # it did not wait out the hook's time

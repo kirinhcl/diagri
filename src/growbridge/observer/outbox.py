@@ -3,9 +3,12 @@
 A notification is one row per (event id, channel). Delivery records what the channel said:
 ``accepted``, ``unknown`` (it may or may not have arrived) or ``failed``. Anything not accepted is
 retried with exponential backoff up to a cap and an attempt limit, so an ``unknown`` outcome can
-produce a duplicate message; that is the accepted cost of never losing an alert.
+produce a duplicate message; that is the accepted cost of never losing an alert. A send that does
+not answer within ``SEND_LIMIT_SECONDS`` is ``unknown`` too, so one silent channel cannot hold up
+the notifications queued behind it.
 """
 
+import asyncio
 import logging
 from collections.abc import Collection, Mapping
 
@@ -18,6 +21,7 @@ log = logging.getLogger(__name__)
 NAMESPACE = "observer_outbox"
 DEFAULT_MAX_ATTEMPTS = 20
 MAX_BACKOFF_EXPONENT = 30
+SEND_LIMIT_SECONDS = 30.0  # the longest one send may take before its outcome counts as unknown
 STEPS = (
     "CREATE TABLE observer_outbox("
     "event_id TEXT NOT NULL, channel TEXT NOT NULL, text TEXT NOT NULL, "
@@ -88,8 +92,10 @@ class Outbox:
         accepted = 0
         for event_id, name, text, attempts in self._due(channels):
             try:
-                outcome = await channels[name].send(text)
-            except Exception as error:
+                # not wait_for: on 3.11 it drops a cancel of the job that meets a finished send
+                async with asyncio.timeout(SEND_LIMIT_SECONDS):
+                    outcome = await channels[name].send(text)
+            except Exception as error:  # TimeoutError too: it may have been sent all the same
                 # it may have been sent before the error; log the type only, never the text
                 log.warning("channel %s raised %s; outcome unknown", name, type(error).__name__)
                 outcome = "unknown"

@@ -714,3 +714,59 @@ async def test_firecrest_cancelling_the_fetch_cancels_the_download_and_cleans_up
         await task
 
     assert client.download_cancelled and local_files(tmp_path) == []
+
+
+# --- time limits -------------------------------------------------------------------------------
+
+
+async def test_a_control_call_that_never_answers_fails_at_its_limit(backend, client, monkeypatch):
+    monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.05)
+
+    async def never(**kwargs):
+        await asyncio.Event().wait()
+
+    client.job_info = never
+
+    with pytest.raises(BackendError, match="did not answer"):
+        await asyncio.wait_for(backend.status("1001"), 2.0)
+
+
+async def test_a_slow_download_is_not_cut_by_the_call_limit(backend, client, tmp_path, monkeypatch):
+    job_id = await finished(backend, client)
+    monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.02)
+    client.chunk_size = 2  # each file arrives two bytes at a time
+    client.chunk_delay = 0.02  # so result.csv alone takes about 0.08 s
+
+    sums = await asyncio.wait_for(backend.fetch(job_id, tmp_path, BIG), 2.0)
+
+    assert sums["result.csv"] == hashlib.sha256(b"a,b\n1,2\n").hexdigest()
+    assert (tmp_path / "result.csv").read_bytes() == b"a,b\n1,2\n"
+
+
+async def test_a_slow_upload_is_not_cut_by_the_call_limit(backend, client, inputs, monkeypatch):
+    monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.02)
+    upload = client.upload
+
+    async def slow_upload(**kwargs):
+        await asyncio.sleep(0.1)  # each input file takes five call limits to arrive
+        return await upload(**kwargs)
+
+    client.upload = slow_upload
+
+    job_id = await asyncio.wait_for(submitted(backend, client, inputs), 2.0)
+
+    assert job_id and len(client.submitted) == 1
+
+
+async def test_a_transfer_that_raises_timeout_error_fails_like_any_backend_error(
+    backend, client, tmp_path
+):
+    job_id = await finished(backend, client)
+
+    async def times_out(**kwargs):
+        raise TimeoutError  # a socket timeout inside the client, not the per-call limit
+
+    client.download = times_out
+
+    with pytest.raises(BackendError, match="download failed"):
+        await asyncio.wait_for(backend.fetch(job_id, tmp_path, BIG), 2.0)

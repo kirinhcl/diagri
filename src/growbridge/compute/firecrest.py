@@ -72,6 +72,10 @@ MAX_OUTPUT_FILES = 1000
 # past the byte limit before the watchdog reacts is what the link carries in one interval (about
 # 31 MB at 1 Gbit/s) plus what the client writes between two of its own awaits.
 WATCH_INTERVAL_SECONDS = 0.25
+# The longest a call other than an upload or a download may take. The client sets no time limit
+# of its own, and the runtime's recovery job must not wait on one call for ever: past this the
+# call fails like any other backend error and is recorded on its attempt.
+CALL_LIMIT_SECONDS = 60.0
 FILE_TYPES = ("-", "f", "file")
 DIRECTORY_TYPES = ("d", "directory")
 # Why each: a terminal state ends the attempt (otherwise ``status`` would raise for ever and the
@@ -246,13 +250,24 @@ class FirecrestBackend:
 
     # -- helpers --------------------------------------------------------------------------
     async def _call(
-        self, operation: str, call: Awaitable[Any], failure: type[BackendError] = BackendError
+        self,
+        operation: str,
+        call: Awaitable[Any],
+        failure: type[BackendError] = BackendError,
+        *,
+        transfer: bool = False,
     ) -> Any:
+        """Await one client call; an upload or download (``transfer``) has no time limit."""
+        limit = None if transfer else CALL_LIMIT_SECONDS
+        timer = asyncio.timeout(limit)
         try:
-            return await call
+            async with timer:
+                return await call
         except BackendError:
             raise
         except Exception as error:  # never echo the message: it may carry a token or a URL
+            if timer.expired():  # this limit, not a timeout the client raised itself
+                raise failure(f"FirecREST {operation} did not answer within {limit:g} s") from None
             raise failure(f"FirecREST {operation} failed ({type(error).__name__})") from None
 
     def _job_dir(self, job_name: str, failure: type[BackendError] = BackendError) -> str:
@@ -338,7 +353,7 @@ class FirecrestBackend:
                 filename=path.name,
                 account=self.account,
             )
-            await self._call("upload", upload, SubmitRejected)
+            await self._call("upload", upload, SubmitRejected, transfer=True)
 
     async def submit(
         self,
@@ -451,7 +466,7 @@ class FirecrestBackend:
         download = self._client.download(
             system_name=self.system, source_path=f"{remote}/{name}", target_path=str(target)
         )
-        task = asyncio.ensure_future(self._call("download", download))
+        task = asyncio.ensure_future(self._call("download", download, transfer=True))
         try:
             while not task.done():
                 await asyncio.wait({task}, timeout=WATCH_INTERVAL_SECONDS)
