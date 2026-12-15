@@ -339,7 +339,7 @@
 | researcher | `inspect_stage_data` | read | `task_id`、`stage_id` | 按冻结会用的时间窗汇总一个已启动阶段的数据（覆盖率、缺口、样本数、各通道取值范围、各指标的人工测量、人工任务是否按时完成、已有快照），不写入任何东西。留出批次的测量只给条数。 |
 | researcher | `freeze_dataset` | write | `task_id`、`stage_id` | 把一个阶段的数据冻结成经过校验的数据快照；带 `round_id` 且快照完整时，还会推进轮次。 |
 | researcher | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索，说明也相同。 |
-| researcher | `run_local_analysis` | sandbox | `task_id`、`snapshot_id`、`script` | 在沙箱里对一个数据快照运行探索性脚本。 |
+| researcher | `run_local_analysis` | sandbox | `task_id`、`snapshot_id`、`script` | 在沙箱里对一个数据快照运行探索性脚本。回答里的 `stopped_by` 写明停下脚本的限额（`timeout`、`memory` 或 `cpu`）；脚本自己结束时为 null。 |
 | researcher | `submit_compute_job` | write | `task_id`、`template_id` | 按已登记的模板提交一个计算作业。 |
 | researcher | `get_compute_job` | read | `task_id`、`attempt_id` | 读取任务所属项目的计算作业的状态。 |
 | researcher | `fetch_compute_artifacts` | write | `task_id`、`attempt_id` | 取回并校验任务所属项目的计算作业的输出。 |

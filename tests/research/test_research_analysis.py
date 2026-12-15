@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -368,6 +369,27 @@ def test_a_timed_out_run_is_not_confirmatory(db, tmp_path, snapshot_dir, script)
 
     assert run.label != "confirmatory"
     assert run.status == "failed"
+
+
+def test_a_run_stopped_by_a_limit_names_the_limit(db, tmp_path, snapshot_dir, script):
+    note = "[sandbox] stopped: memory"
+    runner = failing_runner(db, tmp_path, exit_code=-1, stderr=note, stopped_by="memory")
+    protocol = make_protocol()
+    runner.freeze_analysis(protocol, script)
+
+    run = runner.run(protocol, make_snapshot(snapshot_dir), snapshot_dir, script)
+
+    assert (run.status, run.timed_out, run.stopped_by) == ("failed", False, "memory")
+    assert (Path(run.out_dir).parent / "stderr.txt").read_text() == note  # kept with the run
+
+
+def test_a_run_that_ended_by_itself_names_no_limit(runner, script, snapshot_dir):
+    protocol = make_protocol()
+    runner.freeze_analysis(protocol, script)
+
+    run = runner.run(protocol, make_snapshot(snapshot_dir), snapshot_dir, script)
+
+    assert run.stopped_by is None
 
 
 def test_a_forged_snapshot_object_is_caught_by_the_manifest_digest(runner, script, snapshot_dir):

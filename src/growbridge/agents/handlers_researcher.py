@@ -114,6 +114,7 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
         "label": "exploratory",
         "exit_code": result.exit_code,
         "timed_out": result.timed_out,
+        "stopped_by": result.stopped_by,  # the sandbox limit that stopped the script, if any
         "stdout": clip(result.stdout, MAX_OUTPUT),
         "stderr": clip(result.stderr, MAX_OUTPUT),
         "files": sorted(p.name for p in out_dir.iterdir()),

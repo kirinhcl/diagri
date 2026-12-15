@@ -339,7 +339,7 @@ Sources: `ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tool
 | researcher | `inspect_stage_data` | read | `task_id`, `stage_id` | Summarises a started stage's data over the window a freeze would use (coverage, gaps, sample counts, channel ranges, measurements per metric, manual tasks done in time, existing snapshots); writes nothing. Held-out measurements are only counted. |
 | researcher | `freeze_dataset` | write | `task_id`, `stage_id` | Freezes the data of a stage into a verified data snapshot; with `round_id` it also advances the round when the snapshot is complete. |
 | researcher | `query_evidence` | read | none | The same search as the planner's `query_evidence`, with the same description. |
-| researcher | `run_local_analysis` | sandbox | `task_id`, `snapshot_id`, `script` | Runs an exploratory script in the sandbox on a data snapshot. |
+| researcher | `run_local_analysis` | sandbox | `task_id`, `snapshot_id`, `script` | Runs an exploratory script in the sandbox on a data snapshot. The answer's `stopped_by` names the limit that stopped the script (`timeout`, `memory` or `cpu`), or is null when the script ended by itself. |
 | researcher | `submit_compute_job` | write | `task_id`, `template_id` | Submits a compute job from a registered template. |
 | researcher | `get_compute_job` | read | `task_id`, `attempt_id` | Reads the state of a compute job of the task's project. |
 | researcher | `fetch_compute_artifacts` | write | `task_id`, `attempt_id` | Fetches and verifies the outputs of a compute job of the task's project. |

@@ -3,14 +3,14 @@
 A script runs as a child process with no network, a read-only view of the snapshot, write access
 only to its output directory, and an empty environment so no credential of the parent leaks in.
 macOS isolates with ``sandbox-exec``, Linux with ``bwrap`` (bubblewrap) under ``prlimit``. Where
-neither is usable the sandbox refuses instead of running unprotected.
+neither is usable the sandbox refuses instead of running unprotected. Both set the limits of
+``sandbox_limits`` inside the child and name the limit that stopped a run.
 """
 
 import functools
 import json
 import logging
 import os
-import selectors
 import shutil
 import signal
 import stat
@@ -19,13 +19,22 @@ import sys
 import tempfile
 import textwrap
 import time
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import NoReturn, Protocol
 
 from growbridge.ports import Denied
 from growbridge.research.links import link_hops
+from growbridge.research.sandbox_limits import OUTPUT_LIMIT_BYTES as OUTPUT_LIMIT_BYTES
+from growbridge.research.sandbox_limits import (
+    READ_CHUNK_BYTES,
+    Limits,
+    SandboxResult,
+    bootstrap_args,
+    execute_captured,
+    named_stop,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -34,7 +43,9 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 BWRAP = "/usr/bin/bwrap"
 PRLIMIT = "/usr/bin/prlimit"
 SYSTEMD_RUN = "/usr/bin/systemd-run"
-MEMORY_LIMIT_BYTES = 4 * 1024**3  # the run's address space, and all the memory its cgroup holds
+# Linux: the run's address space, and all the memory its cgroup holds; macOS: the most physical
+# memory the parent lets the script hold before it stops the run.
+MEMORY_LIMIT_BYTES = 4 * 1024**3
 TASKS_LIMIT = 256  # processes and threads of one run together (a BLAS pool counts per thread)
 # The Linux counterpart of SYSTEM_READ: libraries and shared data, no binaries and no shell.
 LINUX_SYSTEM_READ = (
@@ -57,10 +68,6 @@ NAMESPACE_OPTIONS = (
     "--cap-drop",
     "ALL",
 )
-# The server keeps at most this much of each stream, its start and its end; a script that prints
-# without end must not fill the server's memory, which also runs the irrigation control.
-OUTPUT_LIMIT_BYTES = 1024 * 1024
-READ_CHUNK_BYTES = 64 * 1024
 TEARDOWN_SECONDS = 5.0  # how long a killed sandbox may take to lose its last process
 UNSAFE_SUFFIX = ".unsafe"  # an output the sandbox cannot vouch for, moved here to be deleted
 LOGGED_STDERR_CHARS = 500  # of bwrap's stderr, logged when it reports no sandbox process
@@ -108,7 +115,10 @@ PROBE_SCRIPT = textwrap.dedent(
     snapshot, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
     checks = (
         [name for _index, name in socket.if_nameindex()] == ["lo"],
-        resource.getrlimit(resource.RLIMIT_AS)[1] != resource.RLIM_INFINITY,
+        all(
+            resource.getrlimit(kind)[1] != resource.RLIM_INFINITY
+            for kind in (resource.RLIMIT_AS, resource.RLIMIT_CPU, resource.RLIMIT_FSIZE)
+        ),
         refused("/probe") and refused("/dev/probe") and refused(snapshot / "probe"),
         not os.path.exists(snapshot.parent / "{outside}"),
     )
@@ -149,29 +159,36 @@ SYSTEM_READ = (
     "/private/var/db/dyld",
     "/private/var/db/timezone",
     "/private/etc/localtime",
-    "/dev",
+    "/dev/null",
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
 )
+# Everything is denied unless allowed below: starting another program or process (there is no
+# PID namespace here, so a child could outlive the run and change OUT), the network, signals to
+# other processes, system services and shared memory, and every read or write not listed.
 BASE_PROFILE = """
 (version 1)
-(allow default)
-(deny process-fork)  ; no PID namespace here: a child could outlive the run and change OUT
-(deny network*)
-(deny signal)
+(deny default)
+(allow sysctl-read)
 (allow signal (target self))
-(deny process-info* (target others))
-(deny file-write*)
 (allow file-write* (subpath (param "OUT")) (literal "/dev/null"))
-(deny file-read*)
 (allow file-read-metadata)
 (allow file-read* (literal "/"))  ; the root listing is needed to start Python
 """
 
 
-def build_profile(deny_read: Sequence[Path], allow_read: Sequence[Path]) -> tuple[str, list[str]]:
+def build_profile(
+    deny_read: Sequence[Path], allow_read: Sequence[Path], executables: Sequence[Path]
+) -> tuple[str, list[str]]:
     """Profile text and ``-D`` definitions. Seatbelt applies the last matching rule: everything
-    is denied first, then the system paths, then ``deny_read`` roots, then ``allow_read``."""
+    is denied first, then the system paths, then ``deny_read`` roots, then ``allow_read``. Only
+    ``executables`` (the interpreter) may be started."""
     lines = [BASE_PROFILE]
     definitions = []
+    for index, path in enumerate(executables):
+        definitions.append(f"EXEC{index}={path}")
+        lines.append(f'(allow process-exec (literal (param "EXEC{index}")))')
     groups = (
         ("SYS", "allow", [Path(item) for item in SYSTEM_READ]),
         ("DENY", "deny", deny_read),
@@ -185,14 +202,6 @@ def build_profile(deny_read: Sequence[Path], allow_read: Sequence[Path]) -> tupl
             if verb == "deny":  # path resolution needs stat(), never the contents
                 lines.append(f'(allow file-read-metadata (subpath (param "{name}")))')
     return "\n".join(lines), definitions
-
-
-@dataclass(frozen=True)
-class SandboxResult:
-    exit_code: int
-    stdout: str
-    stderr: str
-    timed_out: bool
 
 
 class Sandbox(Protocol):
@@ -234,6 +243,18 @@ def _interpreter_roots() -> list[Path]:
     return sorted(roots)
 
 
+def interpreter_executables() -> list[Path]:
+    """The programs started to run Python: the real binary of this interpreter (and of its base
+    install, under a virtual environment) and, in a macOS framework build, the app bundle's
+    binary that the framework launcher replaces itself with."""
+    found: list[Path] = []
+    for name in (sys.executable, getattr(sys, "_base_executable", sys.executable)):
+        binary = Path(name).resolve()
+        bundle = binary.parents[1] / "Resources" / "Python.app" / "Contents" / "MacOS" / "Python"
+        found += [path for path in (binary, bundle) if path.exists() and path not in found]
+    return found
+
+
 def _interpreter_links(read_only: Sequence[Path], skip: Collection[str] = ()) -> list[str]:
     """``--symlink`` options for the links on the way to ``sys.executable`` that no mount carries,
     such as a uv venv's ``.python/cpython-3.12-<platform>``, which points at the mounted versioned
@@ -247,88 +268,6 @@ def _interpreter_links(read_only: Sequence[Path], skip: Collection[str] = ()) ->
         options += ["--symlink", target, name]
         skip = {*skip, name}
     return options
-
-
-class _Capped:
-    """The start and the end of a stream, ``limit`` bytes at most; the middle is counted."""
-
-    def __init__(self, limit: int):
-        self.half = limit // 2
-        self.head = bytearray()
-        self.tail = bytearray()
-        self.dropped = 0
-
-    def add(self, chunk: bytes) -> None:
-        room = self.half - len(self.head)
-        if room > 0:
-            self.head += chunk[:room]
-            chunk = chunk[room:]
-        self.tail += chunk
-        excess = len(self.tail) - self.half
-        if excess > 0:
-            del self.tail[:excess]
-            self.dropped += excess
-
-    def text(self) -> str:
-        gap = f"\n[... {self.dropped} bytes dropped ...]\n".encode() if self.dropped else b""
-        return (bytes(self.head) + gap + bytes(self.tail)).decode(errors="replace")
-
-
-def _drain(streams: dict, deadline: float) -> bool:
-    """Read every pipe until it closes; False when the deadline passes first."""
-    with selectors.DefaultSelector() as selector:
-        for stream in streams:
-            selector.register(stream, selectors.EVENT_READ)
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return False
-            for key, _events in selector.select(remaining):
-                chunk = os.read(key.fd, READ_CHUNK_BYTES)
-                if chunk:
-                    streams[key.fileobj].add(chunk)
-                else:
-                    selector.unregister(key.fileobj)
-    return True
-
-
-def execute_captured(
-    command: list[str],
-    cwd: Path,
-    timeout: float,
-    pass_fds: Sequence[int] = (),
-    env: Mapping[str, str] | None = None,
-) -> SandboxResult:
-    """Run with no stdin and only ``env`` (default: an empty environment), keeping a bounded
-    part of the output. At the timeout the process is killed and the run marked so, with what
-    it printed until then."""
-    process = subprocess.Popen(
-        command,
-        env=dict(env or {}),
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        pass_fds=tuple(pass_fds),
-    )
-    stdout, stderr = _Capped(OUTPUT_LIMIT_BYTES), _Capped(OUTPUT_LIMIT_BYTES)
-    deadline = time.monotonic() + timeout
-    try:
-        finished = _drain({process.stdout: stdout, process.stderr: stderr}, deadline)
-        if finished:
-            process.wait(max(0.0, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired:
-        finished = False
-    finally:
-        if process.returncode is None:
-            process.kill()
-            process.wait()
-        for stream in (process.stdout, process.stderr):
-            if stream is not None:
-                stream.close()
-    if not finished:
-        return SandboxResult(-1, stdout.text(), stderr.text(), True)
-    return SandboxResult(process.returncode, stdout.text(), stderr.text(), False)
 
 
 def remove_links(out: Path) -> list[str]:
@@ -410,38 +349,47 @@ def _finish(out: Path, result: SandboxResult) -> SandboxResult:
     return replace(result, stderr=result.stderr + note)
 
 
+# How a run ends when the kernel stops the script at a limit set inside it.
+SEATBELT_EXITS = {-signal.SIGXCPU: "cpu"}
+
+
 class SeatbeltSandbox:
     """macOS ``sandbox-exec``. The script receives ``<snapshot_dir> <out_dir>`` as arguments.
 
-    Reads under ``deny_read`` (default: the home directory) are refused except for the snapshot,
-    the output directory, the script's directory and the interpreter's installation.
+    The profile denies by default: the script may start no other program or process, reach no
+    network or system service, and read only the system paths Python needs, the snapshot, the
+    output directory, the script's directory and the interpreter's installation; reads under
+    ``deny_read`` (default: the home directory) stay refused. ``limits`` are set inside before
+    the script starts, and the run is stopped once its memory footprint passes
+    ``memory_limit``, which macOS enforces no kernel limit for.
     """
 
-    def __init__(self, deny_read: Sequence[Path] | None = None):
+    def __init__(
+        self,
+        deny_read: Sequence[Path] | None = None,
+        memory_limit: int = MEMORY_LIMIT_BYTES,
+        *,
+        limits: Limits | None = None,
+    ):
+        if memory_limit <= 0:
+            raise ValueError("memory_limit must be a positive number of bytes")
         roots = [Path.home()] if deny_read is None else list(deny_read)
         self.deny_read = tuple(root.resolve() for root in roots)
+        self.memory_limit = memory_limit
+        self.limits = limits or Limits()
 
     def run(self, script: Path, snapshot_dir: Path, out_dir: Path, timeout: float) -> SandboxResult:
         snapshot = snapshot_dir.resolve()
         out = out_dir.resolve()
         script = script.resolve()
         allowed = [snapshot, out, script.parent, *_interpreter_roots()]
-        profile, definitions = build_profile(self.deny_read, allowed)
+        profile, definitions = build_profile(self.deny_read, allowed, interpreter_executables())
         flags = [item for definition in definitions for item in ("-D", definition)]
-        command = [
-            SANDBOX_EXEC,
-            "-D",
-            f"OUT={out}",
-            *flags,
-            "-p",
-            profile,
-            sys.executable,
-            "-I",
-            str(script),
-            str(snapshot),
-            str(out),
-        ]
-        return _finish(out, execute_captured(command, out, timeout))
+        script_args = [str(script), str(snapshot), str(out)]
+        command = [SANDBOX_EXEC, "-D", f"OUT={out}", *flags, "-p", profile, sys.executable]
+        command += bootstrap_args(self.limits, timeout, script_args)
+        result = execute_captured(command, out, timeout, memory_limit=self.memory_limit)
+        return _finish(out, named_stop(result, SEATBELT_EXITS))
 
 
 def _system_layout() -> tuple[list[Path], list[str]]:
@@ -541,8 +489,9 @@ class BubblewrapSandbox:
     refused even where an interpreter mount covers them. Every namespace is new, so there is no
     network but an isolated loopback and no host process to see. The address space is capped at
     ``memory_limit`` bytes, and so is everything the run's cgroup holds (shared memory, memfd and
-    tmpfs included), with no swap; processes and threads together stay under ``tasks_limit``. At
-    timeout the PID namespace dies with every process of the script.
+    tmpfs included), with no swap; processes and threads together stay under ``tasks_limit``.
+    ``limits`` (CPU time, file size, open files) are set with the address space, before bwrap
+    starts. At timeout the PID namespace dies with every process of the script.
     """
 
     def __init__(
@@ -551,6 +500,7 @@ class BubblewrapSandbox:
         memory_limit: int = MEMORY_LIMIT_BYTES,
         tasks_limit: int = TASKS_LIMIT,
         *,
+        limits: Limits | None = None,
         bwrap: str = BWRAP,
         prlimit: str = PRLIMIT,
         systemd_run: str = SYSTEMD_RUN,
@@ -563,6 +513,7 @@ class BubblewrapSandbox:
         self.deny_read = tuple(root.resolve() for root in roots)
         self.memory_limit = memory_limit
         self.tasks_limit = tasks_limit
+        self.limits = limits or Limits()
         self.bwrap = bwrap
         self.prlimit = prlimit
         self.systemd_run = systemd_run
@@ -585,8 +536,7 @@ class BubblewrapSandbox:
             hidden=[Path(manager_env()["XDG_RUNTIME_DIR"]).resolve()],
         )
         scope = [self.systemd_run, *scope_options(self.memory_limit, self.tasks_limit)]
-        # soft and hard limit alike, so the script cannot raise it; no core dump into ``out``
-        limits = [self.prlimit, f"--as={self.memory_limit}", "--core=0", "--"]
+        limits = [self.prlimit, *prlimit_options(self.memory_limit, self.limits, timeout)]
         info_read, info_write = os.pipe()  # bwrap reports the host PID of the sandbox's init
         try:
             command = [*scope, *limits, self.bwrap, "--info-fd", str(info_write), *options]
@@ -600,7 +550,22 @@ class BubblewrapSandbox:
             tail = result.stderr[-LOGGED_STDERR_CHARS:]
             LOG.error("bwrap reported no sandbox process; its stderr ends: %s", tail)
         _confirm_teardown(init_pid, out)
-        return _finish(out, result)
+        return _finish(out, named_stop(result, BWRAP_EXITS))
+
+
+def prlimit_options(memory_limit: int, limits: Limits, timeout: float) -> list[str]:
+    """``prlimit`` options: the address space, no core dump into ``out``, and ``limits``. Soft
+    and hard limit alike, except the CPU time's hard limit just above the soft one, so the
+    script cannot raise any of them again."""
+    pairs = limits.rlimits(timeout)
+    return [
+        f"--as={memory_limit}",
+        "--core=0",
+        f"--cpu={pairs['cpu']}",
+        f"--fsize={pairs['fsize']}",
+        f"--nofile={pairs['nofile']}",
+        "--",
+    ]
 
 
 def _confirm_teardown(init_pid: int | None, out: Path) -> None:
@@ -673,10 +638,10 @@ _PROVEN: set[tuple[str, ...]] = set()
 
 
 def _probe(bwrap: str, prlimit: str, systemd_run: str = SYSTEMD_RUN) -> str | None:
-    """Run a probe script under the full isolation. None when it saw only loopback, an
-    address-space limit, a read-only root, ``/dev`` and snapshot and no file beside its
-    snapshot, and its cgroup stopped both its forks and its memory at their caps; otherwise why
-    the backend cannot be trusted here."""
+    """Run a probe script under the full isolation. None when it saw only loopback, limits on
+    address space, CPU time and file size, a read-only root, ``/dev`` and snapshot, no file
+    beside its snapshot, and its cgroup stopped both its forks and its memory at their caps;
+    otherwise why the backend cannot be trusted here."""
     tools = (bwrap, prlimit, systemd_run, manager_env()["XDG_RUNTIME_DIR"])
     if tools in _PROVEN:
         return None
@@ -691,6 +656,8 @@ def _probe(bwrap: str, prlimit: str, systemd_run: str = SYSTEMD_RUN) -> str | No
             deny_read=[],
             memory_limit=PROBE_MEMORY_BYTES,
             tasks_limit=PROBE_TASKS_LIMIT,
+            # its memfd is one file: the file size limit must not stop the fill before the cgroup
+            limits=Limits(file_bytes=4 * PROBE_MEMORY_BYTES),
             bwrap=bwrap,
             prlimit=prlimit,
             systemd_run=systemd_run,
@@ -712,6 +679,9 @@ def _probe(bwrap: str, prlimit: str, systemd_run: str = SYSTEMD_RUN) -> str | No
 # How a run ends when the kernel kills the script: bwrap reports 128 + SIGKILL; should systemd
 # stop the scope after the OOM kill, the outer bwrap itself may die of SIGKILL or SIGTERM.
 KILLED_EXITS = frozenset({128 + signal.SIGKILL, -signal.SIGKILL, -signal.SIGTERM})
+# The limit such an end names. The kernel kills a run in its scope only at the memory cap (the
+# task cap refuses a fork instead); at the CPU time's soft limit bwrap reports 128 + SIGXCPU.
+BWRAP_EXITS = {128 + signal.SIGXCPU: "cpu", **{code: "memory" for code in KILLED_EXITS}}
 
 
 def _task_cap_verdict(out: Path) -> str | None:

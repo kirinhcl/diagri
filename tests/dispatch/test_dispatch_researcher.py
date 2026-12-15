@@ -363,6 +363,31 @@ async def test_local_analysis_runs_only_through_the_sandbox_and_is_exploratory(e
     assert snapshot_dir == env.archive.root / "snapshots" / snapshot_id
     assert script.read_text() == "print(1)" and script.is_relative_to(env.work_root)
     assert body["files"] == ["result.txt"]
+    assert body["stopped_by"] is None
+
+
+async def test_local_analysis_names_the_limit_that_stopped_the_script(env):
+    task = env.task("researcher")
+    snapshot_id = _experiment(env, 1, 5.0)
+
+    class StoppedSandbox:
+        def run(self, script, snapshot_dir, out_dir, timeout):
+            return SandboxResult(-1, "", "[sandbox] stopped: memory", False, "memory")
+
+    deps = env.make_deps(sandbox=StoppedSandbox())
+
+    body = _payload(
+        await env.invoke(
+            "researcher",
+            "run_local_analysis",
+            deps,
+            task_id=task.id,
+            snapshot_id=snapshot_id,
+            script="print(1)",
+        )
+    )
+
+    assert (body["exit_code"], body["timed_out"], body["stopped_by"]) == (-1, False, "memory")
 
 
 async def test_local_analysis_without_a_sandbox_is_an_error_result(env):
