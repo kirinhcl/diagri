@@ -5,7 +5,8 @@ An event ID advances a task once: replaying it returns the task as it is now.
 """
 
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
@@ -19,6 +20,18 @@ S = TaskState
 # A task that depends on another runs once that one is in any of these states: the end of a
 # dependency releases the dependent task, whatever the outcome (design 2026-12-10, §6.1).
 ENDED_STATES = frozenset({S.NEEDS_ATTENTION, S.NEEDS_REVIEW, S.DONE, S.ENDED})
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """A dependency a task still waits for: ids, enums and a time only, never text a model wrote.
+    ``owner_role`` and ``state`` are None for an id the board has no task for."""
+
+    task_id: str
+    owner_role: str | None
+    state: str | None
+    deadline: float | None
+
 
 NAMESPACE = "task_board"
 STEPS = (
@@ -47,8 +60,9 @@ _ALLOWED: dict[TaskState, frozenset[TaskState]] = {
 }
 _REASON_REQUIRED = frozenset({(S.RECONCILE, S.ENDED), (S.NEEDS_ATTENTION, S.ENDED)})
 _EXPIRABLE = (S.IN_PROGRESS, S.REMOTE_QUEUED, S.COMPUTING, S.FETCHING)
-# A retried task that had a deadline gets this long again. Only audits have one today, and they
-# get a day (runtime_agents.AUDIT_DEADLINE_SECONDS); the old deadline may be why it stopped.
+# A retried task that had a deadline gets this long again. Audits (a day,
+# runtime_agents.AUDIT_DEADLINE_SECONDS) and literature tasks (their run cap plus a queue
+# allowance) have one; the old deadline may be why it stopped.
 RETRY_DEADLINE_SECONDS = 86400.0
 RETRY_MARK = ":retry:"
 _NOT_COPIED = frozenset({"id", "trigger_event_id", "state", "deadline"})  # by a retry
@@ -190,13 +204,47 @@ class TaskBoard:
         """``open_tasks`` without the tasks that still wait for a dependency to end. A dependency
         that does not exist keeps its dependent waiting."""
         open_ = self.open_tasks(roles)
-        wanted = sorted({dep for task in open_ for dep in task.depends_on})
-        if not wanted:
-            return open_
-        marks = ",".join("?" for _ in wanted)
-        rows = self.db.query(f"SELECT id, state FROM task_board WHERE id IN ({marks})", wanted)
-        ended = {row["id"] for row in rows if TaskState(row["state"]) in ENDED_STATES}
-        return tuple(task for task in open_ if all(dep in ended for dep in task.depends_on))
+        waiting = self.waiting_for(open_)
+        return tuple(task for task in open_ if not waiting[task.id])
+
+    def waiting_for(self, tasks: Sequence[ResearchTask]) -> dict[str, tuple[Waiting, ...]]:
+        """For each task, the dependencies it still waits for, in ``depends_on`` order: those not
+        in ``ENDED_STATES``, an id the board has no task for included. Only an in-progress task
+        waits; any other gets an empty tuple. One query for every dependency of ``tasks``."""
+        waiting_tasks = [task for task in tasks if task.state is S.IN_PROGRESS]
+        wanted = sorted({dep for task in waiting_tasks for dep in task.depends_on})
+        deps: dict[str, ResearchTask] = {}
+        if wanted:
+            marks = ",".join("?" for _ in wanted)
+            rows = self.db.query(f"SELECT * FROM task_board WHERE id IN ({marks})", wanted)
+            deps = {row["id"]: self._load(row) for row in rows}
+
+        def wait_on(dep_id: str) -> Waiting | None:
+            dep = deps.get(dep_id)
+            if dep is None:
+                return Waiting(dep_id, None, None, None)
+            if dep.state in ENDED_STATES:
+                return None
+            return Waiting(dep.id, dep.owner_role, dep.state.value, dep.deadline)
+
+        out: dict[str, tuple[Waiting, ...]] = {task.id: () for task in tasks}
+        for task in waiting_tasks:
+            out[task.id] = tuple(w for w in map(wait_on, task.depends_on) if w is not None)
+        return out
+
+    def start_deadline(self, task_id: str, deadline: float) -> ResearchTask:
+        """Give a task without a deadline this one; a task that has one (an audit, a retry)
+        keeps it. A literature task's deadline starts when its run is claimed."""
+        with self.db.transaction():
+            task = self.get(task_id)
+            if task.deadline is not None:
+                return task
+            dated = task.model_copy(update={"deadline": deadline})
+            self.db.execute(
+                "UPDATE task_board SET deadline = ?, data = ? WHERE id = ? AND deadline IS NULL",
+                (deadline, dated.model_dump_json(), task_id),
+            )
+            return dated
 
     def expire(self, now: float) -> tuple[ResearchTask, ...]:
         """Move active tasks past their deadline to needs-attention, once per deadline."""

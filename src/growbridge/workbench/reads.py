@@ -11,6 +11,7 @@ does not scan the whole stage window every time.
 import copy
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
@@ -413,10 +414,17 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None, arch
                 params={"record_kind": "project", "record_id": project_id},
             )
         listed = () if tasks is None else tasks.list(project_id)[:TASK_LIMIT]
+        waiting = {} if tasks is None else tasks.waiting_for(listed)
         return {
             **_with_export(workflow.store, archive, detail),
             "budget": _budget_view(budget, project_id),
-            "tasks": [task.model_dump(mode="json") for task in listed],
+            "tasks": [
+                {
+                    **task.model_dump(mode="json"),
+                    "waiting_for": [asdict(w) for w in waiting.get(task.id, ())],
+                }
+                for task in listed
+            ],
         }
 
 
