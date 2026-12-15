@@ -32,7 +32,7 @@ from growbridge.agents.handlers_common import bind_task
 from growbridge.agents.literature_summary import literature_summary
 from growbridge.agents.llm import DEFAULT_PRICE, ModelClient, ModelReply, TokenPrice
 from growbridge.agents.loop import AgentRun, run_agent
-from growbridge.agents.roles import Handoff, system_for
+from growbridge.agents.roles import LITERATURE, Handoff, system_for
 from growbridge.agents.run_end import (
     DELIVERABLES,
     REPORT_TOOL,
@@ -116,6 +116,11 @@ def _watching(handler: Any, reviews: list[bool]) -> Any:
         return result
 
     return watched
+
+
+# A claimed literature task's deadline lies this far past its run cap: the call under way, a
+# restart and slack (design 2026-12-14, dependency wait).
+LITERATURE_DEADLINE_MARGIN = 3000.0
 
 
 def delivered(role: str, outcome: ToolOutcome) -> bool:
@@ -374,7 +379,24 @@ class Dispatcher:
             return None
         if task.state is not TaskState.IN_PROGRESS or task.owner_role not in ROLE_TOOLS:
             return None
+        # before the claim row: a crash between the two leaves an early deadline, never a
+        # claimed task without one (the board and the claims live in different databases)
+        task = self._start_deadline(task)
         return task if self._claim_trigger(task) else None
+
+    def _start_deadline(self, task: ResearchTask) -> ResearchTask:
+        """A literature task's deadline starts when its run is claimed: past it,
+        ``TaskBoard.expire`` hands the task to a person, so a run that died with the process
+        never holds a dependent for good, while a task still queued never expires (the
+        researcher's ruling, 2026-12-14). A task that has a deadline (a retry) keeps it; a task
+        claimed by a version without deadlines gets one the next time it is offered."""
+        config = self.roles.get(task.owner_role)
+        if task.owner_role != LITERATURE.name or task.deadline is not None:
+            return task
+        if config is None or config.max_seconds is None:
+            return task
+        at = self.clock.now() + config.max_seconds + LITERATURE_DEADLINE_MARGIN
+        return self.tasks.start_deadline(task.id, at)
 
     def claimed(self, task: ResearchTask) -> bool:
         """Whether a run already claimed this task's trigger (``trigger_claimed``)."""
