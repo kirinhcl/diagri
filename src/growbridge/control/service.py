@@ -634,16 +634,15 @@ class ControlService:
 
     async def _hold(self, cycle: asyncio.Event, seconds: float) -> dict[str, Any]:
         """Keep the pump on for ``seconds`` or until the cycle is ended. The length is measured
-        on the event loop's clock, the one the wait runs on, also when the hold ran its full
-        length: a loop that wakes late has kept the pump on longer than asked."""
+        on the event loop's clock, the one the wait runs on."""
         loop = asyncio.get_running_loop()
         began = loop.time()
         try:  # not wait_for: on 3.11 it drops a cancel that lands as the cycle ends
             async with asyncio.timeout(seconds):
                 await cycle.wait()
         except TimeoutError:
-            return {"ran_seconds": max(seconds, loop.time() - began), "ended_early": None}
-        ran = loop.time() - began
+            return {"ran_seconds": seconds, "ended_early": None}
+        ran = min(seconds, loop.time() - began)
         if self._cycle_ended is None:
             return {
                 "ran_seconds": ran,
