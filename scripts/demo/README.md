@@ -62,7 +62,9 @@ node scripts/demo/demo.cjs rehearse
 ```
 
 Every write is checked through the API (protocol saved, budget set, message accepted, stage
-started); a refused request stops the run with `DEMO ERROR` and a `failure.png`. Stop the
+started); a refused request stops the run with `DEMO ERROR` and a `failure.png`. Without model
+roles the guide makes no draft, so the rehearsal does not cover the wait for one; the recording
+does (see "Things that bit the first recording"). Stop the
 workbench afterwards; a rehearsed data directory cannot be rehearsed again.
 
 ## 2. Record
@@ -127,8 +129,13 @@ The tests are in `tests/test_demo_tools.py`.
   leaves a 1440×810 page small and blurred inside a 1080p frame; hence `screencast.cjs`.
 - "Start stage" asks first; `handleDialogs` confirms that question the same way it answers the
   re-authentication dialog.
-- Since the guided setup (pull request 35) the study is set up through it, one step per form:
-  the scene saves each step and waits for the next step's heading, and the guide's last step
+- The study is set up through the guide, which is one page (since pull request 36): a block per
+  step, each opened in place by its own button ("Fill in yourself", or "Change" once it shows a
+  value). The scene opens each block, fills and saves it, and waits until the block is closed
+  again. With model roles on, saving the research question makes the guide's AI draft the other
+  blocks; the scene waits for that draft to land (a time-lapse in the recording) and then sets
+  every block by hand, so the protocol is the same with or without the draft. The save sits in
+  the page's foot below the blocks; after it the "Round and goal" section creates round 1 and
   sends the goal. The budget is part of the "New project with the guide" form.
 - On 30 November 2026 the helper sent canopy values in `cm2/day`, two weeks after the catalog had
   moved to `cm2/d`; the workbench refused every measurement until the helper was patched
