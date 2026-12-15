@@ -6,6 +6,8 @@ the same row, and every restart or hand-over leaves an event behind (spec 7.1, 7
 """
 
 import json
+import math
+from dataclasses import replace
 from typing import Any
 
 from growbridge.archive.db import Database
@@ -19,6 +21,7 @@ from growbridge.archive.models import (
     SafetyConfig,
     WriteRight,
 )
+from growbridge.ports import PumpOffClearance
 
 NAMESPACE = "control"
 STEPS = (
@@ -41,6 +44,11 @@ FLAG_INTERLOCK = "interlock"
 FLAG_TRANSPORT_STOPPED = "transport_stopped"
 META_RECOVERY = "recovery"
 META_LAST_IRRIGATION = "last_irrigation_at"
+EDGE_PUMP_OFF = "edge_pump_off"  # the edge's reports, recorded by pump_guard.py (its EVENT)
+INTERLOCK, PUMP_OFF, ONSITE_CHECK = "interlock", "pump_off", "onsite_check"  # their events
+CHAIN_LIMIT = 50  # supersedes steps from an interlock's action back to its pump run
+Event = tuple[float, str, dict[str, Any]]  # a control event: server time, kind, detail
+Timed = tuple[float, dict[str, Any]]  # one of them without its kind
 
 
 class Ledger:
@@ -90,6 +98,15 @@ class Ledger:
             "INSERT INTO control_events(at, kind, detail) VALUES (?, ?, ?)",
             (at, kind, json.dumps(detail, sort_keys=True, default=str)),
         )
+
+    def timed_events(self, *kinds: str) -> list[tuple[float, str, dict[str, Any]]]:
+        """Every control event of ``kinds`` as (server time, kind, detail), in recorded order."""
+        marks = ", ".join("?" for _ in kinds)
+        rows = self.db.query(
+            f"SELECT at, kind, detail FROM control_events WHERE kind IN ({marks}) ORDER BY id",
+            kinds,
+        )
+        return [(float(row["at"]), str(row["kind"]), json.loads(row["detail"])) for row in rows]
 
     def events(self, kind: str) -> list[dict[str, Any]]:
         """The details of every control event of ``kind``, oldest first."""
@@ -214,6 +231,91 @@ class Ledger:
             " FROM control_safety"
         )
         return None if row is None or row["version"] is None else int(row["version"])
+
+
+def pump_off_clearance(ledger: Ledger, since: float, now: float) -> PumpOffClearance | None:
+    """The evidence that a pump-off-unconfirmed interlock has cleared (``ControlPort``); raises
+    when the ledger cannot be read. ``since`` is when the stage entered recovery."""
+    if ledger.flag(FLAG_INTERLOCK):
+        return None
+    events = ledger.timed_events(INTERLOCK, PUMP_OFF, ONSITE_CHECK, EDGE_PUMP_OFF)
+    episode = _episode(events, since)
+    if episode is None:
+        return None
+    (interlock_at, interlock), (readback_at, readback) = episode
+    request_id = readback.get("request_id")
+    evidence = PumpOffClearance(
+        pump_off_request_id=request_id if isinstance(request_id, str) else None,
+        pump_off_at=readback_at,
+    )
+    run = _run_of(ledger, interlock.get("request_id"))
+    if run is None:
+        return evidence
+    evidence = replace(evidence, run_request_id=run)
+    reports = [d for _, kind, d in events if kind == EDGE_PUMP_OFF and d.get("request_id") == run]
+    report = reports[-1] if reports else None  # the last one received decides
+    if report is None or not _sent_between(report, interlock_at, now):
+        return evidence
+    off_at = report.get("at")
+    return replace(
+        evidence,
+        edge_received_at=float(report["received_at"]),
+        edge_off_at=float(off_at) if _number(off_at) else None,
+    )
+
+
+def _run_of(ledger: Ledger, request_id: Any) -> str | None:
+    """The pump run an interlock's action leads back to through ``supersedes``: the interlock
+    path's own pump-off records (level 0) follow the action they superseded."""
+    for _ in range(CHAIN_LIMIT):
+        found = ledger.action(request_id) if isinstance(request_id, str) else None
+        if found is None or found[0].channel is not Channel.PUMP:
+            return None
+        if found[0].planned_level == 1:
+            return found[0].request_id
+        request_id = found[0].supersedes
+    return None
+
+
+def _episode(events: list[Event], since: float) -> tuple[Timed, Timed] | None:
+    """The interlock a recovery that began at ``since`` is about, and the read-back that cleared
+    it. The interlock is the latest interlock event at or before ``since``; the first event after
+    it that clears an interlock (a confirmed pump-off of either trigger, or an on-site check)
+    must be the interlock path's confirmed pump-off, at or after ``since``. None otherwise: an
+    interlock cleared before the stage entered recovery belongs to another episode."""
+    starts = [i for i, (at, kind, _) in enumerate(events) if kind == INTERLOCK and at <= since]
+    if not starts:
+        return None
+    clearing = next((e for e in events[starts[-1] + 1 :] if _clears(e[1], e[2])), None)
+    if clearing is None or clearing[0] < since or not _readback(clearing[1], clearing[2]):
+        return None
+    interlock_at, _, interlock = events[starts[-1]]
+    return (interlock_at, interlock), (clearing[0], clearing[2])
+
+
+def _clears(kind: str, detail: dict[str, Any]) -> bool:
+    """An event that can clear the interlock (``service.py``): an on-site check, or a confirmed
+    pump-off of either trigger."""
+    return kind == ONSITE_CHECK or (kind == PUMP_OFF and detail.get("confirmed") is True)
+
+
+def _readback(kind: str, detail: dict[str, Any]) -> bool:
+    """The interlock path's confirmed pump-off: the read-back that counts as evidence."""
+    return (
+        kind == PUMP_OFF and detail.get("confirmed") is True and detail.get("trigger") == INTERLOCK
+    )
+
+
+def _sent_between(report: dict[str, Any], start: float, end: float) -> bool:
+    """The edge says it sent the pump-off, the pump was not already known to be off, and the
+    server received the report between ``start`` and ``end`` (never the edge's clock)."""
+    received = report.get("received_at")
+    sent = report.get("sent") is True and report.get("after_confirmed_off") is False
+    return sent and _number(received) and start <= received <= end
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _right(row: Any) -> WriteRight:

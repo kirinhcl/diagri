@@ -2,7 +2,12 @@ import pytest
 
 from growbridge.archive.models import Channel, ManualTask
 from growbridge.ports import Denied, Difference, StageEventKind
-from growbridge.workflow.auto_resume import AUTO_EVENTS, auto_resume_reason, pause_cause
+from growbridge.workflow.auto_resume import (
+    AUTO_EVENTS,
+    auto_resume_reason,
+    evidence_entry,
+    pause_cause,
+)
 
 DIFF = Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0)
 
@@ -77,6 +82,128 @@ def test_reason_none_after_restart_on_top_of_pump_off_unconfirmed():
         row("recovery_exit", "recovery_check", "paused"),
     ]
     assert auto_resume_reason(rows) is None
+
+
+CLEARED = row("recovery_exit", "recovery_check", "paused", clearance="edge_confirmed")
+
+
+def test_reason_pump_off_cleared_when_the_edge_confirmed_a_running_stage_recovery():
+    rows = [START, row("pump_off_unconfirmed", "running", "recovery_check"), CLEARED]
+    assert auto_resume_reason(rows) == "pump_off_cleared"
+    assert pause_cause(rows) == "pump_off_cleared"
+
+
+def test_reason_pump_off_cleared_also_after_a_restart_on_top_of_it():
+    rows = [
+        START,
+        row("pump_off_unconfirmed", "running", "recovery_check"),
+        row("restart", "recovery_check", "recovery_check"),
+        CLEARED,
+    ]
+    assert auto_resume_reason(rows) == "pump_off_cleared"
+
+
+@pytest.mark.parametrize("clearance", ["readback_only", None])
+def test_reason_none_after_a_pump_off_recovery_without_the_edge(clearance):
+    exit_row = row("recovery_exit", "recovery_check", "paused")
+    if clearance is not None:
+        exit_row = row("recovery_exit", "recovery_check", "paused", clearance=clearance)
+    rows = [START, row("pump_off_unconfirmed", "running", "recovery_check"), exit_row]
+    assert auto_resume_reason(rows) is None
+
+
+@pytest.mark.parametrize(
+    ("pause", "reason"), [("disconnect_affects", "disconnect_affects"), ("pause", None)]
+)
+def test_an_edge_confirmed_recovery_of_a_paused_stage_defers_to_its_pause(pause, reason):
+    rows = [
+        START,
+        row(pause, "running", "paused"),
+        row("pump_off_unconfirmed", "paused", "recovery_check"),
+        CLEARED,
+    ]
+    assert auto_resume_reason(rows) == reason
+
+
+def test_an_edge_clearance_on_a_restart_recovery_changes_nothing():
+    rows = [START, row("restart", "running", "recovery_check"), CLEARED]
+    assert auto_resume_reason(rows) == "restart"
+
+
+# --- a recovery left on the read-back alone: the evidence is looked at again ----------------------
+
+READBACK_ONLY = row("recovery_exit", "recovery_check", "paused", clearance="readback_only")
+ENTRY = {**row("pump_off_unconfirmed", "running", "recovery_check"), "at": 40.0}
+
+
+class Evidence:
+    """The ``cleared`` callback: whether the evidence now holds; records what it was asked."""
+
+    def __init__(self, holds: bool):
+        self.holds = holds
+        self.asked: list[dict] = []
+
+    def __call__(self, entry) -> bool:
+        self.asked.append(entry)
+        return self.holds
+
+
+def test_a_readback_only_pause_counts_as_pump_off_cleared_once_the_evidence_holds():
+    rows = [START, ENTRY, READBACK_ONLY]
+    evidence = Evidence(True)
+
+    assert auto_resume_reason(rows, evidence) == "pump_off_cleared"
+    assert pause_cause(rows, evidence) == "pump_off_cleared"
+    assert evidence.asked[-1] is ENTRY  # asked since the stage entered recovery
+    assert evidence_entry(rows) is ENTRY
+
+
+def test_a_readback_only_pause_waits_for_a_person_while_the_evidence_does_not_hold():
+    rows = [START, ENTRY, READBACK_ONLY]
+
+    assert auto_resume_reason(rows, Evidence(False)) is None
+    assert pause_cause(rows, Evidence(False)) is None
+    assert auto_resume_reason(rows) is None  # no evidence asked: as before
+
+
+def test_the_evidence_is_asked_since_the_first_entry_of_a_chain_of_recoveries():
+    rows = [START, ENTRY, row("restart", "recovery_check", "recovery_check"), READBACK_ONLY]
+    evidence = Evidence(True)
+
+    assert auto_resume_reason(rows, evidence) == "pump_off_cleared"
+    assert evidence.asked == [ENTRY]
+
+
+@pytest.mark.parametrize(
+    ("pause", "reason"), [("disconnect_affects", "disconnect_affects"), ("pause", None)]
+)
+def test_a_readback_only_recovery_of_a_paused_stage_defers_to_its_pause(pause, reason):
+    entry = {**row("pump_off_unconfirmed", "paused", "recovery_check"), "at": 40.0}
+    rows = [START, row(pause, "running", "paused"), entry, READBACK_ONLY]
+
+    assert auto_resume_reason(rows, Evidence(True)) == reason
+    assert auto_resume_reason(rows, Evidence(False)) is None
+    assert evidence_entry(rows) == (entry if reason is not None else None)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [START, ENTRY, CLEARED],  # the edge's report was there at the exit already
+        [START, ENTRY, row("recovery_exit", "recovery_check", "paused")],  # no read-back
+        [START, row("restart", "running", "recovery_check"), READBACK_ONLY],
+        [START, row("transport_unconfirmed", "running", "recovery_check"), READBACK_ONLY],
+        [START, ENTRY, READBACK_ONLY, row("max_wait_expired", "paused", "paused")],
+        [START, row("disconnect_affects", "running", "paused")],
+    ],
+    ids=["edge-confirmed", "no-readback", "restart", "transport", "expired", "outage"],
+)
+def test_only_a_readback_only_pause_waits_for_the_evidence(rows):
+    evidence = Evidence(True)
+
+    assert evidence_entry(rows) is None
+    auto_resume_reason(rows, evidence)
+    assert evidence.asked == []
 
 
 def test_reason_restart_from_disconnect_pause():

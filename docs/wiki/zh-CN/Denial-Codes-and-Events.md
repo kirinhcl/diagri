@@ -29,7 +29,7 @@
 | `reauth_required` | 这个操作要求最近 300 秒内重新认证过。 | `workflow/permissions.py` | 调用 `POST /wb/reauth`，然后重发请求。 |
 | `entry` | 请求不是从已登记的入口进来的，没有通过 `Origin` 和 `X-GrowBridge-UI` 检查，进来的入口和会话所属的入口不一致，或者该操作只在局域网入口提供。 | `workbench/api.py` | 使用 `lan_hosts` 或 `overlay_hosts` 里的地址和对应的端口，并带上这两个请求头。灌溉要从局域网入口发起。 |
 | `approval_invalid` | 阶段没有有效审批；审批已经对不上（运行单内容或版本、阶段、实验、设备、能力版本或恢复编号变了）；运行单有阻断性问题；或者安全配置没有审批人、给设备没有的传感器设了冻结读数门槛，或有规则把通道设在控制器最低档位以下（`safety_below_minimum`）。 | 工作流服务；控制服务（`approve_safety`） | 解决校验发现的问题，再重新审批这个阶段；安全配置则改正后重新批准。 |
-| `state` | 对象不存在，当前状态不允许这个操作，或者在请求处理期间发生了变化。对证据来说：核实一张不存在的卡。对分析来说：协议版本下已有阶段启动之后还要冻结脚本，没有冻结脚本就要运行，或者运行一份被后来的更正作废的快照。对报告来说：脚本已冻结，而引用的某份快照的运行还没有结束。对留出集来说：项目里已经记录了留出批次的结局，那些数据可能已经被看过。对计算尝试来说：结算一个已经是终态或不存在的尝试（`POST /wb/compute/attempts/{attempt_id}/settle`），重试一个没有失败的尝试，或者下载一个已由操作员了结（包括在下载过程中被了结）的尝试的输出。另外：冻结脚本时已经有快照或测量，或者快照背后的阶段或测量早于冻结。对安全配置来说：版本不高于这台设备以前批准过的最高版本，不论那个版本是否仍然生效（`safety_version_not_above`）。对结果导出来说：这一轮没有冻结的快照（`export_not_ready`），项目里没有任何一轮有冻结的快照（`export_project_not_ready`），数据里会包含留出结果（`export_holdout_conflict`），或者压缩包超过 `export_max_bytes`（`export_too_large`）。对续跑来说：阶段不是因断网、读数过期或重启而暂停，系统不能自己恢复它（`not_auto_resumable`；只有自动恢复路径会抛出，操作员续跑不需要它）。 | 工作流服务、[`workflow/store.py`](../../../src/growbridge/workflow/store.py)、[`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)、`workbench/api.py`、[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)、计算服务、留出数据登记、`AlertBook`、模型工具的处理函数、控制服务（`approve_safety`） | 先读取当前状态，例如 `GET /wb/stages/{stage_id}`，再决定怎么做。 |
+| `state` | 对象不存在，当前状态不允许这个操作，或者在请求处理期间发生了变化。对证据来说：核实一张不存在的卡。对分析来说：协议版本下已有阶段启动之后还要冻结脚本，没有冻结脚本就要运行，或者运行一份被后来的更正作废的快照。对报告来说：脚本已冻结，而引用的某份快照的运行还没有结束。对留出集来说：项目里已经记录了留出批次的结局，那些数据可能已经被看过。对计算尝试来说：结算一个已经是终态或不存在的尝试（`POST /wb/compute/attempts/{attempt_id}/settle`），重试一个没有失败的尝试，或者下载一个已由操作员了结（包括在下载过程中被了结）的尝试的输出。另外：冻结脚本时已经有快照或测量，或者快照背后的阶段或测量早于冻结。对安全配置来说：版本不高于这台设备以前批准过的最高版本，不论那个版本是否仍然生效（`safety_version_not_above`）。对结果导出来说：这一轮没有冻结的快照（`export_not_ready`），项目里没有任何一轮有冻结的快照（`export_project_not_ready`），数据里会包含留出结果（`export_holdout_conflict`），或者压缩包超过 `export_max_bytes`（`export_too_large`）。对续跑来说：阶段不是因断网、读数过期、重启，或读回和边缘设备都确认了的关泵（`pump_off_cleared`）而暂停，系统不能自己恢复它（`not_auto_resumable`；只有自动恢复路径会抛出，操作员续跑不需要它）。 | 工作流服务、[`workflow/store.py`](../../../src/growbridge/workflow/store.py)、[`workflow/tasks.py`](../../../src/growbridge/workflow/tasks.py)、`workbench/api.py`、[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)、计算服务、留出数据登记、`AlertBook`、模型工具的处理函数、控制服务（`approve_safety`） | 先读取当前状态，例如 `GET /wb/stages/{stage_id}`，再决定怎么做。 |
 | `safety_conflict` | 已批准的安全配置里有保护规则要动某个通道，而运行单没有把这个通道设为主机控制。 | 工作流服务，依据 `ControlService.safety_conflicts` | 修改运行单（生成新版本）或安全配置，然后重新审批。 |
 | `budget` | 项目的调用预算或费用预算用完了，或者从未设置；或者任务超过了修订次数上限或委派深度上限。 | [`agents/budget.py`](../../../src/growbridge/agents/budget.py)；`workflow/tasks.py` | 停下来。这个任务需要人来决定。操作员用 `POST /wb/projects/PROJECT_ID/budget` 设置或提高项目的预算；已经进入 `needs_attention` 的任务不会因此恢复。 |
 | `session` | 没有会话，或者会话无效、已过期、早于当前恢复编号；名字或密码不对；或者角色令牌不匹配。 | `workbench/api.py`、[`workbench/auth.py`](../../../src/growbridge/workbench/auth.py) | 用 `POST /wb/login` 重新登录。 |
@@ -80,7 +80,7 @@
 | `external_change` | 执行 Agent | 阶段处于 `running`，同一个通道上连续 3 次写入以 `failed` 告终。 | `channel`、`level`、`failed` | 暂停阶段 |
 | `clock_anomaly` | 执行 Agent | 阶段处于 `running`，而墙上时钟不可信：主机时间没有同步，或者时钟跳变超过 5 秒。 | 无 | 暂停阶段 |
 | `result_unknown` | 执行 Agent | 阶段处于 `running`，控制服务里有结果未知且尚未确定的动作。 | `request_ids` | 暂停阶段 |
-| `pump_off_unconfirmed` | 执行 Agent | 关泵联锁生效，有活动阶段，并且这一拍的关泵没有得到确认。 | 无 | 把阶段转入 `recovery_check` |
+| `pump_off_unconfirmed` | 执行 Agent | 关泵联锁生效，有活动阶段，并且这一拍的关泵没有得到确认。 | 无 | 把阶段转入 `recovery_check`；只有读回和边缘设备的报告都确认关泵之后，阶段才会自己恢复（`pump_off_cleared`，见[工作流与状态机](Workflow-and-State-Machines.md#自动恢复)） |
 | `transport_unconfirmed` | 执行 Agent | 阶段处于 `running`、`paused` 或 `manual`，而旧传输停止还没有得到确认。 | 无 | 把阶段转入 `recovery_check` |
 | `end_condition_met` | 执行 Agent | 阶段处于 `running`，`end_pending` 为 false，并且从 `started_at` 起已经过了 `duration_seconds`。 | 无 | 保持 `running`，并设置 `end_pending` |
 | `end_actions` | 执行 Agent | `end_pending` 为 true，并且主机控制通道上的每个结束动作都已发出。水泵不在其中。 | `confirmed` | `confirmed` 为 true：结束阶段。`confirmed` 为 false：把阶段转入 `recovery_check`。 |
@@ -120,7 +120,7 @@
 
 | 记录 | 位置 | 何时 | 随后 |
 | --- | --- | --- | --- |
-| `edge_pump_off` | 控制事件 | 边缘设备报告它发出了关泵指令。`detail` 含 `request_id`、`at`（边缘设备的时钟）、`received_at`（服务器的时钟）、`sent`、`error`。每条报告只记录一次。 | 如果它结束了某个运行中阶段的一次运行：在该阶段记一条系统干预 `edge_pump_off`，并把这次运行的作业记录更正为 `partial`，`ended_early_code` 为 `edge_pump_off`，`ended_early_params.off_at` 为关泵时刻。重启后仍然保留。 |
+| `edge_pump_off` | 控制事件 | 边缘设备报告它发出了关泵指令。`detail` 含 `request_id`、`at`（边缘设备的时钟）、`received_at`（服务器的时钟）、`sent`、`error`。每条报告只记录一次。 | 如果它结束了某个运行中阶段的一次运行：在该阶段记一条系统干预 `edge_pump_off`，并把这次运行的作业记录更正为 `partial`，`ended_early_code` 为 `edge_pump_off`，`ended_early_params.off_at` 为关泵时刻。重启后仍然保留。属于设下关泵联锁的那次浇水、`sent` 为真、并且在这次联锁之后收到的报告，同时也是第二样证据，让因 `pump_off_unconfirmed` 而暂停的阶段可以自己恢复（`pump_off_cleared`）。 |
 | `edge_guard_left_armed` | 控制事件 | 水泵已确认关闭，但守护没能解除（撤销失败），边缘设备仍存着关泵指令。 | 之后边缘设备发出的那次关泵没有结束任何一次运行。 |
 
 结果为 `not_run` 的作业记录由系统写入，从不由人写，`not_run_reason` 说明计划灌溉为什么没有运行。它算作漏做；之后有人写的记录会取代它。
