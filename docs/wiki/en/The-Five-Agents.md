@@ -148,7 +148,7 @@ The final reply of an auditor run is stored as a conversation entry under the ro
 | --- | --- | --- |
 | Calls and cost per project, shared by all five roles | `CallBudget` in [`agents/budget.py`](../../../src/growbridge/agents/budget.py) | Each model call is reserved before it is made. `Denied("budget")`; the task goes to `needs_attention`. |
 | 8 model calls per audit run (default, auditor only) | `RoleModel(max_calls=8)`, set in `runtime_agents.py` | The run stops; the audit task goes to `needs_attention`. |
-| 40 model calls and 600 seconds per literature run (default, literature only) | `RoleModel(max_calls=40, max_seconds=600)`, set in `runtime_agents.py` | The run stops (`time_limit` for the clock). A run stopped by the clock after it proposed a card or reported no sources counts as finished; any other stop moves the task to `needs_attention`. |
+| 40 model calls and 600 seconds per literature run (default, literature only) | `RoleModel(max_calls=40, max_seconds=600)`, set in `runtime_agents.py` | The run stops (`time_limit` for the clock; once the clock has passed, the turn's remaining tool calls are refused with `time_limit`, except `propose_evidence_card` and `report_no_sources`, and the call under way finishes). A run stopped by the clock after it proposed a card or reported no sources counts as finished; any other stop moves the task to `needs_attention`. |
 | 20 model turns per run | `max_turns` in `run_agent` | The task goes to `needs_attention`. |
 | Delegation depth, 2 by default | `Budget.max_delegation_depth`, checked by `TaskBoard.create` | The new task is refused with `Denied("budget")`. |
 | One run per trigger | `dispatch_claims` | The task is not run again. |

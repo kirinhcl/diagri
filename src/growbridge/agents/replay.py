@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from growbridge.agents.dispatch import Dispatcher
 from growbridge.agents.llm import ModelClient, ModelReply, ToolCall
+from growbridge.agents.loop import TIME_LIMIT
 from growbridge.agents.roles import ROLES, system_for
 from growbridge.agents.run_end import RunEnd, RunInterrupted
 from growbridge.agents.tools import ToolOutcome, Toolset, is_gate_refusal
@@ -212,6 +213,11 @@ def same_result(
     return _same_json(old_json, new_json, slack)
 
 
+def _refused_for_time(line: Mapping[str, Any]) -> bool:
+    """Whether the recorded call was refused because the run's time limit had passed."""
+    return bool(line.get("is_error")) and _denied_code(str(line["content"])) == TIME_LIMIT
+
+
 def _denied_code(content: str | None) -> str | None:
     found = DENIED_PATTERN.match(content) if content else None
     return found.group(1) if found else None
@@ -299,7 +305,11 @@ class ReplayToolset:
         if line is None or line.get("name") != name:
             return await self._unmatched(index, line, name, given, restricted)
         external = bool(line.get("external")) or self._inner.external(name)
-        if external:
+        if _refused_for_time(line):
+            # the run's clock had passed: the call never ran, and in a replay it never runs
+            outcome = ran = ToolOutcome(name=name, content=line["content"], is_error=True)
+            note = ""
+        elif external:
             outcome, ran, note = self._external(line, name, given, restricted)
         else:
             outcome = ran = await self._inner.call(name, given, restricted)

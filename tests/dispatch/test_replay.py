@@ -25,6 +25,7 @@ from growbridge.agents.replay import (
     same_result,
 )
 from growbridge.agents.roles import system_for
+from growbridge.agents.time_limit import TimeLimitedToolset
 from growbridge.agents.tools import ToolOutcome, Toolset
 from growbridge.agents.trace import Trace, TracingToolset, read_trace
 from growbridge.archive.db import Database
@@ -323,7 +324,7 @@ async def test_a_stricter_gate_is_a_mismatch_and_runs_no_external_handler(env, r
 def test_toolset_wrappers_offer_the_whole_toolset_api():
     public = {name for name in dir(Toolset) if not name.startswith("_")}
     assert {"call", "gate", "schemas", "external", "reads_web", "names"} <= public
-    for wrapper in (TracingToolset, ReplayToolset):
+    for wrapper in (TracingToolset, ReplayToolset, TimeLimitedToolset):
         assert public <= set(dir(wrapper)), wrapper
 
 

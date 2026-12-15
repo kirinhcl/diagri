@@ -61,7 +61,7 @@ A refusal when a request is first submitted leaves no record in the action ledge
 | --- | --- |
 | HTTP client of the workbench | The status above and the body `{"detail": {"code": "<code>", "message": "<text>"}}`. |
 | Operator console (`/workbench`) | A plain-language text in Chinese or English for each of the 40 codes, with what to do next. The console also has three codes of its own that no server sends: `validation` (the form failed its own checks, or the server answered `422`), `network` (the server could not be reached) and `reauth_failed` (a wrong secret in the re-authentication dialog). See `denials.js` in [`web/workbench/`](../../../src/growbridge/web/workbench). |
-| Model role, inside a tool call | An error tool result `Error: denied (<code>): <message>`, cut at 500 characters. |
+| Model role, inside a tool call | An error tool result `Error: denied (<code>): <message>`, cut at 500 characters. The code `time_limit` also appears here although no `Denied` is raised with it: the role's `max_seconds` had passed, so the call was not made (see `max_seconds` in the [configuration reference](Configuration-Reference.md)). |
 | Dispatcher, outside a tool call (for example `budget`) | The task moves to `needs_attention` with the reason `<code>: <message>`. |
 | Executor | The write is skipped for this tick and `<request_id>: <code>` is added to `TickReport.denied`. A later tick tries again. |
 | Workflow service, while it applies a stage event | `state` means the stage moved on and the event is ignored. Any other code is raised to the reporter. |
