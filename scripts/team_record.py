@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -422,34 +423,81 @@ def append_wish(root: Path, text: str, today: str) -> None:
         handle.write(f"- {today} 「{text}」\n")
 
 
-def _lock_payload(session: str, now: datetime) -> str:
-    return json.dumps({"session": session, "started": now.isoformat()})
+def _stage_lock(root: Path, session: str, now: datetime) -> Path:
+    """Write the lock content to a private file so it can appear in place already complete."""
+    fd, name = tempfile.mkstemp(dir=root, prefix=f".{LOCK_NAME}.", suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"session": session, "started": now.isoformat()}))
+    return Path(name)
+
+
+def _create_lock(root: Path, session: str, now: datetime) -> bool:
+    """Create shift.lock complete or not at all; False if somebody else's lock exists."""
+    staged = _stage_lock(root, session, now)
+    try:
+        os.link(staged, root / LOCK_NAME)
+    except FileExistsError:
+        return False
+    finally:
+        staged.unlink(missing_ok=True)
+    return True
+
+
+def _refresh_lock(root: Path, session: str, now: datetime) -> None:
+    os.replace(_stage_lock(root, session, now), root / LOCK_NAME)
 
 
 def _read_lock(path: Path) -> tuple[str, datetime]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return data["session"], datetime.fromisoformat(data["started"])
+    except FileNotFoundError:
+        raise
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise RecordError(f"{path}: shift lock is unreadable") from exc
+
+
+def _take_over_stale(root: Path, session: str, now: datetime, seen: tuple[str, datetime]) -> bool:
+    """Move the stale lock aside, then race for a fresh one; the loser gets False."""
+    path = root / LOCK_NAME
+    aside = path.with_name(f"{LOCK_NAME}.stale.{session}.{os.getpid()}")
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        return _create_lock(root, session, now)
+    try:
+        moved = _read_lock(aside)
+    except RecordError:
+        moved = None
+    if moved != seen:
+        # Another shift took over first and we moved its fresh lock: put it back.
+        try:
+            os.link(aside, path)
+        except FileExistsError:
+            pass
+        aside.unlink(missing_ok=True)
+        return False
+    aside.unlink(missing_ok=True)
+    return _create_lock(root, session, now)
 
 
 def acquire_lock(
     root: Path, session: str, now: datetime, max_hours: float = DEFAULT_LOCK_HOURS
 ) -> bool:
     """Take the shift lock. Free, own or stale locks are taken; a live foreign lock is not."""
-    path = root / LOCK_NAME
-    try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        holder, started = _read_lock(path)
-        if holder != session and now - started <= timedelta(hours=max_hours):
-            return False
-        path.write_text(_lock_payload(session, now), encoding="utf-8")
+    if _create_lock(root, session, now):
         return True
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(_lock_payload(session, now))
-    return True
+    try:
+        seen = _read_lock(root / LOCK_NAME)
+    except FileNotFoundError:
+        return _create_lock(root, session, now)
+    holder, started = seen
+    if holder == session:
+        _refresh_lock(root, session, now)
+        return True
+    if now - started <= timedelta(hours=max_hours):
+        return False
+    return _take_over_stale(root, session, now, seen)
 
 
 def release_lock(root: Path, session: str) -> None:

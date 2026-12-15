@@ -87,6 +87,38 @@ def test_team_stale_lock_is_taken_over(rec, tmp_path):
     assert json.loads((tmp_path / "shift.lock").read_text(encoding="utf-8"))["session"] == "s2"
 
 
+def test_team_two_shifts_racing_for_one_stale_lock_only_one_wins(rec, tmp_path, monkeypatch):
+    t0 = datetime(2026, 12, 16, 8, 0, tzinfo=UTC)
+    late = t0 + timedelta(hours=5)
+    rec.acquire_lock(tmp_path, "s1", t0)
+    real_read = rec._read_lock
+    raced = []
+
+    def read_then_lose_race(path):
+        seen = real_read(path)
+        if not raced:
+            raced.append(True)
+            # s2 takes over the stale lock after s3 has read it but before s3 acts.
+            assert rec.acquire_lock(tmp_path, "s2", late) is True
+        return seen
+
+    monkeypatch.setattr(rec, "_read_lock", read_then_lose_race)
+    assert rec.acquire_lock(tmp_path, "s3", late) is False
+    monkeypatch.undo()
+    held = json.loads((tmp_path / "shift.lock").read_text(encoding="utf-8"))
+    assert held == {"session": "s2", "started": late.isoformat()}
+    assert [p.name for p in tmp_path.iterdir()] == ["shift.lock"]
+
+
+def test_team_lock_leaves_only_complete_file_and_no_temp_files(rec, tmp_path):
+    t0 = datetime(2026, 12, 16, 8, 0, tzinfo=UTC)
+    rec.acquire_lock(tmp_path, "s1", t0)
+    rec.acquire_lock(tmp_path, "s1", t0 + timedelta(hours=1))
+    rec.acquire_lock(tmp_path, "s2", t0 + timedelta(hours=9))
+    assert [p.name for p in tmp_path.iterdir()] == ["shift.lock"]
+    assert json.loads((tmp_path / "shift.lock").read_text(encoding="utf-8"))["session"] == "s2"
+
+
 def test_team_unreadable_lock_raises_instead_of_being_taken(rec, tmp_path):
     (tmp_path / "shift.lock").write_text("not json", encoding="utf-8")
     with pytest.raises(rec.RecordError):
