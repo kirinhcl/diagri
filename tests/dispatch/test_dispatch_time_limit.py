@@ -214,13 +214,16 @@ async def test_a_refused_external_call_replays_without_its_handler(env, replay_d
             tool_reply(
                 call("search_papers", "c1", query="lettuce light"),
                 call("fetch_source", "c2", url="https://example.org/paper"),
+                # input the gate would refuse now: a replay that re-gated the call would give
+                # that refusal instead of the recorded time_limit one
+                call("fetch_source", "c3"),
             ),
             text_reply("never reached"),
         ]
     )
     roles = {role: RoleModel(max_seconds=60) for role in env.roles}
     trace = await record(env, client, tmp_path, roles=roles, tools=tools)
-    assert trace.tools[1]["content"].startswith(REFUSED)
+    assert all(line["content"].startswith(REFUSED) for line in trace.tools[1:])
     fresh, clock = fresh_env(replay_db, tmp_path, trace)
     fresh.task("literature")
     exploding, fetcher = ExplodingPapers(), FakeFetcher()
@@ -228,7 +231,7 @@ async def test_a_refused_external_call_replays_without_its_handler(env, replay_d
 
     report = await replay_trace(trace, make_for(fresh, replaying), clock)
 
-    assert [step.same for step in report.steps] == [True, True]
+    assert [step.same for step in report.steps] == [True, True, True]
     assert all(step.note != GATE_OPENED for step in report.steps)
     assert exploding.queries == [] and fetcher.urls == []
     assert report.exit_code == 0
