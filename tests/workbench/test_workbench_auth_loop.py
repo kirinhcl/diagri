@@ -16,7 +16,7 @@ from growbridge.sim.clock import FakeClock
 from growbridge.workbench.auth import MAX_DERIVATIONS, MAX_FAILURES, Operators
 
 WRONG = "wrong secret xx"
-SOURCE = "10.0.0.9"
+SOURCE = "192.0.2.9"  # a documentation address
 
 
 @pytest.fixture

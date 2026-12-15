@@ -1,6 +1,6 @@
 # The tick never waits on network I/O: implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan one task at a time. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** The executor's once-a-second tick never waits on a notification channel, the external
 heartbeat, the compute backend or a password hash, and a signal stop runs `runtime.stop()`.
