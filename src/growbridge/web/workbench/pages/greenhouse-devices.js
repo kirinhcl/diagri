@@ -2,6 +2,7 @@
 // greenhouse's devices by hand, sets the light, exhaust and fan, switches the power outlets and runs
 // the pump. Next to each control the controller's read-back; every write is an action record.
 import { ApiError } from "../api.js";
+import { belowMinimum, minimumOf } from "../capabilities.js";
 import { levelText } from "../format.js";
 import { labelOr } from "../i18n.js";
 import { newRequestId, receiptOutcome } from "../receipts.js";
@@ -139,6 +140,19 @@ function switchOutlet(view, channel) {
   return (view.outlets || []).find((outlet) => outlet.channel === channel && outlet.role === "switch") || null;
 }
 
+// Said, and nothing sent, while the slider stands between off and the controller's minimum (design
+// 2026-12-07-exhaust-minimum): the controller would run the channel at its minimum instead.
+function minimumNote(ctx, label, minimum, shown) {
+  const element = h("p", { class: "block-note warn", attrs: { role: "status", hidden: true } });
+  const judge = (level) => {
+    const below = belowMinimum(level, minimum);
+    element.hidden = !below;
+    element.textContent = below ? ctx.t("devices.belowMinimum", { channel: label, min: shown(minimum) }) : "";
+    return below;
+  };
+  return { element, judge };
+}
+
 function levelRow(panel, view, channel) {
   const { ctx } = panel;
   const range = view.ranges[channel];
@@ -150,15 +164,22 @@ function levelRow(panel, view, channel) {
   const slider = h("input", { attrs });
   const chosen = h("output", { class: "cell-sub", text: ctx.t("devices.chosen", { level: shown(Number(slider.value)) }) });
   const send = panel.writer(channel, (level) => panel.post(`/devices/level/${channel}`, { level }, label));
-  slider.addEventListener("input", () => (chosen.textContent = ctx.t("devices.chosen", { level: shown(Number(slider.value)) })));
-  slider.addEventListener("change", () => panel.run(() => send(Number(slider.value))));
+  const tooLow = minimumNote(ctx, label, minimumOf(view, channel), shown);
+  slider.addEventListener("input", () => {
+    chosen.textContent = ctx.t("devices.chosen", { level: shown(Number(slider.value)) });
+    tooLow.judge(Number(slider.value));
+  });
+  slider.addEventListener("change", () => {
+    const level = Number(slider.value);
+    if (!tooLow.judge(level)) panel.run(() => send(level));
+  });
   const outlet = switchOutlet(view, channel);
   const notes = [
     held ? note(ctx.t("devices.protected")) : null,
     outlet && outlet.on === false ? h("p", { class: "block-note warn", text: ctx.t("devices.outletOff") }) : null,
   ];
   const readback = h("span", { class: "device-readback", text: ctx.t("devices.readback", { level: shown(current) }) });
-  return h("div", { class: "device-row" }, h("span", { class: "device-name", text: label }), slider, chosen, readback, ...notes.filter(Boolean));
+  return h("div", { class: "device-row" }, h("span", { class: "device-name", text: label }), slider, chosen, tooLow.element, readback, ...notes.filter(Boolean));
 }
 
 function outletName(ctx, number, channel) {
