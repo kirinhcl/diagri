@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from growbridge.agents.dispatch import Dispatcher
 from growbridge.agents.llm import ModelClient, ModelReply, ToolCall
 from growbridge.agents.loop import TIME_LIMIT
-from growbridge.agents.roles import ROLES
+from growbridge.agents.roles import ROLES, system_for
 from growbridge.agents.run_end import RunEnd, RunInterrupted
 from growbridge.agents.tools import ToolOutcome, Toolset, is_gate_refusal
 from growbridge.agents.trace import Trace, sha256_json
@@ -441,8 +441,9 @@ def _warnings(
     """What makes this replay differ from the recorded run before it starts (warnings only)."""
     out = _newer_state(dispatcher, task, run)
     role = run["role"]
-    spec = ROLES.get(role)
-    if spec is None or sha256_json(spec.system) != run.get("system_sha256"):
+    # the prompt this dispatcher sends: the orchestrator's depends on literature search
+    system = system_for(role, literature=dispatcher.literature_available) if role in ROLES else None
+    if system is None or sha256_json(system) != run.get("system_sha256"):
         out.append("the system prompt differs from the recorded one")
     schemas = dispatcher.schemas_for(role)
     if (sha256_json(schemas) if schemas is not None else None) != run.get("tools_sha256"):

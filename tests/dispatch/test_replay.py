@@ -24,6 +24,7 @@ from growbridge.agents.replay import (
     replay_trace,
     same_result,
 )
+from growbridge.agents.roles import system_for
 from growbridge.agents.time_limit import TimeLimitedToolset
 from growbridge.agents.tools import ToolOutcome, Toolset
 from growbridge.agents.trace import Trace, TracingToolset, read_trace
@@ -68,9 +69,10 @@ def replaying_deps(env, tmp_path, papers: ExplodingPapers):
 
 
 def dispatcher(
-    env, client, *, budget=None, roles=None, deps=None, tools=None, trace=None
+    env, client, *, budget=None, roles=None, deps=None, tools=None, trace=None, literature=True
 ) -> Dispatcher:
-    """A dispatcher as the runtime builds one: context names the round, conversation is kept."""
+    """A dispatcher as the runtime builds one: context names the round, conversation is kept,
+    and ``literature`` stands for the ``literature_search`` setting."""
     return Dispatcher(
         client,
         env.roles if roles is None else roles,
@@ -82,18 +84,23 @@ def dispatcher(
         context=lambda task: {"round_id": env.round_id},
         conversation=ConversationLog(env.db, env.clock),
         trace=trace,
+        literature_available=literature,
     )
 
 
-def make_for(env, deps=None, tools=None):
+def make_for(env, deps=None, tools=None, literature=True):
     return lambda client, budget, roles: dispatcher(
-        env, client, budget=budget, roles=roles, deps=deps, tools=tools
+        env, client, budget=budget, roles=roles, deps=deps, tools=tools, literature=literature
     )
 
 
-async def record(env, client, tmp_path, *, roles=None, deps=None, tools=None) -> Trace:
+async def record(
+    env, client, tmp_path, *, roles=None, deps=None, tools=None, literature=True
+) -> Trace:
     settings = TraceSettings(root=tmp_path / "traces", data_dir=tmp_path / "data")
-    traced = dispatcher(env, client, roles=roles, deps=deps, tools=tools, trace=settings)
+    traced = dispatcher(
+        env, client, roles=roles, deps=deps, tools=tools, trace=settings, literature=literature
+    )
     await traced.run_task(TASK_ID)
     (path,) = sorted((tmp_path / "traces").rglob("*.jsonl"))
     return read_trace(path)
@@ -377,6 +384,40 @@ async def test_model_error_replays_as_model_unavailable(env, replay_db, tmp_path
     assert report.replayed_end is not None and report.replayed_end.code == "model_unavailable"
     assert "RuntimeError: overloaded" in report.replayed_end.reason
     assert report.exit_code == 0
+
+
+async def test_an_orchestrator_run_with_literature_off_replays_without_a_prompt_warning(
+    env, replay_db, tmp_path
+):
+    """With literature search off the orchestrator's prompt omits the literature agent; the
+    replay compares the record with that prompt, not with the literature-on default."""
+    env.task("orchestrator")
+    trace = await record(env, ScriptedClient([text_reply("noted")]), tmp_path, literature=False)
+    assert trace.run["system"] == system_for("orchestrator", literature=False)
+    assert trace.run["system"] != system_for("orchestrator", literature=True)
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("orchestrator")
+
+    report = await replay_trace(trace, make_for(fresh, literature=False), clock)
+
+    assert report.warnings == ()
+    assert report.replayed_end is not None and report.replayed_end.code == "run_finished"
+    assert report.exit_code == 0
+
+
+async def test_an_orchestrator_run_replayed_with_literature_switched_on_warns(
+    env, replay_db, tmp_path
+):
+    """The prompt really differs when the setting changed since the recording: still a warning."""
+    env.task("orchestrator")
+    trace = await record(env, ScriptedClient([text_reply("noted")]), tmp_path, literature=False)
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("orchestrator")
+
+    report = await replay_trace(trace, make_for(fresh, literature=True), clock)
+
+    assert "the system prompt differs from the recorded one" in report.warnings
+    assert report.exit_code == 0  # warnings never change the exit code
 
 
 async def test_newer_state_warns(env, tmp_path):
