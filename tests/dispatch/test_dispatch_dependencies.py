@@ -10,7 +10,9 @@ from literature_support import FakePapers, Run, card_input, card_run, literature
 
 from growbridge.agents.context import dependency_context
 from growbridge.agents.dispatch import Dispatcher
+from growbridge.agents.handlers_common import local_time
 from growbridge.agents.roles import ORCHESTRATOR
+from growbridge.config import RoleModel
 from growbridge.observer.alerts import AlertBook
 from growbridge.ports import Denied
 from growbridge.runtime_agents import run_agents
@@ -170,6 +172,128 @@ async def test_create_research_task_takes_dependencies_too(env, tmp_path):
     )
 
     assert env.tasks.get(body["task_id"]).depends_on == (lit,)
+
+
+def _capped(env, client, seconds: float = 600.0) -> Dispatcher:
+    """The env's dispatcher with every role capped at ``seconds`` (the literature role is the
+    only capped one in a real runtime)."""
+    roles = {role: RoleModel(max_seconds=seconds) for role in env.roles}
+    return Dispatcher(
+        client, roles, env.tools(), env.tasks, env.budget, env.clock, env.db, archive=env.archive
+    )
+
+
+async def test_a_queued_literature_task_waits_without_a_deadline(env, tmp_path):
+    body = _payload(await _delegate(env, literature_deps(env, tmp_path)))
+
+    assert env.tasks.get(body["task_id"]).deadline is None
+
+
+async def test_a_literature_task_gets_its_deadline_when_its_run_is_claimed(env):
+    lit = env.task("literature", "ev-lit")
+    claimed_at = env.clock.now()
+
+    await _capped(env, ScriptedClient([text_reply("none")])).run_task(lit.id)
+
+    assert env.tasks.get(lit.id).deadline == claimed_at + 600.0 + 3000.0
+
+
+async def test_a_longer_cap_gives_a_longer_deadline(env):
+    lit = env.task("literature", "ev-lit")
+
+    await _capped(env, ScriptedClient([text_reply("none")]), 3600.0).run_task(lit.id)
+
+    assert env.tasks.get(lit.id).deadline == env.clock.now() + 3600.0 + 3000.0
+
+
+async def test_a_claim_that_finds_the_trigger_taken_still_starts_the_deadline(env):
+    """A literature task claimed by a version without deadlines gets one on the next pass."""
+    lit = env.task("literature", "ev-lit")
+    dispatcher = _capped(env, ScriptedClient([]))  # makes the claims table
+    env.db.execute(
+        "INSERT INTO dispatch_claims VALUES (?, ?, ?)", (lit.trigger_event_id, lit.id, 0.0)
+    )
+
+    run = await dispatcher.run_task(lit.id)
+
+    assert run is None
+    assert env.tasks.get(lit.id).deadline == env.clock.now() + 3600.0
+
+
+async def test_a_retried_literature_task_keeps_its_retry_deadline(env):
+    lit = env.task("literature", "ev-lit", deadline=env.clock.now() + 86400.0)
+
+    await _capped(env, ScriptedClient([text_reply("none")])).run_task(lit.id)
+
+    assert env.tasks.get(lit.id).deadline == lit.deadline
+
+
+async def test_an_uncapped_literature_role_starts_no_deadline(env):
+    lit = env.task("literature", "ev-lit")
+
+    await env.dispatcher(ScriptedClient([text_reply("none")])).run_task(lit.id)
+
+    assert env.tasks.get(lit.id).deadline is None
+
+
+async def test_a_planner_task_gets_no_deadline_at_its_claim(env):
+    plan = env.task("planner", "ev-plan")
+
+    await _capped(env, ScriptedClient([text_reply("none")])).run_task(plan.id)
+
+    assert env.tasks.get(plan.id).deadline is None
+
+
+def _waiting_planner(env):
+    """An orchestrator task with a literature task (deadline in an hour) and a planner task that
+    depends on it, both delegated below it."""
+    orch = env.task("orchestrator", "ev-orch")
+    lit = env.task(
+        "literature",
+        "ev-lit",
+        parent_task_id=orch.id,
+        question="SECRET-QUESTION-TEXT",
+        deadline=env.clock.now() + 3600,
+    )
+    plan = env.task("planner", "ev-plan", parent_task_id=orch.id, depends_on=(lit.id,))
+    return orch, lit, plan
+
+
+async def _status(env, orch, task_id) -> dict:
+    return _payload(
+        await env.invoke_as(orch.id, "orchestrator", "get_task_status", task_id=task_id)
+    )
+
+
+async def test_task_status_names_the_dependencies_still_open(env):
+    orch, lit, plan = _waiting_planner(env)
+
+    status = await _status(env, orch, plan.id)
+
+    assert status["waiting_for"] == [
+        {
+            "task_id": lit.id,
+            "owner_role": "literature",
+            "state": "in_progress",
+            "deadline": local_time(lit.deadline, "UTC"),
+        }
+    ]
+    assert (await _status(env, orch, lit.id))["waiting_for"] == []
+
+
+async def test_task_status_waits_for_nothing_once_the_dependency_ended(env):
+    orch, lit, plan = _waiting_planner(env)
+    env.tasks.transition(lit.id, TaskState.DONE, "ev-done", "done")
+
+    assert (await _status(env, orch, plan.id))["waiting_for"] == []
+
+
+async def test_task_status_never_shows_a_dependency_question(env):
+    orch, _lit, plan = _waiting_planner(env)
+
+    status = await _status(env, orch, plan.id)
+
+    assert "SECRET-QUESTION-TEXT" not in json.dumps(status["waiting_for"])
 
 
 async def test_the_planner_task_sees_the_card_ids_of_its_dependency(env, tmp_path):

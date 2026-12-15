@@ -204,6 +204,8 @@ export default {
   "project.tasks.empty": "还没有研究任务。",
   "project.tasks.question": "问题",
   "project.tasks.owner": "负责角色",
+  "project.tasks.waiting": "等待",
+  "project.tasks.handedAt": "{time} 交给人",
   "project.holdouts.title": "留出批次",
   "project.holdouts.empty": "还没有登记留出批次。",
   "project.holdouts.batches": "留出批次",
