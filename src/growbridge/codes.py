@@ -35,6 +35,21 @@ CODES: dict[str, dict[str, Code]] = {
         "frozen_watch": Code(),
         "stage_checks": Code(),
         "frozen_reading": Code(("sensor", "value")),
+        # min_level, floor, outlet: the thresholds and switched outlet, for the record only
+        "light_dark": Code(
+            (
+                "sensor",
+                "value",
+                "level",
+                "since_at",
+                "channel",
+                "outlet",
+                "min_level",
+                "floor",
+                "duration_seconds",
+            )
+        ),
+        "light_watch": Code(),
         "task_missed": Code(("stage_id", "task_id", "task_kind", "due_at")),
         "measurement_missing": Code(
             ("stage_id", "task_id", "window_start", "window_end", "timezone")

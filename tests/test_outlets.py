@@ -1,8 +1,12 @@
 """Whether one AC5 outlet is on, and whether a switched light is powered, from a raw sample."""
 
+from types import SimpleNamespace
+
 import pytest
 
-from growbridge.outlets import light_powered, outlet_state, with_powered_light
+from growbridge.archive.models import Channel
+from growbridge.control.device import DeviceIO
+from growbridge.outlets import light_level, light_powered, outlet_state, with_powered_light
 
 
 @pytest.mark.parametrize(
@@ -44,3 +48,30 @@ def test_with_powered_light_shows_the_effective_light():
     assert with_powered_light(dark, None) == dark  # unswitched: the dimmer is the light
     assert with_powered_light(dark, 1)["blower"] == {"on": 1, "level": 25}
     assert dark["light"] == {"on": 1, "level": 70}  # the raw sample is never changed
+
+
+def _device(switched):
+    settings = SimpleNamespace(pump_outlet=4, light_outlet=1, switch_light_outlet=switched)
+    return DeviceIO(SimpleNamespace(settings=settings))
+
+
+@pytest.mark.parametrize("switched", [False, True])
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"light": {"on": 1, "level": 50}, "outlet": {"O1": {"on": 1}}},
+        {"light": {"on": 1, "level": 50}, "outlet": {"O1": {"on": 0}}},
+        {"light": {"on": 1, "level": 50}, "outlet": {}},
+        {"light": {"on": 0, "level": 50}, "outlet": {"O1": {"on": 1}}},
+        {"light": {"on": 1}, "outlet": {"O1": {"on": 1}}},
+        {"outlet": {"O1": {"on": 1}}},
+    ],
+)
+def test_light_level_matches_the_control_read_back(data, switched):
+    expected = _device(switched).levels_from(data).get(Channel.LIGHT)
+    assert light_level(data, 1 if switched else None) == expected
+
+
+@pytest.mark.parametrize("level", ["x", True, float("nan"), None])
+def test_light_level_is_unknown_for_a_level_that_is_not_a_number(level):
+    assert light_level({"light": {"on": 1, "level": level}}, None) is None

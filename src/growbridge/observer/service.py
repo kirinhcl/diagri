@@ -18,6 +18,7 @@ from growbridge.observer.alerts import (
     evaluate_alert_rules,
 )
 from growbridge.observer.frozen_watch import FrozenWatch
+from growbridge.observer.light_watch import LightWatch
 from growbridge.observer.outbox import Outbox
 from growbridge.observer.stage_checks import StageChecks
 from growbridge.ports import Reading, StageEvent, StageEventKind, StagePort
@@ -39,6 +40,7 @@ class Observer:
         notify_channels: Sequence[str] = DEFAULT_CHANNELS,
         frozen: FrozenWatch | None = None,
         stage_checks: StageChecks | None = None,
+        light: LightWatch | None = None,
     ):
         self.stages = stages
         self.control_readings = control_readings
@@ -49,6 +51,7 @@ class Observer:
         self.notify_channels = tuple(notify_channels)
         self.frozen = frozen
         self.stage_checks = stage_checks
+        self.light = light
         self.states: dict[str, RuleState] = {}
 
     def _queue_open_alerts(self) -> None:
@@ -112,6 +115,7 @@ class Observer:
             if rule.pause_stage:
                 await self._pause(rule, alert)
         await self._watch_frozen()
+        await self._watch_light()
         await self._watch_stage()
         self._queue_open_alerts()
 
@@ -133,6 +137,25 @@ class Observer:
         else:
             if checked:  # only a completed check shows the failure is over
                 self.book.resolve("frozen_watch", "check")
+
+    async def _watch_light(self) -> None:
+        if self.light is None:
+            return
+        try:
+            checked = await self.light.tick()
+        except Exception:
+            log.exception("light check failed")
+            self.book.raise_alert(
+                "light_watch",
+                "check",
+                "critical",
+                "The light check is failing",
+                code="light_watch",
+                params={},
+            )
+        else:
+            if checked:  # only a completed check shows the failure is over
+                self.book.resolve("light_watch", "check")
 
     async def _watch_stage(self) -> None:
         if self.stage_checks is None:
@@ -163,7 +186,7 @@ def build_observer(
     clock: Clock,
     notify: Sequence[str],
 ) -> Observer:
-    """The observer with its frozen-reading watch and stage checks."""
+    """The observer with its frozen-reading watch, light check and stage checks."""
     return Observer(
         flow,
         control.readings,
@@ -174,4 +197,5 @@ def build_observer(
         notify,
         frozen=FrozenWatch(archive, book, flow, control.safety, clock),
         stage_checks=StageChecks(archive, book, flow, clock),
+        light=LightWatch(archive, book, control.device.light_power_outlet, clock),
     )
