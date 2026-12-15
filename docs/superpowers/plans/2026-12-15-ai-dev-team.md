@@ -1,5 +1,7 @@
 # AI 开发团队实施计划
 
+> **以代码和 spec 为准：** 本计划和已合入的代码或 spec 不一致时，以代码和 spec 为准（命令行拆在 `scripts/team_record_cli.py`，`team_record.py` 只转交；新增终态 `done`；总账仓库用 `record` 分支；Agent 工具没有 `run_in_background` 参数）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让组长按班次自己跑起来：一份私有团队总账和操作它的脚本，四个角色定义，一份班次流程 skill，一个拦截危险 git 操作的 hook，每天三班的定时任务。
@@ -84,7 +86,7 @@ decisions = []
 - 2026-12-15 [2026-12-15-0800] created as in-review
 ```
 
-决定文件的字段顺序是 `id, title, date, area, source, supersedes, superseded_by`，正文三节：`## 背景`、`## 决定`、`## 错了的代价`。
+决定文件的字段顺序是 `id, title, date, area, source, supersedes, superseded_by`，正文四节：`## 背景`、`## 决定`、`## 理由`、`## 错了的代价`。
 
 状态转换表：
 
@@ -555,6 +557,6 @@ def test_team_settings_hook_guards_missing_script():
 
 ### Task 11（仅当负责人同意）：团队专用 SSH 密钥
 
-- [ ] **Step 1:** 在 Mac 上生成专用密钥（ed25519，文件名 `~/.ssh/diagri_team`，无口令，因为无人值守时没人能输口令），权限 600。
+- [ ] **Step 1:** 生成一把团队专用密钥（ed25519），放在负责人的 SSH 文件夹里，权限 600。
 - [ ] **Step 2:** 请负责人在 Terminal 面板里把公钥装到服务器和树莓派（各输一次自己的密码；代理只把命令准备好，不输入密码）；服务器上 `authorized_keys` 的那一行加 `from="<Mac 的 ZeroTier 地址>"` 限制。
 - [ ] **Step 3:** 在 `charter.md` 的 `## 部署连接` 写明用这把密钥的连接方式；用它跑一次只读命令（`systemctl --user status diagri`）确认不再要密码。

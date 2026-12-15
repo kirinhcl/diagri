@@ -10,8 +10,10 @@ quotes is never treated as a command (`echo "gh pr merge --admin"` passes).
 
 Threat model: this guard is a seatbelt against the team's own accidents, not a sandbox.
 It does not model every shell form (abbreviated long options, xargs, `bash -c` strings,
-aliases, functions). The real protection of main is the CI-required ruleset and reviewed
-pull requests; the guard only makes the common mistakes fail loudly and early.
+aliases, functions). The CI-required ruleset on main does not stop the team: the team works
+under the owner's admin account, which can bypass it (spec C15). So this guard, together with
+the canary each shift runs to prove it is loaded (team-shift step 1), is what stops `--admin`
+merges and direct pushes to main; reviewed pull requests guard against bad code.
 """
 
 from __future__ import annotations

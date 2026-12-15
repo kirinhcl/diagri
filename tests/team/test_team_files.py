@@ -104,6 +104,42 @@ def test_team_files_keep_corrected_facts():
     assert "~/.config/diagri-server/config.toml" in deploy
 
 
+def test_team_shift_keeps_final_review_fixes():
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    deploy = (SKILL / "deploy.md").read_text(encoding="utf-8")
+    claude = (REPO / "CLAUDE.md").read_text(encoding="utf-8")
+    present = {
+        "gh pr merge --admin --help": (skill, "the guard-loaded canary (spec C15)"),
+        "openssl rand -hex 2": (skill, "the lock session is unique per shift"),
+        "..origin/<branch> ^origin/main`": (skill, "the approved-diff check skips main's commits"),
+        'install -c ~/diagri-server/constraints-tested.txt -e "$HOME/diagri-server[agents]"': (
+            deploy,
+            "the server runs model roles on the agents extra",
+        ),
+        "log --first-parent --oneline <previous>..<sha>": (deploy, "explain all that ships"),
+        "-- src/growbridge/__init__.py src/growbridge/remote_ble.py": (deploy, "Pi file list"),
+        "set-state <id> in-review --note": (claude, "set-state needs --note and --shift"),
+    }
+    for needle, (text, why) in present.items():
+        assert needle in text, f"missing {needle!r} ({why})"
+    stale = {
+        "lock release --session <shift id>`": "release names the lock session",
+        "Never push to a branch your team did not create": "only outside PRs are off limits",
+        "-e ~/diagri-server`": "the server install keeps the agents extra",
+    }
+    for needle, why in stale.items():
+        for path in TEAM_FILES:
+            assert needle not in path.read_text(encoding="utf-8"), f"{path.name}: {why}"
+
+
+def test_team_decision_sections_match_the_record_tool(cli):
+    headings = re.findall(r"^## \S+", cli.DECISION_BODY, flags=re.M)
+    assert headings == ["## 背景", "## 决定", "## 理由", "## 错了的代价"]
+    sections = "`## 背景`, `## 决定`, `## 理由` and `## 错了的代价`"
+    for name in ("SKILL.md", "migration.md"):
+        assert sections in (SKILL / name).read_text(encoding="utf-8"), name
+
+
 def test_team_shift_skill_is_named_team_shift():
     fields = frontmatter(SKILL / "SKILL.md")
     assert fields.get("name") == "team-shift"

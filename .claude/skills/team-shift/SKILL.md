@@ -15,15 +15,16 @@ These are the defaults. The owner can change any of them by saying so; the chang
 
 | What | Value |
 | --- | --- |
-| Shift id | `date +%Y-%m-%d-%H%M` at the start (for example `2026-12-15-0800`). It is also the lock session and every `--shift` value. |
+| Shift id | `date +%Y-%m-%d-%H%M` at the start (for example `2026-12-15-0800`). It is every `--shift` value and names the shift report. |
+| Lock session | `<shift id>-<hex>`, with `<hex>` the four characters `openssl rand -hex 2` prints at the start (for example `2026-12-15-0800-a3f9`; if `openssl` is missing, `python3 -c 'import secrets; print(secrets.token_hex(2))'`). Two shifts started in the same minute share a shift id but not a lock session, so only one of them gets the lock. Write it literally into every `lock acquire` and `lock release`. |
 | Schedule | scheduled shifts at 08:00, 13:00 and 18:00 local time (scheduled task `diagri-team-shift`), plus every "开工" |
 | Shift length | dispatch nothing new after 3 hours; close at 4 hours and stop agents still running (step 5, end) (the lock goes stale at 4 hours) |
 | Working agents | at most 3 `team-implementer` or `team-designer` agents running at once |
 | Work in progress | at most 5 tasks in `designing`, `building` or `in-review` |
 | Review rounds | 2; a task not approved after round 2 goes to `blocked` |
 | Stalled | no state change in the last 3 shifts: re-plan it |
-| Usage | the 5-hour window or the weekly window at or above 90% used: start no new work, only finish what is in hand; either used up: short report, close |
-| Owner messages | at most one a day, only the three kinds in "Asks and the owner" |
+| Usage | the 5-hour window, the weekly window or any per-model weekly limit at or above 90% used: start no new work, only finish what is in hand; any of them used up: short report, close |
+| Owner messages | at most one a day, only the three kinds in "Asks and the owner". Apart from that, a fault notice (step 1 items 3 and 6) goes out at most once a day for each kind of fault |
 | Needs deploy | the PR changed a path under `src/`, or `pyproject.toml`, or `constraints-tested.txt`; anything else ends at `merged` |
 | End states | `deployed`; `merged` when no deploy is needed; `done` when record-only work is finished with no code change and no PR (the migration, removing a stale worktree, a charter change); `dropped` when work is abandoned, always with the reason. Never use `dropped` for finished work, or `done` for work that changed the repository. |
 | Safety review | a changed path under `src/growbridge/control/`, `src/growbridge/executor/` or `src/growbridge/workflow/`; `scripts/team_guard.py`; `.claude/settings.json`; or other code that decides what is written to a device (for example `src/growbridge/transport.py`, `src/growbridge/protocol.py`, `src/growbridge/remote_ble.py`) |
@@ -42,7 +43,7 @@ States and their allowed moves are those of `scripts/team_record.py` (`TRANSITIO
   - An active task (`designing`, `building`, `in-review`) must have claims; an `in-review` task must have a PR or a branch. Set those with `update` before `set-state`.
 - Record files are edited with Edit (for example an inbox line or a decision's body); never by hand for `board.md`, which `board` writes.
 - Commit messages, in the record and anywhere else: one line with `-m`, or multi-line with `git commit -m "$(cat <<'EOF' ... EOF)"` or `git commit -F <file>`. Never `git commit -F - <<EOF`: the guard hook can misread a heredoc body.
-- Hooks: if a hook (the Fact-Forcing Gate) rejects a Write or Edit and asks for facts, state the facts and retry the same tool call. Never route around a hook with shell writes (heredoc redirects, `sed -i`, Python scripts). If the guard hook blocks a command, do not rephrase it to get past: stop that action and write it in the report. If the app's safety check refuses an action, put the exact command under `## 等开工重做` in the report; the owner's next "开工" redoes it.
+- Hooks: if a hook (the Fact-Forcing Gate) rejects a Write or Edit and asks for facts, state the facts and retry the same tool call. Never route around a hook with shell writes (heredoc redirects, `sed -i`, Python scripts). If the guard hook blocks a command, do not rephrase it to get past. One next step is allowed: when the guard's message names a missing step (for example `删分支前先存备份：git update-ref refs/backup/team/<b> <b>`), run that step as its own command, check it, then retry the blocked command unchanged. For a branch that exists only on GitHub, back up `origin/<branch>` instead, as step 7 item 9 does. Never chain the two: `git update-ref ... && git push origin --delete ...` is blocked, because the hook judges the whole command before any part of it runs and so never sees the new backup. Any other guard block: stop that action and write it in the report. If the app's safety check refuses an action, put the exact command under `## 等开工重做` in the report; the owner's next "开工" redoes it.
 - Never type a password or passphrase. Never change permission settings, hooks or the permission mode.
 
 ### Worktrees and branches
@@ -55,28 +56,32 @@ States and their allowed moves are those of `scripts/team_record.py` (`TRANSITIO
 
 ## Close early
 
-Whenever this procedure says "close early": run step 9 items 1 to 7 (item 1 keeps the decisions from agent reports already received), with a short report in item 5: `## 给负责人` says why the shift closed early, and `## 技术日志` is there only when the shift reached step 4 (step 2 item 3 counts only reports that have one). Every path that ends a shift after the lock was taken ends with `python3 scripts/team_record.py lock release --session <shift id>`.
+Whenever this procedure says "close early": run step 9 items 1 to 7 (item 1 keeps the decisions from agent reports already received), with a short report in item 5: `## 给负责人` says why the shift closed early, and `## 技术日志` is there only when the shift reached step 4 (step 2 item 3 counts only reports that have one). Every path that ends a shift after the lock was taken ends with `python3 scripts/team_record.py lock release --session <lock session>`.
 
 ## 1. Lock, usage, sync
 
-1. If `git rev-parse --show-toplevel` is not `<main>`, `cd <main>`. Take the shift id with `date +%Y-%m-%d-%H%M` and note the start time.
-2. If `<root>/charter.md` does not exist, the record was never set up. Reply "团队总账还没建好，这一班不开。" and stop; write nothing.
-3. Read `<root>/shift.lock` if it exists (it names the holding session and its start), then run `python3 scripts/team_record.py lock acquire --session <shift id>`:
+1. Shifts run with the main checkout as the session's folder: the guard (`<main>/.claude/settings.json`), the `team-*` agent types and this skill are loaded only from there, and item 6 checks that they are. If `git rev-parse --show-toplevel` is not `<main>`, `cd <main>`. Take the shift id with `date +%Y-%m-%d-%H%M` and the lock session with `openssl rand -hex 2` (Fixed values), and note the start time.
+2. The record is set up when `<root>/charter.md` exists and `<root>` is its own git repository on branch `record`: `git -C <root> rev-parse --show-toplevel` prints `<root>` itself and `git -C <root> branch --show-current` prints `record`. (Without `<root>/.git`, git would fall through to the public main checkout.) If any of this fails, reply "团队总账还没建好，这一班不开。" and stop; write nothing.
+3. Read `<root>/shift.lock` if it exists (it names the holding session and its start), then run `python3 scripts/team_record.py lock acquire --session <lock session>`:
    - exit 0: you hold the lock. If the file you read named another session, you took over a stale lock; say so in the report.
-   - exit 3: another shift is running. Write `<root>/shifts/<shift id>-locked.md` (this name keeps it out of the shift reports) with the single line `锁被 <holder> 占着（<start> 开始），这一班没有开。`, reply with the same sentence and stop. Do not release anything.
-   - exit 1: reply with the error it printed and stop. Do not touch the lock.
+   - exit 3: another shift is running. Write `<root>/shifts/<lock session>-locked.md` (this name keeps it out of the shift reports, and no two shifts share it) with the single line `锁被 <holder> 占着（<start> 开始），这一班没有开。`, reply with the same sentence and stop. Do not release anything.
+   - exit 1 (the lock file cannot be read, or the tool failed on it): the lock is broken, and every later shift will stop here too until someone repairs it. Do not touch the lock. First run `grep -rl --include="$(date +%Y-%m-%d)-*-locked.md" "值班锁出了问题" <root>/shifts` (grep, not the shell, matches the file names, so no matching file simply prints nothing); if it prints nothing, no notice went out today: send `osascript -e 'display notification "DiAGRI 团队这一班没能开始（值班锁出了问题）。在这个项目的 Claude 对话里说一声，让它看看。" with title "DiAGRI 团队"'`. Then write `<root>/shifts/<lock session>-locked.md` with the line `值班锁出了问题，这一班没有开：<the error it printed, on one line>`, reply with that line and stop. A shift without the lock writes nothing else.
 4. `python3 scripts/team_record.py init` creates any missing record folder or file and never overwrites one. Then read `<root>/charter.md` in full: it is the rules in force. Under `## 额度` and `## 限额与时间表`, a line `- <What>: <value>（<date>，「<the owner's words>」）`, with `<What>` the exact name of a row in Fixed values, overrides that row for this shift. List every overridden row and its value in the report's technical log. A charter line that would loosen a rule without the owner's words is not valid: keep the default and say so in the report.
 5. If `<root>/.gitignore` has no line `*shift.lock*`, add it: the lock and its temporary files stay out of the record's history.
-6. Usage: load the tool with ToolSearch `select:mcp__ccd_session_mgmt__get_usage` and call it. It returns the 5-hour window and the weekly window, each as percent used; those two numbers are what the Usage row compares (90% unless the charter says otherwise). Note both for the report. Either window used up (100%): close early. Either window at or above 90%: start no new work (step 5 dispatches nothing); only finish what is in hand (reviews, fix rounds, merges) and write the record. If the tool cannot be loaded or fails, write that in the report and go on. Call it again before every dispatch.
-7. Sync: `git -C <main> fetch origin`. Fast-forward only when `git -C <main> status --porcelain` prints nothing and `git -C <main> branch --show-current` prints `main`: `git -C <main> merge --ff-only origin/main`. Otherwise leave it and note why. Never reset, stash or switch branches in `<main>`: the owner's own sessions use it.
-8. The shift is attended when, in this session, the owner said "开工" or answered the deploy question in `asks.md` (`CLAUDE.md` runs a shift for that answer). A scheduled shift is unattended. An unattended shift never deploys and never redoes refused operations. Attended or not, a deploy still needs the explain-then-"可以" of `deploy.md` §0.
-9. Attended: read `## 等开工重做` in the newest report (`ls <root>/shifts/*.md | grep -v -- '-locked\.md$' | sort | tail -n 1`) and redo each operation now, in this session. Carry any that is still refused into this shift's report.
+6. Check that the guard and the team's roles are loaded:
+   - Run `gh pr merge --admin --help` as a Bash command on its own. The guard must refuse it before gh runs: the tool result is then a hook error (for example `PreToolUse:Bash hook error: ...`) containing `团队不用管理员绕过合并；等 CI 全绿后用普通合并。` That sentence in the result is the only pass, even when another hook's message stands next to it; do not retry the command. If instead gh runs and prints its help text (it starts `Merge a pull request on GitHub.`), or the result is any other refusal or error, the guard is not active. (`--help` only prints help, so nothing is merged either way.)
+   - The list of agent types the Agent tool offers (shown with the tool or in a system message of this session) must name `team-designer`, `team-implementer`, `team-reviewer` and `team-safety-reviewer`.
+   - If either check fails: when `grep -rl --include="$(date +%Y-%m-%d)-*.md" "<fault>" <root>/shifts` prints nothing (no notice about it went out today), send `osascript -e 'display notification "DiAGRI 团队这一班提前收工：<fault>。在这个项目的 Claude 对话里说一声，让它看看。" with title "DiAGRI 团队"'`, with `<fault>` `团队的安全拦截没有生效` (the guard) or `团队的角色没有加载` (the agent types). Then close early: `## 给负责人` opens with `这一班提前收工：<fault>。`, and a section `## 检查结果` (not `## 技术日志`: see "Close early") quotes what the command printed or names the missing agent types.
+7. Usage: load the tool with ToolSearch `select:mcp__ccd_session_mgmt__get_usage` and call it. It returns the 5-hour window, the weekly window and the weekly limit of each model, each as percent used; every one of them is compared with the Usage row (90% unless the charter says otherwise). Note them all for the report. Any of them used up (100%): close early. Any of them at or above 90%: start no new work (step 5 dispatches nothing); only finish what is in hand (reviews, fix rounds, merges) and write the record. If the tool cannot be loaded or fails, write that in the report and go on. Call it again before every dispatch.
+8. Sync: `git -C <main> fetch origin`. Fast-forward only when `git -C <main> status --porcelain` prints nothing and `git -C <main> branch --show-current` prints `main`: `git -C <main> merge --ff-only origin/main`. Otherwise leave it and note why. Never reset, stash or switch branches in `<main>`: the owner's own sessions use it.
+9. The shift is attended when, in this session, the owner said "开工" or answered the deploy question in `asks.md` (`CLAUDE.md` runs a shift for that answer). A scheduled shift is unattended. An unattended shift never deploys and never redoes refused operations. Attended or not, a deploy still needs the explain-then-"可以" of `deploy.md` §0.
+10. Attended: read `## 等开工重做` in the newest report (`ls <root>/shifts/*.md | grep -v -- '-locked\.md$' | sort | tail -n 1`) and redo each operation now, in this session. Carry any that is still refused into this shift's report.
 
 ## 2. Reconcile, before any new work
 
 1. `python3 scripts/team_record.py inventory` prints JSON with four lists. Handle every item; each one ends with a new task or an updated one.
    - `merged_prs`: PRs merged while their task is still `in-review`. For each `<N>`, find the task with `grep -l '^pr = <N>$' <root>/tasks/*.md`, then `python3 scripts/team_record.py set-state <T> merged --note "PR #<N> merged" --shift <shift id>`. If it needs deploy (`gh pr diff <N> --name-only`), also `python3 scripts/team_record.py set-state <T> awaiting-deploy --note "needs deploy" --shift <shift id>`.
-   - `unnamed_prs`: open PRs no task names. Read `gh pr view <N> --json title,headRefName,files`, then `python3 scripts/team_record.py new-task --title "<PR title>" --state in-review --pr <N> --branch <headRefName> --claims <path> [--claims <path> ...] --area <area> --why "Open PR #<N> found at reconciliation" --done-when "PR #<N> merged after review and green CI" --shift <shift id>`. Never push to a branch your team did not create.
+   - `unnamed_prs`: open PRs no task names. Read `gh pr view <N> --json title,headRefName,files,author,isCrossRepository` and the owner's login, `gh repo view --json owner --jq .owner.login`. An **outside PR** comes from a fork (`isCrossRepository` is `true`) or has an `author.login` other than the owner's; every other PR was opened by the owner's own sessions or by the team. Then `python3 scripts/team_record.py new-task --title "<PR title>" --state in-review --pr <N> --branch <headRefName> --claims <path> [--claims <path> ...] --area <area> --why "Open PR #<N> found at reconciliation" --done-when "PR #<N> merged after review and green CI" --shift <shift id>`, ending `--why` with `; outside PR` for an outside PR. With that task the team adopts a PR of the owner's own sessions: fix rounds and conflict fixes push to its branch like any team branch (steps 6 and 7). Never push to an outside PR's branch, not even a conflict fix: when it needs changes or has conflicts, `set-state <T> blocked --note "outside PR #<N>: <what it needs>"`, and the next shift re-plans it (for example a new task that redoes the change on a team branch).
    - `unnamed_branches` (each has `name`, `ahead`, `pr`, `pr_state`; a branch with nothing beyond `origin/main` never appears): skip a branch the task you just made for its open PR already names. A branch named `<base>-fix` or `<base>-design` (left by an agent from before agents worked detached) belongs to the task whose file `grep -l -F 'branch = "<base>"' <root>/tasks/*.md` prints, with `<task branch>` = `<base>`: when `git -C <main> rev-list --count origin/<task branch>..<name>` prints `0` its commits are all pushed, so `git -C <main> branch -d <name>` (if git refuses, back it up as `migration.md` step 1 says and delete it with `-D`); otherwise `update <T> --note "branch <name> holds commits not on <task branch>"` and decide it within that task. `pr_state` `MERGED` means the PR was merged but the branch holds commits `main` lacks (a squash merge, or commits after the merge): not an orphan to finish. Create `python3 scripts/team_record.py new-task --title "Leftover commits on <name> after PR #<pr>" --state ready --branch <name> --why "..." --shift <shift id>`, read `git -C <main> log --oneline origin/main..<name>`, and either drop it (`set-state <T> dropped --note "<content already on main via PR #<pr>>"`) or give it a done criterion. `CLOSED` or no PR: an orphan branch; create a `ready` task naming it and decide as `migration.md` step 1 says.
    - `unnamed_worktrees`: first `grep -l -F "worktree: <path>" <root>/tasks/*.md`. A task that prints is the owner: its older worktree; retire it ("Worktrees and branches"). Otherwise read `git -C <path> branch --show-current` and `git -C <path> status --porcelain`. A branch a task names: record the worktree on that task ("Record a worktree"). A detached worktree (no branch printed): `git -C <main> branch -r --contains $(git -C <path> rev-parse HEAD)`; an `origin/<branch>` that a task names makes it that task's: record it. Anything else: create a task with `--worktree <path>` and decide as for an orphan. Remove a worktree only as "Worktrees and branches", step 7 and `migration.md` allow.
 2. Every task in `designing`, `building` or `in-review`. No agent of this shift runs yet, and agents end with their session, so none of these has an agent on it. `<branch>` is its `branch`; its PRs are `gh pr list --head <branch> --state all --json number,state`.
@@ -102,7 +107,7 @@ Work in this order:
 
 - (a) tasks in `awaiting-deploy` that no open deploy question in `asks.md` covers: step 8;
 - (b) `in-review`: steps 6 and 7;
-- (c) `blocked` tasks whose reason is gone: `set-state <T> <state> --note "unblocked: <why>"`, then on with them;
+- (c) `blocked` tasks whose reason is gone: a task blocked at deploy (its PR is merged) goes back with `set-state <T> awaiting-deploy --note "unblocked: <why>"` and on to (a); every other one with `set-state <T> ready --note "unblocked: <why>"`, then through step 5 in (e) like any `ready` task (claims, `check-claims`, dispatch). Never unblock straight to `designing`, `building` or `in-review`: if `check-claims` then fails, the task could not go back to `ready`;
 - (d) `building`: make sure an agent is on each;
 - (e) `ready`: step 5, only while fewer than 5 tasks are active (`grep -l -E '^state = "(designing|building|in-review)"' <root>/tasks/*.md | wc -l`).
 
@@ -110,10 +115,10 @@ Migration first: while the task titled `Migrate ledgers and rulings into the rec
 
 ## 5. Claim and dispatch
 
-Before each dispatch: usage below 90% (step 1.6), less than 3 hours into the shift, fewer than 3 working agents running, fewer than 5 active tasks (or the charter's values for these rows, step 1 item 4).
+Before each dispatch: every usage number below 90% (step 1.7), less than 3 hours into the shift, fewer than 3 working agents running, fewer than 5 active tasks (or the charter's values for these rows, step 1 item 4).
 
 1. Design first when the task adds behavior users or the device can see, a data format or an API, or when you cannot name the files it will change: dispatch `team-designer`, then the developer on the same branch.
-2. Claims: from the design, or a quick look (`git -C <main> grep -n "<name>" -- src tests docs`), list the files and folders it will change, tests and both wiki languages included. Adding a route, a denial code or user-facing text touches the hotspot files listed under `## 划定规则` in `<root>/charter.md` (spec §3 C7): claim those files explicitly, so that only one task holds each. Then `python3 scripts/team_record.py update <T> --claims <path> [--claims <path> ...] --area <area> --branch <type>/<slug> --shift <shift id>`, with `<type>` a conventional commit type.
+2. Claims: from the design, or a quick look (`git -C <main> grep -n "<name>" -- src tests docs`), list the files and folders it will change, tests and both wiki languages included. Adding a route, a denial code or user-facing text touches the hotspot files listed under `## 划定规则` in `<root>/charter.md` (spec §3 C7): claim those files explicitly, so that only one task holds each. Then `python3 scripts/team_record.py update <T> --claims <path> [--claims <path> ...] --area <area> --branch <type>/<slug> --shift <shift id>`, with `<type>` a conventional commit type. A task that already has a `branch` (a re-dispatch, an adopted PR) keeps it: leave out `--branch`.
 3. `python3 scripts/team_record.py check-claims <T>`. Exit 1 lists overlapping active tasks: do not dispatch; leave it `ready` and say why in the report.
 4. `python3 scripts/team_record.py decisions-for <T>`. Read every decision file it lists in `<root>/decisions/`, then `python3 scripts/team_record.py update <T> --decisions <D-id> [--decisions <D-id> ...] --shift <shift id>`.
 5. `python3 scripts/team_record.py set-state <T> building --note "dispatched team-implementer" --shift <shift id>` (or `designing` and `team-designer`).
@@ -121,7 +126,7 @@ Before each dispatch: usage below 90% (step 1.6), less than 3 hours into the shi
 
    ```
    Task <T>: <title>
-   Branch: <type>/<slug>, new from origin/main   (a fix round says: "exists; continue it")
+   Branch: <branch>, new from origin/main   (or: "Branch: <branch>, exists; continue it")
    Claimed paths (change nothing else):
    <one path per line>
    Done when: <done criteria>
@@ -139,6 +144,8 @@ Before each dispatch: usage below 90% (step 1.6), less than 3 hours into the shi
    guard blocks a command, stop and report).
    Report: ## 做了什么 / ## 决定 / ## 没做完或存疑, with branch, worktree path, head commit and PR number.
    ```
+
+   The `Branch:` line follows GitHub, not the reason for the dispatch: after `git -C <main> fetch origin`, when `git -C <main> ls-remote --heads origin <branch>` prints a line (a fix round, a design already pushed, a re-dispatch after an agent ended before its PR), write "Branch: <branch>, exists; continue it"; when it prints nothing, "Branch: <branch>, new from origin/main".
 7. When a developer reports: record its worktree ("Worktrees and branches": retire the previous one first), `python3 scripts/team_record.py update <T> --pr <N> --shift <shift id>`, then `python3 scripts/team_record.py set-state <T> in-review --note "PR #<N> opened" --shift <shift id>`. If it needed files outside its claims or left work unfinished, widen the claims (`update`, then `check-claims` again) and send it back, or `set-state <T> blocked` with the reason.
 8. When a designer reports: record its worktree, then retire it at once (its work is pushed, and it holds `<branch>`, which the merge must be able to delete); `update <T> --note "design: <spec path>"`, set the claims its spec proposes (`update` and `check-claims`), `set-state <T> building`, and dispatch `team-implementer` with "Branch: <branch>, exists; continue it".
 
@@ -154,12 +161,14 @@ Each PR gets fresh reviewers that never saw the developer's reasoning. Reviews a
 4. A verdict is the reviewer's first line. Record each, with `<r>` this round's number (`k+1`): `python3 scripts/team_record.py update <T> --note "review round <r>: <APPROVE|REQUEST_CHANGES> at <head> (<reviewer>)" --shift <shift id>`.
 5. Every reviewer `APPROVE`: step 7. Any `REQUEST_CHANGES`:
    - when `<r>` has reached the Review rounds value (2 unless the charter says otherwise): `python3 scripts/team_record.py set-state <T> blocked --note "not approved after <r> review rounds: <the comments, short>" --shift <shift id>`. The next shift re-plans it; never ask the owner.
+   - an outside PR (its task's `## 为什么` ends in `; outside PR`, step 2 item 1): `set-state <T> blocked --note "outside PR #<N>: review round <r> requested changes: <the comments, short>"`; nobody pushes to its branch.
    - otherwise: `set-state <T> building --note "review round <r>: changes requested"` and send the numbered comments back: with SendMessage (ToolSearch `select:SendMessage`) to `<T>-dev` if it answers, else a new `team-implementer` with the same brief plus the comments and "Branch: <branch>, exists; continue it". When it reports the new head, record its worktree if it is a new one, `set-state <T> in-review`, and review again as round `<r>+1`.
 
 ## 7. Merge, one PR at a time
 
 1. `gh pr view <N> --json state,baseRefName,mergeStateStatus,headRefOid`: the PR is open and its base is `main`.
 2. If it is behind `main`: `gh pr update-branch <N>`. When that reports conflicts:
+   - an outside PR (step 2 item 1): `set-state <T> blocked --note "outside PR #<N>: conflicts with main in <files>"`; never push to its branch.
    - only in hotspot files (charter `## 划定规则`): resolve them yourself, keeping both sides' entries:
 
      ```sh
@@ -174,12 +183,12 @@ Each PR gets fresh reviewers that never saw the developer's reasoning. Reviews a
    - `gh pr checks <N> --json name,bucket --jq '.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.bucket) \(.name)"'` prints nothing, and
    - `gh pr checks <N> --json name,bucket --jq '[.[] | select(.bucket == "pass") | .name | select(startswith("test ("))] | unique | length'` prints the number of jobs in the `test` matrix of `.github/workflows/ci.yml` (today 4: Linux and macOS, Python 3.11 and 3.13).
 
-   A failed check goes back to the developer: `set-state <T> building --note "CI failed: <job>"`, then as in step 6.
-5. The approved diff is still the final diff: `git -C <main> fetch origin`, then `git -C <main> log --format='%h %p %s' <approved head>..origin/<branch>`. Allowed are only merge commits of `main` into the branch made by `gh pr update-branch` or by your hotspot resolution. Anything else is new code: review again (step 6, next round).
+   A failed check goes back to the developer: `set-state <T> building --note "CI failed: <job>"`, then as in step 6 (an outside PR instead: `set-state <T> blocked --note "outside PR #<N>: CI failed: <job>"`).
+5. The approved diff is still the final diff: `git -C <main> fetch origin`, then `git -C <main> log --format='%h %p %s' <approved head>..origin/<branch> ^origin/main`. The `^origin/main` leaves out `main`'s own commits, which `gh pr update-branch` brings in and which are not this PR's code. Each line printed is one commit on the branch since the approval; a line with two parent hashes is a merge. A merge for which `git -C <main> show --cc --format= <hash>` prints nothing changes nothing beyond bringing in `main` (what `gh pr update-branch` makes): not new code. Your own hotspot resolution (item 2) is not new code either; its `show --cc` names only hotspot files. Any other line, or a merge whose `show --cc` shows other changes, is new code: review again (step 6, next round). Nothing printed: the approved head is the final diff.
 6. Before merging, retire every worktree of the task that `git -C <main> worktree list --porcelain` still lists (its `worktree` field and each `worktree: <path>` history line), as "Worktrees and branches" says: a worktree that still has `<branch>` checked out stops `--delete-branch`. If one you must keep has `<branch>` checked out (`git -C <wt> branch --show-current` prints it), merge with `gh pr merge <N> --merge` instead and say why in the report.
 7. `gh pr merge <N> --merge --delete-branch`. Never `--admin`, never `--squash` or `--rebase`, never push to `main`. Whatever its exit code, then run `gh pr view <N> --json state --jq .state`: `MERGED` is success, even when the command failed afterwards (for example while deleting a branch). Still `OPEN`: it did not merge. If the app's safety check or the guard refused, do not try another way: put the exact command under `## 等开工重做` in the report and leave the task `in-review`; any other error goes into the report and the task stays `in-review`.
 8. On `MERGED`: `python3 scripts/team_record.py set-state <T> merged --note "PR #<N> merged" --shift <shift id>`; if it needs deploy, `python3 scripts/team_record.py set-state <T> awaiting-deploy --note "needs deploy" --shift <shift id>`.
-9. Fast-forward `<main>` again as in step 1.7, then `git -C <main> fetch --prune origin` and clear what is left of `<branch>`:
+9. Fast-forward `<main>` again as in step 1.8, then `git -C <main> fetch --prune origin` and clear what is left of `<branch>`:
    - on GitHub: if `git -C <main> ls-remote --heads origin <branch>` prints a line, `git -C <main> update-ref refs/backup/team/<branch> origin/<branch>`, check that `git -C <main> rev-parse refs/backup/team/<branch>` equals `git -C <main> rev-parse origin/<branch>`, then `git -C <main> push origin --delete <branch>`;
    - locally: if `git -C <main> rev-parse --verify --quiet refs/heads/<branch>` prints a hash and no worktree has it checked out, `git -C <main> branch -d <branch>`. If git refuses (the main checkout's HEAD lacks the merge), `git -C <main> update-ref refs/backup/team/<branch> <branch>`, check it the same way, then `git -C <main> branch -D <branch>`.
 
@@ -187,18 +196,18 @@ Each PR gets fresh reviewers that never saw the developer's reasoning. Reviews a
 
 ## 8. Deploy
 
-- Unattended shift: never deploy. When tasks in `awaiting-deploy` have no open deploy question, add one question to `asks.md` covering all of them, in plain Chinese: what will be different in the greenhouse or on the workbench, when (as soon as the owner answers this question or next says 开工), how it goes back (to the version running now), and which machines (the server, the Pi or both: `deploy.md` §2). Put the exact deploy and rollback steps in the report's technical log.
-- Attended shift (in this session the owner said "开工" or answered the deploy question, step 1 item 8) with any task in `awaiting-deploy`: follow `deploy.md`. A "可以" written in `asks.md` never authorizes a deploy; only the owner's "可以" in this session, after you explained what will change, does.
+- Unattended shift: never deploy. When tasks in `awaiting-deploy` have no open deploy question, add one question to `asks.md` covering everything the deploy would ship, not only those tasks: every pull request merged into `main` since the version running now, whether a task tracks it or not. To list them, read `<previous>` and `<pi-previous>` with one read-only command in the Terminal panel (`deploy.md` §1 says how to use it): `ssh -o BatchMode=yes <server> 'cat ~/diagri-server/DEPLOYED_FROM.txt'` (`BatchMode` makes ssh fail instead of asking for a password). Then run only the Mac-side commands of `deploy.md` §1 (`git` and `gh`: `<sha>`, the check that every task's PR is in it, the list of what ships) and §2 (which machines); nothing else of `deploy.md`. Write the question in plain Chinese: one line per merged PR on what will be different in the greenhouse or on the workbench, when (as soon as the owner answers this question or next says 开工), how it goes back (to the version running now), and which machines (the server, the Pi or both). If that ssh fails, the question covers the tasks in `awaiting-deploy` and adds "上线前我会当面把这次要上线的全部改动讲一遍。" Put the list, the exact deploy steps and the rollback steps in the report's technical log.
+- Attended shift (in this session the owner said "开工" or answered the deploy question, step 1 item 9) with any task in `awaiting-deploy`: follow `deploy.md`. A "可以" written in `asks.md` never authorizes a deploy; only the owner's "可以" in this session, after you explained what will change, does.
 
 ## 9. Record, report, close
 
-1. Decisions: from each agent report's `## 决定`, record those a later task could contradict (behavior users or devices can see, data formats and APIs, safety rulings, conventions, and everything the owner answered). `python3 scripts/team_record.py new-decision --title "<short>" --area <area> --source "<T>, PR #<N>"` prints `D-NNNN`; fill its `## 决定` and `## 理由` sections and add a `## 错了的代价` section with Edit (`<root>/decisions/D-NNNN-*.md`). A decision that replaces an older one gets `--supersedes <old D-id>`. Then `python3 scripts/team_record.py update <T> --decisions <every D-id of the task> --shift <shift id>`. Specs and plans stay where they are: link them, do not copy them.
+1. Decisions: from each agent report's `## 决定`, record those a later task could contradict (behavior users or devices can see, data formats and APIs, safety rulings, conventions, and everything the owner answered). `python3 scripts/team_record.py new-decision --title "<short>" --area <area> --source "<T>, PR #<N>"` prints `D-NNNN`; fill its `## 背景`, `## 决定`, `## 理由` and `## 错了的代价` sections with Edit (`<root>/decisions/D-NNNN-*.md`); `## 背景` is the task and the situation that called for the choice. A decision that replaces an older one gets `--supersedes <old D-id>`. Then `python3 scripts/team_record.py update <T> --decisions <every D-id of the task> --shift <shift id>`. Specs and plans stay where they are: link them, do not copy them.
 2. `python3 scripts/team_record.py board`.
 3. `python3 scripts/team_record.py validate`. Copy every line it prints into the report, and fix in the record what you can now.
 4. Asks and the owner: below.
 5. Write the report `<root>/shifts/<shift id>.md` (format below).
-6. `git -C <root> add -A && git -C <root> commit -m "chore: shift <shift id>"`, then `git -C <root> push`. If the push fails or a hook blocks it, do not rephrase it: append the error to the report, commit again, and leave it for the next shift.
-7. `python3 scripts/team_record.py lock release --session <shift id>`.
+6. First check again that `<root>` is its own repository on branch `record` (the two commands of step 1 item 2: `git -C <root> rev-parse --show-toplevel` prints `<root>`, `git -C <root> branch --show-current` prints `record`). If not, commit and push nothing (a commit would land in the public main checkout): write it in the report and go on to item 7. Otherwise `git -C <root> add -A && git -C <root> commit -m "chore: shift <shift id>"`, then `git -C <root> push`. If the push fails or a hook blocks it, do not rephrase it: append the error to the report, commit again, and leave it for the next shift.
+7. `python3 scripts/team_record.py lock release --session <lock session>`.
 
 ### Asks and the owner
 
@@ -247,8 +256,8 @@ Never a technical question: decide it yourself and record a decision. Every mess
 - <T-NNNN>: <被应用安全检查拦下的确切命令>
 
 ## 技术日志
-- 额度：5 小时窗口 <x>%，每周 <y>%
-- 锁：<取得 | 接管了 <holder> 的失效锁>
+- 额度：5 小时窗口 <x>%，每周 <y>%，各模型每周 <模型 z%，…>
+- 锁：<lock session>，<取得 | 接管了 <holder> 的失效锁>
 - 对账：<建了或改了哪些任务；以仓库为准的更正>
 - 派活、审查、合并：<每件任务：代理、PR、结论、CI、合并>
 - 部署：<准备好的步骤和退回步骤，或做了什么>

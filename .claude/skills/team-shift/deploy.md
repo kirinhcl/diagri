@@ -4,10 +4,10 @@ Part of the `team-shift` skill, step 8. A deploy restarts the service that runs 
 
 ## 0. When you may deploy
 
-All of these must hold, or you do not deploy:
+First run §1 and §2: they only read and change nothing on any machine. A deploy ships all of `main` up to `<sha>`, not only the tasks in `awaiting-deploy`, and §1 lists what that is. Then all of these must hold before §3, or you do not deploy:
 
 1. The owner is in this session: they said "开工" here, or answered the deploy question here. A scheduled (unattended) shift never deploys.
-2. You told them, in one plain-Chinese message, what will change in the greenhouse or on the workbench, which machines (the server, the Pi or both), that the service restarts (a short gap in recording), and how it goes back (to the version running now).
+2. You told them, in one plain-Chinese message, everything this deploy ships: one line for each merged pull request §1 lists, saying what will change in the greenhouse or on the workbench (a PR no task tracks is explained the same way); which machines (the server, the Pi or both: §2); that the service restarts (a short gap in recording); and how it goes back (to the version running now). On the first team deploy, the same message also lists the steps (below).
 3. After that message, the owner replied "可以" in this session. A "可以" in `asks.md`, in another session or in the scheduled prompt does not count.
 
 Then, in `asks.md`, move the deploy question to `## 已答` with their words and the date.
@@ -16,11 +16,11 @@ Then, in `asks.md`, move the deploy question to `## 已答` with their words and
 
 This method has not yet run on the real machines. If no task has reached `deployed` yet (`grep -l '^state = "deployed"' <root>/tasks/*.md` prints nothing), this is the first team deploy, and three more rules hold:
 
-1. Before step 3, show the owner the exact steps you will run, in plain Chinese, one line each (for example "在服务器上先停下服务，把现在的数据整个复制一份"). Their "可以" in step 0 must come after that list.
+1. In the step 0 message, after the list of changes, show the owner the exact steps you will run, in plain Chinese, one line each (for example "在服务器上先停下服务，把现在的数据整个复制一份"). Their "可以" in step 0 must come after that list.
 2. Keep every backup and rollback step below (the data copy and the `~/diagri-rollback/<stamp>` copy in steps 4 and 5, step 6 ready to run). Skip none of them.
 3. Mark a task `deployed` (step 7) only after every check in step 5 has passed: `EDGE_PROTOCOL` on the Pi, `systemctl --user status diagri`, `Edge connected` in the journal, and the workbench answering HTTP 200.
 
-## 1. Connect and read what runs now
+## 1. Connect, read what runs now and what ships (read-only)
 
 - The Bash tool cannot reach the server or the Pi: they are on a private network. Run every command on them through the Terminal panel: load `mcp__terminal__run_in_terminal` and `mcp__terminal__read_terminal` with ToolSearch, run a command with the first, read its output with the second (`wait_for_output_ms` for slow commands).
 - **Stop at the first failure.** Run each command of steps 3 to 7 on its own and read its output and exit status before the next (`echo "exit $?"` right after it shows the status). A non-zero exit, an error message or output other than the expected one means: run nothing further in that block, do what the step says for a failure at that point, tell the owner in plain Chinese and write it in the report.
@@ -31,13 +31,14 @@ This method has not yet run on the real machines. If no task has reached `deploy
 - On the server: `cat ~/diagri-server/DEPLOYED_FROM.txt`. The commit it names last for the server is `<previous>`; the one for the Pi is `<pi-previous>`. These are the rollback targets: write both into the shift report before you change anything.
 - On the Mac (Bash): `git -C <main> fetch origin`; `<sha>` is `git -C <main> rev-parse origin/main` and `<short>` is `git -C <main> rev-parse --short origin/main`. Every task in `awaiting-deploy` must be in it: `git -C <main> merge-base --is-ancestor $(gh pr view <N> --json mergeCommit --jq .mergeCommit.oid) <sha>` exits 0 for each task's PR `<N>`.
 - If `git -C <main> cat-file -e <previous>^{commit}` (or the same for `<pi-previous>`) fails, the running version is not a commit you know: stop. Tell the owner in plain Chinese that the deploy is paused and why, and write it in the report.
+- What ships, on the Mac: `git -C <main> log --first-parent --oneline <previous>..<sha>`, and when §2 puts the Pi in the deploy, `git -C <main> log --first-parent --oneline <pi-previous>..<sha>` as well (most of its lines repeat). Each line is one change that reached `main`. A line `Merge pull request #<N> from ...` is PR `<N>`: read `gh pr view <N> --json title,body` and say in plain Chinese what it changes, whether a task tracks it or not. A line without a PR number is a commit made on `main` directly: explain it from `git -C <main> show --stat <hash>`. Every line goes into the step 0 message, and the full list into the report's technical log.
 
 ## 2. Which machines
 
-- The Pi runs `growbridge.remote_ble`, which loads `transport.py` and `protocol.py`. The Pi is in this deploy only if this prints something:
+- The Pi runs `python -m growbridge.remote_ble`, which loads the package's `__init__.py`, then `remote_ble.py`, `transport.py` and `protocol.py`. The Pi is in this deploy only if this prints something:
 
   ```sh
-  git -C <main> diff --name-only <pi-previous> <sha> -- src/growbridge/remote_ble.py src/growbridge/transport.py src/growbridge/protocol.py pyproject.toml constraints-tested.txt
+  git -C <main> diff --name-only <pi-previous> <sha> -- src/growbridge/__init__.py src/growbridge/remote_ble.py src/growbridge/transport.py src/growbridge/protocol.py pyproject.toml constraints-tested.txt
   ```
 
 - The server is in it if `git -C <main> diff --name-only <previous> <sha> -- src pyproject.toml constraints-tested.txt` prints something.
@@ -91,7 +92,7 @@ On the server, one command at a time (the data backup is the one "回滚服务�
 | S4 | `mv ~/diagri-server/src ~/diagri-rollback/<stamp>/src` | check `ls ~/diagri-server/src`; restart the old service, stop, report |
 | S5 | `cp -a ~/diagri-server/pyproject.toml ~/diagri-server/constraints-tested.txt ~/diagri-rollback/<stamp>/` | `mv ~/diagri-rollback/<stamp>/src ~/diagri-server/src`, restart the old service, stop, report |
 | S6 | `cp -a ~/diagri-releases/<short>/. ~/diagri-server/` | roll back (step 6, server) |
-| S7 | only if `pyproject.toml` or `constraints-tested.txt` changed between `<previous>` and `<sha>`: `~/diagri-server/.venv/bin/python -m pip install -c ~/diagri-server/constraints-tested.txt -e ~/diagri-server` | roll back (step 6, server, with its `pip install`) |
+| S7 | only if `pyproject.toml` or `constraints-tested.txt` changed between `<previous>` and `<sha>`: `~/diagri-server/.venv/bin/python -m pip install -c ~/diagri-server/constraints-tested.txt -e "$HOME/diagri-server[agents]"` (the server runs the model roles on the Anthropic SDK, the `agents` extra: "后续启用模型与控制" in `deploy/SPLIT-DEPLOYMENT.zh-CN.md`; the Pi's P5 has no extra) | roll back (step 6, server, with its `pip install`) |
 | S8 | `date '+%Y-%m-%d %H:%M:%S'`: the time it prints is `<started>` | (cannot fail in practice) |
 | S9 | `systemctl --user start diagri` | roll back (step 6, server) |
 

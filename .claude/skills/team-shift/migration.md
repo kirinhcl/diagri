@@ -56,14 +56,14 @@ For each item, first check whether it was done after all (`git -C <main> log --o
 
 The ruling ledgers are in the side-session notes and `.local/handover/`. For each ruling:
 
-- still in force: `python3 scripts/team_record.py new-decision --title "<the ruling, short>" --area <area> --source <source path>`, then fill its `## 决定`, `## 理由` and `## 错了的代价` sections with Edit;
+- still in force: `python3 scripts/team_record.py new-decision --title "<the ruling, short>" --area <area> --source <source path>`, then fill its `## 背景`, `## 决定`, `## 理由` and `## 错了的代价` sections with Edit;
 - later overturned: record the original ruling as above, then the ruling that replaced it with `--supersedes <D-id of the original>` and its own source path as `--source`. A superseded decision is never rewritten.
 
 Specs and plans in `docs/superpowers/` stay where they are; a decision links to them, never copies them.
 
 ## Step 4. The #59/#61 conflict
 
-#59 and #61 conflict on import lines. Merge them through SKILL.md step 7 like any PR: merge one, then `gh pr update-branch` the other and resolve the conflict there (import lines in a shared file count as an integration fix the lead may do).
+#59 and #61 conflict on import lines. Both were opened by the owner's own sessions, so their tasks adopt them (SKILL.md step 2 item 1) and the team may push to their branches. Merge them through SKILL.md step 7 like any PR: merge one, then `gh pr update-branch` the other and resolve the conflict there (import lines in a shared file count as an integration fix the lead may do). If `gh pr view` shows either one as an outside PR after all, do not push to it: block its task as SKILL.md step 2 item 1 says.
 
 ## Finish
 

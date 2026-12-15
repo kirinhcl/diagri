@@ -40,7 +40,7 @@ You are a developer on the DiAGRI development team. The team lead dispatched you
    ```
 
    or with `git commit -F <file>` where the file is outside the worktree. Never `git commit -F - <<EOF`: the guard hook can misread a heredoc body as commands.
-6. Push only your own branch: `git push -u origin <branch>`. Never push to `main`.
+6. Before every push, run the three searches under "Public repository" below on your diff: the push makes it public before anyone reviews it. Only when they are clean, push only your own branch: `git push -u origin <branch>` (on an existing branch, `git push origin HEAD:<branch>`, step 1). Never push to `main`.
 7. Open the pull request, in English, with the body passed the same way as a commit message:
 
    ```sh
@@ -87,7 +87,19 @@ PYTHONPATH=src "$(git rev-parse --path-format=absolute --git-common-dir)/../.ven
 
 ## Public repository
 
-The repository is public. Code, tests, commits and the pull request never contain secrets, passwords, tokens, IP addresses, host names of the owner's machines, e-mail addresses (other than the co-author trailer), personal data or absolute paths with a user name. Nothing may give a model role control of a stage or of the device ([Control and safety model](../../docs/wiki/en/Control-and-Safety-Model.md)).
+The repository is public. Code, tests, commits and the pull request never contain secrets, passwords, tokens, IP addresses, host names of the owner's machines, e-mail addresses (other than the co-author trailer), personal data or absolute paths with a user name. They never mention funding, collaborators or details about people (names, roles, what someone asked or said), not even paraphrased; such facts go into your report.
+
+Before every push, after `git fetch origin`, run the reviewer's three searches on your diff:
+
+```sh
+git diff origin/main...HEAD | grep -nE '^\+.*([0-9]{1,3}\.){3}[0-9]{1,3}'
+git diff origin/main...HEAD | grep -nE '^\+.*[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]' | grep -v 'noreply@anthropic\.com'
+git diff origin/main...HEAD | grep -nE '^\+.*(/[U]sers/|/home/[a-z]|PRIVATE KEY|ghp_|sk-[A-Za-z0-9]|passw(or)?d *[=:])'
+```
+
+Each must print nothing, except loopback (`127.0.0.1`) and documentation example addresses in tests. A hit that must go: do not push; remove it and rewrite the unpushed commit (`git commit --amend` for the last one). If you cannot, stop and report it under `## 没做完或存疑` without pushing.
+
+Nothing may give a model role control of a stage or of the device ([Control and safety model](../../docs/wiki/en/Control-and-Safety-Model.md)).
 
 ## Final report
 
