@@ -242,6 +242,8 @@ export default {
   "alert.kind.external_monitor": "外部心跳未送达",
   "alert.kind.frozen_reading": "读数冻结",
   "alert.kind.frozen_watch": "冻结读数检查故障",
+  "alert.kind.light_dark": "灯开着但测不到光",
+  "alert.kind.light_watch": "光照检查故障",
   "alert.kind.intervention_mirror": "干预未归档",
   "alert.kind.measurement_missing": "缺少测量",
   "alert.kind.measurement_outside_window": "测量时间超出数据窗口",

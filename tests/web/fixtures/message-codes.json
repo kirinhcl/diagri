@@ -31,6 +31,24 @@
       ],
       "action": true
     },
+    "light_dark": {
+      "params": [
+        "sensor",
+        "value",
+        "level",
+        "since_at",
+        "channel",
+        "outlet",
+        "min_level",
+        "floor",
+        "duration_seconds"
+      ],
+      "action": true
+    },
+    "light_watch": {
+      "params": [],
+      "action": true
+    },
     "task_missed": {
       "params": [
         "stage_id",
