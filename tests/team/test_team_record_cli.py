@@ -103,6 +103,25 @@ def test_team_cli_update_changes_only_given_fields(rec, run, tmp_path):
     assert (task.decisions, task.depends_on) == (("D-0001",), ("T-0002",))
 
 
+@pytest.mark.parametrize("claim", ["./", ".", ""])
+def test_team_cli_new_task_refuses_claim_naming_no_path(run, tmp_path, capsys, claim):
+    capsys.readouterr()
+    assert run("new-task", "--title", "x", "--claims", "src/x", "--claims", claim) == 1
+    assert not list((tmp_path / "tasks").glob("*.md"))
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "names no path" in err
+
+
+def test_team_cli_update_refuses_claim_naming_no_path(run, tmp_path, capsys):
+    run("new-task", "--title", "x", "--claims", "src/x")
+    path = tmp_path / "tasks" / "T-0001-x.md"
+    before = path.read_text(encoding="utf-8")
+    capsys.readouterr()
+    assert run("update", "T-0001", "--claims", "src/x", "--claims", "./", "--shift", "s") == 1
+    assert path.read_text(encoding="utf-8") == before
+    assert "names no path" in capsys.readouterr().err
+
+
 def test_team_cli_check_claims_conflict_exits_1(run, capsys):
     run("new-task", "--title", "a", "--state", "building", "--claims", "src/x/")
     run("new-task", "--title", "b", "--state", "building", "--claims", "src/x/y.py")
@@ -142,6 +161,13 @@ def test_team_cli_new_decision_supersedes_marks_old(rec, run, tmp_path, capsys):
     assert old.superseded_by == "D-0002" and new.supersedes == "D-0001"
     assert (old.title, old.area, old.source, old.date) == ("Use TOML", ("team",), "owner", TODAY)
     assert run("validate") == 0
+
+
+def test_team_cli_new_decision_body_has_the_four_sections(rec, run, tmp_path):
+    assert run("new-decision", "--title", "Use TOML", "--source", "owner") == 0
+    body = rec.load_decisions(tmp_path)[0].body
+    headings = [line for line in body.splitlines() if line.startswith("## ")]
+    assert headings == ["## 背景", "## 决定", "## 理由", "## 错了的代价"]
 
 
 def test_team_cli_new_decision_unknown_supersedes_writes_nothing(run, tmp_path):
@@ -201,6 +227,23 @@ def test_team_cli_documented_entry_point_runs_as_subprocess(tmp_path):
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "tasks").is_dir()
+
+
+def test_team_record_on_old_python_prints_one_line_and_exits_1():
+    # tomllib is blocked, so the message proves the version check runs before that import
+    script = Path(__file__).resolve().parents[2] / "scripts" / "team_record.py"
+    code = (
+        "import runpy, sys\n"
+        "sys.modules['tomllib'] = None\n"
+        "sys.version_info = (3, 10, 12, 'final', 0)\n"
+        f"runpy.run_path({str(script)!r}, run_name='__main__')\n"
+    )
+    argv = [sys.executable, "-I", "-c", code]
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    assert done.returncode == 1
+    assert done.stderr == (
+        "team_record needs Python 3.11 or newer; run it with the project's .venv python\n"
+    )
 
 
 @pytest.fixture

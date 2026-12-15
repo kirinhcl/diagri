@@ -35,6 +35,13 @@ def test_team_normalize_claim_strips_dot_slash_doubles_and_trailing(rec):
     assert rec.normalize_claim("./src//growbridge/") == "src/growbridge"
 
 
+@pytest.mark.parametrize("claim", ["", ".", "./", "/", "//", " ./ ", "./."])
+def test_team_claims_naming_no_path_are_unusable(rec, claim):
+    # each normalizes to "" or ".", which overlaps nothing and would defeat file claims
+    assert rec.unusable_claims(("src/growbridge/workflow", claim)) == (claim,)
+    assert rec.unusable_claims(("docs", "./src/x.py")) == ()
+
+
 def test_team_conflicts_only_with_active_tasks(rec, make_task, tmp_path):
     me = make_task(tmp_path, id="T-0003", state="ready", claims=("src/growbridge/runtime.py",))
     busy = make_task(tmp_path, id="T-0001", state="building", claims=("src/growbridge/",))

@@ -65,6 +65,16 @@ def test_team_validate_flags_state_refs_and_unclaimed_active_task(rec, make_task
         assert expected in problems
 
 
+def test_team_validate_flags_claims_naming_no_path(rec, make_task, tmp_path):
+    (tmp_path / "decisions").mkdir()
+    _write(rec, make_task(tmp_path, id="T-0001", state="building", claims=("src/x", "./")))
+    _write(rec, make_task(tmp_path, id="T-0002", state="ready", claims=(".",)))
+    assert rec.validate(tmp_path) == [
+        "T-0001.md: claim './' names no path",
+        "T-0002.md: claim '.' names no path",
+    ]
+
+
 def test_team_load_tasks_raises_on_bad_file(rec, tmp_path):
     (tmp_path / "tasks").mkdir()
     (tmp_path / "tasks" / "T-0001-bad.md").write_text("no frontmatter")

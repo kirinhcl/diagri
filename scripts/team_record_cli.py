@@ -25,6 +25,7 @@ EXIT_PROBLEM = 1
 EXIT_LOCK_HELD = 3
 SLUG_MAX = 40
 TASK_BODY = "## 为什么\n\n{why}\n\n## 做完的标准\n\n{done}\n\n{history}\n{line}\n"
+DECISION_BODY = "## 背景\n\n## 决定\n\n## 理由\n\n## 错了的代价\n"
 
 
 def _slug(title: str) -> str:
@@ -46,6 +47,13 @@ def _find(items: Iterable, item_id: str, kind: str):
 
 def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
+
+
+def _require_usable_claims(claims: Iterable[str] | None) -> None:
+    """Refuse "" or "." claims: they overlap nothing, so check-claims could never stop a clash."""
+    unusable = rec.unusable_claims(claims or ())
+    if unusable:
+        raise rec.RecordError(f"claim {unusable[0]!r} names no path; nothing written")
 
 
 def _create(path: Path, item_id: str, text: str) -> None:
@@ -77,6 +85,7 @@ def _cmd_wish(args: argparse.Namespace) -> int:
 
 
 def _cmd_new_task(args: argparse.Namespace) -> int:
+    _require_usable_claims(args.claims)
     task_id = rec.next_id((t.id for t in rec.load_tasks(args.root)), "T")
     who = f" [{args.shift}]" if args.shift else ""
     line = f"- {args.today}{who} created as {args.state}"
@@ -126,6 +135,7 @@ def _changes(args: argparse.Namespace) -> dict:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
+    _require_usable_claims(args.claims)
     task = _find(rec.load_tasks(args.root), args.id, "task")
     changes = _changes(args)
     who = f" [{args.shift}]" if args.shift else ""
@@ -157,7 +167,7 @@ def _cmd_new_decision(args: argparse.Namespace) -> int:
         source=args.source,
         supersedes=args.supersedes,
         superseded_by="",
-        body="## 决定\n\n## 理由\n",
+        body=DECISION_BODY,
         path=args.root / "decisions" / _file_name(decision_id, args.title),
     )
     _create(decision.path, decision_id, rec.render_decision(decision))

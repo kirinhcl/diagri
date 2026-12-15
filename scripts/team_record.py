@@ -9,12 +9,18 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
-import tomllib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
+
+# The system python3 can be older than 3.11, which lacks tomllib: say so in one line.
+if sys.version_info < (3, 11):  # noqa: UP036 - pyproject targets 3.11, the caller may not
+    sys.exit("team_record needs Python 3.11 or newer; run it with the project's .venv python")
+
+import tomllib  # noqa: E402 - only after the version check above
 
 STATES: tuple[str, ...] = (
     "idea",
@@ -273,6 +279,7 @@ def _check_task(task: Task, task_ids: set[str], decision_ids: set[str]) -> list[
         problems.append(f"{name}: unknown state '{task.state}'")
     if task.state in ACTIVE_STATES and not task.claims:
         problems.append(f"{name}: {task.state} task has no claims")
+    problems += [f"{name}: claim {claim!r} names no path" for claim in unusable_claims(task.claims)]
     if task.state == "in-review" and not (task.pr > 0 or task.branch):
         problems.append(f"{name}: in-review task has neither a pr nor a branch")
     problems += [
@@ -323,6 +330,11 @@ def normalize_claim(path: str) -> str:
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     return cleaned.rstrip("/")
+
+
+def unusable_claims(claims: Iterable[str]) -> tuple[str, ...]:
+    """Claims that name no path once normalized ("" or "."): they would overlap nothing."""
+    return tuple(claim for claim in claims if normalize_claim(claim) in ("", "."))
 
 
 def claims_overlap(a: str, b: str) -> bool:
@@ -613,8 +625,6 @@ def take_inventory(repo: Path, tasks: Iterable[Task], run: Runner = run_command)
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import team_record_cli
 
