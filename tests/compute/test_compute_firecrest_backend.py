@@ -743,6 +743,21 @@ async def test_a_slow_download_is_not_cut_by_the_call_limit(backend, client, tmp
     assert (tmp_path / "result.csv").read_bytes() == b"a,b\n1,2\n"
 
 
+async def test_a_slow_upload_is_not_cut_by_the_call_limit(backend, client, inputs, monkeypatch):
+    monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.02)
+    upload = client.upload
+
+    async def slow_upload(**kwargs):
+        await asyncio.sleep(0.1)  # each input file takes five call limits to arrive
+        return await upload(**kwargs)
+
+    client.upload = slow_upload
+
+    job_id = await asyncio.wait_for(submitted(backend, client, inputs), 2.0)
+
+    assert job_id and len(client.submitted) == 1
+
+
 async def test_a_transfer_that_raises_timeout_error_fails_like_any_backend_error(
     backend, client, tmp_path
 ):

@@ -33,14 +33,16 @@ class Background:
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._closed = False
 
     def running(self, name: str) -> bool:
         task = self._tasks.get(name)
         return task is not None and not task.done()
 
     def start(self, name: str, job: Callable[[], Coroutine[Any, Any, Any]]) -> bool:
-        """Start ``job`` as ``name``; ``False``, and nothing started, while ``name`` still runs."""
-        if self.running(name):
+        """Start ``job`` as ``name``; ``False``, and nothing started, while ``name`` still runs
+        or once ``close`` has been called (the runtime is stopping)."""
+        if self._closed or self.running(name):
             return False
         self._tasks[name] = asyncio.create_task(job(), name=f"growbridge-{name}")
         return True
@@ -53,7 +55,8 @@ class Background:
         await asyncio.gather(*self._running(), return_exceptions=True)
 
     async def close(self) -> None:
-        """Cancel the running jobs and wait until they have ended."""
+        """Start no further job, cancel the running ones and wait until they have ended."""
+        self._closed = True
         running = self._running()
         for task in running:
             task.cancel()

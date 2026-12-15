@@ -5,7 +5,7 @@ import asyncio
 
 import httpx
 
-from growbridge.runtime_background import JOB_LIMITS
+from growbridge.runtime_background import JOB_LIMITS, Background
 from growbridge.runtime_heartbeat import HOST_ENV, RUN_ENV, heartbeats_from_env
 
 TICK_LIMIT = 2.0  # far longer than a tick that waits on nothing
@@ -72,6 +72,75 @@ async def test_a_heartbeat_that_never_answers_does_not_hold_up_the_tick(world, m
     await asyncio.wait_for(runtime.tick(), TICK_LIMIT)
 
     assert ticks[0] == 2
+
+
+class HangingHeartbeat:
+    """An httpx transport whose answers wait until ``release``; it counts the requests."""
+
+    def __init__(self):
+        self.urls: list[str] = []
+        self.answer = asyncio.Event()
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.urls.append(str(request.url))
+        await self.answer.wait()
+        return httpx.Response(200)
+
+    def release(self) -> None:
+        self.answer.set()
+
+
+async def booted_with(world, monkeypatch, transport):
+    monkeypatch.setenv(HOST_ENV, "https://hc.example/host")
+    monkeypatch.setenv(RUN_ENV, "https://hc.example/run")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
+    return await world.boot(heartbeats=heartbeats_from_env(client=client), channels={})
+
+
+async def test_the_heartbeat_job_sends_the_signals_of_the_latest_health_check(world, monkeypatch):
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(200)
+
+    runtime = await booted_with(world, monkeypatch, answer)
+
+    await asyncio.wait_for(world.beat(runtime, 1), TICK_LIMIT)
+
+    assert runtime.last_health is not None and runtime.last_health.ok
+    assert sent == ["https://hc.example/host", "https://hc.example/run"]
+    assert not [a for a in runtime.book.open() if a.kind == "external_monitor"]
+
+
+async def test_a_heartbeat_still_running_is_not_started_again(world, monkeypatch):
+    heartbeat = HangingHeartbeat()
+    runtime = await booted_with(world, monkeypatch, heartbeat)
+
+    await asyncio.wait_for(runtime.tick(), TICK_LIMIT)
+    await asyncio.sleep(0.01)  # the job sends the host signal and waits for its answer
+    world.clock.advance(61.0)  # a beat would be due again
+    await asyncio.wait_for(runtime.tick(), TICK_LIMIT)
+    await asyncio.sleep(0.01)
+
+    assert heartbeat.urls == ["https://hc.example/host"]  # one job, still waiting
+    heartbeat.release()
+    await asyncio.wait_for(runtime.settle(), TICK_LIMIT)
+    assert heartbeat.urls == ["https://hc.example/host", "https://hc.example/run"]
+
+
+async def test_no_job_starts_once_the_background_is_closed():
+    background = Background()
+    started: list[str] = []
+
+    async def job() -> None:
+        started.append("job")
+
+    await background.close()
+
+    assert background.start("outbox", job) is False
+    await asyncio.sleep(0)
+    assert started == [] and not background.running("outbox")
 
 
 async def test_a_job_past_its_limit_raises_the_tick_step_alert_and_a_later_success_clears_it(

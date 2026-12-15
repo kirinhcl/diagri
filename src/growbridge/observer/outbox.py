@@ -92,7 +92,9 @@ class Outbox:
         accepted = 0
         for event_id, name, text, attempts in self._due(channels):
             try:
-                outcome = await asyncio.wait_for(channels[name].send(text), SEND_LIMIT_SECONDS)
+                # not wait_for: on 3.11 it drops a cancel of the job that meets a finished send
+                async with asyncio.timeout(SEND_LIMIT_SECONDS):
+                    outcome = await channels[name].send(text)
             except Exception as error:  # TimeoutError too: it may have been sent all the same
                 # it may have been sent before the error; log the type only, never the text
                 log.warning("channel %s raised %s; outcome unknown", name, type(error).__name__)
