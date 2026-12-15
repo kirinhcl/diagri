@@ -100,7 +100,7 @@ flowchart TD
 
 `auto_research = true` 时，`growbridge serve` 把所有东西放在一个进程、一个事件循环里运行（`cli.py` 的 `_serve_auto_research`）：
 
-- **tick**，每秒一次（`TICK_SECONDS`）。`Runtime.tick` 按固定顺序跑九步：`archive`、`executor`、`recovery`、`observer`、`outbox`、`tasks`、`report`、`backup`、`health`。每一步单独兜底：某一步失败只会产生一条告警，后面的步骤照常执行。tick 从不调用模型。
+- **tick**，每秒一次（`TICK_SECONDS`）。`Runtime.tick` 按固定顺序逐步等待这些步骤完成：`archive`、`executor`、`recovery`、`auto`、`device_tests`、`observer`、`tasks`、`report`、`backup`、`health`。另有三步：`outbox`（在 `observer` 之后）、`compute`（在 `tasks` 之后）和 `heartbeat`（在 `health` 之后），它们等待本机以外的服务、不向任何设备写入，所以 tick 只把它们作为后台任务启动，然后继续往下走（`runtime_background.py`）。每种后台任务同一时间最多只有一个：轮到它时若上一个还在运行，就不再另起一个；超过时限（`outbox` 300 秒、`compute` 300 秒、`heartbeat` 60 秒）的任务会被取消，并像失败的步骤一样处理。每一步和每个后台任务都单独兜底：失败只会产生一条告警，后面的步骤照常执行。健康检查本身出错时没有可上报的健康状态，因此不发心跳，外部监控会察觉到这段沉默。tick 从不调用模型。
 - **模型角色循环**，每 30 秒一次（`AGENT_SECONDS`），只有配置了 `roles` 且模型客户端能建起来时才启动。它把每个未完成的研究任务各跑一次。这里出错，结果是任务转为待处理并产生一条告警，不会让 tick 失败。
 - **HTTP 监听**：主监听在本机回环地址上；设置了 `lan_bind` 和 `lan_port` 时，再加一个现场监听。
 

@@ -1,5 +1,12 @@
 # The tick never waits on network I/O (design, 2026-11-23)
 
+> **Note (as built).** Two parts of this design moved to follow-ups, each in its own pull request:
+> the pump-hold measurement (its goal, the "Pump hold" section and its test) and the stop by
+> signal (its goal, the "Shutdown" section and its test). The heartbeat is a tick step of its own,
+> `heartbeat`, right after `health`, not a job started by the health step. `Runtime.stop()` closes
+> the background jobs, and it runs only after the shutdown hook has waited for a running
+> irrigation's pump-off.
+
 ## Why
 
 `Runtime.tick` runs once a second and carries the device-safety work: the executor's protection

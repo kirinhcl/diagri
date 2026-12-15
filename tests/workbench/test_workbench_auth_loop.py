@@ -73,7 +73,7 @@ async def test_at_most_two_keys_are_derived_at_once(operators, monkeypatch):
     seen = wrap_derive(monkeypatch, delay=0.05)
 
     attempts = [
-        operators.login_async(f"user{i}", WRONG, Entry.LAN, source=f"10.0.1.{i}") for i in range(6)
+        operators.login_async(f"user{i}", WRONG, Entry.LAN, source=f"192.0.2.{i}") for i in range(6)
     ]
     results = await asyncio.gather(*attempts, return_exceptions=True)
 
