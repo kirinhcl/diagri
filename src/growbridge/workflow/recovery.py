@@ -4,18 +4,30 @@ After a restart or a recovery number change every live stage enters ``recovery_c
 leaves it once the old write path is confirmed stopped, the pump interlock is off, no action has
 an unknown result and the device matches the run sheet, or once an operator checked on site.
 
+A restart's recovery, and a pump-off-unconfirmed one whose pump the interlock path read back as
+off and the edge reported switched off (``ControlPort.pump_off_clearance``), may leave a running
+stage, or one an outage paused, despite differences: the resume path puts them back. The
+``recovery_exit`` row of a pump-off-unconfirmed recovery records that evidence (``clearance``).
+
 ``StageRecovery`` is a mixin of ``WorkflowService``: it uses the service's ``store``, ``control``
 and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant`` and ``_runtime`` helpers.
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import RightKind, RunSheet
-from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
+from growbridge.ports import Actor, ControlPort, Denied, PumpOffClearance, StageRuntime
 from growbridge.workflow.access import Access, guard_stage
-from growbridge.workflow.auto_resume import recovery_entry_event
+from growbridge.workflow.auto_resume import (
+    EDGE_CONFIRMED,
+    PUMP_OFF_UNCONFIRMED,
+    READBACK_ONLY,
+    recovery_entry,
+    recovery_entry_event,
+)
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_operator
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
@@ -85,14 +97,27 @@ class StageRecovery:
             return self._runtime(stage)
         await self.restore_care()
         stage = self.store.stage(stage_id)
-        if not await self._may_exit(stage, self._sheet(stage)):
+        clearance = self._pump_off_clearance(stage)
+        if not await self._may_exit(stage, self._sheet(stage), clearance):
             return self._runtime(stage)
-        plan = self._exit_plan(stage)
+        plan = self._exit_plan(stage, clearance)
         if plan is None:
             return self._runtime(stage)
         return self._runtime(await self._apply(stage, plan))
 
-    async def _may_exit(self, stage: StageRow, sheet: RunSheet) -> bool:
+    def _pump_off_clearance(self, stage: StageRow) -> PumpOffClearance | None:
+        """For a pump-off-unconfirmed recovery nobody checked on site: the control service's
+        evidence that the pump is off, read back since the stage entered recovery."""
+        if stage.onsite_checked:
+            return None
+        entry = recovery_entry(self.store.history(stage.stage_id))
+        if entry is None or entry["event"] != PUMP_OFF_UNCONFIRMED:
+            return None
+        return self.control.pump_off_clearance(float(entry["at"]))
+
+    async def _may_exit(
+        self, stage: StageRow, sheet: RunSheet, clearance: PumpOffClearance | None
+    ) -> bool:
         if stage.onsite_checked:
             return True
         control = self.control
@@ -106,19 +131,28 @@ class StageRecovery:
             differences = await control.differences(sheet.expected_levels(self.clock.now()))
         except Denied:
             return False  # an unreadable device state keeps the check open
-        if self._auto_resumable(stage):
+        if self._auto_resumable(stage, clearance):
             return True  # what differs is put back later by the resume path
         return not differences
 
-    def _auto_resumable(self, stage: StageRow) -> bool:
-        """Only a restart's recovery may leave differences for the resume path to put back."""
-        if recovery_entry_event(self.store.history(stage.stage_id)) != "restart":
+    def _auto_resumable(self, stage: StageRow, clearance: PumpOffClearance | None) -> bool:
+        """Only a restart's recovery, or a pump-off-unconfirmed one the read-back and the edge's
+        report cleared, may leave differences for the resume path to put back."""
+        entry = recovery_entry_event(self.store.history(stage.stage_id))
+        edge_cleared = clearance is not None and clearance.edge_confirmed
+        if entry != "restart" and not (entry == PUMP_OFF_UNCONFIRMED and edge_cleared):
             return False
         if stage.prior_state is S.RUNNING:
             return True
         return stage.prior_state is S.PAUSED and self.pause_cause_for(stage.stage_id) is not None
 
-    def _exit_plan(self, stage: StageRow) -> Plan | None:
+    def _exit_plan(self, stage: StageRow, clearance: PumpOffClearance | None) -> Plan | None:
+        plan = self._exit_target(stage)
+        if plan is None or clearance is None:
+            return plan
+        return replace(plan, detail={**plan.detail, **_clearance_detail(clearance)})
+
+    def _exit_target(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}
         if stage.recovery_number != self.control.recovery_number():
             safety = self.control.safety()
@@ -160,3 +194,20 @@ class StageRecovery:
         )
         row = await self._apply(stage, plan)
         return await self.try_exit_recovery(stage_id) if recovering else self._runtime(row)
+
+
+def _clearance_detail(clearance: PumpOffClearance) -> dict[str, Any]:
+    """What ``recovery_exit`` records about how the pump was found off: the read-back alone
+    (``readback_only``, a person still decides) or with the edge's report (``edge_confirmed``)."""
+    detail: dict[str, Any] = {
+        "clearance": EDGE_CONFIRMED if clearance.edge_confirmed else READBACK_ONLY,
+        "pump_off_request_id": clearance.pump_off_request_id,
+        "pump_off_at": clearance.pump_off_at,
+        "run_request_id": clearance.run_request_id,
+    }
+    if clearance.edge_confirmed:
+        detail |= {
+            "edge_received_at": clearance.edge_received_at,
+            "edge_off_at": clearance.edge_off_at,
+        }
+    return detail

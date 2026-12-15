@@ -7,6 +7,7 @@ session or service identity, never from fields in model output.
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
@@ -83,6 +84,27 @@ class PumpReading(Model):
 
 
 PumpOffTrigger = Literal["interlock", "watchdog"]
+
+
+@dataclass(frozen=True)
+class PumpOffClearance:
+    """Evidence from the control ledger that a pump-off-unconfirmed interlock has cleared.
+
+    ``pump_off_*``: the interlock path read the pump back as off (``pump_off_at``, server time)
+    and the interlock is off. ``run_request_id``: the pump run that set the interlock, when the
+    ledger leads back to it. ``edge_*``: the edge's report that it sent that run's pump-off,
+    present only when it counts (``edge_received_at`` is the server's time, ``edge_off_at`` the
+    edge's own clock, kept only as a record)."""
+
+    pump_off_request_id: str | None
+    pump_off_at: float
+    run_request_id: str | None = None
+    edge_received_at: float | None = None
+    edge_off_at: float | None = None
+
+    @property
+    def edge_confirmed(self) -> bool:
+        return self.edge_received_at is not None
 
 
 class Reading(Model):
@@ -381,6 +403,13 @@ class ControlPort(Protocol):
 
     def recorded_edge_events(self) -> tuple[dict[str, Any], ...]:
         """Every ``edge_pump_off`` control event recorded so far, oldest first."""
+        ...
+
+    def pump_off_clearance(self, since: float) -> PumpOffClearance | None:
+        """Read only: the interlock is off and the interlock path read the pump back as off at
+        or after ``since`` (when the stage entered recovery); None otherwise and on any error.
+        The edge part is filled only when the edge's last report for the run that set the
+        interlock before ``since`` says it was sent, received between that interlock and now."""
         ...
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...

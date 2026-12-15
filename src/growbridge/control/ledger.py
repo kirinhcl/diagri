@@ -6,6 +6,8 @@ the same row, and every restart or hand-over leaves an event behind (spec 7.1, 7
 """
 
 import json
+import math
+from dataclasses import replace
 from typing import Any
 
 from growbridge.archive.db import Database
@@ -19,6 +21,7 @@ from growbridge.archive.models import (
     SafetyConfig,
     WriteRight,
 )
+from growbridge.ports import PumpOffClearance
 
 NAMESPACE = "control"
 STEPS = (
@@ -41,6 +44,8 @@ FLAG_INTERLOCK = "interlock"
 FLAG_TRANSPORT_STOPPED = "transport_stopped"
 META_RECOVERY = "recovery"
 META_LAST_IRRIGATION = "last_irrigation_at"
+EDGE_PUMP_OFF = "edge_pump_off"  # the edge's reports, recorded by pump_guard.py (its EVENT)
+CHAIN_LIMIT = 50  # supersedes steps from an interlock's action back to its pump run
 
 
 class Ledger:
@@ -90,6 +95,13 @@ class Ledger:
             "INSERT INTO control_events(at, kind, detail) VALUES (?, ?, ?)",
             (at, kind, json.dumps(detail, sort_keys=True, default=str)),
         )
+
+    def timed_events(self, kind: str) -> list[tuple[float, dict[str, Any]]]:
+        """Every control event of ``kind`` as (server time, detail), oldest first."""
+        rows = self.db.query(
+            "SELECT at, detail FROM control_events WHERE kind = ? ORDER BY id", (kind,)
+        )
+        return [(float(row["at"]), json.loads(row["detail"])) for row in rows]
 
     def events(self, kind: str) -> list[dict[str, Any]]:
         """The details of every control event of ``kind``, oldest first."""
@@ -214,6 +226,74 @@ class Ledger:
             " FROM control_safety"
         )
         return None if row is None or row["version"] is None else int(row["version"])
+
+
+def pump_off_clearance(ledger: Ledger, since: float, now: float) -> PumpOffClearance | None:
+    """The evidence that a pump-off-unconfirmed interlock has cleared (``ControlPort``); raises
+    when the ledger cannot be read. ``since`` is when the stage entered recovery."""
+    if ledger.flag(FLAG_INTERLOCK):
+        return None
+    readback = next(
+        (
+            (at, detail)
+            for at, detail in reversed(ledger.timed_events("pump_off"))
+            if detail.get("confirmed") is True
+            and detail.get("trigger") == "interlock"
+            and at >= since
+        ),
+        None,
+    )
+    if readback is None:
+        return None
+    request_id = readback[1].get("request_id")
+    evidence = PumpOffClearance(
+        pump_off_request_id=request_id if isinstance(request_id, str) else None,
+        pump_off_at=readback[0],
+    )
+    # the interlock this recovery began with: the latest one set before the stage entered it
+    interlocks = reversed(ledger.timed_events("interlock"))
+    interlock = next(((at, d) for at, d in interlocks if at <= since), None)
+    run = None if interlock is None else _run_of(ledger, interlock[1].get("request_id"))
+    if interlock is None or run is None:
+        return evidence
+    evidence = replace(evidence, run_request_id=run)
+    report = next(
+        (d for _, d in reversed(ledger.timed_events(EDGE_PUMP_OFF)) if d.get("request_id") == run),
+        None,
+    )
+    if report is None or not _sent_between(report, interlock[0], now):
+        return evidence
+    off_at = report.get("at")
+    return replace(
+        evidence,
+        edge_received_at=float(report["received_at"]),
+        edge_off_at=float(off_at) if _number(off_at) else None,
+    )
+
+
+def _run_of(ledger: Ledger, request_id: Any) -> str | None:
+    """The pump run an interlock's action leads back to through ``supersedes``: the interlock
+    path's own pump-off records (level 0) follow the action they superseded."""
+    for _ in range(CHAIN_LIMIT):
+        found = ledger.action(request_id) if isinstance(request_id, str) else None
+        if found is None or found[0].channel is not Channel.PUMP:
+            return None
+        if found[0].planned_level == 1:
+            return found[0].request_id
+        request_id = found[0].supersedes
+    return None
+
+
+def _sent_between(report: dict[str, Any], start: float, end: float) -> bool:
+    """The edge says it sent the pump-off, the pump was not already known to be off, and the
+    server received the report between ``start`` and ``end`` (never the edge's clock)."""
+    received = report.get("received_at")
+    sent = report.get("sent") is True and report.get("after_confirmed_off") is False
+    return sent and _number(received) and start <= received <= end
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _right(row: Any) -> WriteRight:

@@ -79,6 +79,52 @@ def test_reason_none_after_restart_on_top_of_pump_off_unconfirmed():
     assert auto_resume_reason(rows) is None
 
 
+CLEARED = row("recovery_exit", "recovery_check", "paused", clearance="edge_confirmed")
+
+
+def test_reason_pump_off_cleared_when_the_edge_confirmed_a_running_stage_recovery():
+    rows = [START, row("pump_off_unconfirmed", "running", "recovery_check"), CLEARED]
+    assert auto_resume_reason(rows) == "pump_off_cleared"
+    assert pause_cause(rows) == "pump_off_cleared"
+
+
+def test_reason_pump_off_cleared_also_after_a_restart_on_top_of_it():
+    rows = [
+        START,
+        row("pump_off_unconfirmed", "running", "recovery_check"),
+        row("restart", "recovery_check", "recovery_check"),
+        CLEARED,
+    ]
+    assert auto_resume_reason(rows) == "pump_off_cleared"
+
+
+@pytest.mark.parametrize("clearance", ["readback_only", None])
+def test_reason_none_after_a_pump_off_recovery_without_the_edge(clearance):
+    exit_row = row("recovery_exit", "recovery_check", "paused")
+    if clearance is not None:
+        exit_row = row("recovery_exit", "recovery_check", "paused", clearance=clearance)
+    rows = [START, row("pump_off_unconfirmed", "running", "recovery_check"), exit_row]
+    assert auto_resume_reason(rows) is None
+
+
+@pytest.mark.parametrize(
+    ("pause", "reason"), [("disconnect_affects", "disconnect_affects"), ("pause", None)]
+)
+def test_an_edge_confirmed_recovery_of_a_paused_stage_defers_to_its_pause(pause, reason):
+    rows = [
+        START,
+        row(pause, "running", "paused"),
+        row("pump_off_unconfirmed", "paused", "recovery_check"),
+        CLEARED,
+    ]
+    assert auto_resume_reason(rows) == reason
+
+
+def test_an_edge_clearance_on_a_restart_recovery_changes_nothing():
+    rows = [START, row("restart", "running", "recovery_check"), CLEARED]
+    assert auto_resume_reason(rows) == "restart"
+
+
 def test_reason_restart_from_disconnect_pause():
     rows = [
         START,

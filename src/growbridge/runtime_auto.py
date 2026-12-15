@@ -1,4 +1,6 @@
-"""A pause an outage, stale readings or a restart caused ends by itself after a stable window.
+"""A pause an outage, stale readings or a restart caused ends by itself after a stable window, and
+so does one a pump-off-unconfirmed recovery left once the read-back and the edge's report both
+confirmed the pump off (reason ``pump_off_cleared``, ``workflow/auto_resume.py``).
 
 The runtime calls ``auto_step`` every tick, right after the recovery check. ``AutoResume`` watches
 the active stage while it is paused and ``WorkflowService.auto_resume_reason_for`` (the one gate

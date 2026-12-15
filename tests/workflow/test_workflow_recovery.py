@@ -1,7 +1,7 @@
 import pytest
 
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
-from growbridge.ports import Denied, Difference
+from growbridge.ports import Denied, Difference, PumpOffClearance
 from growbridge.ports import StageEventKind as Kind
 from growbridge.sim.fixtures import make_safety
 from growbridge.workflow.service import WorkflowService
@@ -412,3 +412,173 @@ async def test_unconfirmed_end_actions_recovery_still_needs_a_match(world, contr
     assert world.svc.history("stage-1")[-1]["event"] == "end_actions"
     control.diffs = (lost_difference(),)
     assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+# --- a pump-off-unconfirmed recovery the read-back and the edge's report clear ------------------
+
+
+def pump_cleared(world, edge: bool = True) -> PumpOffClearance:
+    """The control service's evidence: the read-back now, with or without the edge's report."""
+    now = world.clock.now()
+    world.control.clearance = PumpOffClearance(
+        pump_off_request_id="pumpoff_1",
+        pump_off_at=now,
+        run_request_id="run-1",
+        edge_received_at=now if edge else None,
+        edge_off_at=now - 3 if edge else None,
+    )
+    return world.control.clearance
+
+
+async def pump_off_unconfirmed(world, start: str | None = "running") -> float:
+    """The stage is in ``start`` (None: as it is) when the pump-off is not confirmed; returns
+    the time it entered recovery."""
+    if start is not None:
+        await reach(world, start)
+    world.clock.advance(5)
+    await world.report(Kind.PUMP_OFF_UNCONFIRMED)
+    assert world.state() == "recovery_check"
+    entered = world.svc.history("stage-1")[-1]["at"]
+    world.clock.advance(5)
+    return entered
+
+
+def exit_detail(world) -> dict:
+    last = world.svc.history("stage-1")[-1]
+    assert last["event"] == "recovery_exit"
+    return last["detail"]
+
+
+async def test_an_edge_confirmed_pump_off_leaves_recovery_despite_differences(world, control):
+    entered = await pump_off_unconfirmed(world)
+    evidence = pump_cleared(world)
+    control.diffs = (lost_difference(),)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+    assert control.clearance_asked[-1] == entered
+    assert exit_detail(world) == {
+        "clearance": "edge_confirmed",
+        "pump_off_request_id": "pumpoff_1",
+        "pump_off_at": evidence.pump_off_at,
+        "run_request_id": "run-1",
+        "edge_received_at": evidence.edge_received_at,
+        "edge_off_at": evidence.edge_off_at,
+    }
+    assert world.svc.auto_resume_reason_for("stage-1") == "pump_off_cleared"
+
+
+@pytest.mark.parametrize("evidence", ["readback_only", "none", "unreadable"])
+async def test_without_the_edge_a_pump_off_recovery_still_needs_a_match(world, control, evidence):
+    await pump_off_unconfirmed(world)
+    if evidence == "readback_only":
+        pump_cleared(world, edge=False)
+    if evidence == "unreadable":
+        pump_cleared(world)
+        control.clearance_error = True
+    control.diffs = (lost_difference(),)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+async def test_readback_only_leaves_when_the_device_matches_and_waits_for_a_person(world):
+    await pump_off_unconfirmed(world)
+    evidence = pump_cleared(world, edge=False)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+    assert exit_detail(world) == {
+        "clearance": "readback_only",
+        "pump_off_request_id": "pumpoff_1",
+        "pump_off_at": evidence.pump_off_at,
+        "run_request_id": "run-1",
+    }
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+
+
+async def test_a_pump_off_recovery_without_any_readback_records_no_clearance(world):
+    await pump_off_unconfirmed(world)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+    assert "clearance" not in exit_detail(world)
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+
+
+async def test_a_readback_from_before_the_recovery_does_not_count(world, control):
+    await world.running()
+    pump_cleared(world)  # read back before the stage entered recovery
+    await pump_off_unconfirmed(world, start=None)
+    control.diffs = (lost_difference(),)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+async def test_an_edge_confirmed_recovery_of_an_outage_pause_resumes_for_that_outage(
+    world, control
+):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+    await pump_off_unconfirmed(world, start=None)
+    pump_cleared(world)
+    control.diffs = (lost_difference(),)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+
+    assert exit_detail(world)["clearance"] == "edge_confirmed"
+    assert world.svc.auto_resume_reason_for("stage-1") == "disconnect_affects"
+
+
+async def test_an_edge_confirmed_recovery_of_an_operator_pause_still_needs_a_match(world, control):
+    await pump_off_unconfirmed(world, start="paused")
+    pump_cleared(world)
+    control.diffs = (lost_difference(),)
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+    control.diffs = ()
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+
+
+async def test_an_edge_confirmed_recovery_of_a_manual_stage_goes_back_to_manual(world):
+    await pump_off_unconfirmed(world, start="manual")
+    pump_cleared(world)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "manual"
+    assert world.svc.auto_resume_reason_for("stage-1") is None
+
+
+async def test_a_restart_on_top_of_an_edge_confirmed_pump_off_still_clears(world, control):
+    entered = await pump_off_unconfirmed(world)
+    await world.svc.on_restart()
+    pump_cleared(world)
+    control.diffs = (lost_difference(),)
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "paused"
+    assert control.clearance_asked[-1] == entered  # the first entry, not the restart
+    assert world.svc.auto_resume_reason_for("stage-1") == "pump_off_cleared"
+
+
+async def test_an_edge_confirmed_pump_off_with_an_unreadable_device_keeps_waiting(world, control):
+    await pump_off_unconfirmed(world)
+    pump_cleared(world)
+    control.differences_error = Denied("unreadable", "device state cannot be read")
+
+    assert (await world.svc.try_exit_recovery("stage-1")).state.value == "recovery_check"
+
+
+async def test_an_onsite_check_exit_records_no_clearance(world, control):
+    await pump_off_unconfirmed(world)
+    pump_cleared(world)
+
+    await world.svc.record_onsite_check("stage-1", world.op, "checked the tent")
+
+    assert world.state() == "paused"
+    assert "clearance" not in exit_detail(world)
+
+
+async def test_a_restart_recovery_never_asks_for_the_pump_off_evidence(world, control):
+    await restarted(world, "running")
+    await world.svc.try_exit_recovery("stage-1")
+    assert control.clearance_asked == []
+    assert "clearance" not in exit_detail(world)

@@ -22,7 +22,15 @@ from growbridge.archive.models import (
 )
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
 from growbridge.observer.alerts import AlertBook
-from growbridge.ports import Actor, Denied, Difference, Reading, StageEvent, StageEventKind
+from growbridge.ports import (
+    Actor,
+    Denied,
+    Difference,
+    PumpOffClearance,
+    Reading,
+    StageEvent,
+    StageEventKind,
+)
 from growbridge.runtime_auto import CONDITIONS, AutoResume
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.control import FakeControl
@@ -190,6 +198,31 @@ async def test_flapping_link_restarts_the_window(rig):
     await rig.run(40)
     assert rig.state() == "running"
     assert rig.events_of().count("auto_resume") == 1
+
+
+async def test_a_pump_off_cleared_pause_restarts_its_window_when_the_interlock_is_set_again(rig):
+    await rig.running()
+    await rig.report(StageEventKind.PUMP_OFF_UNCONFIRMED)
+    assert rig.state() == "recovery_check"
+    rig.clock.advance(60)
+    now = rig.clock.now()
+    rig.control.clearance = PumpOffClearance("pumpoff_1", now, "run-1", now, now - 2)
+    rig.control.diffs = (DIFF,)
+    await rig.workflow.try_exit_recovery(STAGE)
+    assert rig.state() == "paused"
+    await rig.auto.step()
+
+    await rig.run(200)
+    rig.control.interlock = True  # the pump-off is unconfirmed again
+    await rig.run(30)
+    rig.control.interlock = False
+    await rig.run(290)
+    assert rig.state() == "paused"  # only the stretch after the interlock counts
+    await rig.run(40)
+
+    assert rig.state() == "running"
+    detail = rig.workflow.history(STAGE)[-1]["detail"]
+    assert (rig.events_of()[-1], detail["reason"]) == ("auto_resume", "pump_off_cleared")
 
 
 async def test_no_resume_while_readings_are_stale(rig):
