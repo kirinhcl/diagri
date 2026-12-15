@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -309,3 +309,61 @@ def validate(root: Path) -> list[str]:
                 f"{decision.path.name}: superseded_by {decision.superseded_by} does not exist"
             )
     return problems
+
+
+def normalize_claim(path: str) -> str:
+    """Drop leading ./, merge repeated slashes and drop the trailing slash."""
+    cleaned = re.sub(r"/{2,}", "/", path.strip())
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned.rstrip("/")
+
+
+def claims_overlap(a: str, b: str) -> bool:
+    """True when the normalized paths are equal or one contains the other."""
+    left, right = normalize_claim(a), normalize_claim(b)
+    return left == right or left.startswith(right + "/") or right.startswith(left + "/")
+
+
+def conflicting_tasks(task: Task, others: Iterable[Task]) -> list[tuple[str, str, str]]:
+    """(other id, my path, other path) for every overlap with another active task."""
+    found: list[tuple[str, str, str]] = []
+    for other in others:
+        if other.id == task.id or other.state not in ACTIVE_STATES:
+            continue
+        for mine in task.claims:
+            for theirs in other.claims:
+                if claims_overlap(mine, theirs):
+                    found.append((other.id, normalize_claim(mine), normalize_claim(theirs)))
+    return found
+
+
+def decisions_for(task: Task, decisions: Iterable[Decision]) -> list[Decision]:
+    """Current decisions that share at least one area with the task."""
+    areas = set(task.area)
+    return [d for d in decisions if not d.superseded_by and areas.intersection(d.area)]
+
+
+def _board_line(task: Task) -> str:
+    suffix = f" (PR #{task.pr})" if task.pr else ""
+    return f"- {task.id} {task.title}{suffix}"
+
+
+def render_board(tasks: Sequence[Task], decisions: Sequence[Decision], today: str) -> str:
+    lines = [f"# 看板（{today} 生成，勿手改）", ""]
+    for state in STATES:
+        lines += [f"## {state}", ""]
+        lines += [_board_line(t) for t in tasks if t.state == state]
+        lines.append("")
+    lines += ["## 决定（按领域）", ""]
+    by_area: dict[str, list[Decision]] = {}
+    for decision in decisions:
+        if decision.superseded_by:
+            continue
+        for area in decision.area or ("（无领域）",):
+            by_area.setdefault(area, []).append(decision)
+    for area in sorted(by_area):
+        lines.append(f"### {area}")
+        lines += [f"- {d.id} {d.title}" for d in by_area[area]]
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
