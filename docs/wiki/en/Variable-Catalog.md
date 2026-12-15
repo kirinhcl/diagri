@@ -27,9 +27,41 @@ An entry's defining fields never change: `id`, `kind`, `quantity`, `unit`, `meth
 
 After an addition, add the new version's digest and the new entries' digests to the lock. The failing lock tests print the exact lines to add. A changed defining field, or a released version whose file differs, fails the same tests.
 
+## Local entries and folding
+
+An administrator can confirm a local entry (a catalog proposal) at runtime. The confirmed entries live in the append-only ledger in `workflow.sqlite3` of the deployment and take effect on confirmation: the deployment's catalog is the packaged catalog plus the confirmed, not withdrawn local entries. The training export marks them in the `local` column of `variables.csv`.
+
+A local entry can clash with the packaged catalog, for example after a release adds the same ID with another definition, or an alias equal to the ID. The local entry then still wins on that deployment and the clash is reported as a conflict. A local entry that no longer fits the catalog at all (it would break a catalog rule) is left out of it instead and is not in effect. The **Catalog** page shows either as a conflict, says whether the entry is still in effect, and gives both definition digests in its technical details. A local entry identical to its packaged namesake counts as released: the merge skips it.
+
+To release local entries, run `growbridge catalog fold --vocab-dir src/growbridge/vocab` on the machine that holds the database. It appends the entries that are not yet in `catalog.toml`, raises `version` by one and updates `catalog.lock.json`, then checks the result against the catalog and lock rules before it writes anything. Entries with the same ID or alias and another definition are skipped and named, and the command exits with 1. Do not change the defining fields of a folded entry before you commit; labels and refs may change. See [CLI reference](CLI-Reference.md).
+
 ## Aliases are device keys only
 
 Only sensor entries have aliases, and they are the device's own sensor keys: `temp`, `humi`, `vpd`, `co2`, `ppfd`, `tempSoil`. An alias lets the bridge's readings resolve to a standard ID. A protocol or a measurement must use the standard ID; an alias there is refused, and the message names the standard ID.
+
+## Applies: how the device carries a factor
+
+A `factor` entry may carry `applies = { channel = ..., measure = ... }` to say which device channel (`light`, `exhaust`, `fan`, `pump`) applies it and how. Two measures exist:
+
+- `level`: the channel is held at a level; the entry needs quantity `level` and unit `%`.
+- `daily_hours`: the channel runs for so many hours a day; the entry needs quantity `duration` and unit `h/d`, and its `min` and `max` must stay within 0 to 24.
+
+Only a factor can have `applies`. It is a defining field: changing it changes the entry's defining digest, so an existing entry cannot have it added or changed under the append-only rule. An entry without `applies` dumps and digests exactly as before. The rules report `applies_not_factor`, `applies_quantity`, `applies_unit` and `applies_range`.
+
+An example only, not in the packaged catalog:
+
+```toml
+[[variable]]
+id = "photoperiod"
+kind = "factor"
+label_en = "Photoperiod"
+label_zh = "光周期"
+quantity = "duration"
+unit = "h/d"
+min = 0
+max = 24
+applies = { channel = "light", measure = "daily_hours" }
+```
 
 ## Ontology terms
 
@@ -48,6 +80,18 @@ Until then the export lists the variable with `mapped=false` and counts it in `u
 
 Catalog version 2 (2026-11-19) carries the first confirmed terms: `air_temperature`, `air_relative_humidity`, `co2_concentration`, `photosynthetic_photon_flux_density`, `soil_temperature` and `light` have `refs`, and `Cel`, `%`, `[ppm]` and `umol/m2/s` have a UO term. `vapour_pressure_deficit`, `canopy_area_growth`, `kPa` and `cm2/d` have none, because no term within the known prefixes fits. The term of `light`, `PECO:0007224` light intensity exposure, names the kind of treatment only: its levels are a percent of the lamp's maximum and cannot be compared with another source's light levels. The candidates, the sources and the reasons for each choice are in [`docs/superpowers/notes/2026-11-18-ontology-candidates.md`](../../superpowers/notes/2026-11-18-ontology-candidates.md).
 
+### Design and limits
+
+**CURIEs only, no ontology file.** The terms exist so that the export can be merged with data from other sources. That needs one shared, global IRI for each variable and unit, and nothing more: the export uses no class hierarchy and does no reasoning. So the repository holds no ontology file (OWL or any other format), and no code downloads one. The catalog stores CURIEs, and [`vocab/curie.py`](../../../src/growbridge/vocab/curie.py) gives each prefix its IRI base. The two kinds of base differ. The six OBO prefixes expand to `http://purl.obolibrary.org/obo/<PREFIX>_`, so `ENVO:09200001` becomes `http://purl.obolibrary.org/obo/ENVO_09200001`. A Crop Ontology prefix expands to `https://cropontology.org/rdf/CO_<number>:`, so the IRI keeps the whole CURIE.
+
+**Why the confirmation is strict.** Two sources that carry the same term are treated as the same quantity, so a wrong term is worse than none: it makes two different quantities look like one. That is why only the researcher confirms a term, and why an entry with no fitting term stays empty ([Purpose](../../superpowers/notes/2026-11-18-ontology-candidates.md#purpose) in the candidates note).
+
+**Terms are not pinned to an ontology release.** The catalog records no ontology version, and an ontology can later relabel a term or make it obsolete. That each confirmed term exists, has the label given in the candidates note and is not obsolete was checked once, on OLS4 on 2026-11-19; the versions read are under [Ontology versions used](../../superpowers/notes/2026-11-18-ontology-candidates.md#ontology-versions-used). [`tests/vocab/test_vocab_refs.py`](../../../tests/vocab/test_vocab_refs.py) pins which CURIEs the packaged catalog carries, not their status upstream. Look each term up again on OLS when the catalog is next changed and before a dataset is released.
+
+**One unit term holds only under a condition.** `[unit_refs]` maps a unit code, not an entry, so every entry with that unit gets the same term. `umol/m2/s` maps to `UO:0000160`, microeinstein per square meter per second, which is a photon unit; UCUM `umol/m2/s` can count any substance. The mapping is right while `photosynthetic_photon_flux_density` is the only entry with that unit. Look at it again before another entry, for example a CO2 assimilation rate, uses `umol/m2/s` ([Decisions (2026-11-19)](../../superpowers/notes/2026-11-18-ontology-candidates.md#decisions-2026-11-19)).
+
+**Widening the prefix list is a code change**, not a catalog edit. Add the prefix and its IRI base to `PREFIXES` in `vocab/curie.py` (Crop Ontology's numbered prefixes are matched by the `CO_` pattern there instead), add tests that a CURIE with the new prefix loads and gets the right base next to those in `tests/vocab/test_vocab_refs.py`, and add the prefix to the list above. Each term with the new prefix then goes through the same confirmation. The candidates note keeps terms from ontologies outside the current prefixes for that decision, among them the best fit found for `vapour_pressure_deficit`, the Common Greenhouse Ontology's VPD: see [Outside the allowed prefixes](../../superpowers/notes/2026-11-18-ontology-candidates.md#outside-the-allowed-prefixes).
+
 ## Declare variables before the protocol is saved
 
 A research protocol must declare its `variables`, a list of catalog IDs. Saving is refused with 422 `param`, listing every problem, when:
@@ -57,13 +101,13 @@ A research protocol must declare its `variables`, a list of catalog IDs. Saving 
 - the primary endpoint is not among the declared variables, or is not a manual variable (it is analysed from manual measurements only);
 - a treatment's factor key is not a catalog factor ID.
 
-So a new experiment's variables must be in the catalog before its protocol is saved. If one is missing, add it to the catalog first (append-only, new version, lock updated).
+So a new experiment's variables must be in the catalog before its protocol is saved. If a manual measurement is missing, propose an entry for it from the guide's measures gap or from the **Catalog** page; once an administrator confirms it, it is in this deployment's catalog at once (see [Guided setup](Guided-Setup.md)). To give every deployment the entry, it goes into the packaged catalog (append-only, new version, lock updated), for example with `growbridge catalog fold`.
 
 ## What it controls downstream
 
 - **Measurements.** A manual measurement may only name a variable the experiment's protocols declare, with that variable's unit and inside its range. See [Run a research round](Run-a-Research-Round.md#record-a-measurement).
 - **Holdouts.** Outcome names are resolved through the catalog; a name it cannot resolve counts as a held-out outcome. See [Research methodology](Research-Methodology.md#holdout-data-for-prediction-models).
-- **Training dataset.** The export writes the catalog's entries, terms and units into `variables.csv`, and the catalog `version` into `croissant.json`.
+- **Training dataset.** The export writes the catalog's entries, terms and units into `variables.csv` (with a `local` column that marks the entries that are only local), and the catalog `version` into `croissant.json`.
 - **Snapshots.** Each data snapshot contains `catalog.json` with the catalog `version`, its `digest`, the `variables` the data uses and the names that are `unresolved`.
 
 ## See also

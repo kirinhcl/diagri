@@ -122,6 +122,22 @@ def conclusion(estimate: BlockEstimate, facts: AnalysisFacts, alpha: float = 0.0
     return "supported" if estimate.p_value < alpha else "not_supported"
 
 
+class RunRecord(Model):
+    """One recorded run as the table keeps it, and the folder its files are in."""
+
+    id: str
+    protocol_id: str
+    protocol_version: int
+    snapshot_id: str
+    script_sha256: str
+    started_at: float
+    finished_at: float | None
+    exit_code: int | None
+    timed_out: bool | None
+    interrupted: bool
+    folder: Path
+
+
 class FrozenScript(Model):
     """What is registered for a protocol version; the text itself is read with ``frozen_script``."""
 
@@ -315,6 +331,20 @@ class ConfirmatoryRunner:
                 )
         return tuple(row["id"] for row in rows)
 
+    def run_records(self, snapshot_id: str) -> tuple[RunRecord, ...]:
+        """Every run recorded on a snapshot, oldest first."""
+        rows = self.db.query(
+            "SELECT id, protocol_id, protocol_version, snapshot_id, script_sha256, started_at, "
+            "finished_at, exit_code, timed_out, interrupted FROM research_runs "
+            "WHERE snapshot_id = ? ORDER BY started_at, id",
+            (snapshot_id,),
+        )
+        return tuple(_record(row, self.work_root) for row in rows)
+
+    def script_bytes(self, sha256: str) -> bytes | None:
+        row = self.db.one("SELECT content FROM research_script_files WHERE sha256 = ?", (sha256,))
+        return None if row is None else bytes(row["content"])
+
     def _frozen(self, protocol: ResearchProtocol) -> str | None:
         info = self.frozen_info(protocol)
         return None if info is None else info.sha256
@@ -434,6 +464,7 @@ class ConfirmatoryRunner:
             "UPDATE research_runs SET finished_at = ?, exit_code = ?, timed_out = ? WHERE id = ?",
             (finished, result.exit_code, int(result.timed_out), started.run_id),
         )
+        _keep_output(started.out_dir.parent, result)
         return AnalysisRun(
             id=started.run_id,
             protocol_id=started.protocol.id,
@@ -473,6 +504,28 @@ class ConfirmatoryRunner:
                 reason="already_run",
                 params={},
             ) from None
+
+
+def _record(row: sqlite3.Row, work_root: Path) -> RunRecord:
+    timed_out = row["timed_out"]
+    return RunRecord(
+        **{key: row[key] for key in RunRecord.model_fields if key not in _DERIVED},
+        timed_out=None if timed_out is None else bool(timed_out),
+        interrupted=bool(row["interrupted"]),
+        folder=work_root / row["id"],
+    )
+
+
+_DERIVED = frozenset({"timed_out", "interrupted", "folder"})
+
+
+def _keep_output(folder: Path, result: SandboxResult) -> None:
+    """The full stdout and stderr beside the outputs; a failed write is logged, the run stands."""
+    try:
+        (folder / "stdout.txt").write_text(result.stdout, encoding="utf-8", errors="replace")
+        (folder / "stderr.txt").write_text(result.stderr, encoding="utf-8", errors="replace")
+    except OSError as error:
+        LOG.error("cannot keep the output of the run in %s", folder, exc_info=error)
 
 
 def _verify(snapshot: Snapshot, snapshot_dir: Path, admit: Callable[[], None] | None) -> None:

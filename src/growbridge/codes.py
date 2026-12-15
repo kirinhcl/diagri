@@ -55,7 +55,17 @@ CODES: dict[str, dict[str, Code]] = {
         # intervention_kind is a name for the technical details, not a placeholder
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
+        "write_refused": Code(("stage_id", "channel", "refusal", "cause")),
+        "safety_below_minimum": Code(("names", "channel", "min")),
+        "auto_resume_pending": Code(("stage_id", "reason", "window_seconds")),
+        # a pause notice a local switch blocks; condition: readiness.switch_off's name
+        "auto_resume_blocked": Code(("stage_id", "reason", "condition")),
+        "auto_resumed": Code(("stage_id", "reason", "gap_seconds", "channels")),
+        "auto_resume_expired": Code(("stage_id", "condition")),
+        # not_run_reason: an auto_irrigation.py CONDITIONS name, as its not_run task record has it
+        "auto_irrigation_missed": Code(("stage_id", "task_id", "due_at", "not_run_reason")),
         "task_deadline": Code(("task_id", "project_id", "role")),
+        "device_test_restore_failed": Code(("greenhouse_id", "channel", "test_id")),
         "run_health": Code(("failures",)),
         "external_monitor": Code(("signal",)),
         "backup": Code(),
@@ -71,12 +81,16 @@ CODES: dict[str, dict[str, Code]] = {
         "device_owned_write": Code(("source_kind", "source", "channel")),
         "pump_action": Code(("source_kind", "source")),
         "level_range": Code(("source_kind", "source", "channel", "level", "min", "max")),
+        "level_below_minimum": Code(("source_kind", "source", "channel", "level", "min", "max")),
         "pump_device_owned": Code(),
         "unknown_sensor": Code(("rule", "sensor")),
         "unit_mismatch": Code(("rule", "sensor", "device_unit", "rule_unit")),
         "humidity_exhaust_only": Code(("rule",)),
         "rule_conflict": Code(("rule_a", "rule_b", "channel", "priority")),
         "safety_conflict": Code(("rule", "protection", "channel", "level", "protection_level")),
+        "safety_conflict.release": Code(
+            ("rule", "protection", "channel", "level", "protection_level")
+        ),
         "sampling.validity": Code(("rule", "validity_seconds", "interval_seconds")),
         "sampling.interval": Code(("interval_seconds",)),
         "sampling.max_gap": Code(("max_gap_seconds",)),
@@ -87,6 +101,7 @@ CODES: dict[str, dict[str, Code]] = {
         "missing_tolerance": Code(("channel",)),
         "manual_task": Code(("task_kind", "task_id", "at_local")),
         "manual_task.irrigation": Code(("task_id", "at_local", "seconds")),
+        "manual_task.automatic_irrigation": Code(("task_id", "at_local", "seconds")),
         "no_evidence": Code(("source_kind", "source")),
         "unverified_source": Code(("source_kind", "source", "card_id")),
         "uncalibrated": Code(("source_kind", "source", "card_id")),
@@ -117,6 +132,8 @@ CODES: dict[str, dict[str, Code]] = {
         "seed_mismatch.differs": Code(),
         "treatment_not_applied": Code(("round", "treatment", "treatment_id", "problems")),
         "treatment_not_applied.none": Code(("round", "treatments", "treatment_ids")),
+        # variables: {"label_en", "label_zh"} each, so the console names them in its language
+        "measurement_task_missing": Code(("variables", "variable_ids")),
     },
     "receipt": {
         "not_sent": Code(),
@@ -126,6 +143,8 @@ CODES: dict[str, dict[str, Code]] = {
         "readback_level": Code(("channel", "expected")),
         "readback_unavailable": Code(),
         "readback_mode": Code(("mode",)),
+        # a switched light: the first of its two writes took effect, the second was refused
+        "partial_write": Code(("channel",)),
         "void_recovery_changed": Code(),
         "void_handover": Code(),
         "void_restart": Code(),
@@ -137,12 +156,16 @@ CODES: dict[str, dict[str, Code]] = {
         "pump_off_unconfirmed": Code(),
         "settled_applied": Code(("channel", "level"), action=False),
         "settled_not_applied": Code(("channel", "level", "mode")),
+        "outlet_settled_applied": Code(("outlet",), action=False),
+        "outlet_settled_not_applied": Code(("outlet",)),
     },
     "task_end": {
         "handover": Code(action=False),
         "protection_write": Code(("channel",)),
         "pump_off_interlock": Code(),
         "pump_off_watchdog": Code(),
+        "pump_off_command": Code(action=False),  # a pump-off write ended the run
+        "edge_pump_off": Code(("off_at",)),  # the edge's pump-off when its session ended
         "pump_off_unconfirmed": Code(),  # the pump may still be on; the interlock holds it
         "not_confirmed": Code(("action_state",)),
         "other": Code(),

@@ -19,7 +19,7 @@ MAX_MISSED_SHARE = 0.1  # above this share of occurrences not done in time: a de
 # a record entered more than a day after the deadline counts as late, whatever done time it states
 LATE_ENTRY_SECONDS = 24 * 3600.0
 
-Status = Literal["upcoming", "open", "done", "late", "skipped", "partial", "missed"]
+Status = Literal["upcoming", "open", "done", "late", "skipped", "partial", "not_run", "missed"]
 
 
 class Occurrence(Model):
@@ -28,6 +28,7 @@ class Occurrence(Model):
     due_at: float  # UTC
     make_up_allowed: bool = False
     seconds: float | None = None
+    automatic: bool = False
 
 
 def occurrences(sheet: RunSheet, start: float, end: float) -> tuple[Occurrence, ...]:
@@ -49,6 +50,7 @@ def occurrences(sheet: RunSheet, start: float, end: float) -> tuple[Occurrence, 
                         due_at=due,
                         make_up_allowed=task.make_up_allowed,
                         seconds=task.seconds,
+                        automatic=task.automatic,
                     )
                 )
         day += timedelta(days=1)
@@ -82,7 +84,7 @@ def on_time(record: TaskRecord, last: float) -> bool:
 def status(item: Occurrence, record: TaskRecord | None, now: float, end: float) -> Status:
     last = deadline(item, end)
     if record is not None:
-        if record.outcome in ("skipped", "partial"):  # partial: a pump run cut short
+        if record.outcome in ("skipped", "partial", "not_run"):  # partial: a pump run cut short
             return record.outcome
         return "done" if on_time(record, last) else "late"
     if now < item.due_at:
@@ -110,10 +112,10 @@ def missed(
     """(not done in time, occurrences judged, not done in time by kind) at ``judged_at``, the
     time the records were taken (a snapshot's freeze time).
 
-    Only an occurrence whose state is settled then is judged: done, late, skipped, or past its
-    deadline with no record. One not yet due or still within its time is left out, so a snapshot
-    frozen at the stage end or mid-stage shows no deviation that has not happened.
-    Anything judged but "done" counts as not done: late, skipped, never recorded.
+    Only an occurrence whose state is settled then is judged: done, late, skipped, not run, or
+    past its deadline with no record. One not yet due or still within its time is left out, so a
+    snapshot frozen at the stage end or mid-stage shows no deviation that has not happened.
+    Anything judged but "done" counts as not done: late, skipped, not run, never recorded.
     """
     rows = [row for row in statuses(items, records, judged_at, end) if row[2] not in UNSETTLED]
     not_done = Counter(item.kind for item, _, state in rows if state != "done")

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from growbridge.agents.llm import ToolCall
 from growbridge.agents.loop import AgentRun
 from growbridge.archive.models import Budget, ResearchTask
@@ -33,6 +35,15 @@ def make_task(owner: str, event: str = "ev-1", **fields) -> ResearchTask:
 
 def tool_errors(run: AgentRun) -> dict[str, bool]:
     return {record.name: record.is_error for record in run.tool_calls}
+
+
+def marked_reads_web(tools: dict, name: str) -> dict:
+    """The role tools with tool ``name`` marked ``reads_web``: a stand-in web read for a role
+    that holds no web tool. The run-wide gate does not care which tool read the web."""
+    return {
+        role: [replace(tool, reads_web=True) if tool.name == name else tool for tool in listed]
+        for role, listed in tools.items()
+    }
 
 
 def result_blocks(client, request_index: int = -1) -> list[dict]:

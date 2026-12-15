@@ -15,7 +15,6 @@ import logging
 import os
 import secrets
 import shutil
-import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -43,6 +42,8 @@ from growbridge.config import Settings
 from growbridge.control.ledger import Ledger
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
+from growbridge.guide.services import guide_services
+from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
 from growbridge.observer.device_notes import DeviceNotes
@@ -63,14 +64,23 @@ from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, StageRuntime
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry, project_outcomes
-from growbridge.research.sandbox import SANDBOX_EXEC, RefusingSandbox, SeatbeltSandbox
-from growbridge.runtime_access import AccessParts, build_access, workbench_access
+from growbridge.research.sandbox import Sandbox, make_sandbox
+from growbridge.runtime_access import (
+    AccessParts,
+    build_access,
+    device_test_step,
+    wire_device_tests,
+    workbench_access,
+)
 from growbridge.runtime_agents import make_dispatcher, role_tools, run_agents
 from growbridge.runtime_alerts import expire_tasks, stage_alerts
+from growbridge.runtime_auto import auto_step
 from growbridge.runtime_background import JOB_LIMITS, Background, within
 from growbridge.runtime_backup import Backups
+from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
@@ -78,6 +88,7 @@ from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_safety, treate
 from growbridge.transport import make_transport
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
+from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
@@ -95,9 +106,6 @@ OUTBOX_CAP_SECONDS = 1800.0
 GIB = 1024**3
 STORAGE_LOW_BYTES = 2 * GIB
 STORAGE_CRITICAL_BYTES = GIB // 2
-# Service-level ceilings until real CSC quotas are known (architecture doc §12.3).
-COMPUTE_CPU_CAP_HOURS = 1000.0
-COMPUTE_STORAGE_CAP_GB = 100.0
 # Run-health limits: age in seconds of the thing each probe watches.
 HEALTH_LIMITS = {
     "growbridge_response": 60.0,
@@ -159,10 +167,8 @@ def register_write_host(settings: Settings, clock: Clock | None = None) -> str:
     return host_id
 
 
-def make_runtime_sandbox(deny_read: list[Path]) -> RefusingSandbox | SeatbeltSandbox:
-    if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
-        return SeatbeltSandbox(deny_read)
-    return RefusingSandbox()
+def make_runtime_sandbox(deny_read: list[Path]) -> Sandbox:
+    return make_sandbox(deny_read)
 
 
 def _listed(name: str) -> list[str]:
@@ -235,6 +241,8 @@ class Runtime:
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
+    guide: GuideStore | None = None  # the record of guided protocol setups
+    pre_run_copies: bool = False  # set only by the dev workbench: copy the data before a traced run
 
     # --- life cycle ----------------------------------------------------------------------------
 
@@ -271,6 +279,7 @@ class Runtime:
         await self._await_link()
         await self.control.startup()
         await self.workflow.on_restart()
+        check_on_start(self)
 
     async def stop(self) -> None:
         if self.stopped:
@@ -282,11 +291,16 @@ class Runtime:
         for db in self.databases:
             db.close()
 
-    def workbench(self, role_tokens: Mapping[str, str] | None = None) -> APIRouter:
+    def workbench(
+        self, role_tokens: Mapping[str, str] | None = None, client: ModelClient | None = None
+    ) -> APIRouter:
         args = (self.workflow, self.control, self.archive, self.operators, self.settings)
         more = (self.book, self.tasks, self.budget, self.runner, self.holdout, self.compute)
         extra = {"conversation": self.conversation, **workbench_access(self.access_parts)}
         extra["notes"] = self.notes
+        extra["guide"] = (
+            guide_services(self.guide, self.settings, self.budget, client) if self.guide else None
+        )
         return create_workbench(*args, role_tokens or {}, *more, **extra)
 
     @property
@@ -351,8 +365,10 @@ class Runtime:
         the tick starts it as a background job and goes on (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", self._ingest),
-            ("executor", self.executor.tick),
+            ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
+            ("auto", lambda: auto_step(self)),
+            ("device_tests", device_test_step(self.access_parts)),
             ("observer", self.observer.tick),
             ("outbox", self._deliver),
             ("tasks", self._expire),
@@ -602,17 +618,6 @@ def _probes(
     }
 
 
-def _compute(
-    backend: Any, db: Database, clock: Clock, snapshots: Path, templates: Any, members: Any
-) -> ComputeService | None:
-    """Inputs are references under ``snapshots``; they stay refused until the input guard is
-    installed (``runtime_compute.install_input_guard``)."""
-    if backend is None:
-        return None
-    caps = (COMPUTE_CPU_CAP_HOURS, COMPUTE_STORAGE_CAP_GB)
-    return ComputeService(db, clock, backend, templates, members, *caps, input_root=snapshots)
-
-
 def build_runtime(
     settings: Settings,
     transport_factory: Callable[[Settings], Any] = make_transport,
@@ -643,9 +648,10 @@ def build_runtime(
         ),
         on_intervention=mirror,
     )
+    flow.idle_care = IdleCare(flow.store, control, settings.device, settings.local_idle())
     parts = build_access(settings, dbs["workflow"], clock, flow, control)
     storage = StorageGuard(data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage)
-    executor = ExecutorEngine(control, flow, clock, storage.allows)
+    executor = ExecutorEngine(control, flow, clock, storage.allows, idle=flow.idle_runtime)
     book = AlertBook(dbs["observer"], clock, settings.device)
     outbox = Outbox(dbs["observer"], clock, OUTBOX_BASE_SECONDS, OUTBOX_CAP_SECONDS)
     selected = default_channels() if channels is None else dict(channels)
@@ -657,7 +663,7 @@ def build_runtime(
         unreadable.append(settings.backup_dir)
     sandbox = make_runtime_sandbox(unreadable)
     outcomes = project_outcomes(  # a holdout may only be registered before its outcomes exist
-        archive.batch_metrics, flow.store.projects_of_experiment, flow.catalog
+        archive.batch_metrics, flow.store.projects_of_experiment, lambda: flow.catalog
     )
     backups = Backups(
         dict(zip(DATABASES, dbs.values(), strict=True)),
@@ -686,11 +692,12 @@ def build_runtime(
         observer=observer,
         reports=ReportStore(dbs["observer"]),
         notes=DeviceNotes(dbs["observer"], clock),
+        guide=GuideStore(dbs["workflow"], clock),
         runner=ConfirmatoryRunner(dbs["agents"], clock, sandbox, data_dir / "analysis"),
-        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, flow.catalog),
+        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
         sandbox=sandbox,
         operators=Operators(dbs["workflow"], clock),
-        compute=_compute(
+        compute=build_compute(
             compute_backend,
             dbs["compute"],
             clock,
@@ -714,6 +721,7 @@ def build_runtime(
     executor.watchdog.alert = runtime._alert
     executor.watchdog.resolve = runtime.resolve_alert
     backups.alert = runtime.alert
+    wire_device_tests(parts, executor, runtime)
     return runtime
 
 

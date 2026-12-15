@@ -89,13 +89,29 @@ class ConversationLog:
         )
         return tuple(_entry(row) for row in rows)
 
-    def recent(self, project_id: str, kinds: tuple[str, ...], limit: int) -> tuple[Entry, ...]:
-        """The newest ``limit`` entries of the given kinds, oldest first."""
-        marks = ", ".join("?" for _ in kinds)
+    def last_seq(self, project_id: str) -> int | None:
+        """The newest entry's ``seq`` of the project, or None when it has none."""
         rows = self.db.query(
-            f"SELECT * FROM conversation WHERE project_id = ? AND kind IN ({marks})"
+            "SELECT MAX(seq) AS last FROM conversation WHERE project_id = ?", (project_id,)
+        )
+        return rows[0]["last"] if rows else None
+
+    def recent(
+        self,
+        project_id: str,
+        kinds: tuple[str, ...],
+        limit: int,
+        skip_roles: tuple[str, ...] = (),
+    ) -> tuple[Entry, ...]:
+        """The newest ``limit`` entries of the given kinds, oldest first; entries of
+        ``skip_roles`` are left out before counting."""
+        marks = ", ".join("?" for _ in kinds)
+        skipped = ", ".join("?" for _ in skip_roles)
+        unless = f" AND role NOT IN ({skipped})" if skip_roles else ""
+        rows = self.db.query(
+            f"SELECT * FROM conversation WHERE project_id = ? AND kind IN ({marks}){unless}"
             " ORDER BY seq DESC LIMIT ?",
-            (project_id, *kinds, limit),
+            (project_id, *kinds, *skip_roles, limit),
         )
         return tuple(_entry(row) for row in reversed(rows))
 

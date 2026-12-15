@@ -1,19 +1,23 @@
 """In-memory ``ControlPort`` for workflow tests: settable device facts, a log of rights."""
 
+import asyncio
 from collections.abc import Mapping
 
 from growbridge.archive.models import (
     LEVEL_RANGES,
     ActionRecord,
+    ActionState,
     Channel,
     RightKind,
     RunSheet,
     SafetyConfig,
     WriteRight,
 )
+from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
     ActionRequest,
     Capabilities,
+    ChannelSnapshot,
     DeviceState,
     Difference,
     PumpOffTrigger,
@@ -30,7 +34,9 @@ class FakeControl:
     def __init__(self, clock=None):
         self.clock = clock
         self.recovery = 1
+        self.outlet_states: dict[int, bool] = {}  # O<n> on/off read_state shows
         self.capability_version = "caps-1"
+        self.min_running_levels: dict[Channel, int] = {}  # the controller's minimums, if any
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
         self._last_pump_off: str | None = None
@@ -40,6 +46,8 @@ class FakeControl:
         self.reconcile_leaves: tuple[ActionRecord, ...] | None = None  # None: settle nothing
         self.conflicts: tuple[str, ...] = ()
         self.is_connected = True
+        self.controls: bool = True  # controls_enabled(): the local configuration's switch
+        self.auto_irrigation: bool = False  # auto_irrigation_enabled(): the second switch
         self.safety_config: SafetyConfig | None = make_safety(approved_by="op-1", approved_at=1.0)
         self.highest_version: int | None = self.safety_config.version  # settable, like the rest
         self.levels: dict[Channel, int] = {}
@@ -82,6 +90,7 @@ class FakeControl:
             sensors={"temp": "C", "humi": "%"},
             level_ranges=dict(LEVEL_RANGES),
             outlets={},
+            min_running_levels=dict(self.min_running_levels),
         )
 
     def connected(self) -> bool:
@@ -91,7 +100,9 @@ class FakeControl:
         return ()
 
     async def read_state(self) -> DeviceState:
-        return DeviceState(levels=dict(self.levels), modes={}, at=self._now())
+        return DeviceState(
+            levels=dict(self.levels), modes={}, at=self._now(), outlets=dict(self.outlet_states)
+        )
 
     async def differences(self, expected: Mapping[Channel, int]) -> tuple[Difference, ...]:
         if self.differences_error is not None:
@@ -136,6 +147,12 @@ class FakeControl:
     ) -> ActionRecord:
         raise NotImplementedError("FakeControl does not simulate writes")
 
+    async def snapshot(self, channel: Channel) -> ChannelSnapshot:
+        raise NotImplementedError("FakeControl does not simulate writes")
+
+    async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
+        raise NotImplementedError("FakeControl does not simulate writes")
+
     def irrigating(self) -> bool:
         return False
 
@@ -152,6 +169,12 @@ class FakeControl:
         self._last_pump_off = f"pumpoff-{trigger}"
         self.log.append(("pump_off", trigger))
         return True
+
+    async def take_edge_events(self) -> tuple[dict, ...]:
+        return ()  # no edge between this control and its device
+
+    def recorded_edge_events(self) -> tuple[dict, ...]:
+        return ()
 
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
@@ -173,6 +196,12 @@ class FakeControl:
 
     def interlocked(self) -> bool:
         return self.interlock
+
+    def controls_enabled(self) -> bool:
+        return self.controls
+
+    def auto_irrigation_enabled(self) -> bool:
+        return self.auto_irrigation
 
     async def onsite_check(self, operator: str, note: str) -> None:
         self.unsettled = ()
@@ -196,3 +225,101 @@ class FakeControl:
 
     def _now(self) -> float:
         return self.clock.now() if self.clock is not None else 0.0
+
+
+class WritingFakeControl(FakeControl):
+    """A ``FakeControl`` that also writes: levels and blocks change in memory, every call is
+    logged. ``fail_restore`` / ``unreadable`` simulate a restore the device did not take and a
+    device that cannot be read; ``refuse`` maps a method name (submit, irrigate, restore) to the
+    ``Denied`` it raises before anything is sent; ``not_taken`` makes a write fail unsent; the
+    gates hold ``snapshot`` and ``handover`` until they are set."""
+
+    def __init__(self, clock=None):
+        super().__init__(clock)
+        self.blocks: dict[Channel, dict] = {}
+        self.fail_restore = False
+        self.unreadable = False
+        self.not_taken = False
+        self.refuse: dict[str, Exception] = {}
+        self.snapshot_gate: asyncio.Event | None = None
+        self.handover_gate: asyncio.Event | None = None
+        self.receipts: dict[str, ActionRecord] = {}  # every receipt returned, by request id
+
+    def receipt(self, request_id: str) -> ActionRecord | None:
+        return self.receipts.get(request_id)
+
+    async def submit(self, request: ActionRequest) -> ActionRecord:
+        self._maybe_refuse("submit")
+        self.log.append(("submit", request.channel, request.level, request.request_id))
+        if self.not_taken:
+            return self._receipt(request, ActionState.FAILED, "not_sent")
+        if request.outlet is not None:  # a power outlet: the level stays as it was
+            self.outlet_states[request.outlet] = request.level == 1
+        else:
+            self.levels[request.channel] = request.level
+        return self._receipt(request, ActionState.CONFIRMED)
+
+    async def irrigate(
+        self, request: ActionRequest, seconds: float, planned: bool = False
+    ) -> ActionRecord:
+        self._maybe_refuse("irrigate")
+        self.levels[Channel.PUMP] = 0  # switched on, then off and confirmed
+        self.log.append(("irrigate", seconds, request.request_id))
+        return self._receipt(request, ActionState.CONFIRMED)
+
+    async def handover(self, number: int, reason: str) -> None:
+        if self.handover_gate is not None:
+            self.log.append(("handover_waiting", number, reason))
+            await self.handover_gate.wait()
+        await super().handover(number, reason)
+
+    async def snapshot(self, channel: Channel) -> ChannelSnapshot:
+        if self.snapshot_gate is not None:
+            await self.snapshot_gate.wait()
+        if self.unreadable:
+            raise ConnectionError("simulated: the device cannot be read")
+        block = dict(self.blocks.get(channel, {"modeType": 0}))
+        level = self.levels.get(channel, 0)
+        digest = snapshot_digest(channel, block)
+        return ChannelSnapshot(
+            channel=channel,
+            block=block,
+            level=level,
+            mode=block.get("modeType"),
+            block_digest=digest,
+        )
+
+    async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
+        self._maybe_refuse("restore")
+        self.log.append(("restore", request.channel, request.level, request.request_id))
+        if self.fail_restore:
+            return self._receipt(request, ActionState.FAILED)
+        self.levels[request.channel] = request.level
+        self.blocks[request.channel] = dict(snapshot.block)
+        return self._receipt(request, ActionState.CONFIRMED)
+
+    def _maybe_refuse(self, method: str) -> None:
+        if method in self.refuse:
+            raise self.refuse[method]
+
+    def _receipt(
+        self, request: ActionRequest, state: ActionState, error_code: str | None = None
+    ) -> ActionRecord:
+        right = self.rights[request.right_number]
+        record = ActionRecord(
+            error_code=error_code,
+            request_id=request.request_id,
+            state=state,
+            channel=request.channel,
+            planned_level=request.level,
+            right_number=right.number,
+            right_kind=right.kind,
+            trigger=request.trigger,
+            created_at=self._now(),
+            operator=request.operator or right.operator,
+            experiment_id=request.experiment_id or right.experiment_id,
+            stage_id=request.stage_id or right.stage_id,
+            outlet=request.outlet,
+        )
+        self.receipts[request.request_id] = record
+        return record

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from growbridge.research.notes import TEXT_LANGUAGE
+
 
 @dataclass(frozen=True)
 class MemorySources:
@@ -17,3 +19,5 @@ class MemorySources:
     timezone: str
     device_id: str | None
     multi_user: bool
+    # the language names are written in (a protocol's); a model task's own replaces it
+    language: str = TEXT_LANGUAGE

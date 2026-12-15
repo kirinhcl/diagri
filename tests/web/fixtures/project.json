@@ -10,7 +10,11 @@
       "protocol_version": 1,
       "awaiting_choice": null,
       "created_at": 1794779648.813178,
-      "round_number": 1
+      "round_number": 1,
+      "export": {
+        "ready": true,
+        "reason": null
+      }
     }
   ],
   "protocols": [
@@ -199,5 +203,6 @@
       "deadline": null,
       "state": "done"
     }
-  ]
+  ],
+  "export_ready": true
 }

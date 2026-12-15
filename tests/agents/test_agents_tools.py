@@ -6,12 +6,19 @@ import pytest
 from agent_helpers import EchoInput, make_tool
 from pydantic import BaseModel, Field
 
-from growbridge.agents.tools import CONTROL_TOOLS, ROLE_TOOLS, Tool, build_toolset
+from growbridge.agents.tools import (
+    CONTROL_TOOLS,
+    ROLE_TOOLS,
+    Tool,
+    ToolOutcome,
+    build_toolset,
+    is_gate_refusal,
+)
 from growbridge.ports import Denied
 
 
-def test_role_tools_cover_exactly_the_four_model_roles():
-    assert set(ROLE_TOOLS) == {"orchestrator", "planner", "researcher", "auditor"}
+def test_role_tools_cover_exactly_the_five_model_roles():
+    assert set(ROLE_TOOLS) == {"orchestrator", "planner", "researcher", "auditor", "literature"}
 
 
 def test_no_role_can_ever_hold_a_control_tool():
@@ -63,9 +70,9 @@ def test_allowed_narrows_the_set():
     assert [s["name"] for s in toolset.schemas()] == ["get_task_status"]
 
 
-def test_schema_is_strict_and_closed():
+def test_schema_is_closed_and_not_strict():
     schema = build_toolset("orchestrator", [make_tool("get_project_state")]).schemas()[0]
-    assert schema["strict"] is True
+    assert "strict" not in schema
     assert schema["input_schema"]["additionalProperties"] is False
     assert schema["input_schema"]["properties"]["text"]["type"] == "string"
 
@@ -115,6 +122,50 @@ def test_every_model_role_tool_schema_is_self_contained(tmp_path):
             assert "$ref" not in json.dumps(schema["input_schema"]), schema["name"]
 
 
+# Tools are sent without ``strict``. Its grammar rejected DiAGRI's schemas three ways on
+# 2026-11-27 (claude-opus-5-5): numeric and length limits, more than 24 optional parameters in one
+# request (the planner has 57), and "the compiled grammar is too large", a limit no test here can
+# see. Every input is validated against its input model when the tool is called instead.
+class Bounded(BaseModel):
+    limit: int = Field(1, ge=1, le=10)
+    ratio: float = Field(0.5, gt=0, lt=1)
+    note: str = Field("x", min_length=1, max_length=50)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+
+
+def _bounded_toolset():
+    async def h(_):
+        return {"ok": True}
+
+    tool = Tool(name="get_run_status", description="d", input_model=Bounded, handler=h)
+    return build_toolset("orchestrator", [tool])
+
+
+def test_limits_stay_in_the_schema_the_model_sees():
+    props = _bounded_toolset().schemas()[0]["input_schema"]["properties"]
+    assert (props["limit"]["minimum"], props["limit"]["maximum"]) == (1, 10)
+    assert (props["ratio"]["exclusiveMinimum"], props["ratio"]["exclusiveMaximum"]) == (0, 1)
+    assert (props["note"]["minLength"], props["note"]["maxLength"]) == (1, 50)
+    assert props["tags"]["maxItems"] == 8
+
+
+async def test_limits_are_enforced_when_the_tool_runs():
+    toolset = _bounded_toolset()
+    assert not (await toolset.call("get_run_status", {"limit": 10})).is_error
+    for bad in ({"limit": 11}, {"ratio": 1}, {"note": ""}, {"tags": ["t"] * 9}):
+        assert (await toolset.call("get_run_status", bad)).is_error, bad
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_no_model_role_tool_is_sent_strict(tmp_path, restricted):
+    from growbridge.agents.handlers import Deps, build_role_tools
+
+    deps = Deps(*(None,) * 5, work_root=tmp_path)  # schemas only: no handler is called
+    for role, tools in build_role_tools(deps).items():
+        for schema in build_toolset(role, tools).schemas(restricted=restricted):
+            assert set(schema) == {"name", "description", "input_schema"}, (role, schema["name"])
+
+
 def test_restricted_schemas_drop_sandbox_and_write_tools():
     registry = [
         make_tool("get_project_state"),
@@ -124,6 +175,17 @@ def test_restricted_schemas_drop_sandbox_and_write_tools():
     toolset = build_toolset("orchestrator", registry)
     assert len(toolset.schemas()) == 3
     assert [s["name"] for s in toolset.schemas(restricted=True)] == ["get_project_state"]
+
+
+def test_a_quarantined_write_stays_visible_after_a_web_read():
+    registry = [
+        make_tool("create_research_task", writes=True),
+        make_tool("delegate_task", writes=True, quarantined_write=True),
+        make_tool("get_task_status", sandbox=True),
+        make_tool("get_project_state"),
+    ]
+    names = {s["name"] for s in build_toolset("orchestrator", registry).schemas(restricted=True)}
+    assert names == {"delegate_task", "get_project_state"}
 
 
 async def test_call_valid_input_returns_serialised_result():
@@ -180,9 +242,58 @@ async def test_sync_handler_supported():
     assert out.content == "plain" and not out.is_error
 
 
+def test_gate_lets_a_valid_visible_call_through():
+    toolset = build_toolset("orchestrator", [make_tool("get_project_state")])
+    assert toolset.gate("get_project_state", {"text": "ab", "count": 2}) is None
+
+
+async def test_gate_refuses_write_sandbox_and_unknown_tools_as_call_does():
+    registry = [
+        make_tool("create_research_task", writes=True),
+        make_tool("get_task_status", sandbox=True),
+    ]
+    toolset = build_toolset("orchestrator", registry)
+    for name in ("create_research_task", "get_task_status"):
+        refused = toolset.gate(name, {"text": "x"}, restricted=True)
+        assert refused is not None and refused.is_error and "not available" in refused.content
+        assert refused == await toolset.call(name, {"text": "x"}, restricted=True)
+        assert is_gate_refusal(name, refused)
+        assert toolset.gate(name, {"text": "x"}) is None
+    unknown = toolset.gate("run_pump", {"seconds": 5})
+    assert unknown is not None and is_gate_refusal("run_pump", unknown)
+
+
+async def test_gate_refuses_invalid_input_as_call_does_and_runs_no_handler():
+    ran: list[EchoInput] = []
+
+    def handler(args: EchoInput):
+        ran.append(args)
+        return "ran"
+
+    tool = Tool(name="get_project_state", description="d", input_model=EchoInput, handler=handler)
+    toolset = build_toolset("orchestrator", [tool])
+
+    refused = toolset.gate("get_project_state", {"text": 5, "bogus": 1})
+
+    assert refused is not None and "invalid input for get_project_state" in refused.content
+    assert refused == await toolset.call("get_project_state", {"text": 5, "bogus": 1})
+    assert is_gate_refusal("get_project_state", refused)
+    assert ran == []
+
+
+def test_a_handler_error_or_a_result_is_no_gate_refusal():
+    name = "get_project_state"
+    denied = ToolOutcome(name=name, content="Error: denied (scope): nope", is_error=True)
+    crashed = ToolOutcome(name=name, content=f"Error: {name} failed (RuntimeError)", is_error=True)
+    plain = ToolOutcome(name=name, content=f"Error: tool {name!r} is not available")
+    assert not any(is_gate_refusal(name, o) for o in (denied, crashed, plain))
+    other = build_toolset("orchestrator", []).gate("get_run_status", {})
+    assert other is not None and not is_gate_refusal(name, other)  # another tool's refusal
+
+
 def test_reads_web_flag_is_exposed():
-    toolset = build_toolset("planner", [make_tool("search_and_verify_sources", reads_web=True)])
-    assert toolset.reads_web("search_and_verify_sources") is True
+    toolset = build_toolset("literature", [make_tool("search_web", reads_web=True)])
+    assert toolset.reads_web("search_web") is True
     assert toolset.reads_web("nonexistent") is False
 
 

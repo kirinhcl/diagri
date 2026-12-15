@@ -45,6 +45,15 @@ def test_without_samples_there_is_no_reading_and_no_trend(operator):
 
     assert body["latest"] is None and body["stage"] is None
     assert body["readings"]["samples"] == []
+    assert body["min_running_levels"] == {}
+
+
+def test_the_view_lists_the_controller_minimums(bench, operator):
+    bench.control.min_running_levels = {Channel.EXHAUST: 25}
+
+    body = operator.get("/wb/environment").json()
+
+    assert body["min_running_levels"] == {"exhaust": 25}
 
 
 def test_the_newest_sample_gives_readings_levels_and_its_age(bench, operator, monkeypatch):
@@ -62,6 +71,35 @@ def test_the_newest_sample_gives_readings_levels_and_its_age(bench, operator, mo
     assert channels["light"] == {"level": 70.0, "on": True}
     assert channels["exhaust"]["level"] == 25.0 and channels["fan"]["level"] == 1.0
     assert channels["pump"] == {"level": 0.0, "on": False}
+
+
+def test_a_switched_light_without_power_reads_off(bench, operator, monkeypatch):
+    update = {"outlets": {Channel.PUMP: 4}, "light_power_outlet": 1}
+    caps = bench.control.capabilities().model_copy(update=update)
+    monkeypatch.setattr(bench.control, "capabilities", lambda: caps)
+    reading(bench, "dark", 1000.0, light=70, outlet={"O1": {"on": 0}, "O4": {"on": 1}})
+    bench.clock.wall = 1010.0
+
+    dark = operator.get("/wb/environment").json()["latest"]["channels"]["light"]
+    reading(bench, "lit", 1020.0, light=70, outlet={"O1": {"on": 1}, "O4": {"on": 1}})
+    bench.clock.wall = 1030.0
+    lit = operator.get("/wb/environment").json()["latest"]["channels"]["light"]
+
+    assert dark == {"level": 0.0, "on": False}
+    assert lit == {"level": 70.0, "on": True}
+
+
+def test_the_levels_chart_draws_an_unpowered_light_as_off(bench, operator, monkeypatch):
+    update = {"outlets": {Channel.PUMP: 4}, "light_power_outlet": 1}
+    caps = bench.control.capabilities().model_copy(update=update)
+    monkeypatch.setattr(bench.control, "capabilities", lambda: caps)
+    reading(bench, "dark", 3500.0, light=70, outlet={"O1": {"on": 0}, "O4": {"on": 1}})
+    bench.clock.wall = 4000.0
+
+    samples = operator.get("/wb/environment?window=3600").json()["readings"]["samples"]
+
+    assert [s["data"]["light"] for s in samples] == [{"level": 0, "on": 0}]
+    assert samples[0]["data"]["blower"] == {"level": 25, "on": 1}
 
 
 def test_trends_cover_samples_in_and_outside_stages_within_the_window(bench, operator):

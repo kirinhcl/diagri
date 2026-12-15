@@ -4,6 +4,7 @@ import { hasLabel, labelOr } from "../i18n.js";
 import { messageParts } from "../messages.js";
 import { hrefFor } from "../router.js";
 import { h } from "../ui/dom.js";
+import { exportButton } from "../ui/export-button.js";
 import { confirmOrCancel, simpleForm } from "../ui/forms.js";
 import { displayName, nameDetails, protocolName } from "../ui/names.js";
 import { inline, richText } from "../ui/rich-text.js";
@@ -231,7 +232,7 @@ export async function render(ctx, params) {
   const element = h(
     "div",
     { class: "page round" },
-    pageHead(name, ctx.t("round.lead")),
+    pageHead(name, ctx.t("round.lead"), exportButton(ctx, { scope: "round", id: round.round_id, state: round.export })),
     techDetails(ctx.t, nameDetails(round, ctx.t)),
     section(ctx.t("round.summary"), summary(ctx, round)),
     report.section,

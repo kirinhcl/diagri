@@ -11,6 +11,7 @@ does not scan the whole stage window every time.
 import copy
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
@@ -19,11 +20,12 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.readings import DEFAULT_POINTS, MAX_POINTS, bucketed_samples
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
+from growbridge.export.readiness import export_state
 from growbridge.observer.alerts import Alert, AlertBook, awaits_reading
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.device_notes import add_device_note_routes
-from growbridge.workbench.environment import add_environment_routes
+from growbridge.workbench.environment import add_environment_routes, powered_readings
 from growbridge.workbench.rounds import PathId, ProjectBudget
 from growbridge.workbench.scope import project_read, stage_read, visible_task
 from growbridge.workflow import denials
@@ -132,6 +134,22 @@ def _round_items(workflow: WorkflowService, owner: str | None) -> list[dict[str,
         items.append(
             _item("round_choice", round_id, row["project_id"], round_id, since, detail, names)
         )
+    return items
+
+
+def _catalog_items(workflow: WorkflowService, owner: str | None) -> list[dict[str, Any]]:
+    """Each pending catalog proposal, for the one who confirms them (``owner`` None)."""
+    if owner is not None:
+        return []
+    items = []
+    for record in workflow.catalog_proposals.records():
+        if record.state != "pending":
+            continue
+        proposal = record.proposal
+        entry = proposal.entry
+        detail = {"variable_id": entry.id, "label_en": entry.label_en, "label_zh": entry.label_zh}
+        since, project_id = proposal.at, proposal.origin.project_id
+        items.append(_item("catalog_proposal", proposal.id, project_id, None, since, detail))
     return items
 
 
@@ -311,8 +329,8 @@ def add_read_routes(
     device_id: str = "",
 ) -> None:
     _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, access)
-    _project_routes(router, operator, workflow, tasks, budget, access)
-    _stage_read_routes(router, operator, workflow, archive, clock, access)
+    _project_routes(router, operator, workflow, tasks, budget, access, archive)
+    _stage_read_routes(router, operator, workflow, archive, clock, access, control)
     environment = (router, operator, workflow, archive, control, clock, alerts, access)
     add_environment_routes(*environment, max_pump_seconds=max_pump_seconds, device_id=device_id)
     add_device_note_routes(router, operator, notes, access, device_id)
@@ -346,6 +364,7 @@ def _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, acc
             _stage_items(workflow, view.project)
             + _alert_items(alerts, clock.now(), clock.synced, view.alert)
             + _compute_items(compute, view.task)
+            + _catalog_items(workflow, view.owner)
         )
         fetched = {
             "round_choice": _round_items(workflow, view.owner),
@@ -364,7 +383,17 @@ def _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, acc
         return {"items": _by_age(kept), "truncated": truncated}
 
 
-def _project_routes(router, operator, workflow, tasks, budget, access=None) -> None:
+def _with_export(store, archive, detail: dict) -> dict:
+    """Each round's export state from table lookups only, and whether any round can export."""
+    rounds = [
+        {**row, "export": export_state(store, archive, row["round_id"]).model_dump(mode="json")}
+        for row in detail["rounds"]
+    ]
+    ready = any(row["export"]["ready"] for row in rounds)
+    return {**detail, "rounds": rounds, "export_ready": ready}
+
+
+def _project_routes(router, operator, workflow, tasks, budget, access=None, archive=None) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
 
     @router.get("/projects")
@@ -385,14 +414,23 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None) -> N
                 params={"record_kind": "project", "record_id": project_id},
             )
         listed = () if tasks is None else tasks.list(project_id)[:TASK_LIMIT]
+        waiting = {} if tasks is None else tasks.waiting_for(listed)
         return {
-            **detail,
+            **_with_export(workflow.store, archive, detail),
             "budget": _budget_view(budget, project_id),
-            "tasks": [task.model_dump(mode="json") for task in listed],
+            "tasks": [
+                {
+                    **task.model_dump(mode="json"),
+                    "waiting_for": [asdict(w) for w in waiting.get(task.id, ())],
+                }
+                for task in listed
+            ],
         }
 
 
-def _stage_read_routes(router, operator, workflow, archive, clock, access=None) -> None:
+def _stage_read_routes(
+    router, operator, workflow, archive, clock, access=None, control=None
+) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     cache = ReadingsCache(clock)
 
@@ -413,7 +451,9 @@ def _stage_read_routes(router, operator, workflow, archive, clock, access=None) 
         end = row.state_at if row.state in FINISHED_STAGES else clock.now()
 
         def compute() -> dict[str, Any]:
-            return bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+            found = bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+            outlet = None if control is None else control.capabilities().light_power_outlet
+            return powered_readings(found, outlet)
 
         key = (stage_id, points, row.state, row.state_at, started_at, row.experiment_id)
         return cache.get(key, compute)

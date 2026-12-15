@@ -34,6 +34,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "delegate_task",
             "get_task_status",
             "read_artifact",
+            "query_evidence",
         }
     ),
     "planner": frozenset(
@@ -41,15 +42,11 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "read_round_history",
             "get_device_capabilities",
             "find_prior_runs",
-            "lookup_crop_conditions",
-            "search_and_verify_sources",
             "check_experimental_design",
             "estimate_sample_size",
             "validate_run_sheet",
             "save_plan_draft",
             "query_evidence",
-            "propose_evidence_card",
-            "propose_evidence_relation",
         }
     ),
     "researcher": frozenset(
@@ -73,6 +70,19 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
             "inspect_stage_data",
             "get_stage_records",
             "raise_audit_finding",
+        }
+    ),
+    "literature": frozenset(
+        {
+            "read_round_history",
+            "query_evidence",
+            "search_papers",
+            "search_web",
+            "fetch_source",
+            "read_source",
+            "propose_evidence_card",
+            "report_no_sources",
+            "propose_evidence_relation",
         }
     ),
 }
@@ -105,8 +115,11 @@ class Tool:
     input_model: type[BaseModel]
     handler: Callable[[Any], Any]  # receives the validated input model; sync or async
     reads_web: bool = False
+    external: bool = False  # reaches outside the machine; replay must never call it
     writes: bool = False
     sandbox: bool = False
+    # a write that stays offered after web content was read (its input is checked elsewhere)
+    quarantined_write: bool = False
 
 
 class ToolOutcome(Model):
@@ -164,6 +177,24 @@ def _error(name: str, message: str) -> ToolOutcome:
     return ToolOutcome(name=name, content=f"Error: {message}"[:MAX_ERROR_CHARS], is_error=True)
 
 
+def _unavailable(name: str) -> ToolOutcome:
+    return _error(name, f"tool {name!r} is not available")
+
+
+def _invalid_input(name: str, detail: str) -> ToolOutcome:
+    return _error(name, f"invalid input for {name}: {detail}")
+
+
+def is_gate_refusal(name: str, outcome: ToolOutcome) -> bool:
+    """Whether ``outcome`` is a refusal ``Toolset.gate`` gives for ``name`` (the tool not
+    available, or invalid input): the call never reached the handler."""
+    if not outcome.is_error:
+        return False
+    return outcome.content == _unavailable(name).content or outcome.content.startswith(
+        _invalid_input(name, "").content
+    )
+
+
 class Toolset:
     def __init__(self, role: str, tools: Sequence[Tool]):
         self.role = role
@@ -174,15 +205,23 @@ class Toolset:
         return tuple(self._tools)
 
     def _visible(self, restricted: bool) -> list[Tool]:
-        return [t for t in self._tools.values() if not (restricted and (t.sandbox or t.writes))]
+        return [
+            t
+            for t in self._tools.values()
+            if not (restricted and (t.sandbox or (t.writes and not t.quarantined_write)))
+        ]
 
     def schemas(self, restricted: bool = False) -> list[dict]:
-        """Strict tool definitions; ``restricted`` hides sandbox and write tools."""
+        """Tool definitions; ``restricted`` hides sandbox and write tools.
+
+        Not ``strict``: its grammar rejected these schemas (numeric and length limits, more than
+        24 optional parameters in a request, a compiled grammar too large). ``call`` validates
+        every input against the tool's input model instead.
+        """
         return [
             {
                 "name": tool.name,
                 "description": tool.description,
-                "strict": True,
                 "input_schema": input_schema(tool.input_model),
             }
             for tool in self._visible(restricted)
@@ -192,15 +231,35 @@ class Toolset:
         tool = self._tools.get(name)
         return bool(tool and tool.reads_web)
 
-    async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
-        """Validate and run one tool; every failure is returned as an error result."""
+    def external(self, name: str) -> bool:
+        tool = self._tools.get(name)
+        return bool(tool and tool.external)
+
+    def _admit(
+        self, name: str, raw_input: Any, restricted: bool
+    ) -> ToolOutcome | tuple[Tool, BaseModel]:
+        """The tool and its validated input, or the error result that stops the call first."""
         tool = self._tools.get(name)
         if tool is None or tool not in self._visible(restricted):
-            return _error(name, f"tool {name!r} is not available")
+            return _unavailable(name)
         try:
-            args = tool.input_model.model_validate(raw_input)
+            return tool, tool.input_model.model_validate(raw_input)
         except ValidationError as exc:
-            return _error(name, f"invalid input for {name}: {exc.error_count()} problem(s): {exc}")
+            return _invalid_input(name, f"{exc.error_count()} problem(s): {exc}")
+
+    def gate(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome | None:
+        """The error result ``call`` would give before reaching the handler (the tool not
+        available under ``restricted``, or invalid input); None when the call would reach it.
+        Calls no handler."""
+        admitted = self._admit(name, raw_input, restricted)
+        return admitted if isinstance(admitted, ToolOutcome) else None
+
+    async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
+        """Validate and run one tool; every failure is returned as an error result."""
+        admitted = self._admit(name, raw_input, restricted)
+        if isinstance(admitted, ToolOutcome):
+            return admitted
+        tool, args = admitted
         return await self._run(tool, args)
 
     async def _run(self, tool: Tool, args: BaseModel) -> ToolOutcome:

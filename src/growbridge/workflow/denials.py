@@ -213,12 +213,14 @@ def approval_other_target(stage_id: str, message: str) -> Denied:
     )
 
 
-def capabilities_changed(stage_id: str, message: str) -> Denied:
+def capabilities_changed(stage_id: str, message: str, renewable: bool = False) -> Denied:
+    """``renewable``: the stage may go on with its run sheet once an operator confirms a new
+    approval of it when resuming or handing back (design 2026-12-01-renew-approval)."""
     return Denied(
         "approval_invalid",
         message,
         reason="capabilities_changed",
-        params={"stage_id": stage_id, "detail": message},
+        params={"stage_id": stage_id, "detail": message, "renewable": renewable},
     )
 
 
@@ -249,6 +251,22 @@ def safety_conflict(stage_id: str, conflicts: Sequence[str]) -> Denied:
         "; ".join(conflicts),
         reason="safety_conflict",
         params={"stage_id": stage_id},
+    )
+
+
+def controls_disabled() -> Denied:
+    return Denied(
+        "controls_disabled",
+        "device control is switched off in the local configuration",
+        reason="controls_disabled",
+    )
+
+
+def auto_irrigation_disabled() -> Denied:
+    return Denied(
+        "auto_irrigation_disabled",
+        "automatic irrigation is switched off in the local configuration",
+        reason="auto_irrigation_disabled",
     )
 
 
@@ -289,6 +307,16 @@ def stage_not_resumable(stage: StageRow) -> Denied:
         f"stage {stage.stage_id} is {stage.state.value}; it cannot resume",
         reason="stage_not_resumable",
         params=_stage(stage),
+    )
+
+
+def not_auto_resumable(stage_id: str) -> Denied:
+    return Denied(
+        "state",
+        f"stage {stage_id} is not paused by an outage, stale readings or a restart; "
+        "an operator must resume it",
+        reason="not_auto_resumable",
+        params={"stage_id": stage_id},
     )
 
 
@@ -392,4 +420,43 @@ def round_already_ended(round_id: str, state: str) -> Denied:
         f"round is already {state}",
         reason="round_already_ended",
         params={"round_id": round_id, "state": state},
+    )
+
+
+# --- result export -------------------------------------------------------------------------------
+
+
+def export_not_ready(round_id: str) -> Denied:
+    return Denied(
+        "state",
+        "this round has no frozen data snapshot to export",
+        reason="export_not_ready",
+        params={"round_id": round_id},
+    )
+
+
+def export_project_not_ready(project_id: str) -> Denied:
+    return Denied(
+        "state",
+        "no round of this project has frozen data to export",
+        reason="export_project_not_ready",
+        params={"project_id": project_id},
+    )
+
+
+def export_holdout_conflict(round_id: str) -> Denied:
+    return Denied(
+        "state",
+        "held-out outcomes would enter the export; nothing was exported",
+        reason="export_holdout_conflict",
+        params={"round_id": round_id},
+    )
+
+
+def export_too_large(limit_bytes: int) -> Denied:
+    return Denied(
+        "state",
+        f"the export is larger than {limit_bytes} bytes",
+        reason="export_too_large",
+        params={"limit_bytes": limit_bytes},
     )

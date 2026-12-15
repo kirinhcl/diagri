@@ -8,12 +8,15 @@ an unknown result and the device matches the run sheet, or once an operator chec
 and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant`` and ``_runtime`` helpers.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import RightKind, RunSheet
 from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
 from growbridge.workflow.access import Access, guard_stage
+from growbridge.workflow.auto_resume import recovery_entry_event
+from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_operator
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
 from growbridge.workflow.store import Grant, Plan, StageRow, WorkflowStore, care_if_missing
@@ -26,6 +29,8 @@ class StageRecovery:
     control: ControlPort
     clock: Clock
     access: Access | None
+    idle_care: IdleCare | None
+    pause_cause_for: Callable[[str], str | None]
 
     async def on_restart(self) -> None:
         """Process start: every live stage needs checking and every old write right is void."""
@@ -49,7 +54,13 @@ class StageRecovery:
         await self.restore_care()
 
     async def restore_care(self) -> None:
-        """Re-issue the care right of the last finished stage once old writes are confirmed gone."""
+        """Re-issue the care right of the last finished stage once old writes are confirmed gone;
+        with no current stage, the idle right instead."""
+        self._restore_stage_care()
+        if self.idle_care is not None:
+            self.idle_care.restore()
+
+    def _restore_stage_care(self) -> None:
         stage = self.store.active()
         if stage is None or stage.care_right is not None or stage.care_released:
             return  # a released greenhouse keeps no care
@@ -89,9 +100,23 @@ class StageRecovery:
             return False
         if await control.reconcile_unsettled():
             return False
-        if stage.prior_state in (S.RUNNING, S.PAUSED):
-            return not await control.differences(sheet.expected_levels(self.clock.now()))
-        return True
+        if stage.prior_state not in (S.RUNNING, S.PAUSED):
+            return True
+        try:
+            differences = await control.differences(sheet.expected_levels(self.clock.now()))
+        except Denied:
+            return False  # an unreadable device state keeps the check open
+        if self._auto_resumable(stage):
+            return True  # what differs is put back later by the resume path
+        return not differences
+
+    def _auto_resumable(self, stage: StageRow) -> bool:
+        """Only a restart's recovery may leave differences for the resume path to put back."""
+        if recovery_entry_event(self.store.history(stage.stage_id)) != "restart":
+            return False
+        if stage.prior_state is S.RUNNING:
+            return True
+        return stage.prior_state is S.PAUSED and self.pause_cause_for(stage.stage_id) is not None
 
     def _exit_plan(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}

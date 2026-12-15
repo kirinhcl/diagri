@@ -368,6 +368,13 @@ function partOf(form, name) {
   return { entry, own };
 }
 
+// Whether what a form made by simpleForm holds differs from what it started with: a field's text, a part's rows.
+// Typing something and taking it out again is no change. Any other form has nothing to compare: false.
+export function formChanged(form) {
+  const own = formParts.get(form);
+  return Boolean(own && own.changed());
+}
+
 // set({name: value}) writes values as the form would start with them (a datetime from epoch
 // seconds; null empties the field); suggest(name, values) replaces a field's suggestions;
 // onChange(name, handler) calls handler(value) each time the person changes that field (not set).
@@ -436,7 +443,11 @@ export function simpleForm({ fields, submitLabel, onSubmit, draftKey, timeZone, 
     }
   };
   const { form, status } = formFrame(submitLabel, [...entries.map((entry) => entry.row), ...parts.map((part) => part.element)], run, getCtx);
-  formParts.set(form, { entries, zone, lang: getCtx().lang });
+  // What the form holds as it starts (secrets left out), so formChanged can tell the person's changes apart.
+  const secretNames = secrets.map((entry) => entry.field.name);
+  const held = () => JSON.stringify({ fields: stripSecrets(rawValues(entries), secretNames), parts: partDrafts(parts) });
+  const started = held();
+  formParts.set(form, { entries, zone, lang: getCtx().lang, changed: () => held() !== started });
   if (draftKey) keepOnSessionLoss(form, draftKey, entries, Boolean(draft), parts);
   if (draft) showStatus(status, [getCtx().t("form.draftRestored")], "info");
   return form;

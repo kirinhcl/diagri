@@ -54,8 +54,24 @@ export default {
     "请告诉管理员；如果服务器日志显示这次干预丢失了，请重新录入。",
   "msg.alert.stage_waiting": "阶段因为「{event}」自己停下了（{state}）。",
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
+  "msg.alert.write_refused": "阶段的写入被拒绝：{refusal}。通道：{channel}。",
+  "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制并重启服务）；该通道再次写入成功后告警会自动关闭。启动时针对所有通道产生的那条告警，在设备控制打开后的下一次启动时关闭。",
+  "msg.alert.safety_below_minimum": "已批准的安全规则把档位设在控制器不保持的范围：{names}。{channel}只从{min}起运行，所以这些保护写入会被拒绝。",
+  "msg.alert.safety_below_minimum.action": "批准一套规则档位为 0（关）或不低于{min}的安全设置；它生效后告警会自动关闭。",
+  "msg.alert.auto_resume_pending": "阶段因断网、读数过期或重启而暂停；设备连续可达 {window_seconds} 后会自动恢复。",
+  "msg.alert.auto_resume_pending.action": "如果要让它保持暂停，请在阶段页点“人工接管”。",
+  "msg.alert.auto_resume_blocked": "阶段因断网、读数过期或重启而暂停；在满足这一条件之前不会自动恢复：{condition}。",
+  "msg.alert.auto_resume_blocked.action": "请在本机配置里打开它并重启服务；或者在阶段页手动恢复阶段或人工接管。",
+  "msg.alert.auto_resumed": "设备恢复可达后，阶段已自动恢复运行。缺口：{gap_seconds}。改回运行单的通道：{channels}。",
+  "msg.alert.auto_resumed.action": "无需处理；阶段历史里列出了改回的内容。",
+  "msg.alert.auto_resume_expired": "阶段在最长等待时间内没能自动恢复。最后一次不满足的条件：{condition}。",
+  "msg.alert.auto_resume_expired.action": "请打开阶段页，处理这个条件，然后恢复阶段或人工接管。",
+  "msg.alert.auto_irrigation_missed": "一次自动浇水（{due_at} 到期）没能在两小时内执行。{not_run_reason}",
+  "msg.alert.auto_irrigation_missed.action": "如果植物需要水，请人工浇水；允许补做时，也可以在阶段的任务列表里启动它。然后处理这个条件。",
   "msg.alert.task_deadline": "有一个研究任务过了截止时间，需要处理。",
   "msg.alert.task_deadline.action": "请打开项目里的这个任务，处理完或者关闭它。",
+  "msg.alert.device_test_restore_failed": "设备测试没能恢复原来的设置：{channel}。",
+  "msg.alert.device_test_restore_failed.action": "请到现场检查设备，然后在「温室」页重试还原，或确认已在现场处理。",
   "msg.alert.run_health": "这次运行的健康检查没有通过：{failures}。",
   "msg.alert.run_health.action": "请修好列出的这几项；修好前，这次运行的数据不可信。",
   "msg.alert.external_monitor": "外部的{signal}心跳没能送出去。",
@@ -88,6 +104,10 @@ export default {
     "{source_kind}{source}把{channel}设为{level}，超出设备接受的范围（{min}到{max}）。",
   "msg.finding.level_range.action":
     "改成这个范围内的档位。",
+  "msg.finding.level_below_minimum":
+    "{source_kind}{source}把{channel}设为{level}，但控制器只从{min}起运行它：实际会以{min}运行，阶段会暂停。",
+  "msg.finding.level_below_minimum.action":
+    "改成 0（关）或{min}到{max}之间的档位。",
   "msg.finding.pump_device_owned":
     "运行单把水泵留给设备的定时器，或者没写水泵，但水泵必须由主机控制。",
   "msg.finding.pump_device_owned.action":
@@ -112,6 +132,10 @@ export default {
     "规则{rule}可能把{channel}设为{level}，而保护规则{protection}会设为{protection_level}。",
   "msg.finding.safety_conflict.action":
     "改档位，让它不和保护规则冲突。",
+  "msg.finding.safety_conflict.release":
+    "规则{rule}恢复时会把{channel}设为{level}，而这时保护规则{protection}可能仍要设为{protection_level}。",
+  "msg.finding.safety_conflict.release.action":
+    "改恢复时的档位，或改恢复条件，让它和保护规则的触发条件不会同时成立。",
   "msg.finding.sampling.validity":
     "规则{rule}：读数的有效期是{validity_seconds}，短于采样间隔{interval_seconds}。",
   "msg.finding.sampling.validity.action":
@@ -152,6 +176,10 @@ export default {
     "每天{at_local}要有人到场，启动一次{seconds}的浇水。",
   "msg.finding.manual_task.irrigation.action":
     "确保那个时间有人在场，在阶段页启动它。",
+  "msg.finding.manual_task.automatic_irrigation":
+    "每天{at_local}由主机自己启动一次{seconds}的浇水（本机配置里要打开自动浇水）。",
+  "msg.finding.manual_task.automatic_irrigation.action":
+    "确认本机已打开自动浇水，并确认无人在场时启动这次浇水是安全的。",
   "msg.finding.no_evidence":
     "{source_kind}{source}没有证据卡，也没有用户输入作依据。",
   "msg.finding.no_evidence.action":
@@ -244,6 +272,10 @@ export default {
     "运行单没有实现协议里的任何一个处理（{treatments}）。",
   "msg.finding.treatment_not_applied.none.action":
     "为这一轮需要的处理的每个档位加上定时动作。",
+  "msg.finding.measurement_task_missing":
+    "协议要人工记录{variables}，但运行单里没有测量任务，所以这一阶段不会记录它的数值。",
+  "msg.finding.measurement_task_missing.action":
+    "在协议测量它的时间加一个测量任务；拍照任务不记录数值。",
   "msg.receipt.not_sent": "指令没有发出去，设备没有变化。",
   "msg.receipt.not_sent.action": "检查连接后重试。",
   "msg.receipt.device_rejected": "设备拒收了指令，设备没有变化。",
@@ -258,6 +290,8 @@ export default {
   "msg.receipt.readback_unavailable.action": "到现场核对设备。",
   "msg.receipt.readback_mode": "指令发出后，插座的模式是 {mode}，不是手动模式。",
   "msg.receipt.readback_mode.action": "到现场核对设备。",
+  "msg.receipt.partial_write": "{channel}：命令只执行了一半，调光和电源插座可能不一致。",
+  "msg.receipt.partial_write.action": "到现场核对灯和它的插座。",
   "msg.receipt.void_recovery_changed": "恢复编号变了，指令已作废，没有执行。",
   "msg.receipt.void_recovery_changed.action": "需要的话重新提交。",
   "msg.receipt.void_handover": "控制权交接了，指令已作废，没有执行。",
@@ -278,6 +312,9 @@ export default {
   "msg.receipt.settled_not_applied":
     "读回发现{channel}在{level}，模式是 {mode}，指令没有生效。",
   "msg.receipt.settled_not_applied.action": "需要的话重新提交。",
+  "msg.receipt.outlet_settled_applied": "读回确认电源插座 O{outlet} 已按要求开关，指令已生效。",
+  "msg.receipt.outlet_settled_not_applied": "读回发现电源插座 O{outlet} 没有按要求开关，指令没有生效。",
+  "msg.receipt.outlet_settled_not_applied.action": "检查一下这个插座，需要的话再开关一次。",
   "msg.task_end.handover": "控制权交接了，浇水提前结束。",
   "msg.task_end.protection_write": "安全保护接管了{channel}，浇水提前结束。",
   "msg.task_end.protection_write.action": "查一下保护为什么动作。",
@@ -285,6 +322,9 @@ export default {
   "msg.task_end.pump_off_interlock.action": "查一下联锁为什么动作。",
   "msg.task_end.pump_off_watchdog": "水泵看门狗关了水泵，浇水提前结束。",
   "msg.task_end.pump_off_watchdog.action": "查一下看门狗为什么动作。",
+  "msg.task_end.pump_off_command": "一条关闭水泵的指令让浇水提前结束了。",
+  "msg.task_end.edge_pump_off": "边缘设备与服务器断开时，于 {off_at}（边缘设备的时钟）关了水泵，浇水提前结束。",
+  "msg.task_end.edge_pump_off.action": "检查到边缘设备的连接；植物需要的话手动补浇。",
   "msg.task_end.pump_off_unconfirmed": "没有确认水泵已关，水泵可能还开着；联锁已锁住水泵。",
   "msg.task_end.pump_off_unconfirmed.action": "到现场手动关泵。",
   "msg.task_end.not_confirmed": "浇水没有确认完成（结果：{action_state}）。",

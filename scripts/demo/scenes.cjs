@@ -8,18 +8,11 @@ async function reveal(page, target, settleMs = 1200) {
   await d.pause(page, settleMs);
 }
 
-// The project page keeps its write forms folded under "Edit…"; open the section's fold on camera.
-async function openFold(page, block, label) {
-  const fold = block.locator('details.edit-fold').first();
-  if (!(await fold.count()) || (await fold.evaluate((n) => n.open))) return;
-  await d.click(page, fold.locator('summary'), `${label}: Edit…`, 900);
-}
-
 async function intro(page) {
   await page.mouse.move(720, 420);
-  await d.chapter(page, 'Local demo · simulated grow tent', 'DiAGRI',
+  await d.chapter(page, d.KICKER, 'DiAGRI',
     'AI agents for plant-growth research: from a research question to a labelled report, '
-    + 'with people in charge of every action on the tent.', null, 5200);
+    + 'with people in charge of every action on the tent.', null, 5600);
 }
 
 async function login(page) {
@@ -39,23 +32,16 @@ async function tour(page) {
   await d.sub(page, '', 0);
 }
 
-// The protocol the scene enters: two light treatments, four rounds in two blocks (as growbridge.sim.fixtures.make_protocol).
-const PROTOCOL = {
-  fields: [['crop', 'lettuce'], ['batch', 'batch-1'], ['randomization_seed', '20261118'], ['stages', 'vegetative'],
-    ['rounds', '4'], ['blocks', '2']],
-  treatments: [
-    { id: 'control', name: 'light 40 %', factors: 'light=40' },
-    { id: 'high', name: 'light 70 %', factors: 'light=70' },
-  ],
-  control: 'control',
-  allocations: [[1, 1, 'high'], [2, 1, 'control'], [3, 2, 'control'], [4, 2, 'high']], // round, block, treatment
-  unit: 'tent-1',
-  analysis: [['primary_endpoint', 'canopy_area_growth'], ['target_effect', '0.15'], ['method', 'paired_block']],
-};
 
-// The form's group of fields under a legend (Treatments, Allocation, ...).
-const group = (page, form, legend) => form.locator('fieldset')
-  .filter({ has: page.locator('legend', { hasText: new RegExp(`^\\s*${legend}\\s*$`) }) }).first();
+// --- the study, set up through the guide's one-page sheet ---------------------------------------
+const GUIDE = {
+  crop: 'strawberry', cultivar: 'Albion', batch: 'batch-1', factor: 'light',
+  treatments: [['l40', 'light 40 %', '40'], ['l60', 'light 60 %', '60'], ['l80', 'light 80 %', '80']],
+  control: 'l40',
+  variables: ['canopy_area_growth', 'air_temperature', 'air_relative_humidity', 'co2_concentration'],
+  endpoint: 'canopy_area_growth', method: 'paired_block', effect: '0.15',
+  layout: 'series', blocks: '2', units: 'tent-1', stages: 'vegetative',
+};
 
 // Points at a field and fills it in one go (typing every value would make the scene minutes long).
 async function put(page, target, value, label) {
@@ -66,96 +52,196 @@ async function put(page, target, value, label) {
   await d.pause(page, 200);
 }
 
-async function protocol(page, state) {
-  const block = d.section(page, 'Protocols');
-  await openFold(page, block, 'Protocols');
-  const form = block.locator('.protocol-form form').first();
-  await d.sub(page, 'The research protocol is a form: question, treatments, allocation to rounds, analysis', 600);
-  await d.typeInto(page, form.locator('textarea[name="question"]'), d.QUESTION, 'question', 14);
-  const mark = await d.lapseStart(page, 'entering the protocol', 10);
-  await put(page, form.locator('textarea[name="hypothesis"]'), d.HYPOTHESIS, 'hypothesis');
-  for (const [name, value] of PROTOCOL.fields) await put(page, form.locator(`[name="${name}"]`), value, name);
-  const treatments = group(page, form, 'Treatments');
-  for (const [i, row] of PROTOCOL.treatments.entries()) {
-    for (const name of ['id', 'name', 'factors']) {
-      await put(page, treatments.locator(`[name="${name}"]`).nth(i), row[name], `treatment ${i + 1} ${name}`);
-    }
-  }
-  await d.choose(page, form.locator('select[name="control_treatment_id"]'), PROTOCOL.control, 'control treatment');
-  const allocation = group(page, form, 'Allocation');
-  for (const [i, [round, blockNumber, treatment]] of PROTOCOL.allocations.entries()) {
-    await d.click(page, allocation.locator('button', { hasText: 'Add an allocation' }), 'Add an allocation', 300);
-    await put(page, allocation.locator('input[name="round"]').nth(i), round, `allocation ${i + 1} round`);
-    await put(page, allocation.locator('input[name="block"]').nth(i), blockNumber, `allocation ${i + 1} block`);
-    await put(page, allocation.locator('input[name="unit"]').nth(i), PROTOCOL.unit, `allocation ${i + 1} unit`);
-    await d.choose(page, allocation.locator('select[name="treatment_id"]').nth(i), treatment, `allocation ${i + 1} treatment`);
-  }
-  for (const [name, value] of PROTOCOL.analysis) await put(page, form.locator(`[name="${name}"]`), value, name);
-  await d.lapseEnd(page, mark);
-  await d.sub(page, 'The research protocol: light 40 % vs 70 %, 4 rounds in 2 blocks, endpoint canopy growth', 2600);
-  await d.click(page, form.locator('button[type="submit"]').last(), 'Save protocol', 600);
-  await d.waitFor(page, 'protocol saved', async () => {
-    const saved = (await d.api(page, `/projects/${state.projectId}`)).protocols || [];
-    if (saved.length) state.protocolId = saved[0].protocol_id;
-    return saved.length > 0;
-  }, 15_000);
-  await d.pause(page, 1000);
-  await d.sub(page, 'Protocols are versioned: a change makes a new version, never an overwrite', 2600);
+// The guide is one page: a block per step (div.guide-slot[data-step]), each opened in place by its
+// own button ("Fill in yourself", or "Change" once it shows a value), and one save in the foot.
+const slot = (page, step) => page.locator(`div.guide-slot[data-step="${step}"]`);
+
+// Opens a step's block, unless its card is already open (the question's opens by itself).
+async function openStep(page, step) {
+  const card = slot(page, step).locator('form.guide-form');
+  if (!(await card.count())) await d.click(page, slot(page, step).locator('button.guide-block-edit'), `open ${step}`, 900);
+  return d.find(page, card, `${step} card`);
 }
 
-async function round(page, state) {
-  const block = d.section(page, 'Rounds');
-  await d.choose(page, block.locator('select[name="protocol_id"]'), state.protocolId, 'round protocol');
-  await d.click(page, block.locator('button[type="submit"]'), 'Start a round', 600);
-  await page.waitForURL(/#\/rounds\//, { timeout: 15_000 }); // the app opens the new round
+// Saves the open card and waits until the block is drawn again in its place, closed.
+async function saveStep(page, step, label) {
+  const card = slot(page, step).locator('form.guide-form');
+  await d.click(page, card.locator('button[type="submit"]'), `${label}: save`, 900);
+  await d.waitFor(page, `${step} saved`, async () => (await card.count()) === 0
+    && (await slot(page, step).locator('button.guide-block-edit').count()) > 0, 30_000);
+  await d.pause(page, 700);
+}
+
+// Ticks or unticks a box to the wanted state, clicking only when it differs.
+async function setBox(page, box, wanted, label) {
+  if ((await box.isChecked()) === wanted) return;
+  await d.click(page, box, label, 300);
+}
+
+// With a model on, saving the first question asks it to draft the other blocks. The draft is waited
+// for (the blocks are typed over only once it has landed), so nothing typed is overwritten.
+async function draftLanded(page, state) {
+  const view = await d.api(page, `/guide/sessions/${state.sessionId}`);
+  const busy = await page.locator('.guide-block-waiting').count();
+  return !(view.sheet && view.sheet.drafting === true) && busy === 0;
+}
+
+async function guideQuestion(page, state) {
+  const step = await openStep(page, 'question');
+  await d.sub(page, 'The research question and the hypothesis: the only part the guide needs before anything else', 300);
+  await d.typeInto(page, step.locator('textarea[name="question"]'), d.QUESTION, 'question', 16);
+  await d.typeInto(page, step.locator('textarea[name="hypothesis"]'), d.HYPOTHESIS, 'hypothesis', 16);
+  await saveStep(page, 'question', 'question');
+  const view = await d.api(page, `/guide/sessions/${state.sessionId}`);
+  if (!(view.sheet && view.sheet.model)) return;
+  await d.sub(page, 'With the question saved, the guide’s AI drafts the other blocks. Each one is checked and set by a person.', 600);
+  const mark = d.RECORD ? await d.lapseStart(page, 'the guide drafts the other blocks', 4) : null;
+  await d.waitFor(page, 'guide draft landed', () => draftLanded(page, state), d.TIMEOUT.reply);
+  if (mark) await d.lapseEnd(page, mark);
+  await d.sub(page, '', 0);
+}
+
+async function guideCrop(page) {
+  const step = await openStep(page, 'crop');
+  await d.sub(page, 'The crop: strawberry (Fragaria × ananassa), cultivar Albion', 300);
+  await d.click(page, step.locator(`input[name="crop"][value="${GUIDE.crop}"]`), 'strawberry', 700);
+  await d.typeInto(page, step.locator('input[name="cultivar"]'), GUIDE.cultivar, 'cultivar', 60);
+  await put(page, step.locator('input[name="batch"]'), GUIDE.batch, 'batch');
+  await saveStep(page, 'crop', 'crop');
+}
+
+// Exactly as many treatment rows as the study has: a draft may have proposed more or fewer.
+async function treatmentRows(page, step) {
+  const rows = step.locator('.row-group-row');
+  while ((await rows.count()) > GUIDE.treatments.length) {
+    await d.click(page, rows.last().locator('button', { hasText: 'Remove this treatment' }), 'Remove a treatment', 500);
+  }
+  while ((await rows.count()) < GUIDE.treatments.length) {
+    await d.click(page, step.locator('button', { hasText: 'Add a treatment' }), 'Add a treatment', 600);
+  }
+}
+
+// The factor is chosen first: choosing it moves the level column to that factor, so the levels
+// typed afterwards are the light levels.
+async function guideTreatments(page, state) {
+  const step = await openStep(page, 'treatments');
+  await d.sub(page, 'One factor, the light level, at three levels; 40 % is the control', 300);
+  await d.click(page, step.locator(`input[name="factor"][value="${GUIDE.factor}"]`), 'factor light', 600);
+  await treatmentRows(page, step);
+  for (const [i, [id, name, level]] of GUIDE.treatments.entries()) {
+    await put(page, step.locator('input[name="id"]').nth(i), id, `treatment ${id} id`);
+    await put(page, step.locator('input[name="name"]').nth(i), name, `treatment ${id} name`);
+    await put(page, step.locator('input[name="level"]').nth(i), level, `treatment ${id} level`);
+    await step.locator('input[name="description"]').nth(i).fill('');
+  }
+  await d.choose(page, step.locator('select[name="control"]'), GUIDE.control, 'control treatment');
+  await saveStep(page, 'treatments', 'treatments');
+  await checkTreatments(page, state);
+}
+
+// The saved treatments vary the light level and nothing else (a drafted second factor would be kept
+// on a treatment whose id the draft already used).
+async function checkTreatments(page, state) {
+  const view = await d.api(page, `/guide/sessions/${state.sessionId}`);
+  const entry = (view.steps || []).find((item) => item.step === 'treatments');
+  const saved = (entry && entry.chosen && entry.chosen.answer && entry.chosen.answer.treatments) || [];
+  const ids = saved.map((row) => row.id).join(',');
+  const factors = new Set(saved.flatMap((row) => Object.keys(row.factors || {})));
+  if (ids !== GUIDE.treatments.map(([id]) => id).join(',') || factors.size !== 1 || !factors.has(GUIDE.factor)) {
+    throw new Error(`treatments saved as ${JSON.stringify(saved)}`);
+  }
+}
+
+async function guideMeasures(page) {
+  const step = await openStep(page, 'measures');
+  await d.sub(page, 'What is measured: canopy area growth by hand, the tent climate by the sensors', 300);
+  const boxes = step.locator('input[name="variable"]');
+  for (const variable of GUIDE.variables) {
+    await setBox(page, boxes.and(page.locator(`[value="${variable}"]`)), true, `variable ${variable}`);
+  }
+  for (const value of await boxes.evaluateAll((nodes) => nodes.map((node) => node.value))) {
+    if (!GUIDE.variables.includes(value)) await setBox(page, boxes.and(page.locator(`[value="${value}"]`)), false, `not ${value}`);
+  }
+  await d.choose(page, step.locator('select[name="endpoint"]'), GUIDE.endpoint, 'main outcome');
+  await saveStep(page, 'measures', 'measures');
+}
+
+async function guideAnalysis(page) {
+  const step = await openStep(page, 'analysis');
+  await d.sub(page, 'The analysis plan, fixed before any data exist', 300);
+  await d.click(page, step.locator(`input[name="method"][value="${GUIDE.method}"]`), 'paired blocks', 600);
+  await d.typeInto(page, step.locator('input[name="target_effect"]'), GUIDE.effect, 'target effect', 80);
+  await saveStep(page, 'analysis', 'analysis');
+}
+
+async function guideScale(page) {
+  const step = await openStep(page, 'scale');
+  await d.sub(page, 'One tent, so the treatments run in series: two blocks of three rounds', 300);
+  await d.click(page, step.locator(`input[name="layout"][value="${GUIDE.layout}"]`), 'run in series', 600);
+  await d.typeInto(page, step.locator('input[name="blocks"]'), GUIDE.blocks, 'blocks', 80);
+  await put(page, step.locator('textarea[name="units"]'), GUIDE.units, 'units');
+  await put(page, step.locator('textarea[name="stages"]'), GUIDE.stages, 'stages');
+  await saveStep(page, 'scale', 'scale');
+}
+
+// The foot below the blocks: the review's checks and the one save, which submits the full protocol
+// form folded under it. Saving brings up the round step in the sheet's place.
+async function guideReview(page, state) {
+  const foot = page.locator('.guide-sheet-foot');
+  const save = foot.locator('button.guide-save:not([disabled])');
+  await d.find(page, save, 'the sheet’s save, ready', 30_000);
+  await d.sub(page, 'The whole protocol: 6 rounds, the treatment order randomized within each block', 400);
+  await d.readThrough(page, foot, { step: 300, ms: 1100, maxSteps: 4 });
+  await d.click(page, save, 'Save the protocol', 900);
+  const next = d.section(page, 'Round and goal');
+  await d.find(page, next, 'round step');
+  await d.sub(page, 'Saved as a versioned protocol. Last step: open round 1', 1600);
+  await d.click(page, next.locator('button', { hasText: 'Create the round' }), 'Create the round', 1500);
+  await d.find(page, next.locator('textarea[name="goal"]'), 'goal form');
   const detail = await d.api(page, `/projects/${state.projectId}`);
   if (!detail.rounds || !detail.rounds.length) throw new Error('no round was created');
   state.roundId = detail.rounds[0].round_id;
-  await d.pause(page, 1200);
-  await d.sub(page, 'Round 1 of 4 is open, in “designing”. The protocol allocates the 70 % light treatment to it.', 3400);
-  await d.sub(page, 'It has no stage yet: the run sheet will come from the planner agent', 2600);
-}
-
-async function budget(page, state) {
-  const block = d.section(page, 'Model call budget');
-  await openFold(page, block, 'Model call budget');
-  await d.typeInto(page, block.locator('input[name="max_calls"]'), '120', 'max calls', 120);
-  await d.typeInto(page, block.locator('input[name="max_cost"]'), '25', 'max cost', 120);
-  await d.click(page, block.locator('button[type="submit"]'), 'Set budget', 600);
-  await d.handleDialogs(page);
-  await d.waitFor(page, 'budget set',
-    async () => Boolean((await d.api(page, `/projects/${state.projectId}`)).budget), 15_000);
-  await d.sub(page, 'A budget caps how many model calls (and dollars) the agents may spend on this project', 2600);
+  await d.sub(page, 'Round 1 of 6 is open, in “designing”. It has no stage yet: the run sheet will come from the planner agent', 3000);
 }
 
 async function project(page, state) {
-  await d.chapter(page, 'Chapter 1', 'Set up a research project',
-    'A project holds the research protocol, its rounds, a model budget and the conversation with the agents.');
+  await d.chapter(page, 'Chapter 1', 'Set up the study with the guide',
+    'The guided setup turns a research question into a protocol on one page: '
+    + 'crop, treatments, measurements, analysis plan and scale.');
   await d.click(page, 'a[href="#/projects"]', 'nav Projects', 1400);
-  const form = d.section(page, 'New project');
-  await d.sub(page, 'Create a project for the research question', 400);
+  const form = d.section(page, 'New project with the guide');
+  await reveal(page, form);
+  await d.sub(page, 'A new project with a model budget: at most 100 model calls and $10 of API spend', 500);
   await d.typeInto(page, form.locator('input[name="name"]'), d.PROJECT_NAME, 'project name', 45);
-  await d.click(page, form.locator('button[type="submit"]'), 'Create project', 2000);
+  await d.click(page, form.locator('button[type="submit"]'), 'Create and start the guide', 1800);
+  await page.waitForURL(/#\/guide\//, { timeout: 15_000 });
+  state.sessionId = decodeURIComponent(page.url().split('#/guide/')[1].split('?')[0]);
   const created = (await d.api(page, '/projects')).projects.find((p) => p.name === d.PROJECT_NAME);
   if (!created) throw new Error('the project was not created');
   state.projectId = created.project_id;
-  if (!page.url().includes(`#/projects/${state.projectId}`)) {
-    await d.click(page, page.locator(`a[href="#/projects/${state.projectId}"]`), 'project link', 2200);
-  }
-  await d.sub(page, 'The project page: conversation, rounds, protocols and budget', 2400);
-  await protocol(page, state);
-  await budget(page, state);
-  await round(page, state);
+  if (d.RECORD && !(await d.api(page, `/projects/${state.projectId}`)).budget) throw new Error('the budget was not set');
+  await guideQuestion(page, state);
+  await guideCrop(page);
+  await guideTreatments(page, state);
+  await guideMeasures(page);
+  await guideAnalysis(page);
+  await guideScale(page);
+  await guideReview(page, state);
 }
 
 async function askPlan(page, state) {
   await d.chapter(page, 'Chapter 2', 'Ask the agents',
     'The orchestrator takes the question and delegates; the planner designs a run sheet. Agents propose, people approve.');
-  await d.click(page, page.locator(`a[href="#/projects/${state.projectId}"]`), 'breadcrumb project', 2200);
-  const chat = d.section(page, 'Conversation');
-  await reveal(page, chat);
-  const before = await d.sendChat(page, state.projectId, state.roundId, d.ASK_PLAN, 'question');
-  await d.sub(page, 'The question goes to the orchestrator agent', 1600);
+  const step = d.section(page, 'Round and goal');
+  await d.sub(page, 'The guide’s last step sends the question to the orchestrator, as the goal of round 1', 400);
+  await d.typeInto(page, step.locator('textarea[name="goal"]'), d.ASK_PLAN, 'goal', 16);
+  const before = await d.conversationLength(page, state.projectId);
+  await d.click(page, step.locator('button[type="submit"]'), 'Send the goal', 1000);
+  await d.waitFor(page, 'goal accepted',
+    async () => (await d.conversationLength(page, state.projectId)) > before, 15_000);
+  await d.goHash(page, `#/projects/${state.projectId}`, 2200);
+  await reveal(page, d.section(page, 'Conversation'));
+  await d.sub(page, 'The project page: the goal is now in the conversation with the agents', 1600);
   if (!d.RECORD) return;
   let mark = await d.lapseStart(page, 'orchestrator reads the project', 4);
   await d.waitFor(page, 'first orchestrator reply', () => d.agentReplied(page, state.projectId, before),
@@ -194,7 +280,7 @@ async function review(page, state) {
   const sheet = d.section(page, 'Run sheet');
   await d.sub(page, 'The run sheet exactly as it would be approved: duration, sampling, timed actions, manual tasks, digest', 400);
   await d.readThrough(page, sheet, { step: 240, ms: 1800, maxSteps: 12 });
-  await d.sub(page, 'The automatic checks found hints only, nothing blocking', 2200);
+  await d.sub(page, 'The findings of the automatic checks: a blocking one would stop the approval', 2200);
   const controls = d.section(page, 'Controls');
   await reveal(page, controls);
   await d.sub(page, 'Only a person can approve and start a stage. The agents have no such tools.', 1200);
@@ -209,10 +295,26 @@ async function review(page, state) {
   await d.sub(page, 'The stage is running', 1800);
 }
 
+// What the video may claim about the manual tasks, counted from the stage's own listing. Only
+// occurrences already judged count (not "upcoming" or "open"), and only "done" is on time (late,
+// skipped and missed are not); with nothing judged yet no count is claimed. The 30 November 2026
+// recording had to cover a fixed "every task on time" over a stage where 2 of 21 measurements
+// were missed.
+const UNJUDGED = new Set(['upcoming', 'open']);
+async function taskSummary(page, stageId) {
+  const who = 'here by a helper script standing in for the person on site';
+  const listing = (await d.api(page, `/stages/${stageId}/manual-tasks`)).occurrences || [];
+  const judged = listing.filter((item) => !UNJUDGED.has(item.status));
+  if (!judged.length) return `Manual tasks are recorded ${who}`;
+  const done = judged.filter((item) => item.status === 'done').length;
+  const count = done === judged.length ? `All ${judged.length}` : `${done} of ${judged.length}`;
+  return `${count} manual tasks due so far done on time, ${who}`;
+}
+
 async function stage(page, state) {
   await d.chapter(page, 'Chapter 4', 'The stage runs',
     'The executor follows the approved run sheet: deterministic code, no AI model in the loop. '
-    + 'Here 21 simulated days are fast-forwarded.');
+    + 'Here the simulated days are fast-forwarded.');
   await d.click(page, 'a[href="#/environment"]', 'nav Live environment', 1200);
   await d.sub(page, 'Live environment: each channel’s level against what the run sheet wants right now', 1000);
   if (d.RECORD) {
@@ -228,7 +330,7 @@ async function stage(page, state) {
   const tasks = d.section(page, 'Manual tasks');
   await reveal(page, env);
   if (d.RECORD) {
-    const mark = await d.lapseStart(page, '21 simulated days in about 2 minutes', 20);
+    const mark = await d.lapseStart(page, 'the simulated stage, fast-forwarded', 20);
     let ticks = 0;
     const ended = async () => ['ended', 'stopped'].includes((await d.api(page, `/stages/${state.stageId}`)).state);
     await d.waitFor(page, 'stage ended', ended, d.TIMEOUT.stage, async () => {
@@ -242,7 +344,7 @@ async function stage(page, state) {
   await d.readThrough(page, d.section(page, 'History'), { step: 240, ms: 1500, maxSteps: 5 });
   await reveal(page, env, 600);
   await d.sub(page, 'The whole window: temperature, humidity and CO₂ follow the light schedule day by day', 3800);
-  await d.sub(page, 'Every planned manual task recorded on time, here by a helper script standing in for the person on site', 600);
+  await d.sub(page, await taskSummary(page, state.stageId), 600);
   await d.readThrough(page, tasks, { step: 240, ms: 1500, maxSteps: 3 });
   await d.sub(page, 'Daily canopy measurements per plant. Raw records are append-only; a correction points to the original.', 600);
   await d.readThrough(page, d.section(page, 'Measurements'), { step: 260, ms: 1500, maxSteps: 4 });
@@ -302,7 +404,7 @@ async function report(page, state) {
 async function outro(page) {
   await d.overlay(page, 'sub', '');
   await d.overlay(page, 'card', 'What you just saw', 'DiAGRI', null, [
-    'Agents propose and analyse: orchestrator, planner, researcher',
+    'Agents propose, audit and analyse: orchestrator, planner, auditor, researcher',
     'People approve and start: re-authenticated, bound to the reviewed digest',
     'Deterministic execution under hard safety limits, with no AI in the control loop',
     'Every step traceable: append-only raw data, frozen snapshots, labelled reports',

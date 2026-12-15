@@ -1,7 +1,7 @@
 """The manual tasks of a stage: what is due, what was done, and the planned irrigation.
 
 - ``GET /wb/stages/{stage_id}/manual-tasks`` lists each daily occurrence the run sheet plans in
-  the stage window, with its state and the record that counts.
+  the stage window, with its state, its deadline (``deadline_at``) and the record that counts.
 - ``POST /wb/stages/{stage_id}/manual-tasks`` records that an occurrence was done (at a stated
   time, never in the future) or skipped. Records are appended; the latest one counts.
 - ``POST /wb/stages/{stage_id}/manual-tasks/irrigate`` runs a planned irrigation (an irrigation
@@ -10,8 +10,10 @@
   LAN entry, like every irrigation, but under the stage right: the stage keeps running and no
   takeover (an intervention) is needed. The control service applies all the irrigation checks:
   the pump time limit, the cooldown, the interlock, and the switch-off that always runs. The
-  pump runs at most once per occurrence: the request id is derived from the occurrence, so a
-  retry after a lost answer gets the first run back instead of starting the pump again.
+  pump runs at most once per occurrence (``irrigation_run.py``, shared with the automatic run):
+  the request id is derived from the occurrence, so a retry after a lost answer gets the first
+  run back instead of starting the pump again. An occurrence the system did not run
+  (``not_run``) may still be run here while its deadline allows (a task that may be made up).
 """
 
 from typing import Annotated, Literal
@@ -20,12 +22,13 @@ from fastapi import APIRouter, Depends
 from pydantic import Field
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.ids import content_digest, new_id
-from growbridge.archive.models import ActionRecord, ActionState, Channel, TaskRecord
+from growbridge.archive.models import TaskRecord
 from growbridge.archive.store import Archive
-from growbridge.control.device import changed_nothing
+from growbridge.irrigation_run import MAX_ATTEMPTS as MAX_ATTEMPTS  # re-exported
+from growbridge.irrigation_run import add_record, run_planned_irrigation
+from growbridge.irrigation_run import planned_request_id as planned_request_id  # re-exported
 from growbridge.planning import manual_tasks
-from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
+from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
 from growbridge.workbench.common import Body
 from growbridge.workbench.scope import stage_read, stage_write
 from growbridge.workflow import denials
@@ -46,70 +49,6 @@ class PlannedIrrigation(Body):
     task_id: str = Field(min_length=1, max_length=100)
     due_at: float
     note: str = Field(default="", max_length=200)
-
-
-MAX_ATTEMPTS = 5  # attempts of one occurrence that changed nothing on the device
-
-
-def planned_request_id(stage_id: str, task_id: str, due_at: float, attempt: int) -> str:
-    """The request id of one attempt of a planned irrigation, the same on every retry."""
-    key = content_digest({"stage": stage_id, "task": task_id, "due": round(due_at)})
-    return f"planned-{key[:32]}-{attempt}"
-
-
-async def _run_once(control: ControlPort, request: ActionRequest, item) -> ActionRecord:
-    """Run the occurrence's pump cycle at most once. An attempt that certainly changed nothing
-    on the device (refused before sending, voided, not sent, rejected) makes way for the next;
-    any other is the occurrence's run, returned instead of starting the pump again."""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        request_id = planned_request_id(request.stage_id or "", item.task_id, item.due_at, attempt)
-        earlier = control.receipt(request_id)
-        if earlier is None:
-            attempt_request = request.model_copy(update={"request_id": request_id})
-            return await control.irrigate(attempt_request, item.seconds, planned=True)
-        if not changed_nothing(earlier.state, earlier.error, earlier.error_code):
-            return earlier
-    raise Denied(
-        "state",
-        f"{MAX_ATTEMPTS} attempts of this irrigation never reached the device",
-        reason="irrigation_attempts_exhausted",
-        params={"task_id": item.task_id, "stage_id": request.stage_id, "attempts": MAX_ATTEMPTS},
-    )
-
-
-def _ran(action: ActionRecord) -> dict | None:
-    """The task record a planned run leaves: done for a full confirmed run, partial for one cut
-    short or not confirmed, nothing when it certainly changed nothing on the device. A pump not
-    confirmed off may still be on, held by the interlock: that is the end's code, before an early
-    end's own code or "not confirmed"."""
-    if changed_nothing(action.state, action.error, action.error_code):
-        return None
-    if action.state is ActionState.CONFIRMED and action.ended_early is None:
-        return {"outcome": "done", "ran_seconds": action.ran_seconds}
-    why = f"the run was not confirmed ({action.state.value}): {action.error or 'no detail'}"
-    if action.error_code == "pump_off_unconfirmed":  # the receipt code of the same name
-        return {
-            "outcome": "partial",
-            "ran_seconds": action.ran_seconds,
-            "ended_early": action.ended_early or why,
-            "ended_early_code": "pump_off_unconfirmed",
-            "ended_early_params": {},
-        }
-    if action.ended_early:
-        return {
-            "outcome": "partial",
-            "ran_seconds": action.ran_seconds,
-            "ended_early": action.ended_early,
-            "ended_early_code": action.ended_early_code or "other",
-            "ended_early_params": action.ended_early_params,
-        }
-    return {
-        "outcome": "partial",
-        "ran_seconds": action.ran_seconds,
-        "ended_early": why,
-        "ended_early_code": "not_confirmed",
-        "ended_early_params": {"action_state": action.state.value},
-    }
 
 
 def _window(stage: StageRuntime) -> tuple[float, float]:
@@ -185,9 +124,10 @@ def _check_irrigation(archive: Archive, stage: StageRuntime, item, now: float) -
         )
 
 
-def _row(item, record: TaskRecord | None, state: str) -> dict:
+def _row(item, record: TaskRecord | None, state: str, end: float) -> dict:
     return {
         **item.model_dump(mode="json"),
+        "deadline_at": manual_tasks.deadline(item, end),  # a run or an on-time record until then
         "status": state,
         "record": None if record is None else record.model_dump(mode="json"),
     }
@@ -197,25 +137,7 @@ def _current(archive: Archive, stage: StageRuntime, item, now: float) -> dict:
     start, end = _window(stage)
     records = archive.task_records(stage.experiment_id, start, end)
     ((_, record, state),) = manual_tasks.statuses([item], records, now, end)
-    return _row(item, record, state)
-
-
-def _record(
-    archive: Archive, stage: StageRuntime, item, actor: Actor, now: float, **fields
-) -> TaskRecord:
-    record = TaskRecord(
-        id=new_id("taskrec"),
-        experiment_id=stage.experiment_id,
-        stage_id=stage.stage_id,
-        task_id=item.task_id,
-        kind=item.kind,
-        due_at=item.due_at,
-        operator=actor.id,
-        recorded_at=now,
-        **fields,
-    )
-    archive.add_task_record(record)
-    return record
+    return _row(item, record, state, end)
 
 
 def add_manual_task_routes(
@@ -250,7 +172,7 @@ def add_manual_task_routes(
         items = manual_tasks.occurrences(stage.run_sheet, start, end)
         records = archive.task_records(stage.experiment_id, start, end)
         rows = manual_tasks.statuses(items, records, body["now"], end)
-        body["occurrences"] = [_row(item, record, state) for item, record, state in rows]
+        body["occurrences"] = [_row(item, record, state, end) for item, record, state in rows]
         return body
 
     @router.post("/stages/{stage_id}/manual-tasks")
@@ -271,11 +193,11 @@ def add_manual_task_routes(
                 )
         elif body.done_at is not None:
             raise Denied("param", "a skipped task has no done_at", reason="skipped_has_time")
-        _record(
+        add_record(
             archive,
             stage,
             item,
-            actor,
+            actor.id,
             now,
             outcome=body.outcome,
             done_at=done_at,
@@ -305,22 +227,8 @@ def add_manual_task_routes(
         _due(item, now)
         _check_irrigation(archive, stage, item, now)
         note = body.note.strip()
-        request = ActionRequest(
-            request_id=planned_request_id(stage.stage_id, item.task_id, item.due_at, 1),
-            right_number=stage.right_number,
-            channel=Channel.PUMP,
-            level=1,
-            trigger=f"planned irrigation {item.task_id}" + (f": {note}" if note else ""),
-            experiment_id=stage.experiment_id,
-            stage_id=stage.stage_id,
-            operator=actor.id,
-        )
-        action = await _run_once(control, request, item)
-        fields, task = _ran(action), None
-        if fields is not None:
-            now = clock.now()
-            ran_at = min(now, action.sent_at or now)  # a retry records the earlier run's time
-            link = {"note": note, "irrigation_request_id": action.request_id}
-            _record(archive, stage, item, actor, now, done_at=ran_at, **link, **fields)
-            task = _current(archive, stage, item, now)
-        return {"action": action.model_dump(mode="json"), "task": task}
+        run = await run_planned_irrigation(control, archive, stage, item, actor.id, clock, note)
+        task = None
+        if run.record is not None:
+            task = _current(archive, stage, item, run.record.recorded_at)
+        return {"action": run.action.model_dump(mode="json"), "task": task}

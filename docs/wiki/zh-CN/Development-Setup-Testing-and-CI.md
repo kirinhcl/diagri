@@ -127,7 +127,7 @@ GROWBRIDGE_DEV_SECRET='YOUR_DEV_SECRET' .venv/bin/python scripts/dev_workbench.p
 
 `--claude-code` 改用本机的 Claude Code 命令行（`claude -p`，见 [`scripts/claude_code_client.py`](../../../scripts/claude_code_client.py)）运行这些角色：不需要 API 密钥，用的是 Claude Code 已登录的账号。每一轮模型回复是一次无界面调用，Claude Code 自带的工具全部关闭；所有工具仍由 diagri 自己的循环校验和执行。不给 `--roles` 时，三个角色都用默认模型。
 
-`--transcript FILE.jsonl` 每次模型调用追加一行记录。里面是明文的提示词和工具结果，只在开发时使用。
+`--trace` 把每次模型角色运行记成一个 JSONL 轨迹，放在 `<data-dir>/model_traces` 下；每次运行之前还会把数据目录复制一份，放在轨迹旁边，名为 `<轨迹名>.pre/`。它必须和 `--data-dir` 一起用，否则脚本以退出码 2 结束。它会替你打开 `model_trace`。之后 `growbridge trace replay` 就能在这份副本上、按轨迹记下的设置把记录下来的运行再跑一遍，不需要配置文件（见 [CLI 参考](CLI-Reference.md)）。轨迹里是明文的提示词和工具结果，副本是整个数据目录，所以 `--trace` 只在开发时使用。`serve` 从不做运行前副本，见[模型运行出了问题：看它的轨迹](Troubleshooting-Runbook.md#模型运行出了问题看它的轨迹)。
 
 `--fast-forward` 让运行中的阶段快进：每一步把时钟拨快运行单的一个采样间隔，读一次模拟设备再执行一次 tick，所以一周长的阶段一两分钟就跑完，数据也是完整的。阶段不在运行时按真实时间走。拨快的时间记在数据目录的 `dev_clock_offset` 里，重启后时钟不会倒退。登录会话也按这个时钟计时，阶段跑完后要重新登录。
 
@@ -156,7 +156,9 @@ GROWBRIDGE_DEV_SECRET='YOUR_DEV_SECRET' .venv/bin/python scripts/dev_workbench.p
 
 | 测试 | 什么时候跳过 | 原因 |
 | --- | --- | --- |
-| [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 14 个，[`tests/e2e/test_e2e_assembly.py`](../../../tests/e2e/test_e2e_assembly.py) 里的 1 个，[`tests/e2e/test_e2e_sandbox_roots.py`](../../../tests/e2e/test_e2e_sandbox_roots.py) 里的 1 个 | 不是 macOS，或者没有 `/usr/bin/sandbox-exec`。 | 它们在 macOS 的沙箱（`SeatbeltSandbox`）里真正运行脚本，或者检查沙箱禁止读取哪些目录。其他平台上代码使用 `RefusingSandbox`，第一个文件里的其他测试覆盖了它。 |
+| [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 16 个，[`tests/e2e/test_e2e_assembly.py`](../../../tests/e2e/test_e2e_assembly.py) 里的 1 个 | 不是 macOS，或者没有 `/usr/bin/sandbox-exec`。 | 它们在 macOS 的沙箱（`SeatbeltSandbox`）里真正运行脚本，或者检查沙箱禁止读取哪些目录。没有可用后端时代码使用 `RefusingSandbox`，第一个文件里的其他测试覆盖了它。 |
+| [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 31 个，没有 `/proc` 的系统上是 33 个 | 不是 Linux，或者这台机器不能带用户命名空间运行 `/usr/bin/bwrap`，或者没有 `/usr/bin/prlimit`，或者不能启动带内存和任务数限制的 systemd 用户 scope。CI 的 `ubuntu-latest`（Ubuntu 26.04）会运行这些测试。 | 它们在 Linux 的沙箱（`BubblewrapSandbox`）里真正运行脚本。同一文件里检查工厂函数和 bwrap 参数的测试在所有平台上都运行。 |
+| [`tests/e2e/test_e2e_sandbox_roots.py`](../../../tests/e2e/test_e2e_sandbox_roots.py) 里的 1 个 | 这台机器上两个后端都不可用。 | 它检查运行时的沙箱禁止读取哪些目录。 |
 | [`tests/agents/test_agents_llm.py`](../../../tests/agents/test_agents_llm.py) 里的 2 个 | 没有安装 `anthropic`。 | 它们构造 `AnthropicClient`，并把 `messages.create` 换成桩。不会发出任何请求。 |
 | [`tests/docs/test_build_wiki_site.py`](../../../tests/docs/test_build_wiki_site.py) 里的 1 个 | 没有安装 `zensical`（即 `docs`）。 | 它构建整个网站，并检查没有链接跑出站点。CI 装了 `docs`，所以在 CI 里会运行。 |
 

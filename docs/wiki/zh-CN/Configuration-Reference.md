@@ -18,7 +18,7 @@
 
 ## `Settings` 字段
 
-共 27 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
+共 42 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
 
 | 字段 | 类型 | 默认值 | 允许的取值 | 作用 | 仅 DiAGRI |
 | --- | --- | --- | --- | --- | --- |
@@ -26,18 +26,28 @@
 | `token` | 字符串 | 必填 | 至少 24 个字符 | 桥接 HTTP API 的 Bearer 令牌。CLI 和 MCP 服务从这个文件读取它。在 DiAGRI 模式下它只能读、不能写。 | 否 |
 | `data_dir` | 路径 | 必填 | 任意路径；`~` 会展开 | 存放数据库、`daemon.lock` 和 `host_id` 的目录。 | 否 |
 | `port` | 整数 | `8766` | 1024 到 65535 | `127.0.0.1` 上监听的端口。在 DiAGRI 模式下，只有从这个端口进来的请求才可能属于覆盖网络入口。 | 否 |
-| `controls_enabled` | 布尔 | `false` | `true`、`false` | 是否允许写设备。为 `false` 时，桥接 API 返回 409，控制服务以 `controls_disabled` 拒绝。 | 否 |
+| `controls_enabled` | 布尔 | `false` | `true`、`false` | 是否允许写设备。为 `false` 时，桥接 API 返回 409，控制服务以 `controls_disabled` 拒绝。运行单要写设备时，`start_stage`、`resume_stage` 和 `handback` 也以 `controls_disabled` 拒绝（交还会让阶段留在 `manual`），被拒绝的阶段会持续产生严重告警 `write_refused`，本来会自动结束的暂停也保持暂停。 | 否 |
+| `auto_irrigation` | 布尔 | `false` | `true`、`false` | 与 `controls_enabled` 一起，允许运行单里标为 `automatic` 的浇水任务到点自动启动水泵。为 `false` 时，带这种任务的运行单在 `start_stage`、`resume_stage` 和 `handback` 时以 `auto_irrigation_disabled` 拒绝。 | 否 |
 | `stale_seconds` | 数值 | `20` | 5 到 120 | 最新样本超过多少秒算过期（`health.stale`）。普通写入要求数据新鲜。 | 否 |
 | `max_pump_seconds` | 数值 | `5` | 大于 0，不超过 60 | 水泵单次运行的最长秒数。仅桥接模式下约束 `POST /pump`，DiAGRI 模式下约束 `POST /wb/irrigation`。 | 否 |
 | `pump_cooldown_seconds` | 数值 | `60` | 不小于 0 | 两次开泵之间的最短间隔，单位秒。 | 否 |
 | `pump_outlet` | 整数 | `4` | 1 到 5 | 水泵接在哪个插座。 | 否 |
 | `light_outlet` | 整数 | `1` | 1 到 5 | 灯接在哪个插座。 | 否 |
+| `switch_light_outlet` | 布尔 | `false` | `true` 或 `false` | 灯的市电插头插在 `light_outlet` 上，DiAGRI 随灯光开关这个插座：灯设到大于 0 时打开，设到 0 时关掉。这个插座关着时，读数把灯算作 0。打开或关闭它会改变设备能力，之前批准的 stage 要在恢复或交还时由操作员确认续批，才能按原运行单继续（`capabilities_changed`、`renewable`）。只有确认灯插在这个插座上、而且这个插座上没有别的东西时才打开。 | 否 |
 | `exhaust_outlet` | 整数 | `2` | 1 到 5 | 排风扇接在哪个插座。 | 否 |
+| `exhaust_min_level` | 整数 | `0` | 0 到 100 | 控制器让排风运行的最低档位；`0` 表示没有下限。从 1 到它以下的档位永远不会被计划或发出：运行单检查把它列为阻断问题（`level_below_minimum`），控制层在发出任何内容之前拒绝，规划者和表单都会被告知，空闲档位里的 `exhaust` 也必须是 0 或不低于它。0（关）始终允许。SF-GGS-PS5 写 20 时排风实际以 25 运行，所以那里设 `25`。改动它会改变设备能力：之前批准的 stage 要由操作员确认续批才能继续（`capabilities_changed`、`renewable`），而运行单仍把排风设在下限以下时续批会被拒绝。 | 是 |
 | `fan_outlet` | 整数 | `3` | 1 到 5 | 循环风扇接在哪个插座。 | 否 |
 | `retention_days` | 整数 | `30` | 1 到 365 | 守护进程的样本库保留多少天的样本。在 DiAGRI 模式下，只删除已经复制到项目档案的样本。 | 否 |
+| `export_max_run_output_bytes` | 整数 | `200000000` | 大于 0 | 结果导出时，一次分析运行的输出文件加起来最多多少字节。超过的不放进压缩包，并在压缩包的 README 里说明。 | 是 |
+| `export_max_bytes` | 整数 | `1000000000` | 大于 0 | 一个结果导出压缩包最多多少字节。超过时拒绝导出，原因是 `export_too_large`。 | 是 |
+| `ble_ssh_host` | 字符串 | `""` | 空，或由字母、数字和 `_.@:-` 组成的 `[用户@]主机` | 设置后，守护进程不用本机蓝牙，而是经 SSH 通过一台 Linux 边缘设备（例如树莓派）连接 AC5；边缘设备运行 `python -m growbridge.remote_ble`。留空则使用本机无线。 | 否 |
+| `ble_ssh_python` | 字符串 | `""` | 边缘设备上的绝对路径；设置了 `ble_ssh_host` 时必须设置 | 边缘设备上装有 GrowBridge 的 Python 解释器。 | 否 |
+| `ble_ssh_identity` | 路径或不设置 | 不设置 | 任意路径；`~` 会展开 | 连接边缘设备用的 SSH 私钥。需单独配置（分体安装程序会配置）；守护进程从不自行生成。 | 否 |
+| `ble_ssh_known_hosts` | 路径或不设置 | 不设置 | 任意路径；`~` 会展开 | 固定边缘设备主机密钥的 known_hosts 文件。连接始终使用严格的主机密钥检查。 | 否 |
 | `auto_research` | 布尔 | `false` | `true`、`false` | 把守护进程切换到 DiAGRI 模式：启动运行时和工作台路由，三个桥接写入路由返回 403，MCP 服务只提供读取工具。 | 它就是开关 |
 | `multi_user` | 布尔 | `false` | `true`、`false` | 与 `auto_research` 一起打开工作台的多用户：带角色的账号、温室锁定、项目所有者、每人只看自己的（见[多用户](#多用户)）。关闭时工作台与以前一样。 | 是 |
-| `greenhouses` | 表的列表 | `[]` | 每项 `{id, name, device_id}`；`id` 形如 `[a-z0-9][a-z0-9-]{0,31}`；编号与设备各不重复；`device` 必须在其中 | 操作员可以锁定的温室。为空时只有一个温室 `gh-01`，对应 `device`。 | 是 |
+| `greenhouses` | 表的列表 | `[]` | 每项 `{id, name, device_id}`，可选 `idle`；`id` 形如 `[a-z0-9][a-z0-9-]{0,31}`；编号与设备各不重复；`device` 必须在其中 | 操作员可以锁定的温室。为空时只有一个温室 `gh-01`，对应 `device`。 | 是 |
+| `idle` | 表 | 无 | `light` 0–100、`exhaust` 0 或 `exhaust_min_level` 到 100、`fan` 0–10；不能写 `pump` | `greenhouses` 为空时那个隐式温室的空闲档位（登记了温室时，在每个温室上写 `idle`）。见[多用户](#多用户)。 | 是 |
 | `lan_hosts` | 字符串列表 | `[]` | 主机名或地址；端口部分会被忽略 | 局域网入口的地址。它们会加入受信任主机和允许的浏览器来源。 | 是 |
 | `overlay_hosts` | 字符串列表 | `[]` | 主机名或地址；端口部分会被忽略 | 覆盖网络入口的地址。它们会加入受信任主机和允许的浏览器来源（按 `https://`）。 | 是 |
 | `lan_bind` | 字符串 | `""` | 本机的一个地址 | 局域网监听绑定的地址。只有 `lan_bind` 和 `lan_port` 都设置了，这个监听才会启动。 | 是 |
@@ -45,10 +55,17 @@
 | `report_time` | 字符串 | `"08:00"` | 24 小时制 `HH:MM`，`00:00` 到 `23:59` | 每天从这个本地时间起生成前一天的日报。只有存在活动阶段时才生成日报。 | 是 |
 | `report_timezone` | 字符串 | `"UTC"` | 主机认识的 IANA 时区名 | `report_time` 和日报日期所用的时区。操作员控制台显示和录入时间也用这个时区（由 `GET /wb/me` 的 `timezone` 给出）。未知的时区名在加载时被拒绝。 | 是 |
 | `roles` | `RoleModel` 表 | `{}` | 键是角色名 | 每个模型角色的模型配置。为空时，`serve` 不创建模型客户端，模型角色都不运行。 | 是 |
+| `ncbi_lookup` | 布尔值 | `true` | `true`、`false` | 让设置引导用 NCBI Taxonomy 核对物种名。只发送学名，不发送项目文字。`false` 关闭这个查询。 | 是 |
+| `ncbi_email` | 字符串或不设置 | 不设置 | 一个电子邮件地址 | 只在设置后才作为查询的 `email` 参数发给 NCBI，并作为文献 Agent 检索论文时的 `mailto` 参数发给 OpenAlex，便于对方在部署行为异常时联系运维。不设置就没有邮箱离开本机。 | 是 |
+| `literature_search` | 布尔值 | `true` | `true` 或 `false` | 让文献 Agent 在 OpenAlex 检索论文、做网页搜索（Anthropic 的网页搜索工具，每次搜索计入项目的费用预算），并抓取公开的网页和 PDF。离开本机的只有检索词和网址。`false` 关闭这些工具：它们会回答服务没有配置。 | 是 |
+| `literature_limits` | `LiteratureLimits` 表 | 见下方默认值 | 见 [`LiteratureLimits` 字段](#literaturelimits-字段) | 文献 Agent 网页工具每次运行的上限，写成 `[literature_limits]` 表。 | 是 |
+| `model_trace` | 布尔值 | `false` | `true` 或 `false` | 把每次模型角色运行的完整 JSONL 追踪写到 `<data_dir>/model_traces` 下（目录权限 0700，文件权限 0600）。关闭时不写追踪，运行也不受任何影响。 | 是 |
 | `backup_dir` | 路径或不设置 | 不设置 | 任意路径；`~` 会展开 | SQLite 在线备份的目录。不设置就没有备份，运行时启动时会发出一条 `backup_unconfigured` 警告级告警。 | 是 |
 | `backup_interval_seconds` | 数值 | `21600` | 不小于 60 | 两次备份之间的秒数。 | 是 |
 | `compute_templates_dir` | 路径或未设置 | 未设置 | 一个存放 `*.json` 文件的目录；`~` 会被展开 | 每个 JSON 文件是一个审核过的作业模板（`JobTemplate`）。与 `compute_member` 和七个 `FIRECREST_*` 变量一起启用计算服务。启动时逐个校验；有坏文件时 `serve` 启动失败，错误信息指出文件名。 | 是 |
 | `compute_member` | 字符串或未设置 | 未设置 | 至少 1 个字符 | 研究 Agent 的作业以哪个 CSC 账户名提交。 | 是 |
+
+**`model_trace` 里是明文。** 轨迹里有系统提示词、用户的消息、研究员读到的网页内容、模型的思考，以及每个工具的完整结果。文件第一行还记下这次运行的非机密设置，即本表中除 `token` 以外的全部设置（包括主机地址列表、温室 id 和各角色的配置），`trace replay` 按这些设置运行。默认关闭。轨迹不在备份里（备份只复制 SQLite 数据库），也不在训练数据集导出里。DiAGRI 从不自动删除轨迹：找到要找的东西之后把 `model_trace` 关掉，旧轨迹自己手动删。轨迹写不进去时，运行不会因此改变或停止。文件名和用法见[模型运行出了问题：看它的轨迹](Troubleshooting-Runbook.md#模型运行出了问题看它的轨迹)。
 
 `report_time` 的准确模式是：
 
@@ -60,7 +77,7 @@
 
 ## `RoleModel` 字段
 
-共 9 个字段。`roles` 的每个键对应一个 `RoleModel`，写成 `[roles.<role>]` 表。这些字段都只在 DiAGRI 模式下起作用。
+共 10 个字段。`roles` 的每个键对应一个 `RoleModel`，写成 `[roles.<role>]` 表。这些字段都只在 DiAGRI 模式下起作用。
 
 | 字段 | 类型 | 默认值 | 允许的取值 | 作用 |
 | --- | --- | --- | --- | --- |
@@ -69,12 +86,30 @@
 | `effort` | 字符串 | `"medium"` | `low`、`medium`、`high`、`xhigh`、`max` | 每次请求以 `output_config.effort` 发送。 |
 | `max_tokens` | 整数 | `16000` | 256 到 64000 | 每次请求的 `max_tokens`。 |
 | `max_calls` | 整数 | `20` | 不小于 1 | 该角色一次运行最多调用模型的次数（[`agents/loop.py`](../../../src/growbridge/agents/loop.py) 里 `run_agent` 的 `max_turns`）。达到上限时运行以 `max_turns` 结束，任务转为 `needs_attention`。项目调用预算（[`agents/budget.py`](../../../src/growbridge/agents/budget.py)）同时生效。 |
+| `max_seconds` | 数字或不设置 | 不设置 | 大于 0，不超过 3600 | 该角色一次运行的墙钟秒数上限。到点后，当前这一轮剩下的工具调用以 `time_limit` 拒绝、不再执行（正在执行的那一个会做完；角色在本机完成的交付，比如文献卡片或计划草稿，仍然执行），不再发起模型调用，运行以 `time_limit` 结束，任务转为 `needs_attention`（但需要交付物的角色如果已经交付，则视为完成）；不设置表示不限。回放不读时钟，而是在录制的运行结束的那次模型调用处结束；记录里因 `time_limit` 被拒的工具调用，回放时同样拒绝、不会执行。 |
 | `tools` | 字符串列表 | `[]` | 该角色的工具名（见[接口参考](API-Reference.md#模型角色的工具)） | 收窄该角色可用的工具。为空表示角色允许的全部工具。写入控制类工具或其他角色的工具，角色运行时会以 `model_role` 被拒绝，任务转为 `needs_attention`。 |
 | `data` | 字符串列表 | `[]` | 任意字符串 | 加载时会校验，但没有代码读取它：它不限制角色能读到什么。 |
 | `input_per_mtok` | 数字或不设置 | 不设置 | 不小于 0 | `model` 每百万输入 token 的价格（美元），用于费用预算。要和 `output_per_mtok` 一起设置。`model` 不是默认模型时必填。 |
 | `output_per_mtok` | 数字或不设置 | 不设置 | 不小于 0 | `model` 每百万输出 token 的价格（美元）。要和 `input_per_mtok` 一起设置。 |
 
-会被读取的角色名是 `orchestrator`、`planner`、`researcher` 和 `auditor`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；配置了 `[roles.auditor]` 就会替换这个默认值，所以不想要 8 次时要在那里设置 `max_calls`（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher`）。
+设置引导会读取 `[roles.guide]` 条目；没有它时引导用 `low` 推理强度和 8192 的 `max_tokens`。引导的每次模型调用最长 90 秒，不重试。引导不是调度器的角色，永远不会作为任务运行。
+
+调度器读取的角色名是 `orchestrator`、`planner`、`researcher`、`auditor` 和 `literature`（[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`）。其他键能通过校验，但会被忽略。只要 `roles` 里有一个键，没有列出的角色就按上表的默认值运行，监察 Agent 除外：它的默认值是默认模型，每次监察最多 8 次模型调用（`AUDIT_MAX_CALLS`）；`[roles.auditor]` 只覆盖它写出的字段，没写 `max_calls` 的条目仍保留 8 次。文献 Agent 的默认值是默认模型，每次运行最多 40 次模型调用、600 秒（`LITERATURE_MAX_CALLS`、`LITERATURE_MAX_SECONDS`）；`[roles.literature]` 同样只覆盖它写出的字段（空条目，或只写 `effort` 的条目，仍保留 40 次调用和 600 秒）（[`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) 的 `make_dispatcher` 和 `literature_role`）。
+
+迁移：如果 `[roles.planner]` 的 `tools` 列表里写了已被移除的工具（`lookup_crop_conditions`、`search_and_verify_sources`、`propose_evidence_card`、`propose_evidence_relation`），规划 Agent 的每次运行都会以 `tool_not_allowed` 失败；请把这些名字从列表里删掉。
+
+## `LiteratureLimits` 字段
+
+共 6 个字段。`literature_limits` 里是一个 `LiteratureLimits`；值超出范围或有未列出的键，加载时会被拒绝。每个上限都按文献 Agent 的一次运行计算；超过上限的调用会以 `literature_run_limit` 被拒绝，运行继续。
+
+| 字段 | 类型 | 默认值 | 允许的取值 | 作用 |
+| --- | --- | --- | --- | --- |
+| `web_searches_per_run` | 整数 | `5` | 1 到 20 | 一次运行最多做几次网页搜索（`search_web`）。失败的搜索也计数。 |
+| `fetches_per_run` | 整数 | `15` | 1 到 50 | 一次运行最多抓取几次网页（`fetch_source`）。被拒绝的抓取也计数。 |
+| `max_source_bytes` | 整数 | `20000000` | 100000 到 100000000 | 抓取的网页或 PDF 最大多少字节。更大的会以 `source_too_large` 被拒绝，什么也不存。 |
+| `max_text_chars` | 整数 | `2000000` | 10000 到 10000000 | 一份来源最多保留多少字符的文本；更长的文本会被截断并标为 `truncated`。 |
+| `page_chars` | 整数 | `8000` | 1000 到 20000 | `read_source` 每页的字符数，也是 `fetch_source` 返回的第一页的字符数。 |
+| `fetch_timeout_seconds` | 数字 | `30` | 大于 0，最多 120 | 一次抓取最多用多少秒，跳转也算在内。 |
 
 ## 作业模板文件
 
@@ -98,7 +133,7 @@
 | 1 | 指定路径或默认路径上有这个文件（`~` 会展开）。 | `FileNotFoundError` |
 | 2 | 文件是合法的 TOML。 | `tomllib.TOMLDecodeError` |
 | 3 | 有 `data_dir`。 | `KeyError` |
-| 4 | 每个字段符合上面两张表的类型、范围和模式，并且没有未知的键。`report_timezone` 是已知时区。使用非默认模型的角色写明了两个单价。 | `pydantic.ValidationError` |
+| 4 | 每个字段符合上面两张表的类型、范围和模式，并且没有未知的键。`report_timezone` 是已知时区。使用非默认模型的角色写明了两个单价。本机设备空闲档位里的 `exhaust` 是 0 或不低于 `exhaust_min_level`。 | `pydantic.ValidationError` |
 | 5 | `pump_outlet`、`light_outlet`、`exhaust_outlet`、`fan_outlet` 是四个不同的编号。 | `ValueError: Each device must have a separate outlet` |
 
 `load` 不读取模板文件，`serve` 在启动时检查它们。`load` 不检查这些：`data_dir`、`backup_dir` 和 `compute_templates_dir` 是否存在，`lan_bind` 和 `lan_port` 是否成对设置，`roles` 里的角色名，以及 `tools` 里的工具名。
@@ -169,7 +204,7 @@
 
 ## 多用户
 
-`multi_user = true`（且 `auto_research = true`）时，每个操作员有一个角色：`user` 或 `admin`（第一个管理员用 `growbridge operator add --admin` 创建）。操作员在控制台的「温室」页锁定温室；项目归创建它的人；动一个阶段既要是项目所有者，又要锁着这个阶段的温室。操作员只看到自己的项目、阶段、告警和回执；管理员看到全部，紧急时可以暂停或停止任何阶段，管理账号、强制释放温室，并把无人负责的项目转给别人。释放温室时交还养护规则，设备保持当前设置。设计见 [`docs/superpowers/specs/2026-11-16-multi-user-locks-design.md`](../../superpowers/specs/2026-11-16-multi-user-locks-design.md)。
+`multi_user = true`（且 `auto_research = true`）时，每个操作员有一个角色：`user` 或 `admin`（第一个管理员用 `growbridge operator add --admin` 创建）。操作员在控制台的「温室」页锁定温室；项目归创建它的人；动一个阶段既要是项目所有者，又要锁着这个阶段的温室。操作员只看到自己的项目、阶段、告警和回执；管理员看到全部，紧急时可以暂停或停止任何阶段，管理账号、强制释放温室，并把无人负责的项目转给别人。植物是使用者自带、用完搬走的：锁定人要先确认植物已经搬走才能释放温室。释放时交还养护规则；此后这个温室没有当前阶段，读数不再记入任何实验，旧项目也不再生成日报。温室还没启动过阶段、或已释放时（包括别人锁定之后、他的阶段启动之前；轮次中止或交付但没释放的不算，植物可能还在舱里），执行器把设备保持在这个温室的 `idle` 档位（如果配置了）：保护规则优先，从不写水泵，断连或重启后会补上。在控制器上手动改过的设置要到下次重启才会被改回。设计见 [`docs/superpowers/specs/2026-11-16-multi-user-locks-design.md`](../../superpowers/specs/2026-11-16-multi-user-locks-design.md)、[`docs/superpowers/specs/2026-11-24-empty-chamber-handover-design.md`](../../superpowers/specs/2026-11-24-empty-chamber-handover-design.md)。
 
 **在已有部署上打开。** 先用 `growbridge operator add --admin <名字>` 创建第一个管理员。打开之前建的项目都没有所有者：只有管理员能看到，任何人都不能操作，直到管理员把它转出（「管理」页，或 `POST /wb/admin/projects/{project_id}/owner`）；转移要求项目没有未结束的阶段。升级时还开着的告警也没有归属：只给管理员看，其中一部分会带着归属再出现一次，所以会收到一轮重复通知。
 
@@ -180,6 +215,7 @@ multi_user = true
 id = "gh-01"
 name = "温室 1"
 device_id = "SF-GGS-PS5"
+idle = { light = 0, exhaust = 25, fan = 0 }
 ```
 
 ## 示例
@@ -192,7 +228,7 @@ token = "REPLACE_WITH_AT_LEAST_24_CHARACTERS"
 data_dir = "/absolute/path/to/data"
 ```
 
-最小的 DiAGRI 配置：两个入口、备份，以及四个都用默认值的模型角色。
+最小的 DiAGRI 配置：两个入口、备份，以及都用默认值的模型角色。
 
 ```toml
 device = "YOUR_SCANNED_ADDRESS"
@@ -211,6 +247,8 @@ backup_dir = "/absolute/path/to/backup"
 [roles.planner]
 
 [roles.researcher]
+
+[roles.literature]
 ```
 
 ## 另见

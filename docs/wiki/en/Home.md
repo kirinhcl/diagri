@@ -2,7 +2,7 @@
 
 [简体中文](../zh-CN/Home.md)
 
-DiAGRI is an AI agent platform for plant-growth research. It takes one research question through a complete experiment: it designs the experiment, runs the approved plan on growing hardware, records every reading and every write, analyzes the result and delivers a report. Four model roles design, analyze and audit. Two deterministic programs carry out the plan and watch it. Every write to the device passes one checkpoint that no model can reach.
+DiAGRI is an AI agent platform for plant-growth research. It takes one research question through a complete experiment: it designs the experiment, runs the approved plan on growing hardware, records every reading and every write, analyzes the result and delivers a report. Five model roles design, analyze, audit and search the literature. Two deterministic programs carry out the plan and watch it. Every write to the device passes one checkpoint that no model can reach.
 
 GrowBridge is DiAGRI's device bridge: the part that reads and controls a Spider Farmer AC5 grow-tent controller over Bluetooth. It can also be used on its own, with a local dashboard and MCP tools.
 
@@ -35,6 +35,7 @@ GrowBridge is DiAGRI's device bridge: the part that reads and controls a Spider 
 **How-to guides**
 
 - [Enable DiAGRI](Enable-DiAGRI.md): configuration, write host, operators, model roles.
+- [Set up research with the guide](Guided-Setup.md): build a protocol step by step, then a round and its goal.
 - [Run a research round](Run-a-Research-Round.md): from a goal to a delivered report.
 - [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md): writing by hand and giving control back.
 - [Troubleshooting runbook](Troubleshooting-Runbook.md): what you see, what the system did, what you do.

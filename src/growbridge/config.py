@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from growbridge.archive.models import Channel, RuleAction, below_minimum, check_level
+
 DEFAULT_MODEL = "claude-opus-5-5"  # the model whose price is built in (agents/llm.py)
 
 
@@ -26,6 +28,7 @@ class RoleModel(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     max_tokens: int = Field(default=16000, ge=256, le=64000)
     max_calls: int = Field(default=20, ge=1)  # model calls in one run of the role
+    max_seconds: float | None = Field(default=None, gt=0, le=3600)  # wall clock of one run
     tools: list[str] = Field(default_factory=list)  # empty: every tool the role allows
     data: list[str] = Field(default_factory=list)  # data kinds the role may read
     # USD per million tokens of ``model``, for the cost budget. Only the default model has a
@@ -45,13 +48,50 @@ class RoleModel(BaseModel):
         return self
 
 
+class LiteratureLimits(BaseModel):
+    """Per-run limits of the literature role's web tools (design 2026-12-10, §6.2)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    web_searches_per_run: int = Field(5, ge=1, le=20)
+    fetches_per_run: int = Field(15, ge=1, le=50)
+    max_source_bytes: int = Field(20_000_000, ge=100_000, le=100_000_000)
+    max_text_chars: int = Field(2_000_000, ge=10_000, le=10_000_000)
+    page_chars: int = Field(8000, ge=1000, le=20_000)
+    fetch_timeout_seconds: float = Field(30, gt=0, le=120)
+
+
+IdleLevels = dict[Channel, int]
+
+
+def checked_idle(idle: IdleLevels | None) -> IdleLevels | None:
+    """Idle levels hold light, exhaust and fan only, each within its range; never the pump."""
+    for channel, level in (idle or {}).items():
+        if channel is Channel.PUMP:
+            raise ValueError("idle levels cannot name the pump")
+        check_level(channel, level)
+    return idle
+
+
+def idle_actions(idle: IdleLevels | None) -> tuple[RuleAction, ...]:
+    """The idle levels as actions, in channel order."""
+    levels = idle or {}
+    return tuple(RuleAction(channel=c, level=levels[c]) for c in Channel if c in levels)
+
+
 class Greenhouse(BaseModel):
-    """One greenhouse users can lock; ``device_id`` is the AC5 that controls it."""
+    """One greenhouse users can lock; ``device_id`` is the AC5 that controls it. ``idle`` are
+    the levels its device is held at while no stage is current (design 2026-11-24)."""
 
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
     name: str = Field(min_length=1, max_length=64)
     device_id: str = Field(min_length=1)
+    idle: IdleLevels | None = None
+
+    @field_validator("idle")
+    @classmethod
+    def _idle_levels(cls, value: IdleLevels | None) -> IdleLevels | None:
+        return checked_idle(value)
 
 
 class Settings(BaseModel):
@@ -61,14 +101,28 @@ class Settings(BaseModel):
     data_dir: Path
     port: int = Field(default=8766, ge=1024, le=65535)
     controls_enabled: bool = False
+    auto_irrigation: bool = False
     stale_seconds: float = Field(default=20, ge=5, le=120)
     max_pump_seconds: float = Field(default=5, gt=0, le=60)
     pump_cooldown_seconds: float = Field(default=60, ge=0)
     pump_outlet: int = Field(default=4, ge=1, le=5)
     light_outlet: int = Field(default=1, ge=1, le=5)
+    # the light's mains plug is in light_outlet and DiAGRI switches it with the light
+    switch_light_outlet: bool = False
     exhaust_outlet: int = Field(default=2, ge=1, le=5)
+    # the lowest level the controller runs the exhaust at; 1 up to it is never planned or sent,
+    # 0 (off) always is (design 2026-12-07-exhaust-minimum). 0 here: no minimum.
+    exhaust_min_level: int = Field(default=0, ge=0, le=100)
+    # result export: one run's output files at most, and one zip at most
+    export_max_run_output_bytes: int = Field(default=200_000_000, gt=0)
+    export_max_bytes: int = Field(default=1_000_000_000, gt=0)
     fan_outlet: int = Field(default=3, ge=1, le=5)
     retention_days: int = Field(default=30, ge=1, le=365)
+    # Optional Linux edge radio. SSH keys and known_hosts are provisioned separately.
+    ble_ssh_host: str = Field(default="", pattern=r"^([A-Za-z0-9][A-Za-z0-9_.@:-]*)?$")
+    ble_ssh_python: str = ""
+    ble_ssh_identity: Path | None = None
+    ble_ssh_known_hosts: Path | None = None
     # Auto Research (off by default: the daemon then behaves exactly as before).
     auto_research: bool = False
     lan_hosts: list[str] = Field(default_factory=list)  # addresses of the on-site entry
@@ -80,6 +134,15 @@ class Settings(BaseModel):
     report_time: str = Field(default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     report_timezone: str = "UTC"
     roles: dict[str, RoleModel] = Field(default_factory=dict)
+    # The guide asks NCBI Taxonomy for species by scientific name only; the email is sent only
+    # when set, so NCBI can reach the operator if the deployment misbehaves.
+    ncbi_lookup: bool = True
+    ncbi_email: str | None = Field(default=None, pattern=r"^[^@\s]+@[^@\s]+$")
+    # The literature role's paper search (OpenAlex, sent ncbi_email as its contact address),
+    # web search and page fetching; off, those tools answer unavailable.
+    literature_search: bool = True
+    literature_limits: LiteratureLimits = Field(default_factory=LiteratureLimits)
+    model_trace: bool = False  # record every model run as a JSONL trace under data_dir
     backup_dir: Path | None = None  # independent media for the SQLite online backups
     backup_interval_seconds: float = Field(default=6 * 3600, ge=60)
     # Compute service (CSC Roihu via FirecREST). Both unset: no templates, no compute service.
@@ -89,6 +152,12 @@ class Settings(BaseModel):
     # Multi-user workbench (off by default): accounts with roles, greenhouse locks, owners.
     multi_user: bool = False
     greenhouses: list[Greenhouse] = Field(default_factory=list)  # empty: the local device only
+    idle: IdleLevels | None = None  # idle levels of the implicit greenhouse (no registry)
+
+    @field_validator("idle")
+    @classmethod
+    def _idle_levels(cls, value: IdleLevels | None) -> IdleLevels | None:
+        return checked_idle(value)
 
     @field_validator("report_timezone")
     @classmethod
@@ -101,6 +170,8 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def _registry_fits(self) -> "Settings":
+        if self.ble_ssh_host and not Path(self.ble_ssh_python).is_absolute():
+            raise ValueError("ble_ssh_python must be an absolute path on the edge device")
         houses = self.greenhouses
         for field in ("id", "device_id"):
             values = [getattr(house, field) for house in houses]
@@ -108,13 +179,32 @@ class Settings(BaseModel):
                 raise ValueError(f"greenhouse {field} values must be unique")
         if houses and self.device not in {house.device_id for house in houses}:
             raise ValueError(f"the local device {self.device!r} is not a registered greenhouse")
+        if houses and self.idle is not None:
+            raise ValueError("with registered greenhouses, set idle on each greenhouse")
+        return self
+
+    @model_validator(mode="after")
+    def _idle_runs(self) -> "Settings":
+        """The local device's idle exhaust is off or at least the controller's minimum."""
+        minimum = self.exhaust_min_level
+        for action in self.local_idle():
+            if action.channel is Channel.EXHAUST and below_minimum(action.level, minimum):
+                raise ValueError(
+                    f"idle exhaust {action.level} is below exhaust_min_level {minimum}: "
+                    f"use 0 (off) or {minimum} to 100"
+                )
         return self
 
     def greenhouse_registry(self) -> tuple[Greenhouse, ...]:
         """The configured greenhouses, or the local device as the only one."""
         if self.greenhouses:
             return tuple(self.greenhouses)
-        return (Greenhouse(id="gh-01", name="Greenhouse 1", device_id=self.device),)
+        return (Greenhouse(id="gh-01", name="Greenhouse 1", device_id=self.device, idle=self.idle),)
+
+    def local_idle(self) -> tuple[RuleAction, ...]:
+        """The idle levels of the local device, ``()`` when it has none."""
+        houses = [h for h in self.greenhouse_registry() if h.device_id == self.device]
+        return idle_actions(houses[0].idle) if houses else ()
 
     @property
     def url(self) -> str:
@@ -129,6 +219,9 @@ def load(path: Path | None = None) -> Settings:
         values["backup_dir"] = Path(values["backup_dir"]).expanduser()
     if values.get("compute_templates_dir") is not None:
         values["compute_templates_dir"] = Path(values["compute_templates_dir"]).expanduser()
+    for key in ("ble_ssh_identity", "ble_ssh_known_hosts"):
+        if values.get(key) is not None:
+            values[key] = Path(values[key]).expanduser()
     settings = Settings(**values)
     mapping = [
         settings.pump_outlet,
@@ -153,6 +246,7 @@ def initialize(path: Path, device: str, enable_controls: bool = False) -> None:
         f"token = {json.dumps(secrets.token_urlsafe(32))}\n"
         f"data_dir = {json.dumps(str(data))}\n"
         f"controls_enabled = {str(enable_controls).lower()}\n"
+        "auto_irrigation = false\n"
         "port = 8766\nmax_pump_seconds = 5\npump_cooldown_seconds = 60\n"
         "light_outlet = 1\nexhaust_outlet = 2\nfan_outlet = 3\npump_outlet = 4\n"
     )

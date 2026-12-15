@@ -23,8 +23,11 @@ TASK_MISSED = "task_missed"
 MEASUREMENT_MISSING = "measurement_missing"
 OUTSIDE_WINDOW = "measurement_outside_window"
 AUDIT_FINDING = "audit_finding"  # raised by the auditor role; kept here so this module closes it
+AUTO_IRRIGATION_MISSED = "auto_irrigation_missed"  # raised by auto_irrigation.py; closed here too
 # alerts keyed "<stage id>:..." that only mean something while that stage is the active one
-STAGE_KINDS = frozenset({TASK_MISSED, MEASUREMENT_MISSING, OUTSIDE_WINDOW, AUDIT_FINDING})
+STAGE_KINDS = frozenset(
+    {TASK_MISSED, MEASUREMENT_MISSING, OUTSIDE_WINDOW, AUDIT_FINDING, AUTO_IRRIGATION_MISSED}
+)
 AUDIT_TASK = "audit_task"  # the runtime's warning that an auditor run failed, one per stage
 SEVERITY = "warning"
 TIME_FORMAT = "%Y-%m-%d %H:%M"  # in the run sheet's time zone

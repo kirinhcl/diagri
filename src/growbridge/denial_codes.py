@@ -41,6 +41,7 @@ _register(
     ("stage_not_startable", _STAGE),
     ("stage_not_pausable", _STAGE),
     ("stage_not_resumable", _STAGE),
+    ("not_auto_resumable", ("stage_id",)),
     ("stage_already_ended", _STAGE),
     ("stage_not_takeoverable", _STAGE),
     ("stage_not_in_manual", _STAGE),
@@ -63,7 +64,7 @@ _register(
     ("approval_none_valid", ("stage_id",)),
     ("approval_run_sheet_changed", ("stage_id",)),
     ("approval_other_target", ("stage_id",)),
-    ("capabilities_changed", ("stage_id", "detail")),
+    ("capabilities_changed", ("stage_id", "detail", "renewable")),
     ("approval_recovery_changed", ("stage_id",)),
 )
 _register("safety_conflict", ("safety_conflict", ("stage_id",)))
@@ -76,6 +77,7 @@ _register(
     "state",
     ("task_transition_not_allowed", ("task_id", "from_status", "to_status")),
     ("task_end_needs_reason", ("task_id",)),
+    ("task_not_needing_attention", ("task_id", "state")),
     ("task_board_conflict", ("task_id", "parent_task_id")),
     ("request_id_reused_for_other_goal", ("task_id", "request_id")),
     ("report_not_published", ("round_id",)),
@@ -110,6 +112,8 @@ _register(
     ("not_write_host", ("device_id",)),
 )
 _register("controls_disabled", ("controls_disabled", ()))
+_register("auto_irrigation_disabled", ("auto_irrigation_disabled", ()))
+_register("edge_guard", ("edge_guard_unavailable", ()))
 _register(
     "right_invalid",
     ("right_revoked", ("right_id",)),
@@ -120,10 +124,13 @@ _register(
     ("right_needs_operator", ("right_id",)),
 )
 _register("right_held", ("right_held", ("device_id", "stage_id")))
+_register("param", ("restore_invalid", ("detail",)))
+_register("param", ("outlet_not_switchable", ("outlet", "role")))
 _register(
     "scope",
     ("right_channel", ("right_id", "channel")),
     ("right_value", ("right_id", "channel", "level")),
+    ("level_below_minimum", ("channel", "level", "min")),
     ("right_binding", ("right_id", "stage_id")),
     ("right_incomplete", ("right_id",)),
     ("irrigation_seconds_range", ("seconds", "max_seconds")),
@@ -153,6 +160,7 @@ _register(
     "approval_invalid",
     ("safety_needs_approver", ()),
     ("safety_unknown_sensors", ("sensors",)),
+    ("safety_below_minimum", ("names", "channel", "min")),
 )
 _register("state", ("safety_version_not_above", ("version", "current_version")))
 
@@ -288,6 +296,13 @@ _register(
     ("mixed_protocol", ()),
     ("holdout_rows", ("project_id",)),  # the plan names holdout_id; the site holds only the project
 )
+_register(
+    "state",
+    ("export_not_ready", ("round_id",)),
+    ("export_project_not_ready", ("project_id",)),
+    ("export_holdout_conflict", ("round_id",)),
+    ("export_too_large", ("limit_bytes",)),
+)
 _register("model_unregistered", ("model_unregistered", ()), action=False)
 _register("sandbox_unavailable", ("sandbox_unavailable", ()))
 _register("clock_unsynced", ("clock_unsynced", ()))
@@ -324,15 +339,50 @@ _register(
     "param",
     ("duplicate_experiment", ("experiment_id",)),
     ("table_invalid", ("detail",)),
-    ("operator_only_evidence", ()),
     ("evidence_card_invalid", ()),
     ("unknown_treatment", ("treatment_id",)),
+    ("dependency_not_found", ("task_id",)),
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
     ("snapshots_mixed_protocol", ()),
     ("snapshots_other_protocol", ("protocol_id",)),
     action=False,
 )
 _register("quota", ("quota_proposal_limit", ("max_proposals",)), action=False)
+
+# --- the literature role's tools (agents/handlers_literature.py, agents/literature_cards.py,
+# agents/run_ledger.py) ---------------------------------------------------------------------------
+# The fetcher's and the text reader's refusals (literature/fetch.py, literature/text.py) keep
+# their reason; a failed paper or web search is source_backend_failed. A card whose quote is not
+# in its source's archived text is quote_not_in_source, and one shorter than the minimum once its
+# spacing is made uniform is quote_too_short; a no-sources report before any search is
+# no_search_in_run.
+_register("quota", ("literature_run_limit", ("tool", "limit")), action=False)
+_register("scope", ("source_not_read_in_run", ("source_id",)), action=False)
+_register(
+    "param",
+    ("quote_not_in_source", ()),
+    ("quote_too_short", ("min_chars",)),
+    ("no_search_in_run", ()),
+    ("scheme_not_allowed", ()),
+    ("address_not_public", ("host",)),
+    ("content_type_not_allowed", ("content_type",)),
+    ("source_too_large", ("max_bytes",)),
+    ("no_readable_text", ()),
+    ("pdf_unreadable", ()),
+    ("page_out_of_range", ("pages",)),
+    action=False,
+)
+_register(
+    "unavailable",
+    ("host_not_resolved", ("host",)),
+    ("http_status", ("status",)),
+    ("too_many_redirects", ()),
+    ("fetch_timeout", ()),
+    ("fetch_failed", ()),
+    ("source_backend_failed", ("backend",)),
+    ("source_file_missing", ("sha256",)),
+    action=False,
+)
 
 # --- evidence relations (archive/evidence_relations.py) ----------------------------------------
 _register("param", ("relation_shape", ("kind",)), ("relation_self", ()))
@@ -346,6 +396,14 @@ _register(
     ("relation_not_pending", ("relation_id", "state")),
     ("relation_not_confirmed", ("relation_id", "state")),
     ("relation_note_required", ()),
+)
+
+# --- catalog proposals (vocab/desk.py, via workbench/catalog.py) -------------------------------
+_register("param", ("catalog_proposal_invalid", ("problems",)))
+_register(
+    "state",
+    ("catalog_id_taken", ("variable_id",)),
+    ("catalog_proposal_not_pending", ("proposal_id", "state")),
 )
 
 # --- a round's conclusion as a card (research/round_cards.py) ----------------------------------
@@ -385,6 +443,19 @@ _register(
     ("owner_still_active", ("project_id", "owner")),
     ("project_has_unfinished_stages", ("project_id",)),
     ("operator_not_active", ("name",)),
+    ("plants_not_removed", ("greenhouse_id",)),
+    ("device_test_not_local", ("greenhouse_id",)),
+    ("device_test_not_idle", ("greenhouse_id",)),
+    ("device_test_running", ("greenhouse_id", "channel")),
+    ("device_test_unsettled", ("greenhouse_id", "test_id")),
+    ("device_test_protected", ("greenhouse_id", "channel")),
+    ("devices_not_local", ("greenhouse_id",)),
+    ("devices_stage_running", ("greenhouse_id", "stage_id")),
+    ("devices_not_idle", ("greenhouse_id",)),
+    ("hand_not_taken", ("greenhouse_id",)),
+    ("hand_taken", ("greenhouse_id",)),
+    ("devices_protected", ("greenhouse_id", "channel")),
+    ("hand_open", ("greenhouse_id",)),
 )
 _register(
     "param",
@@ -397,3 +468,9 @@ _register(
     ("account_change_refused", ("detail",)),
 )
 _register("model_role", ("model_drafts_through_tools", ()), action=False)
+_register("state", ("guide_not_owner", ()), action=False)
+_register("param", ("guide_answer_invalid", ("step",)))
+_register("state", ("guide_model_off", ()), action=False)
+_register("state", ("guide_draft_stale", ()), action=False)
+_register("state", ("guide_draft_running", ()), action=False)
+_register("state", ("guide_lookup_off", ()), action=False)

@@ -554,3 +554,22 @@ test("the round choice starts on 'choose' and every choice is asked with its con
   await submit();
   assert.deepEqual(posts().map((call) => call.body), [{ choice: "redo" }]);
 });
+
+// --- the export button in the round's head -------------------------------------------------------
+
+test("the round head has the round export button, ready for a round with frozen data", async () => {
+  const { element } = await renderPage("round", { roundId: ROUND.round_id }, { lang: "en" });
+  const head = elements(element, "header").find((node) => hasClass(node, "page-head"));
+  const button = elements(head, "button").find((node) => node.textContent === "Export this round");
+  assert.ok(button, "no export button in the page head");
+  assert.equal(button.disabled, false);
+});
+
+test("a round without frozen data shows a disabled export button and says why", async () => {
+  const pending = FIXTURES["round-pending.json"];
+  const { element } = await renderPage("round", { roundId: pending.round_id }, { lang: "zh" });
+  const head = elements(element, "header").find((node) => hasClass(node, "page-head"));
+  const button = elements(head, "button").find((node) => node.textContent === "导出本轮结果");
+  assert.equal(button.disabled, true);
+  assert.match(head.textContent, /还没有冻结并校验通过的数据/);
+});

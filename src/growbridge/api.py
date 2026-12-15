@@ -62,8 +62,10 @@ def create_app(
     (the three write endpoints answer 403), the registered entry addresses join the trusted
     hosts and allowed origins, and ``workbench`` (see ``workbench.api``) is mounted.
 
-    ``on_shutdown`` runs when the server shuts down, before the bridge stops. uvicorn runs this
-    shutdown before it re-raises SIGTERM or SIGINT, so it is where the runtime must stop."""
+    ``on_shutdown`` runs when the server stops (uvicorn runs the lifespan shutdown on SIGTERM and
+    SIGINT, before it raises the signal again), before the bridge stops: ``serve`` ends an
+    automatic irrigation in flight there, so its pump-off still reaches the device. The bridge
+    stops even when the hook fails."""
     bridge = bridge or Bridge(settings)
     sessions = BrowserSessions()
     allowed = {settings.url, f"http://localhost:{settings.port}"}
@@ -143,11 +145,14 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = (
+        # Every browser enforces every CSP header, so a route's own policy can only tighten this
+        # default: it is always sent, as an added header when the route set one.
+        default_policy = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'self'"
         )
+        response.headers.append("Content-Security-Policy", default_policy)
         return response
 
     web = Path(__file__).parent / "web"

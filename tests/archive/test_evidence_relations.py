@@ -4,7 +4,6 @@ from growbridge.archive.evidence_book import card_statuses
 from growbridge.archive.evidence_ledger import EvidenceOrigin
 from growbridge.archive.evidence_relations import (
     MAX_RELATION_PROPOSALS_PER_TASK,
-    MODEL_RELATION_SOURCE,
     REASON_MAX,
     RelationRefused,
     RelationRequest,
@@ -43,8 +42,11 @@ def record(archive, kind, card, other=None, viewer=None):
     return record_relation(archive, request(kind, card, other), "op", viewer)
 
 
+MODEL = "model:literature"  # the role that proposes, as the caller names it
+
+
 def propose(archive, kind, card, other=None, task="t1", project="P"):
-    return propose_relation(archive, request(kind, card, other), task, project)
+    return propose_relation(archive, request(kind, card, other), task, project, source=MODEL)
 
 
 def refused(call) -> RelationRefused:
@@ -249,12 +251,19 @@ def test_a_proposal_is_pending_and_marked_as_the_models(archive, cards):
     relation = stored.relation
     assert stored.state == "pending"
     assert (relation.source, relation.task_id, relation.proposed_in, relation.project_id) == (
-        MODEL_RELATION_SOURCE,
+        MODEL,
         "t9",
         "P",
         None,
     )
     assert (relation.subject_id, relation.object_id) == ("b", "a")
+
+
+def test_a_proposal_names_a_model_role_as_its_source(archive, cards):
+    with pytest.raises(ValueError):
+        propose_relation(archive, request("supersedes", "b", "a"), "t1", "P", source="operator:x")
+
+    assert archive.ledger.proposed_by("t1") == 0
 
 
 def test_a_recorded_relation_is_confirmed_by_the_operator(archive, cards):

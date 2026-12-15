@@ -2,8 +2,18 @@ import asyncio
 
 import pytest
 
-from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
-from growbridge.ports import Denied, Difference
+from growbridge.archive.models import (
+    ActionRecord,
+    ActionState,
+    Channel,
+    Condition,
+    RightKind,
+    RuleAction,
+    TimedAction,
+)
+from growbridge.planning.validate import validate_run_sheet
+from growbridge.ports import Actor, Denied, Difference, StageEventKind
+from growbridge.sim.fixtures import humidity_rule, make_run_sheet, make_safety
 from growbridge.workflow.permissions import REAUTH_SECONDS
 
 STAGE, CARE, MANUAL = RightKind.STAGE, RightKind.CARE, RightKind.MANUAL
@@ -207,7 +217,7 @@ async def test_stage_paused_to_running_when_readback_is_consistent(world):
 
 async def test_stage_resume_with_differences_is_denied(world):
     await world.running()
-    await world.svc.pause_stage("stage-1", world.op, "check")
+    await world.report(StageEventKind.EXTERNAL_CHANGE)
     world.control.diffs = (Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0),)
     with pytest.raises(Denied) as caught:
         await world.svc.resume_stage("stage-1", world.op)
@@ -454,3 +464,207 @@ async def test_stage_history_records_every_transition_in_order(world):
         ("running", "paused"),
         ("paused", "running"),
     ]
+
+
+# --- a stage starts only against the safety configuration in force (spec 7.4, 7.5) -----------
+
+
+def warm_light():
+    """Light 80 above 30 C: meets the fixture's overheat protection (above 35 C, light 0)."""
+    return humidity_rule(
+        id="warm-light",
+        sensor="temp",
+        unit="C",
+        trigger=Condition(op=">", value=30),
+        recover=Condition(op="<", value=20),
+        action=RuleAction(channel=Channel.LIGHT, level=80),
+        release=None,
+    )
+
+
+async def test_start_refuses_a_sheet_that_contradicts_a_later_safety_configuration(world):
+    world.control.safety_config = None  # no protection when the sheet is designed and approved
+    await world.approved(feedback_rules=(warm_light(),))
+    world.control.safety_config = make_safety(approved_by="op-1", approved_at=2.0)
+
+    with pytest.raises(Denied) as caught:
+        await world.svc.start_stage("stage-1", world.op)
+
+    assert caught.value.code == "safety_conflict"
+    assert "warm-light" in str(caught.value)
+    assert world.state() == "pending_review"
+
+
+# --- handback makes the checks resume_stage makes ----------------------------------------------
+
+
+async def taken_over(world, paused: bool = False) -> int:
+    await world.running()
+    if paused:
+        await world.svc.pause_stage("stage-1", world.op, "check")
+    await world.svc.takeover("stage-1", world.op)
+    return world.svc.stage("stage-1").manual_right
+
+
+async def refused_handback(world, manual: int) -> Denied:
+    """handback is refused and leaves the stage manual, with its manual right still live."""
+    with pytest.raises(Denied) as caught:
+        await world.svc.handback("stage-1", world.op, accept_as_intervention=False)
+    stage = world.svc.stage("stage-1")
+    assert stage.state.value == "manual" and stage.manual_right == manual
+    assert manual in world.control.live(MANUAL)
+    assert (manual, "handback") not in world.control.handovers
+    return caught.value
+
+
+async def test_handback_refuses_a_stage_whose_approval_is_no_longer_valid(world):
+    manual = await taken_over(world, paused=True)
+    world.control.capability_version = "caps-2"
+
+    denied = await refused_handback(world, manual)
+
+    assert (denied.code, denied.reason) == ("approval_invalid", "capabilities_changed")
+    await world.svc.stop_stage("stage-1", world.op)
+    assert world.state() == "stopped"
+
+
+# --- renewing an approval after a capability change (design 2026-12-01-renew-approval) ----------
+
+
+def renewed(world) -> list:
+    return [a for a in world.svc.approvals("stage-1") if a.capability_version == "caps-2"]
+
+
+async def test_handback_renews_an_approval_voided_only_by_a_capability_change(world):
+    manual = await taken_over(world, paused=True)
+    first = world.svc.approvals("stage-1")[-1]
+    world.control.capability_version = "caps-2"
+
+    refusals = [await refused_handback(world, manual) for _ in range(2)]
+    runtime, _ = await world.svc.handback(
+        "stage-1", world.op, accept_as_intervention=False, renew_approval=True
+    )
+
+    assert [(d.reason, d.params.get("renewable")) for d in refusals] == [
+        ("capabilities_changed", True),
+        ("capabilities_changed", True),
+    ]
+    assert runtime.state.value == "running"
+    *earlier, last = world.svc.approvals("stage-1")
+    assert last.capability_version == "caps-2" and last.voided_at is None
+    assert last.run_sheet_digest == first.run_sheet_digest
+    assert all(a.voided_at is not None for a in earlier)
+    rows = [row for row in world.svc.history("stage-1") if row["event"] == "handback"]
+    assert rows[-1]["detail"]["renewed_approval"] == {"from": "caps-1", "to": "caps-2"}
+
+
+async def test_resume_renews_a_paused_stage(world):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    world.control.capability_version = "caps-2"
+
+    runtime = await world.svc.resume_stage("stage-1", world.op, renew_approval=True)
+
+    assert runtime.state.value == "running"
+    assert len(renewed(world)) == 1
+
+
+async def test_a_sheet_below_a_newly_stated_controller_minimum_is_not_renewed(world):
+    """Design 2026-12-07-exhaust-minimum: the sheet runs the exhaust at 30, under a minimum of 35
+    stated after the approval, so the sheet now has a blocking finding and is not renewed."""
+    vent = TimedAction(id="vent", channel=Channel.EXHAUST, at="08:00", level=30)
+    fields = {"timed_actions": (*make_run_sheet().timed_actions, vent)}
+    await world.running(**fields)
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    world.svc.validate = lambda sheet: validate_run_sheet(sheet, world.control.capabilities())
+    world.control.capability_version = "caps-2"
+    world.control.min_running_levels = {Channel.EXHAUST: 35}
+    blocking = [f.code for f in world.svc.validate(world.sheet("stage-1", **fields)) if f.blocking]
+    assert set(blocking) == {"level_below_minimum"}  # nothing else blocks the renewal
+
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op, renew_approval=True)
+
+    assert (caught.value.reason, caught.value.params.get("renewable")) == (
+        "capabilities_changed",
+        False,
+    )
+    assert world.state() == "paused" and renewed(world) == []
+
+
+async def test_renewal_needs_a_recent_reauthentication(world):
+    await taken_over(world, paused=True)
+    world.control.capability_version = "caps-2"
+    stale = Actor(kind="operator", id="op-1", reauth_at=None)
+
+    with pytest.raises(Denied) as caught:
+        await world.svc.handback(
+            "stage-1", stale, accept_as_intervention=False, renew_approval=True
+        )
+
+    assert caught.value.reason == "reauth_required"
+    assert world.state() == "manual" and renewed(world) == []
+
+
+async def test_a_refused_resume_leaves_no_new_approval(world):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    world.control.capability_version = "caps-2"
+    world.control.diffs = (Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0),)
+
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op, renew_approval=True)
+
+    assert caught.value.reason == "device_differs_from_run_sheet"
+    assert world.state() == "paused" and renewed(world) == []
+
+
+async def test_a_recovery_change_is_not_renewable(world):
+    await taken_over(world, paused=True)
+    world.control.capability_version = "caps-2"
+    world.control.recovery += 1
+
+    assert world.svc.renewable_approval("stage-1") is None
+    with pytest.raises(Denied) as caught:
+        await world.svc.handback(
+            "stage-1", world.op, accept_as_intervention=False, renew_approval=True
+        )
+
+    assert caught.value.code == "approval_invalid" and not caught.value.params.get("renewable")
+    assert renewed(world) == []
+
+
+async def test_a_stage_with_a_valid_approval_is_not_renewable(world):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "check")
+
+    assert world.svc.renewable_approval("stage-1") is None
+
+
+async def test_handback_refuses_while_the_pump_interlock_is_set(world):
+    manual = await taken_over(world)
+    world.control.interlock = True
+
+    denied = await refused_handback(world, manual)
+
+    assert denied.reason == "pump_unconfirmed"
+
+
+async def test_handback_refuses_with_unsettled_actions(world):
+    manual = await taken_over(world)
+    world.control.unsettled = (
+        ActionRecord(
+            request_id="r-1",
+            state=ActionState.UNKNOWN,
+            channel=Channel.LIGHT,
+            planned_level=60,
+            right_number=1,
+            right_kind=RightKind.STAGE,
+            trigger="light-on",
+            created_at=world.clock.now(),
+        ),
+    )
+
+    denied = await refused_handback(world, manual)
+
+    assert denied.reason == "unsettled_actions"

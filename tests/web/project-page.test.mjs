@@ -168,6 +168,37 @@ test("the task table names the owner role", async () => {
   assert.deepEqual(owners, PROJECT.tasks.map((task) => zh[`chat.role.${task.owner_role}`] ?? "missing"));
 });
 
+const DEADLINE = 1_800_000_000;
+const WAIT = { task_id: "task_lit", owner_role: "literature", state: "in_progress", deadline: DEADLINE };
+
+function waitingCells(element) {
+  const tasks = elements(sectionTitled(element, "目标与任务"), "table")[0];
+  return elements(tasks, "tr").slice(1).map((tr) => elements(tr, "td")[3]);
+}
+
+test("the task table shows what a task waits for", async () => {
+  const [first, ...rest] = PROJECT.tasks;
+  const project = { ...PROJECT, tasks: [{ ...first, waiting_for: [WAIT] }, ...rest] };
+  const { element } = await renderPage("project", PARAMS, { lang: "zh", fixtures: { "project.json": project } });
+  const [waiting, ...others] = waitingCells(element);
+  const text = visibleText(waiting);
+  assert.ok(text.includes(zh["chat.role.literature"]), text);
+  assert.ok(text.includes(zh["state.in_progress"]), text);
+  assert.ok(text.includes("交给人"), text);
+  assert.ok(visibleTextIncludingDetails(waiting).includes("task_lit"));
+  assert.ok(others.length > 0 && others.every((cell) => visibleText(cell).trim() === "—"));
+});
+
+test("a dependency with no task shows its id", async () => {
+  const [first, ...rest] = PROJECT.tasks;
+  const gone = { task_id: "task_gone", owner_role: null, state: null, deadline: null };
+  const project = { ...PROJECT, tasks: [{ ...first, waiting_for: [gone] }, ...rest] };
+  const { element } = await renderPage("project", PARAMS, { lang: "en", fixtures: { "project.json": project } });
+  const tasks = elements(sectionTitled(element, en["project.goals.title"]), "table")[0];
+  const cell = elements(elements(tasks, "tr")[1], "td")[3];
+  assert.ok(visibleTextIncludingDetails(cell).includes("task_gone"));
+});
+
 test("budget numbers carry no float noise", () => {
   const ctx = testCtx({ lang: "zh" });
   const view = budgetView(ctx, { budget: { calls_left: 1234, cost_left: 1.8300000000000001 } });
@@ -296,4 +327,27 @@ test("every new save notice exists in both languages", () => {
   assert.equal(zh["analysis.frozen"], "已锁定分析脚本");
   assert.equal(zh["analysis.ran"], "已运行确认性分析");
   assert.equal(zh["round.aborted"], "已中止本轮");
+});
+
+// --- the export buttons -------------------------------------------------------------------------
+
+test("the project head has the project export button and each round row its own", async () => {
+  const { element } = await renderPage("project", PARAMS, { lang: "en" });
+  const head = elements(element, "header").find((node) => hasClass(node, "page-head"));
+  const button = elements(head, "button").find((node) => node.textContent === "Export the whole project");
+  assert.ok(button, "no export button in the page head");
+  assert.equal(button.disabled, false);
+  const rounds = sectionTitled(element, en["project.rounds.title"]);
+  assert.ok(elements(rounds, "th").some((th) => th.textContent === "Export"));
+  const rowButtons = elements(rounds, "button").filter((node) => node.getAttribute("aria-label") === "Export round");
+  assert.equal(rowButtons.length, PROJECT.rounds.length);
+});
+
+test("a project with nothing frozen shows a disabled project button and says why", async () => {
+  const fixtures = { "project.json": { ...PROJECT, export_ready: false } };
+  const { element } = await renderPage("project", PARAMS, { lang: "zh", fixtures });
+  const head = elements(element, "header").find((node) => hasClass(node, "page-head"));
+  const button = elements(head, "button").find((node) => node.textContent === "导出整个项目");
+  assert.equal(button.disabled, true);
+  assert.match(head.textContent, /这个项目还没有任何一轮/);
 });

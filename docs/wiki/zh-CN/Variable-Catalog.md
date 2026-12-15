@@ -27,9 +27,41 @@
 
 追加之后，把新版本的摘要和新条目的摘要加进锁文件。失败的锁测试会打印出要加的确切行。定义字段被改动，或已发布版本的文件不同，同样会让这些测试失败。
 
+## 本地条目与并入
+
+管理员可以在运行时确认一个本地条目（目录提案）。已确认的条目存在部署的 `workflow.sqlite3` 里那份只追加的账本中，确认即生效：部署使用的目录就是打包目录加上已确认且未撤回的本地条目。训练数据集导出会在 `variables.csv` 的 `local` 列里标出它们。
+
+本地条目可能与打包目录冲突，例如后来的发布用另一种定义加入了同一个 ID，或者别名与该 ID 相同。这时在该部署上仍以本地条目为准，冲突会作为冲突报告出来。如果本地条目和目录根本不再相容（会违反目录规则），它就被排除在目录之外，不生效。“目录”页把这两种情况都显示为冲突，写明条目是否仍生效，并在技术详情里给出两边的定义摘要。与打包目录里同名条目完全相同的本地条目视为已发布：合并时会跳过它。
+
+要发布本地条目，在持有数据库的机器上运行 `growbridge catalog fold --vocab-dir src/growbridge/vocab`。它把还不在 `catalog.toml` 里的条目追加进去，把 `version` 加一并更新 `catalog.lock.json`，写入前先按目录和锁的规则检查结果。ID 或别名相同但定义不同的条目会被跳过并点名，命令以退出码 1 结束。提交之前不要改已并入条目的定义字段；标签和 refs 可以改。见 [命令行参考](CLI-Reference.md)。
+
 ## 别名只是设备键
 
 只有 sensor 条目有别名，它们就是设备自己的传感器键：`temp`、`humi`、`vpd`、`co2`、`ppfd`、`tempSoil`。别名让桥接的读数能解析到标准 ID。协议或测量必须使用标准 ID；在那里写别名会被拒绝，提示里会给出标准 ID。
+
+## applies：设备怎么施加一个因子
+
+`factor` 条目可以带 `applies = { channel = ..., measure = ... }`，写明由哪个设备通道（`light`、`exhaust`、`fan`、`pump`）、以什么方式施加它。有两种方式：
+
+- `level`：通道保持在某个档位；条目的物理量要是 `level`，单位要是 `%`。
+- `daily_hours`：通道每天运行若干小时；条目的物理量要是 `duration`，单位要是 `h/d`，`min` 和 `max` 必须在 0 到 24 之内。
+
+只有 factor 条目能带 `applies`。它是定义字段：改它会改变条目的定义摘要，所以按只追加规则，已有条目不能事后加上或改动它。没有 `applies` 的条目转储和摘要都和以前完全一样。规则会报 `applies_not_factor`、`applies_quantity`、`applies_unit`、`applies_range`。
+
+下面只是例子，不在随包目录里：
+
+```toml
+[[variable]]
+id = "photoperiod"
+kind = "factor"
+label_en = "Photoperiod"
+label_zh = "光周期"
+quantity = "duration"
+unit = "h/d"
+min = 0
+max = 24
+applies = { channel = "light", measure = "daily_hours" }
+```
 
 ## 本体术语
 
@@ -48,6 +80,18 @@
 
 目录第 2 版（2026-11-19）带上了第一批确认过的术语：`air_temperature`、`air_relative_humidity`、`co2_concentration`、`photosynthetic_photon_flux_density`、`soil_temperature` 和 `light` 有 `refs`，`Cel`、`%`、`[ppm]` 和 `umol/m2/s` 有 UO 术语。`vapour_pressure_deficit`、`canopy_area_growth`、`kPa` 和 `cm2/d` 没有，因为已知前缀里没有合适的术语。`light` 的术语 `PECO:0007224` light intensity exposure 只说明处理的类型：它的层级是灯具最大输出的百分比，不能和其他来源的光照层级相比。候选术语、出处和每条的取舍理由见 [`docs/superpowers/notes/2026-11-18-ontology-candidates.md`](../../superpowers/notes/2026-11-18-ontology-candidates.md)。
 
+### 设计与局限
+
+**只存 CURIE，没有本体文件。** 这些术语的用途是让导出能和其他来源的数据合并。为此只需要每个变量和单位有一个共享的全局 IRI，别的都不需要：导出不用类层级，也不做推理。所以仓库里没有任何本体文件（OWL 或其他格式），也没有代码去下载本体。目录只存 CURIE，[`vocab/curie.py`](../../../src/growbridge/vocab/curie.py) 给每个前缀一个 IRI 基址。两类基址的形式不同。六个 OBO 前缀展开为 `http://purl.obolibrary.org/obo/<PREFIX>_`，所以 `ENVO:09200001` 变成 `http://purl.obolibrary.org/obo/ENVO_09200001`。Crop Ontology 前缀展开为 `https://cropontology.org/rdf/CO_<数字>:`，所以 IRI 里保留整个 CURIE。
+
+**为什么确认要这么严。** 带有同一个术语的两个来源会被当作同一个量，所以错的术语比没有术语更糟：它会让两个不同的量看起来是同一个。因此术语只能由研究者确认，没有合适术语的条目留空（见候选术语说明的 [Purpose](../../superpowers/notes/2026-11-18-ontology-candidates.md#purpose)）。
+
+**术语没有固定到本体的某个发布版本。** 目录不记录本体版本，而本体以后可能改掉某个术语的标签，或把它标为废弃。每个确认过的术语是否存在、标签是否与候选术语说明一致、是否未被废弃，只在 2026-11-19 用 OLS4 查过一次；当时读的版本见 [Ontology versions used](../../superpowers/notes/2026-11-18-ontology-candidates.md#ontology-versions-used)。[`tests/vocab/test_vocab_refs.py`](../../../tests/vocab/test_vocab_refs.py) 固定的是打包目录带哪些 CURIE，不检查它们在上游的状态。下次修改目录时，以及发布数据集之前，要在 OLS 上把每个术语重新查一遍。
+
+**有一个单位术语只在一个条件下成立。** `[unit_refs]` 映射的是单位代码，不是条目，所以用这个单位的每个条目都得到同一个术语。`umol/m2/s` 映射到 `UO:0000160`（microeinstein per square meter per second），这是光子单位；而 UCUM 的 `umol/m2/s` 可以计任何物质。只要 `photosynthetic_photon_flux_density` 仍是唯一用这个单位的条目，这个映射就是对的。在另一个条目（例如 CO2 同化速率）用上 `umol/m2/s` 之前，要重新审视它（[Decisions (2026-11-19)](../../superpowers/notes/2026-11-18-ontology-candidates.md#decisions-2026-11-19)）。
+
+**扩大前缀列表要改代码**，不是改目录。在 `vocab/curie.py` 的 `PREFIXES` 里加上前缀和它的 IRI 基址（Crop Ontology 带编号的前缀则由那里的 `CO_` 模式匹配），在 `tests/vocab/test_vocab_refs.py` 已有测试旁边加测试，验证带新前缀的 CURIE 能加载并得到正确的基址，再把前缀加进上面的列表。之后，带新前缀的每个术语同样要经过确认。候选术语说明为这个决定保留了当前前缀之外的本体中的术语，其中包括为 `vapour_pressure_deficit` 找到的最合适的术语，即 Common Greenhouse Ontology 的 VPD：见 [Outside the allowed prefixes](../../superpowers/notes/2026-11-18-ontology-candidates.md#outside-the-allowed-prefixes)。
+
 ## 保存协议之前先声明变量
 
 研究协议必须声明 `variables`，即目录 ID 的列表。出现以下情况时，保存会被 422 `param` 拒绝，并列出每一个问题：
@@ -57,13 +101,13 @@
 - 主要终点不在已声明的变量里，或不是人工变量（它只从人工测量中分析）；
 - 某个处理的因子键不是目录里的因子 ID。
 
-所以，新实验用到的变量必须先进入目录，才能保存它的协议。缺少时，先把它加进目录（只追加、新版本、更新锁文件）。
+所以，新实验用到的变量必须先进入目录，才能保存它的协议。缺少某个人工测量变量时，可以在引导的测量缺口处或“目录”页提议一个条目；管理员确认后，它立即进入本部署的目录（见[用引导建立研究](Guided-Setup.md)）。要让所有部署都有这个条目，就把它加进随包目录（只追加、新版本、更新锁文件），比如用 `growbridge catalog fold`。
 
 ## 它在下游管什么
 
 - **测量。** 人工测量只能使用该实验的协议所声明的变量，单位必须是该变量的单位，数值必须在范围内。见[运行一轮研究](Run-a-Research-Round.md#记录一次测量)。
 - **留出集。** 结局名称通过目录解析；目录无法解析的名称按留出的结局处理。见[科研方法](Research-Methodology.md#预测模型与留出数据)。
-- **训练数据集。** 导出把目录的条目、术语和单位写进 `variables.csv`，把目录的 `version` 写进 `croissant.json`。
+- **训练数据集。** 导出把目录的条目、术语和单位写进 `variables.csv`（其中的 `local` 列标出只存在于本地的条目），把目录的 `version` 写进 `croissant.json`。
 - **快照。** 每个数据快照包含 `catalog.json`，记录目录的 `version`、`digest`、数据用到的 `variables`，以及 `unresolved` 的名称。
 
 ## 另见

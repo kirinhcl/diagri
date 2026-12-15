@@ -3,14 +3,18 @@
 from collections.abc import Iterator, Mapping
 
 from growbridge.archive.models import (
+    LEVEL_RANGES,
     Channel,
     Condition,
     EvidenceCard,
     FeedbackRule,
     ManualTask,
     Ownership,
+    ProtectionRule,
+    RuleAction,
     RunSheet,
     SafetyConfig,
+    below_minimum,
 )
 from growbridge.planning.findings import block as _block
 from growbridge.planning.findings import hint as _hint
@@ -71,21 +75,29 @@ def _check_actions(
                     source=source,
                 )
             )
-        span = caps.level_ranges.get(channel)
-        if span is not None and not span[0] <= level <= span[1]:
-            findings.append(
-                _block(
-                    "level_range",
-                    f"{label} level {level} is outside the device range",
-                    source_kind=kind,
-                    source=source,
-                    channel=channel.value,
-                    level=level,
-                    min=span[0],
-                    max=span[1],
-                )
-            )
+        findings.extend(_level_findings(kind, source, channel, level, caps))
     return findings
+
+
+def _level_findings(
+    kind: str, source: str, channel: Channel, level: int, caps: Capabilities
+) -> list[Finding]:
+    """A level outside the device range, or running under the controller's minimum (design
+    2026-12-07-exhaust-minimum: the controller would run the channel at its minimum instead)."""
+    label = source_text(kind, source)
+    where = {"source_kind": kind, "source": source, "channel": channel.value, "level": level}
+    low, high = caps.level_ranges.get(channel, LEVEL_RANGES[channel])
+    if not low <= level <= high:
+        message = f"{label} level {level} is outside the device range"
+        return [_block("level_range", message, **where, min=low, max=high)]
+    minimum = caps.min_running_levels.get(channel, 0)
+    if below_minimum(level, minimum):
+        message = (
+            f"{label} sets {channel.value} to {level}, but the controller runs it only from "
+            f"{minimum}: use 0 (off) or {minimum} to {high}"
+        )
+        return [_block("level_below_minimum", message, **where, min=minimum, max=high)]
+    return []
 
 
 def _check_pump_ownership(sheet: RunSheet) -> list[Finding]:
@@ -204,30 +216,52 @@ def _can_overlap(first: Condition, second: Condition) -> bool:
     return lower[0] < upper[0] or (lower[0] == upper[0] and lower[1] and upper[1])
 
 
-def _check_safety_conflicts(sheet: RunSheet, safety: SafetyConfig | None) -> list[Finding]:
-    findings = []
-    for rule in sheet.feedback_rules:
-        for protection in _protections(safety):
-            clash = (
-                rule.sensor == protection.sensor
-                and rule.action.channel is protection.action.channel
-                and rule.action.level != protection.action.level
-                and _can_overlap(rule.trigger, protection.trigger)
-            )
-            if clash:
-                findings.append(
-                    _block(
-                        "safety_conflict",
-                        f"rule {rule.id} can ask {rule.action.channel.value}={rule.action.level} "
-                        f"while protection {protection.id} asks {protection.action.level}",
-                        rule=rule.id,
-                        protection=protection.id,
-                        channel=rule.action.channel.value,
-                        level=rule.action.level,
-                        protection_level=protection.action.level,
-                    )
-                )
-    return findings
+def _moves(rule: FeedbackRule) -> Iterator[tuple[bool, Condition, RuleAction]]:
+    """(is it the release, the condition the reading meets, what the rule writes): the action
+    when the trigger holds, the release (if any) when the recovery holds."""
+    yield False, rule.trigger, rule.action
+    if rule.release is not None:
+        yield True, rule.recover, rule.release
+
+
+def _clash(condition: Condition, action: RuleAction, protection: ProtectionRule) -> bool:
+    return (
+        action.channel is protection.action.channel
+        and action.level != protection.action.level
+        and _can_overlap(condition, protection.trigger)
+    )
+
+
+def _contradiction(
+    rule: FeedbackRule, protection: ProtectionRule, release: bool, action: RuleAction
+) -> Finding:
+    params = {
+        "rule": rule.id,
+        "protection": protection.id,
+        "channel": action.channel.value,
+        "level": action.level,
+        "protection_level": protection.action.level,
+    }
+    move = f"{action.channel.value}={action.level} while protection {protection.id} asks"
+    if release:
+        message = f"rule {rule.id} can release {move} {protection.action.level}"
+        return _block("safety_conflict", message, variant="release", **params)
+    message = f"rule {rule.id} can ask {move} {protection.action.level}"
+    return _block("safety_conflict", message, **params)
+
+
+def safety_contradictions(sheet: RunSheet, safety: SafetyConfig | None) -> tuple[Finding, ...]:
+    """Feedback rules that contradict a protection rule on the same reading (spec 7.4): the
+    rule can write another level to the protection's channel while the protection's trigger
+    can hold. Rules on other sensors are left to the executor, where protection wins."""
+    return tuple(
+        _contradiction(rule, protection, release, action)
+        for rule in sheet.feedback_rules
+        for protection in _protections(safety)
+        if rule.sensor == protection.sensor
+        for release, condition, action in _moves(rule)
+        if _clash(condition, action, protection)
+    )
 
 
 def _check_rule_timing(sheet: RunSheet, safety: SafetyConfig | None) -> list[Finding]:
@@ -330,6 +364,16 @@ def _manual_hint(task: ManualTask) -> Finding:
     text = f"manual {task.kind} {task.id} needs the user at {task.at}"
     if task.seconds is None:
         return _hint("manual_task", text, task_kind=task.kind, task_id=task.id, at_local=task.at)
+    if task.automatic:
+        return _hint(
+            "manual_task",
+            f"automatic irrigation {task.id} at {task.at}: the host starts a "
+            f"{task.seconds:g} s pump run itself",
+            variant="automatic_irrigation",
+            task_id=task.id,
+            at_local=task.at,
+            seconds=task.seconds,
+        )
     text += f": an on-site operator starts a {task.seconds:g} s pump run from the stage page"
     return _hint(
         "manual_task",
@@ -354,7 +398,7 @@ def validate_run_sheet(
         *_check_sensors(run_sheet, capabilities, safety),
         *_check_humidity(run_sheet, catalog),
         *_check_rule_conflicts(run_sheet),
-        *_check_safety_conflicts(run_sheet, safety),
+        *safety_contradictions(run_sheet, safety),
         *_check_numbers(run_sheet, safety),
         *_hints(run_sheet),
     )

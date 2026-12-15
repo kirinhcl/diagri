@@ -53,9 +53,15 @@ const ROUTES = [
   [/^\/evidence$/, () => "evidence.json"],
   [/^\/evidence\/relations$/, () => "evidence-relations.json"],
   [/^\/compute$/, () => "compute.json"],
+  [/^\/catalog$/, () => "catalog-page.json"],
   [/^\/greenhouses$/, () => "greenhouses.json"],
+  [/^\/greenhouses\/[^/]+\/tests$/, () => "greenhouse-tests.json"],
+  [/^\/greenhouses\/[^/]+\/devices$/, () => "greenhouse-devices.json"],
   [/^\/admin\/operators$/, () => "admin-operators.json"],
   [/^\/admin\/locks$/, () => "admin-locks.json"],
+  [/^\/guide\/sessions\/[^/]+$/, () => "guide-session.json"],
+  [/^\/guide\/sessions\/[^/]+\/review$/, () => "guide-review.json"],
+  [/^\/guide\/sessions\/[^/]+\/steps\/([a-z]+)$/, ([step]) => `guide-options-${step}.json`],
 ];
 
 function stageFixture(id, part, pending) {
@@ -82,6 +88,7 @@ function fixtureFor(path, pending) {
 }
 
 // `answers` maps a POST path to a function giving its answer (or throwing a refusal); others get {}.
+// A key "GET <path>" (no query string) does the same for a read, before any fixture.
 function fakeApi(files, answers = {}) {
   const pending = {
     round: files["round-pending.json"]?.round_id,
@@ -90,6 +97,11 @@ function fakeApi(files, answers = {}) {
   };
   const calls = [];
   const get = async (path) => {
+    const read = answers[`GET ${String(path).split("?")[0]}`];
+    if (typeof read === "function") {
+      calls.push({ method: "GET", path, fixture: null });
+      return read();
+    }
     const name = fixtureFor(path, pending);
     const found = name !== null && Object.hasOwn(files, name) && files[name] !== null;
     calls.push({ method: "GET", path, fixture: found ? name : null });
@@ -119,9 +131,11 @@ export function testCtx(options = {}) {
   if (typeof document === "undefined") installFakeDom();
   const files = { ...FIXTURES, ...fixtures };
   const crumbs = [];
+  const hashes = [];
   return {
     api: fakeApi(files, answers),
     crumbs,
+    hashes,
     t: makeT(lang),
     lang,
     me: meWith(files["me.json"], options),
@@ -129,6 +143,7 @@ export function testCtx(options = {}) {
     navigate: () => {},
     notify: () => {},
     reload: () => {},
+    replaceHash: (href) => hashes.push(href),
     setLang: () => {},
     setBreadcrumbs: (items) => crumbs.splice(0, crumbs.length, ...items),
     setCounts: () => {},
@@ -143,5 +158,5 @@ export async function renderPage(page, params = {}, options = {}) {
   const module = await import(new URL(`${page}.js`, PAGE_DIR).href);
   const result = await module.render(ctx, params);
   if (!result || !result.element) throw new Error(`${page}: render returned no element`);
-  return { element: result.element, ctx, refresh: result.refresh };
+  return { element: result.element, ctx, refresh: result.refresh, pollSeconds: result.pollSeconds };
 }

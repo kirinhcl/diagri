@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from workbench_support import SECRET, Bench
 
+from growbridge.sim.fixtures import HIGH_LIGHT, light_day
 from growbridge.workbench.api import runtime_json
 
 STAGE_ACTIONS = ("approve", "start", "pause", "resume", "stop", "takeover", "handback")
@@ -119,6 +120,48 @@ def test_takeover_needs_a_recent_reauthentication(bench, operator):
 
     assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
     assert bench.state() == "running"
+
+
+def paused_with_new_capabilities(bench, client) -> None:
+    running(bench, client)
+    assert act(bench, client, "pause", body={"reason": "outlet"}).status_code == 200
+    bench.control.capability_version = "caps-2"
+
+
+def test_the_review_says_a_paused_stage_can_be_renewed(bench, operator):
+    running(bench, operator)
+    assert act(bench, operator, "pause", body={"reason": "outlet"}).status_code == 200
+    before = operator.get("/wb/stages/stage-1/run-sheet").json()["renewable"]
+    bench.control.capability_version = "caps-2"
+
+    renewable = operator.get("/wb/stages/stage-1/run-sheet").json()["renewable"]
+
+    assert before is None
+    assert renewable["capability_version_then"] == "caps-1"
+    assert renewable["capability_version_now"] == "caps-2"
+    assert set(renewable) >= {"approved_at", "light_power_outlet"}
+
+
+def test_resume_with_renew_approval_runs_the_stage(bench, operator):
+    paused_with_new_capabilities(bench, operator)
+
+    refused = act(bench, operator, "resume")
+    resumed = act(bench, operator, "resume", body={"renew_approval": True})
+
+    assert refused.status_code == 403 and detail(refused)["reason"] == "capabilities_changed"
+    assert detail(refused)["params"]["renewable"] is True
+    assert resumed.status_code == 200 and resumed.json()["state"] == "running"
+
+
+def test_handback_with_renew_approval_runs_the_stage(bench, operator):
+    running(bench, operator)
+    assert act(bench, operator, "takeover").status_code == 200
+    bench.control.capability_version = "caps-2"
+
+    body = {"accept_as_intervention": False, "renew_approval": True}
+    back = act(bench, operator, "handback", body=body)
+
+    assert back.status_code == 200 and back.json()["stage"]["state"] == "running"
 
 
 def test_resume_needs_a_recent_reauthentication(bench, operator):
@@ -248,6 +291,20 @@ def test_a_draft_that_skips_the_rounds_treatment_is_not_saved(checked_bench):
     found = [(item["code"], item["blocking"]) for item in response.json()["findings"]]
     assert response.status_code == 200 and ("treatment_not_applied", True) in found
     assert checked_bench.workflow.store.find_stage("stage-1") is None
+
+
+def test_the_review_says_no_measurement_task_records_the_hand_measured_variable(checked_bench):
+    checked_bench.operators.add("alice", SECRET)
+    assert checked_bench.login(checked_bench.lan).status_code == 200
+    round_id = checked_bench.seed_round()  # all three variables are "manual" in TEST_CATALOG
+    treated = checked_bench.sheet().model_copy(update={"timed_actions": light_day(HIGH_LIGHT)})
+    checked_bench.workflow.submit_run_sheet(round_id, treated, checked_bench.designer)
+
+    review = checked_bench.lan.get("/wb/stages/stage-1/run-sheet").json()
+
+    (hint,) = [item for item in review["findings"] if item["code"] == "measurement_task_missing"]
+    assert hint["blocking"] is False and review["blocking"] is False
+    assert hint["params"]["variable_ids"] == ["canopy_area_growth", "height", "yield_g"]
 
 
 def test_a_model_role_other_than_the_planner_may_not_file_a_draft(bench):

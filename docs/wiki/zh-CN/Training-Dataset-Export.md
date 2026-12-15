@@ -33,6 +33,12 @@
 
 CSV 文件是给机器读的训练数据，原样写出，不做任何转义。操作员录入的文本（`plant_id`、`batch`、`position` 等）没有针对表格公式做处理，以 `=`、`+`、`-` 或 `@` 开头的单元格可能被当成公式执行。不要用表格软件直接打开这些文件。用代码读取，或者导入表格软件时把每一列都设为文本。
 
+工作台的结果导出在 `spreadsheet/` 文件夹里放了每张表现成的安全副本：以 `=`、`+`、`-`、`@`、制表符或回车开头的文字单元格前面加一个 `'`，数字和时间列保持原样，每个文件开头带 UTF-8 字节顺序标记，Excel 能正确显示中文。
+
+## 命令和工作台导出的区别
+
+工作台的导出按钮（[运行一轮研究](Run-a-Research-Round.md#导出结果)）把同样的表格放进压缩包，这一轮冻结过的每个阶段一个文件夹，使用同一个化名密钥和同样的留出过滤，所以 CSV 文件逐字节相同。有两点不同。命令会拒绝作物信息不完整的方案，并且要求 `--licence` 和 `--creator`，因为它的输出是用来发布的。压缩包不是发布：它的 `croissant.json` 以项目为创建者，许可写的是 "Not released: internal export from DiAGRI"；作物信息不完整时只少放 `croissant.json`，表格照常导出。数据里会包含留出结果的轮次，压缩包整轮拒绝导出，而命令是把这些行去掉并计数。
+
 ## 各张表
 
 列的类型是 `Text`、`Float`、`Integer`、`Boolean`（`true` 或 `false`）和 `DateTime`。值为空，或浮点数不是有限数时，字段为空。
@@ -88,6 +94,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 | `min`、`max` | 以 `unit_ucum` 计的合理范围；没有界限时为空。 |
 | `refs` | 以空格分隔的本体术语 CURIE；确认前为空。 |
 | `mapped` | `refs` 里至少有一个术语时为真。 |
+| `local` | 该变量只定义在本部署的本地目录里、不在已发布的 `catalog.toml` 中时为真。 |
 
 未映射的变量照常导出，`mapped=false`，并计入 `unmapped_variables`。术语由研究者逐条确认后填入，见[变量目录](Variable-Catalog.md#本体术语)。
 
@@ -105,7 +112,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 ### `actions.csv` 和 `interventions.csv`
 
-`actions.csv`：`request_id`、`channel`、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
+`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
 
 `interventions.csv`：`id`、`time`、`stage_id`、`kind`、`detail`（系统记录的内容，JSON，键有序）和 `operator`。
 
@@ -142,7 +149,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 - **文件。** 每个 CSV 一个 `FileObject`，带它的 SHA-256；每张表一个 `RecordSet`，每列一个 `Field`，带类型和描述。
 - **引用。** 只有 `variable_id` 列带 Croissant 的 `references`，指向 `variables.csv`（`variable_id` 是它的键）。`treatment_id` 和 `unit` 改在字段描述里写明来源：`treatments.csv` 每个处理每个因子一行，`units.csv` 的键是 `round` 和 `unit` 合起来，按其中任何一个连接都会让记录成倍增加。
 - **溯源。** `prov:wasDerivedFrom` 指向快照和它清单的 SHA-256；`prov:wasGeneratedBy` 写明 `growbridge`、它的版本和命令名。
-- **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`，以及 `corrected_after_freeze_ids`。
+- **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`、`current_catalog_digest`（导出所用目录的摘要，包含已确认的本地条目）、`local_variable_ids`（`variables.csv` 里 `local=true` 的行的 JSON 列表，没有时为 `[]`），以及 `corrected_after_freeze_ids`。
 
 | 计数 | 含义 |
 | --- | --- |

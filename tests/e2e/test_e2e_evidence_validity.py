@@ -1,9 +1,9 @@
 """Evidence stops being valid, end to end (evidence-validity design 2026-11-19, section 7).
 
-A feedback rule cites a handbook card. A planner proposes that a paper supersedes it; the operator
-confirms over HTTP. From then on a submission citing the handbook card is blocked with a pointer
-to the paper, a stage that already runs on it carries on and the daily report names it, and a
-round card whose snapshot is corrected later blocks the sheets that cite it.
+A feedback rule cites a handbook card. The literature agent proposes that a paper supersedes it;
+the operator confirms over HTTP. From then on a submission citing the handbook card is blocked
+with a pointer to the paper, a stage that already runs on it carries on and the daily report names
+it, and a round card whose snapshot is corrected later blocks the sheets that cite it.
 """
 
 import json
@@ -156,9 +156,10 @@ async def _a_stage_runs_citing_the_handbook(world, runtime, model) -> str:
     return running
 
 
-async def _the_planner_proposes(runtime, client, running: str) -> dict:
-    """Step 2a: the planner proposes that the paper supersedes the handbook card; it waits."""
-    runtime.tasks.create(task(running, "planner", "ev-rel"))
+async def _the_literature_agent_proposes(runtime, client, running: str) -> dict:
+    """Step 2a: the literature agent proposes that the paper supersedes the handbook card (before
+    it reads any source: a web read takes the relation tool away); it waits."""
+    runtime.tasks.create(task(running, "literature", "ev-rel"))
     proposal = call(
         "propose_evidence_relation",
         task_id="task-ev-rel",
@@ -248,7 +249,7 @@ async def test_a_superseded_card_blocks_new_sheets_and_a_corrected_round_card_do
     add_card(runtime, "paper-p", "paper", "light above 500 umol is needed")
 
     running = await _a_stage_runs_citing_the_handbook(world, runtime, model)  # 1
-    pending = await _the_planner_proposes(runtime, client, running)  # 2
+    pending = await _the_literature_agent_proposes(runtime, client, running)  # 2
     other_round = await _nothing_changes_until_the_operator_confirms(
         world, runtime, client, pending, model
     )

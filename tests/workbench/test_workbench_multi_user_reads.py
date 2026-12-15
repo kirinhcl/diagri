@@ -7,6 +7,8 @@ from workbench_support import Bench
 
 from growbridge.workbench.visibility import READ_RULES
 
+NOTHING_YET = ("/report", "/export")  # answered 409 until a report or a snapshot exists
+
 
 @pytest.fixture
 def world(tmp_path):
@@ -34,12 +36,17 @@ def paths(bench: Bench) -> dict[str, list[str]]:
         "project": [
             f"/wb/projects/{project}",
             f"/wb/projects/{project}/conversation",
+            f"/wb/projects/{project}/export",
             f"/wb/holdouts?project_id={project}",
             f"/wb/protocols/protocol-1/analysis?project_id={project}",
             "/wb/experiments/experiment-stage-1/variables",
         ],
         "stage": stage,
-        "round": [f"/wb/rounds/{round_id}", f"/wb/rounds/{round_id}/report"],
+        "round": [
+            f"/wb/rounds/{round_id}",
+            f"/wb/rounds/{round_id}/report",
+            f"/wb/rounds/{round_id}/export",
+        ],
         "receipt": ["/wb/receipts/req-alice-1"],
     }
 
@@ -67,8 +74,8 @@ def test_admin_sees_everything(world, rule):
     root = world.user("root")
 
     for path in paths(world)[rule]:
-        if path.endswith("/report"):
-            continue  # no report was published; the round itself is readable
+        if path.endswith(NOTHING_YET):
+            continue  # no report was published, nothing frozen; the round itself is readable
         assert root.get(path).status_code == 200, path
 
 
@@ -77,7 +84,7 @@ def test_owner_sees_her_own(world):
 
     for rule in ("project", "stage", "round", "receipt"):
         for path in paths(world)[rule]:
-            if not path.endswith("/report"):
+            if not path.endswith(NOTHING_YET):
                 assert alice.get(path).status_code == 200, path
 
 

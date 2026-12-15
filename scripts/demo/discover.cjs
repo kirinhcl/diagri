@@ -6,7 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const { chromium } = require(process.env.PW_PATH || 'playwright');
 
-const BASE = 'http://localhost:8770/workbench';
+const BASE = `${(process.env.DEMO_BASE || 'http://localhost:8770').replace(/\/+$/, '')}/workbench`; // as demo.cjs
 const OUT = path.join(process.env.DEMO_OUT || path.join(os.tmpdir(), 'diagri-demo'), 'discover');
 const SECRET = process.env.GROWBRIDGE_DEV_SECRET || '';
 if (!SECRET) throw new Error('GROWBRIDGE_DEV_SECRET must hold the dev operator’s secret');

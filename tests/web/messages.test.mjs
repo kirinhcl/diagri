@@ -116,6 +116,23 @@ test("a treatment finding names the treatments and keeps their ids in the detail
   }
 });
 
+test("a measurement finding names the variables in the viewer's language, their ids in the details", () => {
+  const code = "measurement_task_missing";
+  const params = { variables: [{ label_en: "Canopy area growth", label_zh: "冠层面积增长" }], variable_ids: ["canopy_area_growth"] };
+  const en = messageParts(testCtx({ lang: "en" }), "finding", code, params);
+  const zh = messageParts(testCtx({ lang: "zh" }), "finding", code, params);
+  assert.ok(en.known && zh.known);
+  assert.match(en.text, /Canopy area growth/);
+  assert.match(zh.text, /冠层面积增长/);
+  for (const parts of [en, zh]) {
+    assert.ok(!parts.text.includes("canopy_area_growth"), parts.text);
+    assert.ok(parts.details.map(([label]) => label).includes("variable_ids"));
+  }
+  assert.match(en.action, /measurement task/);
+  const odd = messageParts(testCtx({ lang: "en" }), "finding", code, { variables: ["canopy_area_growth"] });
+  assert.ok(odd.text.includes("—") && !odd.text.includes("canopy_area_growth"), odd.text);
+});
+
 test("a time param is a date and time in the site's zone", () => {
   const epoch = Date.UTC(2026, 5, 1, 10, 0) / 1000;
   const format = formatterFor("due_at");
@@ -194,4 +211,79 @@ test("messageView gives the text, then the details fold", () => {
   assert.equal(nodes[0].className ?? nodes[0].getAttribute?.("class"), "message-text");
   assert.equal(nodes.length, 2);
   assert.match(nodes[1].className ?? nodes[1].getAttribute?.("class"), /tech-details/);
+});
+
+test("a missed automatic irrigation names the condition its task record names", () => {
+  const params = { stage_id: "stage-1", task_id: "water", due_at: Date.UTC(2027, 0, 15, 6, 0) / 1000, not_run_reason: "link_down" };
+  for (const [lang, expected] of [["en", /link to the device was down/], ["zh", /与设备的连接断开了/]]) {
+    const parts = messageParts(testCtx({ lang, timezone: "Europe/Helsinki" }), "alert", "auto_irrigation_missed", params);
+    assert.equal(parts.known, true, lang);
+    assert.match(parts.text, expected, `${lang}: ${parts.text}`);
+    assert.match(parts.text, /08:00/, `${lang}: ${parts.text}`);
+    assert.ok(!parts.text.includes("—") && !parts.text.includes("{"), parts.text);
+    assert.ok(parts.action, lang);
+  }
+  // the same condition in an auto-resume expiry reads as the condition that should have held
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const resume = messageParts(ctx, "alert", "auto_resume_expired", { stage_id: "s", condition: "link_down" });
+    assert.ok(resume.text.includes(ctx.t("autoResume.condition.link_down")), `${lang}: ${resume.text}`);
+    assert.ok(!resume.text.includes(ctx.t("tasks.notRun.link_down")), `${lang}: ${resume.text}`);
+  }
+});
+
+test("a pause a local switch blocks names that switch instead of promising a resume", () => {
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const pending = messageParts(ctx, "alert", "auto_resume_pending", { stage_id: "s", reason: "disconnect_affects", window_seconds: 300 });
+    for (const condition of ["controls_disabled", "auto_irrigation_disabled"]) {
+      const parts = messageParts(ctx, "alert", "auto_resume_blocked", { stage_id: "s", reason: "disconnect_affects", condition });
+      assert.equal(parts.known, true, lang);
+      assert.ok(parts.text.includes(ctx.t(`autoResume.condition.${condition}`)), `${lang}: ${parts.text}`);
+      assert.ok(!parts.text.includes("—") && !parts.text.includes("{"), parts.text);
+      assert.notEqual(parts.text, pending.text, lang);
+      assert.ok(parts.action, lang);
+    }
+  }
+});
+
+test("a refused write names its reason in the text, without blaming the device", () => {
+  const known = JSON.parse(readFileSync(new URL("./fixtures/known-codes.json", import.meta.url), "utf8"));
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const texts = new Set();
+    for (const refusal of known["writeRefused.reason"]) {
+      const params = { stage_id: "stage-1", channel: "light", refusal, cause: "schedule" };
+      const parts = messageParts(ctx, "alert", "write_refused", params);
+      assert.equal(parts.known, true, lang);
+      assert.ok(parts.text.includes(ctx.t(`writeRefused.reason.${refusal}`)), `${lang}: ${parts.text}`);
+      assert.ok(parts.text.includes(ctx.t("channel.light")), `${lang}: ${parts.text}`);
+      assert.ok(!parts.text.includes(refusal) && !parts.text.includes("—") && !parts.text.includes("{"), parts.text);
+      assert.ok(!parts.text.includes(ctx.t("common.unknown")), parts.text);
+      assert.ok(parts.action, lang);
+      texts.add(parts.text);
+    }
+    assert.equal(texts.size, known["writeRefused.reason"].length, `${lang}: each reason reads differently`);
+  }
+  const en = messageParts(testCtx({ lang: "en" }), "alert", "write_refused", { stage_id: "s", channel: "fan", refusal: "scope", cause: "x" });
+  assert.ok(!/device keeps|running stage/i.test(en.text), en.text);
+});
+
+test("the startup write_refused alert names every channel, not a star", () => {
+  const params = { stage_id: "stage-1", channel: "*", refusal: "controls_disabled", cause: "startup" };
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const parts = messageParts(ctx, "alert", "write_refused", params);
+    assert.ok(parts.text.includes(ctx.t("writeRefused.allChannels")), `${lang}: ${parts.text}`);
+    assert.ok(!parts.text.includes("*") && !parts.text.includes(ctx.t("common.unknown")), parts.text);
+  }
+});
+
+test("a daily-hours problem shows its hours rounded, never as raw placeholders", () => {
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const text = formatterFor("problems")(ctx, [{ kind: "daily_hours", channel: "light", hours: 545 / 60, wanted: 9 }], {});
+    assert.ok(text.includes("9.08") && text.includes("9"), text);
+    assert.ok(!text.includes("{") && !text.includes("9.0833"), text);
+  }
 });

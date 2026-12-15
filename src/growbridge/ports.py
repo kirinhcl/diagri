@@ -33,8 +33,9 @@ from growbridge.workflow.states import StageState
 class Denied(Exception):
     """A request was refused by a permission or control check.
 
-    Codes used across services: ``host_unregistered``, ``controls_disabled``, ``right_invalid``,
-    ``right_held``, ``scope``, ``pump_on_forbidden``, ``interlock``, ``not_connected``,
+    Codes used across services: ``host_unregistered``, ``controls_disabled``,
+    ``auto_irrigation_disabled``, ``right_invalid``, ``right_held``, ``scope``,
+    ``pump_on_forbidden``, ``interlock``, ``edge_guard``, ``not_connected``,
     ``stale``, ``request_id_reused``, ``not_operator``, ``model_role``, ``reauth_required``,
     ``entry``, ``approval_invalid``, ``state``, ``safety_conflict``, ``budget``, ``session``,
     ``member``, ``quota``, ``param`` (compute), ``clock_unsynced`` (archive), ``script_hash``,
@@ -97,6 +98,19 @@ class DeviceState(Model):
     levels: dict[Channel, int]
     modes: dict[Channel, int]  # AC5 modeType per channel; 0 means manual (host-controlled)
     at: float
+    outlets: dict[int, bool] = Field(default_factory=dict)  # O<n> on/off the status showed
+
+
+class ChannelSnapshot(Model):
+    """One channel's AC5 configuration block before a device test, to write back unchanged."""
+
+    channel: Channel
+    block: dict[str, Any]  # the module block, or the pump outlet block, as the device had it
+    level: int | None  # the instant read-back level
+    mode: int | None  # the block's modeType
+    block_digest: str  # content digest of channel and block: a restore refuses a changed block
+    # a switched light's outlet block, written back with the light's; in the digest when set
+    power_block: dict[str, Any] | None = None
 
 
 class Capabilities(Model):
@@ -104,6 +118,10 @@ class Capabilities(Model):
     sensors: dict[str, str]  # sensor name -> unit
     level_ranges: dict[Channel, tuple[int, int]]
     outlets: dict[Channel, int]
+    light_power_outlet: int | None = None  # the outlet switched with the light; None when not
+    # the lowest level each listed channel runs at; 1 up to it is never planned or sent, 0 (off)
+    # always is (design 2026-12-07-exhaust-minimum). Empty: no channel has a minimum.
+    min_running_levels: dict[Channel, int] = Field(default_factory=dict)
 
 
 class RightScope(Model):
@@ -125,6 +143,7 @@ class ActionRequest(Model):
     stage_id: str | None = None
     operator: str | None = None
     supersedes: str | None = None
+    outlet: int | None = None  # a power outlet switch: ``channel`` is what it powers, level 0/1
 
 
 class Difference(Model):
@@ -151,6 +170,13 @@ class RawSample(Model):
     clock_synced: bool = True
     source: SampleKind = "planned"
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+class IdleRuntime(Model):
+    """The idle write right and the levels it may write (design 2026-11-24)."""
+
+    right: int
+    levels: tuple[RuleAction, ...]
 
 
 class StageRuntime(Model):
@@ -190,7 +216,7 @@ class StageEventKind(StrEnum):
     PUMP_OFF_UNCONFIRMED = "pump_off_unconfirmed"
     TRANSPORT_UNCONFIRMED = "transport_unconfirmed"
     END_CONDITION_MET = "end_condition_met"
-    END_ACTIONS = "end_actions"  # detail: {"confirmed": bool}
+    END_ACTIONS = "end_actions"  # detail: {"confirmed": bool, "held"?: [channels protection held]}
     ALERT_PAUSE = "alert_pause"
     RULE_PAUSE = "rule_pause"
     MAX_WAIT_EXPIRED = "max_wait_expired"
@@ -223,6 +249,26 @@ class WriteTransport(Protocol):
         and its BLE session are both confirmed stopped. A timeout is not a confirmation."""
         ...
 
+    guard_required: bool
+    """True when the radio sits behind an edge (SSH): a pump run needs an armed pump-off."""
+
+    edge_events: tuple[dict[str, Any], ...]
+    """Pump-offs the edge sent on its own, reported at connect:
+    ``{"at": wall seconds, "request_id", "sent": bool, "error": str | None}``."""
+
+    async def arm(self, command: dict[str, Any], request_id: str) -> bool:
+        """Hand the edge a complete pump-off to send verbatim if the session ends.
+        False: not stored (old edge, closed link). Local transports return True."""
+        ...
+
+    async def disarm(self) -> bool:
+        """Drop the armed command. False: the edge may still send it."""
+        ...
+
+    async def ack_events(self) -> None:
+        """Let the edge forget ``edge_events`` once they are recorded."""
+        ...
+
 
 class SampleSource(Protocol):
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
@@ -237,9 +283,10 @@ class RecordSink(Protocol):
 class StagePort(Protocol):
     """Implemented by the workflow service, read by the executor and the observer."""
 
-    def active_stage(self) -> StageRuntime | None:
+    def active_stage(self, include_released: bool = False) -> StageRuntime | None:
         """The stage whose run sheet currently governs the device, including the last ended
-        stage while the next one waits for review (its care rules keep running)."""
+        stage while the next one waits for review (its care rules keep running). After a
+        greenhouse release there is none, unless ``include_released``."""
         ...
 
     async def report(self, event: StageEvent) -> None: ...
@@ -261,6 +308,14 @@ class ControlPort(Protocol):
     def capabilities(self) -> Capabilities: ...
 
     def connected(self) -> bool: ...
+
+    def controls_enabled(self) -> bool:
+        """False when the local configuration switches device control off."""
+        ...
+
+    def auto_irrigation_enabled(self) -> bool:
+        """False when the local configuration does not allow automatic planned irrigation."""
+        ...
 
     def irrigating(self) -> bool: ...
 
@@ -298,6 +353,16 @@ class ControlPort(Protocol):
         """
         ...
 
+    async def snapshot(self, channel: Channel) -> ChannelSnapshot:
+        """Read one channel's configuration block; needs no right, writes nothing."""
+        ...
+
+    async def restore(self, request: ActionRequest, snapshot: ChannelSnapshot) -> ActionRecord:
+        """Write a snapshot's block back under a TEST right; confirmed by mode (and level when
+        the mode is manual). Raises ``Denied`` (``restore_invalid``) for any other right or a
+        changed snapshot."""
+        ...
+
     async def irrigate(
         self, request: ActionRequest, seconds: float, planned: bool = False
     ) -> ActionRecord:
@@ -307,6 +372,15 @@ class ControlPort(Protocol):
 
     async def pump_off(self, trigger: PumpOffTrigger = "interlock") -> bool:
         """Dedicated interlock path: switch the pump outlet off and read back."""
+        ...
+
+    async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
+        """Pump-offs the edge sent on its own and reported since the last call, each recorded
+        once as a control event ``edge_pump_off`` and returned once."""
+        ...
+
+    def recorded_edge_events(self) -> tuple[dict[str, Any], ...]:
+        """Every ``edge_pump_off`` control event recorded so far, oldest first."""
         ...
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...

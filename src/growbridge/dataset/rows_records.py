@@ -127,6 +127,7 @@ def action_rows(actions: Sequence[ActionRecord], pseudonym: Pseudonymizer) -> Ac
             {
                 "request_id": action.request_id,
                 "channel": action.channel.value,
+                "outlet": action.outlet,
                 "state": action.state.value,
                 "trigger": trigger.value,
                 "planned_level": action.planned_level,

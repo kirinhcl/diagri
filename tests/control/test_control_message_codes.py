@@ -7,8 +7,9 @@ import pytest
 from test_control_planned_irrigation import HOSTED, _cut_short
 from test_control_priority import hang_first_field_write, hold_a, wait_for
 
-from growbridge.archive.models import ActionRecord, ActionState, Channel
+from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.control.device import changed_nothing
+from growbridge.ports import RightScope
 from growbridge.sim.fixtures import make_safety
 
 # --- DeviceIO outcomes ------------------------------------------------------------------------
@@ -249,6 +250,20 @@ async def test_a_protection_write_ends_a_run_with_its_channel(rig):
     assert record.ended_early == "protection write: test"
     assert record.ended_early_code == "protection_write"
     assert record.ended_early_params == {"channel": "light"}
+
+
+@pytest.mark.parametrize("kind", [RightKind.HAND, RightKind.MANUAL])
+async def test_a_pump_off_write_ends_the_run_it_interrupts(rig, kind):
+    scope = RightScope(device_id="SIMULATED", channels=(Channel.PUMP,))
+    right = rig.service.grant(kind, scope, operator="alice")
+    run = asyncio.create_task(rig.service.irrigate(rig.request(right, Channel.PUMP, 1, "run"), 2.0))
+    await wait_for(lambda: rig.service.irrigating() and rig.writes())
+
+    await rig.service.submit(rig.request(right, Channel.PUMP, 0, "off"))
+    record = await asyncio.wait_for(run, 5)
+
+    assert (record.ended_early_code, record.ended_early_params) == ("pump_off_command", {})
+    assert record.ran_seconds < 1.0
 
 
 @pytest.mark.parametrize(

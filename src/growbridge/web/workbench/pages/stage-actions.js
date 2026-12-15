@@ -1,6 +1,7 @@
 // Stage controls. Which ones show follows stage-rules.js; the server stays the judge and every
 // refusal is shown with its reason. Nothing is shown as done before the server answered.
 import { ApiError } from "../api.js";
+import { belowMinimum, minimumOf } from "../capabilities.js";
 import { labelOr } from "../i18n.js";
 import { claimIntent, intentKey, settleIntent, settleOnFinal } from "../intents.js";
 import { answerLost, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
@@ -98,16 +99,35 @@ function shutButton(label, reason) {
   return [why, h("button", { class: "button button-primary", attrs, text: label })];
 }
 
+// When only the device capabilities outdated the approval, resume and hand back can renew it for
+// the same run sheet (design 2026-12-01-renew-approval): the review says so, the confirm says why.
+const renewable = (env) => (env.review && env.review.renewable) || null;
+
+function renewLine(ctx, renewal) {
+  const outlet = renewal.light_power_outlet;
+  return outlet ? ctx.t("stage.renew.line", { outlet }) : ctx.t("stage.renew.lineNoOutlet");
+}
+
 function plainAction(env, name) {
   const { ctx, stage } = env;
   const spec = PLAIN[name];
   const label = ctx.t(`stage.${name}`);
   // Start waits for an approval of the current run sheet; an unread sheet is left to the server.
   if (name === "start" && env.review && !env.review.approval) return group(name, label, ...shutButton(label, ctx.t("stage.start.notApproved")));
+  const renewal = name === "resume" ? renewable(env) : null;
+  if (renewal) return renewingResume(env, label, renewal);
   const ask = spec.ask ? { title: ctx.t(`stage.${name}.title`), lines: plainActionLines(ctx, name, stage) } : null;
   const run = () => ctx.api.post(stagePath(stage, spec.verb), {}, { action: label });
   const control = actionButton(env, { label, tone: spec.tone, ask, run });
   return group(name, label, note(ctx.t(`stage.${name}.note`)), control.element);
+}
+
+function renewingResume(env, label, renewal) {
+  const { ctx, stage } = env;
+  const ask = { title: ctx.t("stage.resume.title"), lines: [renewLine(ctx, renewal)] };
+  const run = () => ctx.api.post(stagePath(stage, "resume"), { renew_approval: true }, { action: label });
+  const control = actionButton(env, { label, tone: PLAIN.resume.tone, ask, run });
+  return group("resume", label, note(ctx.t("stage.resume.note")), control.element);
 }
 
 // Blocking groups first; inside each, one group per code in order of first appearance.
@@ -307,7 +327,7 @@ const inputNamed = (node, name) => {
 
 // The level must be a whole number inside the chosen channel's range, read when the form is sent;
 // without capabilities the server judges the range.
-function levelField(ctx, rangeNow) {
+function levelField(ctx, rangeNow, minimumNow) {
   const parse = (text, t) => {
     const level = Number(text);
     if (!Number.isFinite(level)) return { error: t("form.badNumber") };
@@ -315,6 +335,8 @@ function levelField(ctx, rangeNow) {
     const [min, max] = rangeNow() || [];
     if (min !== undefined && level < min) return { error: t("form.tooSmall", { min }) };
     if (max !== undefined && level > max) return { error: t("form.tooBig", { max }) };
+    const minimum = minimumNow();
+    if (belowMinimum(level, minimum)) return { error: t("form.belowMinimum", { min: minimum }) };
     return { value: level };
   };
   return { name: "level", label: ctx.t("stage.manual.level"), type: "number", step: 1, required: true, parse };
@@ -349,9 +371,10 @@ export function manualGroup(env) {
   const options = [{ value: "", label: ctx.t("form.choose") }, ...CHANNELS.map((value) => ({ value, label: labelOr(ctx.t, "channel", value) }))];
   let controls = null;
   const rangeNow = () => levelRange(capabilities, controls && controls.get("channel"));
+  const minimumNow = () => minimumOf(capabilities, controls && controls.get("channel"));
   const fields = [
     { name: "channel", label: ctx.t("stage.manual.channel"), type: "select", options, required: true },
-    levelField(ctx, rangeNow),
+    levelField(ctx, rangeNow, minimumNow),
     { name: "note", label: ctx.t("stage.manual.note") },
   ];
   const onSubmit = async ({ channel, level, note: text }) => {
@@ -374,7 +397,9 @@ export function manualGroup(env) {
       if (range) levelInput.setAttribute(name, String(value));
       else levelInput.removeAttribute(name);
     }
-    hint.textContent = range ? ctx.t("stage.manual.range", { channel: labelOr(ctx.t, "channel", channel), min: range[0], max: range[1] }) : "";
+    const minimum = minimumOf(capabilities, channel);
+    const runsFrom = minimum ? ` ${ctx.t("form.runsFrom", { min: minimum })}` : "";
+    hint.textContent = range ? ctx.t("stage.manual.range", { channel: labelOr(ctx.t, "channel", channel), min: range[0], max: range[1] }) + runsFrom : "";
     hint.hidden = !range;
   };
   inputNamed(form, "channel").addEventListener("change", follow);
@@ -422,12 +447,17 @@ function handbackGroup(env) {
   const id = `handback-accept-${++counter}`;
   const check = h("input", { attrs: { id, type: "checkbox", name: "accept_as_intervention" } });
   const choice = h("label", { class: "check", attrs: { for: id } }, check, h("span", { text: ctx.t("stage.handback.accept") }));
+  const renewal = renewable(env);
   const ask = () => ({
     title: ctx.t("stage.handback.title"),
-    lines: [ctx.t("stage.handback.line"), ctx.t(check.checked ? "stage.handback.willRecord" : "stage.handback.wontRecord")],
+    lines: [
+      ctx.t("stage.handback.line"),
+      ctx.t(check.checked ? "stage.handback.willRecord" : "stage.handback.wontRecord"),
+      ...(renewal ? [renewLine(ctx, renewal)] : []),
+    ],
   });
   const run = async () => {
-    const body = { accept_as_intervention: check.checked };
+    const body = { accept_as_intervention: check.checked, ...(renewal ? { renew_approval: true } : {}) };
     const answer = await ctx.api.post(stagePath(stage, "handback"), body, { action: label });
     env.log.add(label, differenceLines(ctx, answer && answer.differences));
   };

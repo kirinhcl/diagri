@@ -17,7 +17,8 @@ from growbridge.archive.models import Channel, Ownership
 from growbridge.archive.readings import bucketed_samples
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook
-from growbridge.ports import Actor, ControlPort, Denied
+from growbridge.outlets import with_powered_light
+from growbridge.ports import Actor, Capabilities, ControlPort, Denied
 from growbridge.workbench.planned import planned_series
 from growbridge.workflow.access import Access
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
@@ -39,23 +40,41 @@ def _number(value: Any) -> float | None:
     return None
 
 
-def _channels(data: dict, outlets: dict[Channel, int]) -> dict[str, dict]:
-    """Each channel's recorded level and on/off state; None where the sample does not say."""
+def _channels(
+    data: dict, outlets: dict[Channel, int], light_outlet: int | None = None
+) -> dict[str, dict]:
+    """Each channel's recorded level and on/off state; None where the sample does not say. A
+    light whose switched outlet ``light_outlet`` is off reads off."""
+    shown = with_powered_light(data, light_outlet)
     found = {}
     for channel in Channel:
         if channel in MODULES:
-            block = data.get(MODULES[channel])
+            block = shown.get(MODULES[channel])
             block = block if isinstance(block, dict) else {}
             level, on = _number(block.get("level")), _number(block.get("on"))
         else:  # the pump is an outlet: only on or off
-            outlet = (data.get("outlet") or {}).get(f"O{outlets.get(channel)}")
+            outlet = (shown.get("outlet") or {}).get(f"O{outlets.get(channel)}")
             on = _number(outlet.get("on")) if isinstance(outlet, dict) else None
             level = on
         found[channel.value] = {"level": level, "on": None if on is None else bool(on)}
     return found
 
 
-def latest_reading(archive: Archive, outlets: dict[Channel, int], now: float) -> dict | None:
+def powered_readings(readings: dict, light_outlet: int | None) -> dict:
+    """Bucketed readings for the level charts, each sample's light as it was given (off while
+    its switched outlet is off); unchanged when the light's outlet is not switched."""
+    if light_outlet is None:
+        return readings
+    samples = [
+        {**sample, "data": with_powered_light(sample["data"], light_outlet)}
+        for sample in readings["samples"]
+    ]
+    return {**readings, "samples": samples}
+
+
+def latest_reading(
+    archive: Archive, outlets: dict[Channel, int], now: float, light_outlet: int | None = None
+) -> dict | None:
     row = archive.db.one(_NEWEST)
     if row is None:
         return None
@@ -69,7 +88,7 @@ def latest_reading(archive: Archive, outlets: dict[Channel, int], now: float) ->
         "clock_synced": bool(body.get("clock_synced", True)),
         "experiment_id": body.get("experiment_id"),
         "sensors": {k: v for k, v in sensors.items() if _number(v) is not None},
-        "channels": _channels(data, outlets),
+        "channels": _channels(data, outlets, light_outlet),
     }
 
 
@@ -155,6 +174,11 @@ class EnvironmentView:
         return self.full or self.access.sees_alert(self.actor, alert)
 
 
+def _minimums(caps: Capabilities) -> dict[str, int]:
+    """The controller's minimum running level per channel (design 2026-12-07-exhaust-minimum)."""
+    return {channel.value: level for channel, level in caps.min_running_levels.items()}
+
+
 def add_environment_routes(
     router: APIRouter,
     operator,
@@ -175,6 +199,7 @@ def add_environment_routes(
         caps = control.capabilities()
         return {
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
+            "min_running_levels": _minimums(caps),
             "sensors": caps.sensors,
             "max_pump_seconds": max_pump_seconds,
         }
@@ -197,10 +222,15 @@ def add_environment_routes(
             "now": now,
             "device_id": device_id,
             "clock_synced": clock.synced,
-            "latest": view.reading(latest_reading(archive, caps.outlets, now), since),
+            "latest": view.reading(
+                latest_reading(archive, caps.outlets, now, caps.light_power_outlet), since
+            ),
             "stage": view.stage(active_stage(workflow, now, window)),
             "sensors": caps.sensors,
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
+            "min_running_levels": _minimums(caps),
             "alerts": severities,
-            "readings": bucketed_samples(archive.db, None, since, now, points),
+            "readings": powered_readings(
+                bucketed_samples(archive.db, None, since, now, points), caps.light_power_outlet
+            ),
         }
