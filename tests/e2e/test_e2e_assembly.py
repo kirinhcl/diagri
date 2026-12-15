@@ -82,8 +82,11 @@ async def test_tick_runs_its_steps_in_the_documented_order(world, monkeypatch):
     record(runtime.health, "check", "health", False)
 
     await runtime.tick()
+    await runtime.settle()
 
-    assert order == ["archive", "executor", "recovery", "observer", "outbox", "tasks", "health"]
+    awaited = [step for step in order if step != "outbox"]
+    assert awaited == ["archive", "executor", "recovery", "observer", "tasks", "health"]
+    assert order.index("outbox") > order.index("observer")  # started there, run in the background
 
 
 async def test_daily_report_is_made_once_per_day_and_queued_for_delivery(world):

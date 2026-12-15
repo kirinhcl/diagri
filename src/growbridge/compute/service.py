@@ -587,7 +587,8 @@ class ComputeService:
         reservation: an unanswered submit is reconciled by name, a live job is polled.
 
         Rate-limited, a few attempts at a time, and an attempt that fails is recorded and skipped.
-        The backend is asynchronous, so waiting for it does not block the event loop.
+        The runtime runs this as a background job that the once-a-second tick starts and never
+        waits for (``runtime_background``), and each backend call has its own time limit.
         """
         mono = self.clock.monotonic()
         if self._last_tick is not None and mono - self._last_tick < TICK_EVERY_SECONDS:

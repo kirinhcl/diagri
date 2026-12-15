@@ -88,7 +88,7 @@
 已经实现的部分，在 [`observer/health.py`](../../../src/growbridge/observer/health.py) 和 [`observer/channels.py`](../../../src/growbridge/observer/channels.py) 里：
 
 - 两个信号：主机心跳每次发信号时都发；运行心跳只在运行健康正常时发。运行健康不正常时，改发失败信号，并停发运行心跳。
-- 运行时每 60 秒发一次信号（[`runtime.py`](../../../src/growbridge/runtime.py) 的 `HEARTBEAT_SECONDS`），运行健康由好变坏或由坏变好时立即再发一次。外部监控的宽限期要设得比 60 秒长。
+- 运行时每 60 秒发一次信号（[`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) 的 `HEARTBEAT_SECONDS`），运行健康由好变坏或由坏变好时立即再发一次。外部监控的宽限期要设得比 60 秒长。
 - `HeartbeatChannel` 从某个环境变量里读 URL：发心跳时请求这个 URL，报失败时请求这个 URL 加上 `/fail`。
 - 信号发不出去时，产生告警 `external_monitor`，键是 `host` 或 `run`。
 
