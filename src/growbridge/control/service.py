@@ -37,6 +37,7 @@ from growbridge.control.ledger import (
     META_LAST_IRRIGATION,
     META_RECOVERY,
     Ledger,
+    pump_off_clearance,
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
@@ -49,6 +50,7 @@ from growbridge.ports import (
     Denied,
     DeviceState,
     Difference,
+    PumpOffClearance,
     PumpOffTrigger,
     PumpReading,
     Reading,
@@ -745,9 +747,8 @@ class ControlService:
         outcome = await self._switch_pump_off()
         confirmed = outcome.state is ActionState.CONFIRMED
         self._settle(record, outcome)
-        self.ledger.event(
-            "pump_off", {"confirmed": confirmed, "trigger": trigger}, self.clock.now()
-        )
+        detail = {"confirmed": confirmed, "trigger": trigger, "request_id": record.request_id}
+        self.ledger.event("pump_off", detail, self.clock.now())
         if not confirmed:
             self._set_interlock(record.request_id)
             return False
@@ -764,6 +765,13 @@ class ControlService:
 
     def recorded_edge_events(self) -> tuple[dict[str, Any], ...]:
         return self.guard.recorded()
+
+    def pump_off_clearance(self, since: float) -> PumpOffClearance | None:
+        try:  # read only; anything unreadable is no evidence (ControlPort, ledger.py)
+            return pump_off_clearance(self.ledger, since, self.clock.now())
+        except Exception:
+            log.exception("the pump-off clearance could not be read")
+            return None
 
     async def reconcile_unsettled(self) -> tuple[ActionRecord, ...]:
         """Read the device back and settle unknown non-pump actions as applied or not applied."""

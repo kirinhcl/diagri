@@ -1,4 +1,6 @@
-"""A pause an outage, stale readings or a restart caused ends by itself after a stable window.
+"""A pause an outage, stale readings or a restart caused ends by itself after a stable window, and
+so does one a pump-off-unconfirmed recovery left once the read-back and the edge's report both
+confirmed the pump off (reason ``pump_off_cleared``, ``workflow/auto_resume.py``).
 
 The runtime calls ``auto_step`` every tick, right after the recovery check. ``AutoResume`` watches
 the active stage while it is paused and ``WorkflowService.auto_resume_reason_for`` (the one gate
@@ -11,6 +13,13 @@ The stable window starts at the first read where everything holds and starts ove
 condition fails; once it has held for the run sheet's ``sampling.interval_seconds`` the stage
 goes back to running through ``auto_resume_stage``, which runs every resume check again (a
 refusal counts as a failed condition).
+
+A pause that may not end by itself is not asked about again, with one exception: a pause a
+pump-off-unconfirmed recovery left on the read-back alone. The recovery check usually leaves on
+the tick the link comes back, before this step takes the edge's report, so that pause depends on
+evidence that may still come in (``WorkflowService.awaits_pump_off_evidence``); it is asked
+about again every ``AUTO_CHECK_SECONDS`` until the evidence holds, the pause ends or reaches
+its longest wait.
 
 Alerts, scoped to the stage and keyed by its id:
 
@@ -120,6 +129,8 @@ class AutoResume:
         self._resolve = resolve
         self._watch: _Watch | None = None
         self._passed: tuple[str, float | None] | None = None  # a pause that may not end by itself
+        # a pause that waits for the pump-off evidence, and when it was last asked about
+        self._awaiting: tuple[tuple[str, float | None], float] | None = None
         self._expired: tuple[str, Signature] | None = None  # open expiry: stage, where it stood
         self._first = True
 
@@ -165,11 +176,11 @@ class AutoResume:
 
     def _begin(self, stage: StageRuntime) -> _Watch | None:
         key = (stage.stage_id, stage.paused_at)
-        if key == self._passed:
+        if key == self._passed or self._asked_lately(key):
             return None
         reason = self._workflow.auto_resume_reason_for(stage.stage_id)
         if reason is None:
-            self._passed = key
+            self._pass(key)
             return None
         window = stage.run_sheet.sampling.interval_seconds
         watch = _Watch(stage.stage_id, stage.paused_at, reason, window, ClockTrust(self._clock))
@@ -179,6 +190,24 @@ class AutoResume:
         scope = _scope(stage.stage_id)
         self._alert(PENDING, stage.stage_id, message, "info", scope, code=code, params=params)
         return watch
+
+    def _pass(self, key: tuple[str, float | None]) -> None:
+        """A pause that may not end by itself is not asked about again, unless the pump-off
+        evidence it depends on may still come in: that one is asked again later."""
+        if self._workflow.awaits_pump_off_evidence(key[0]):
+            self._awaiting = (key, self._clock.monotonic())
+        else:
+            self._passed = key
+
+    def _asked_lately(self, key: tuple[str, float | None]) -> bool:
+        """The pause waits for the pump-off evidence and was asked about less than
+        ``AUTO_CHECK_SECONDS`` ago."""
+        awaiting = self._awaiting
+        return (
+            awaiting is not None
+            and awaiting[0] == key
+            and not _due(awaiting[1], self._clock.monotonic())
+        )
 
     def _notice(
         self, stage: StageRuntime, reason: str, window: float
@@ -209,7 +238,7 @@ class AutoResume:
         """The pause ended other than by this watcher, or may no longer end by itself; when the
         longest wait ran out, say which condition failed last."""
         self._watch = None
-        self._passed = (watch.stage_id, watch.paused_at)
+        self._pass((watch.stage_id, watch.paused_at))
         self._resolve(PENDING, watch.stage_id, _scope(watch.stage_id))
         if not self._expired_last(watch.stage_id):
             return

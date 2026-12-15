@@ -20,6 +20,7 @@ from growbridge.ports import (
     ChannelSnapshot,
     DeviceState,
     Difference,
+    PumpOffClearance,
     PumpOffTrigger,
     PumpReading,
     Reading,
@@ -44,6 +45,9 @@ class FakeControl:
         self.diffs: tuple[Difference, ...] = ()
         self.differences_error: Exception | None = None  # raised by differences() when set
         self.reconcile_leaves: tuple[ActionRecord, ...] | None = None  # None: settle nothing
+        self.clearance: PumpOffClearance | None = None  # pump_off_clearance()'s evidence
+        self.clearance_error = False  # set: the evidence cannot be read
+        self.clearance_asked: list[float] = []  # every ``since`` it was asked with
         self.conflicts: tuple[str, ...] = ()
         self.is_connected = True
         self.controls: bool = True  # controls_enabled(): the local configuration's switch
@@ -175,6 +179,15 @@ class FakeControl:
 
     def recorded_edge_events(self) -> tuple[dict, ...]:
         return ()
+
+    def pump_off_clearance(self, since: float) -> PumpOffClearance | None:
+        """``clearance`` as set, while its read-back is not older than ``since``; None while
+        the interlock is set or ``clearance_error`` is set (like the real one on any error)."""
+        self.clearance_asked.append(since)
+        found = self.clearance
+        if self.interlock or self.clearance_error or found is None or found.pump_off_at < since:
+            return None
+        return found
 
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None

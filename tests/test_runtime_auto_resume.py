@@ -5,6 +5,7 @@ calls ``step`` once a second, so these tests do too.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,15 @@ from growbridge.archive.models import (
 )
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS, readings_fresh
 from growbridge.observer.alerts import AlertBook
-from growbridge.ports import Actor, Denied, Difference, Reading, StageEvent, StageEventKind
+from growbridge.ports import (
+    Actor,
+    Denied,
+    Difference,
+    PumpOffClearance,
+    Reading,
+    StageEvent,
+    StageEventKind,
+)
 from growbridge.runtime_auto import CONDITIONS, AutoResume
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.control import FakeControl
@@ -190,6 +199,95 @@ async def test_flapping_link_restarts_the_window(rig):
     await rig.run(40)
     assert rig.state() == "running"
     assert rig.events_of().count("auto_resume") == 1
+
+
+async def test_a_pump_off_cleared_pause_restarts_its_window_when_the_interlock_is_set_again(rig):
+    await rig.running()
+    await rig.report(StageEventKind.PUMP_OFF_UNCONFIRMED)
+    assert rig.state() == "recovery_check"
+    rig.clock.advance(60)
+    now = rig.clock.now()
+    rig.control.clearance = PumpOffClearance("pumpoff_1", now, "run-1", now, now - 2)
+    rig.control.diffs = (DIFF,)
+    await rig.workflow.try_exit_recovery(STAGE)
+    assert rig.state() == "paused"
+    await rig.auto.step()
+
+    await rig.run(200)
+    rig.control.interlock = True  # the pump-off is unconfirmed again
+    await rig.run(30)
+    rig.control.interlock = False
+    await rig.run(290)
+    assert rig.state() == "paused"  # only the stretch after the interlock counts
+    await rig.run(40)
+
+    assert rig.state() == "running"
+    detail = rig.workflow.history(STAGE)[-1]["detail"]
+    assert (rig.events_of()[-1], detail["reason"]) == ("auto_resume", "pump_off_cleared")
+
+
+async def readback_only_pause(rig) -> None:
+    """The recovery was left on the read-back alone: the device matched before the edge's
+    report was taken (the runtime takes it after the recovery check and this watcher)."""
+    await rig.running()
+    await rig.report(StageEventKind.PUMP_OFF_UNCONFIRMED)
+    rig.clock.advance(60)
+    rig.control.clearance = PumpOffClearance("pumpoff_1", rig.clock.now(), "run-1")
+    await rig.workflow.try_exit_recovery(STAGE)
+    assert rig.state() == "paused"
+    assert rig.workflow.history(STAGE)[-1]["detail"]["clearance"] == "readback_only"
+
+
+def edge_report(rig) -> None:
+    """The edge's report of the run is recorded: the evidence now counts."""
+    now = rig.clock.now()
+    rig.control.clearance = replace(rig.control.clearance, edge_received_at=now, edge_off_at=now)
+
+
+async def test_a_readback_only_pause_resumes_once_the_edge_report_is_in(rig):
+    await readback_only_pause(rig)
+    await rig.auto.step()  # the tick that left recovery: no report yet
+    assert rig.raised_with("auto_resume_pending") == []
+    edge_report(rig)  # the same tick's auto step takes it, after this watcher
+
+    await rig.run(AUTO_CHECK_SECONDS)  # the pause is asked about again
+    assert "auto_resume_pending" in rig.open_codes()
+    await rig.run(WINDOW + 10)
+
+    assert rig.state() == "running"
+    detail = rig.workflow.history(STAGE)[-1]["detail"]
+    assert (rig.events_of()[-1], detail["reason"]) == ("auto_resume", "pump_off_cleared")
+    assert (detail["clearance"], detail["run_request_id"]) == ("edge_confirmed", "run-1")
+
+
+async def test_a_readback_only_pause_without_the_edge_report_waits_for_a_person(rig):
+    await readback_only_pause(rig)
+    before = len(rig.control.clearance_asked)
+
+    await rig.run(600)
+
+    assert rig.state() == "paused"
+    assert rig.raised_with("auto_resume_pending") == [] and rig.raised_with("auto_resumed") == []
+    asked = len(rig.control.clearance_asked) - before
+    assert 600 / AUTO_CHECK_SECONDS - 1 <= asked <= 600 / AUTO_CHECK_SECONDS + 1  # not each tick
+
+
+async def test_a_readback_only_pause_restarts_its_window_when_the_interlock_is_set_again(rig):
+    await readback_only_pause(rig)
+    edge_report(rig)
+    await rig.auto.step()
+
+    await rig.run(200)
+    rig.control.interlock = True  # the evidence no longer holds
+    await rig.run(30)
+    rig.control.interlock = False
+    await rig.run(290)
+    assert rig.state() == "paused"  # only the stretch after the interlock counts
+    await rig.run(AUTO_CHECK_SECONDS + 40)
+
+    assert rig.state() == "running"
+    detail = rig.workflow.history(STAGE)[-1]["detail"]
+    assert (rig.events_of()[-1], detail["reason"]) == ("auto_resume", "pump_off_cleared")
 
 
 async def test_no_resume_while_readings_are_stale(rig):
