@@ -258,6 +258,8 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `pump_watchdog`（键 `step` 或 `intervention`） | `step`：看门狗自己出错。`intervention`：`unexpected_watering` 干预没能记下来（泵仍然被关掉了）。严重。 | 看日志。`step` 在一次读过水泵的步骤完成后解决；`intervention` 在之后有干预记录成功后解决。锁存告警，见表格下方。 |
 | `frozen_reading`（键为传感器名） | 某个传感器的读数在超过门槛的时间里完全不变。保护规则用到它时为严重，否则为警告。规则依赖它的阶段会被暂停（事件 `alert_pause`，`rule` 为 `frozen:<传感器>`）。 | 检查探头和线缆。读数变化或传感器移出检查后告警解决。传感器恢复或改了规则后，再恢复阶段。 |
 | `frozen_watch`（键 `check`） | 冻结读数检查本身出错。严重。 | 看日志。一次检查完整结束后解决。 |
+| `light_dark`（键 `light`） | 从 `since_at` 起，灯的实际档位至少 10%，PPFD 却低于 5 µmol m⁻² s⁻¹，已持续 15 分钟以上。严重。只告警，不暂停阶段。 | 检查灯有没有电（插头和它所在的插座）、调光线是否插在控制器的 LIGHT 口而不是 LIGHT2、PPFD 探头的盖子是否取下、探头是否在灯下。灯开着且 PPFD 达到 5 以上的第一条样本出现时解决；夜里不会解决。 |
+| `light_watch`（键 `check`） | 光照检查本身出错。严重。 | 看日志。一次检查完整结束后解决。 |
 | `task_missed`（键 `stage:task:due`） | 某次人工任务已过准时截止时间，却没有记录。警告。 | 还来得及就去做，并在控制台里录入记录。有记录后告警自动解决。 |
 | `measurement_missing`（键 `stage:task:due`） | 测量任务已记为完成，但记录 2 小时后，该实验没有任何一条有效测量的时间落在「任务应做时间前一小时」到截止时间之间。警告。 | 按真实时间录入测量；如果其实没有测，就更正任务记录。窗口内有了测量后告警解决。 |
 | `measurement_outside_window`（键 `stage:measurement`） | 有一条有效测量的时间在窗口之外，快照会把它排除。警告。 | 检查录入的时间，用更正后的测量替换它；被替换后告警解决。 |

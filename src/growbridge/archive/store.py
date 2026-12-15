@@ -248,6 +248,33 @@ class Archive:
             points.append((float(row["at"]), sensor if isinstance(sensor, dict) else {}))
         return tuple(points)
 
+    def light_points(self, since: float) -> tuple[tuple[float, dict[str, Any]], ...]:
+        """The light block, outlet blocks and PPFD of every sample at or after ``since``, across
+        experiments, oldest first: ``{"light", "outlet", "ppfd"}``, each ``None`` when the sample
+        has no value of that shape (a block that is not an object, a PPFD that is not a number)."""
+        rows = self.db.query(
+            "SELECT at,"
+            " CASE WHEN json_type(body, '$.data.light') = 'object'"
+            " THEN json_extract(body, '$.data.light') END AS light,"
+            " CASE WHEN json_type(body, '$.data.outlet') = 'object'"
+            " THEN json_extract(body, '$.data.outlet') END AS outlet,"
+            " CASE WHEN json_type(body, '$.data.sensor.ppfd') IN ('integer', 'real')"
+            " THEN json_extract(body, '$.data.sensor.ppfd') END AS ppfd"
+            " FROM samples WHERE at >= ? ORDER BY at, id",
+            (since,),
+        )
+        return tuple(
+            (
+                float(row["at"]),
+                {
+                    "light": json.loads(row["light"]) if row["light"] is not None else None,
+                    "outlet": json.loads(row["outlet"]) if row["outlet"] is not None else None,
+                    "ppfd": row["ppfd"],
+                },
+            )
+            for row in rows
+        )
+
     # --- frozen readings -----------------------------------------------------------------------
 
     def open_frozen(self, sensor: str, value: float, first_at: float) -> str:
