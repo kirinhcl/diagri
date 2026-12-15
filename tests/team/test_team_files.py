@@ -27,6 +27,7 @@ IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 ALLOWED_EMAIL = "noreply@anthropic.com"
 LOOPBACK = "127.0.0.1"  # names no machine; the deploy check curls the server's own loopback
+SHELL_GLOB = re.compile(r"<(?:root|main)>/[^`\s'\"]*\*")
 
 
 def frontmatter(path: Path) -> dict[str, str]:
@@ -119,6 +120,11 @@ def test_team_shift_keeps_final_review_fixes():
         "log --first-parent --oneline <previous>..<sha>": (deploy, "explain all that ships"),
         "-- src/growbridge/__init__.py src/growbridge/remote_ble.py": (deploy, "Pi file list"),
         "set-state <id> in-review --note": (claude, "set-state needs --note and --shift"),
+        "包括团队以外合并进来的改动": (skill, "the unattended question promises the full list"),
+        "On the server, in the Terminal panel: `cat ~/diagri-server/DEPLOYED_FROM.txt`": (
+            deploy,
+            "the attended session reads the running version through the Terminal panel",
+        ),
     }
     for needle, (text, why) in present.items():
         assert needle in text, f"missing {needle!r} ({why})"
@@ -126,10 +132,19 @@ def test_team_shift_keeps_final_review_fixes():
         "lock release --session <shift id>`": "release names the lock session",
         "Never push to a branch your team did not create": "only outside PRs are off limits",
         "-e ~/diagri-server`": "the server install keeps the agents extra",
+        "BatchMode": "unattended shifts never contact the server (Ruling 16)",
     }
     for needle, why in stale.items():
         for path in TEAM_FILES:
             assert needle not in path.read_text(encoding="utf-8"), f"{path.name}: {why}"
+
+
+def test_team_commands_use_no_shell_globs():
+    # zsh stops a command whose glob matches nothing ("no matches found"); the instructions
+    # use grep -r --include='<pattern>' or ls <dir> | grep instead (Ruling 17)
+    for path in TEAM_FILES:
+        found = SHELL_GLOB.findall(path.read_text(encoding="utf-8"))
+        assert not found, f"{path.name}: shell glob {found}"
 
 
 def test_team_decision_sections_match_the_record_tool(cli):
