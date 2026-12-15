@@ -181,6 +181,8 @@
 
 **冻结读数。** `FrozenWatch` 大约每五分钟检查一次已存的样本。某个传感器的数值超过门槛（安全配置里的 `frozen`；默认 temp 120、humi 60、co2 60、tempSoil 240 分钟）都没有变化，就在档案里开一个冻结时段，并发出 `frozen_reading` 告警。如果正在执行的阶段有反馈规则用到这个传感器，或者保护规则用到它，观察者就报告一条 `ALERT_PAUSE` 事件。这项检查本身出错时，会发出一条严重的 `frozen_watch` 告警，不影响其他告警规则。
 
+**灯开着但测不到光。** `LightWatch`（[`observer/light_watch.py`](../../../src/growbridge/observer/light_watch.py)）大约每五分钟检查一次最近 30 分钟的已存样本。灯的实际档位至少 10%（灯模块开着时取调光档位；灯插座由 DiAGRI 开关（`switch_light_outlet`）时，插座关着算 0），而 PPFD 连续 15 分钟低于 5 µmol m⁻² s⁻¹，就发出一条严重的 `light_dark` 告警，大约在变暗后 15–20 分钟。没有 PPFD 数值或灯档位未知的样本不计入；相邻两条暗样本隔了超过 10 分钟，就重新计时。`since_at` 是第一条暗样本，最多往前找 24 小时。只有亮样本（档位至少 10%、PPFD 至少 5）才关闭告警：夜里灯关着既不关闭它，也不重开一条。它只告警，从不暂停阶段。这项检查本身出错时，会发出一条严重的 `light_watch` 告警。
+
 **阶段检查。** `StageChecks`（[`observer/stage_checks.py`](../../../src/growbridge/observer/stage_checks.py)）是挂在观察者 tick 上的程序，由 `build_observer` 接入。它最多每 300 秒把当前阶段（只要已经开始，不论什么状态）与运行单对照一次，发出警告级告警：
 
 - `task_missed`（键 `stage:task:due`）：某次人工任务已过准时截止时间，却没有记录。有记录后解决。

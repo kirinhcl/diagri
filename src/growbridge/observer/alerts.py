@@ -49,6 +49,7 @@ Scope = tuple[str, str]  # ("stage" | "project" | "device", id)
 DEVICE_KINDS = frozenset(
     {
         "frozen_reading",
+        "light_dark",
         "data_gap",
         "threshold",
         "pump_unreadable",

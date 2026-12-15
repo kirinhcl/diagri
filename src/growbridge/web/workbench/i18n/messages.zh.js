@@ -11,6 +11,11 @@ export default {
   "msg.alert.stage_checks.action": "请管理员查看服务器日志。",
   "msg.alert.frozen_reading": "{sensor}一直报告同一个读数{value}，没有变化。",
   "msg.alert.frozen_reading.action": "检查传感器是否卡住或脱落；如果是保护传感器，阶段可能已暂停。",
+  "msg.alert.light_dark": "灯在{level}，但{sensor}自{since_at}以来最高只有{value}。",
+  "msg.alert.light_dark.action":
+    "检查灯有没有电（插头和它所在的插座）、调光线是否插在控制器的 LIGHT 口而不是 LIGHT2、PPFD 探头的盖子是否取下、探头是否在灯下。",
+  "msg.alert.light_watch": "光照检查没能运行。",
+  "msg.alert.light_watch.action": "请管理员查看服务器日志。",
   "msg.alert.task_missed": "{task_kind}任务应在{due_at}完成，现在已过期，没有记录。",
   "msg.alert.task_missed.action": "把这个任务记为已做或跳过。",
   "msg.alert.measurement_missing":

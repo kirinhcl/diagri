@@ -117,8 +117,10 @@ def test_observer_and_watchdog_alerts_name_registered_codes() -> None:
         "data_gap",
         "threshold",
         "frozen_watch",
+        "light_watch",
         "stage_checks",
         "frozen_reading",
+        "light_dark",
         "task_missed",
         "measurement_missing",
         "measurement_outside_window",
@@ -157,7 +159,7 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
     # runtime_auto picks a pause notice's code by whether a local switch blocks the resume
     assert {runtime_auto.PENDING, runtime_auto.BLOCKED} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 41
+    assert len(CODES["alert"]) == 43
 
 
 def literal_text(node: ast.expr | None) -> str | None:
