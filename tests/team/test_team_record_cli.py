@@ -194,3 +194,45 @@ def test_team_cli_documented_entry_point_runs_as_subprocess(tmp_path):
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "tasks").is_dir()
+
+
+@pytest.fixture
+def stuck_id(rec, monkeypatch):
+    """Make next_id hand out an id that is already taken, as a concurrent creator would."""
+    monkeypatch.setattr(rec, "next_id", lambda existing, prefix: f"{prefix}-0001")
+
+
+def test_team_cli_new_task_never_overwrites_same_path(run, stuck_id, tmp_path, capsys):
+    path = tmp_path / "tasks" / "T-0001-same-title.md"
+    path.write_text("original", encoding="utf-8")
+    capsys.readouterr()
+    assert run("new-task", "--title", "Same title") == 1
+    assert path.read_text(encoding="utf-8") == "original"
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "T-0001" in err
+
+
+def test_team_cli_new_task_same_id_other_slug_leaves_only_original(run, stuck_id, tmp_path):
+    path = tmp_path / "tasks" / "T-0001-old-title.md"
+    path.write_text("original", encoding="utf-8")
+    assert run("new-task", "--title", "New title") == 1
+    assert list((tmp_path / "tasks").iterdir()) == [path]
+    assert path.read_text(encoding="utf-8") == "original"
+
+
+def test_team_cli_new_task_same_id_without_slug_leaves_only_original(run, stuck_id, tmp_path):
+    path = tmp_path / "tasks" / "T-0001.md"
+    path.write_text("original", encoding="utf-8")
+    assert run("new-task", "--title", "New title") == 1
+    assert list((tmp_path / "tasks").iterdir()) == [path]
+
+
+def test_team_cli_new_decision_never_overwrites(rec, run, stuck_id, tmp_path, capsys):
+    same = tmp_path / "decisions" / "D-0001-use-toml.md"
+    same.write_text("original", encoding="utf-8")
+    capsys.readouterr()
+    assert run("new-decision", "--title", "Use TOML", "--source", "o") == 1
+    assert same.read_text(encoding="utf-8") == "original"
+    assert capsys.readouterr().err.count("\n") == 1
+    assert run("new-decision", "--title", "Other", "--source", "o") == 1
+    assert list((tmp_path / "decisions").iterdir()) == [same]

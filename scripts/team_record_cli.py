@@ -48,6 +48,23 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _create(path: Path, item_id: str, text: str) -> None:
+    """Create a new record file; never replace one, and never leave two files with one id."""
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(text)
+    except FileExistsError as exc:
+        raise rec.RecordError(f"{item_id} already exists as {path.name}; nothing written") from exc
+    twins = [
+        other.name
+        for other in path.parent.glob("*.md")
+        if other != path and (other.name == f"{item_id}.md" or other.name.startswith(f"{item_id}-"))
+    ]
+    if twins:
+        path.unlink()
+        raise rec.RecordError(f"{item_id} already exists as {twins[0]}; nothing written")
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     for path in rec.init_record(args.root):
         print(path)
@@ -81,7 +98,7 @@ def _cmd_new_task(args: argparse.Namespace) -> int:
         ),
         path=args.root / "tasks" / _file_name(task_id, args.title),
     )
-    _write(task.path, rec.render_task(task))
+    _create(task.path, task_id, rec.render_task(task))
     print(task_id)
     return 0
 
@@ -143,7 +160,7 @@ def _cmd_new_decision(args: argparse.Namespace) -> int:
         body="## 决定\n\n## 理由\n",
         path=args.root / "decisions" / _file_name(decision_id, args.title),
     )
-    _write(decision.path, rec.render_decision(decision))
+    _create(decision.path, decision_id, rec.render_decision(decision))
     if old is not None:
         _write(old.path, rec.render_decision(replace(old, superseded_by=decision_id)))
     print(decision_id)
