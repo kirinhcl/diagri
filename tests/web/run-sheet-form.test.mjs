@@ -357,3 +357,16 @@ test("a draft on the same run sheet is restored, and channels come back by name"
   assert.equal(sent.find((plan) => plan.channel === "light").retained_level, 5);
   assert.equal(sent.find((plan) => plan.channel === "pump").retained_level, 0);
 });
+
+test("a level under the controller's minimum is refused beside its row; the minimum itself is sent", async () => {
+  const { ctx, form, sent } = open({ capabilities: { ...CAPS, min_running_levels: { exhaust: 25 } } });
+  const rows = rowsOf(section(ctx, form, "runsheet.form.timed"));
+  change(field(rows[0], "channel"), "exhaust");
+  change(field(rows[0], "level"), "20");
+  await submit(form);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(errorsIn(rows[0]), ["The controller runs this only from 25: enter 0 (off) or 25 or more."]);
+  change(field(rows[0], "level"), "25");
+  await submit(form);
+  assert.equal(sent.length, 1);
+});

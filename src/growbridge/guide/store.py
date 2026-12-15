@@ -12,6 +12,7 @@ from typing import Any, Literal
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
 from growbridge.archive.models import Model
+from growbridge.guide.crops import Crop
 
 NAMESPACE = "guide"
 STEPS = (
@@ -22,6 +23,9 @@ STEPS = (
     " seq INTEGER NOT NULL, step TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,"
     " actor TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (session_id, seq))",
     "CREATE INDEX guide_events_by_session ON guide_events(session_id)",
+    "CREATE TABLE guide_crops(taxon TEXT PRIMARY KEY, scientific_name TEXT NOT NULL,"
+    " label TEXT NOT NULL, rank TEXT NOT NULL, checked_on TEXT NOT NULL,"
+    " added_by TEXT NOT NULL, added_at REAL NOT NULL)",
 )
 
 EventKind = Literal["offered", "suggested", "chosen", "reopened", "saved"]
@@ -132,6 +136,36 @@ class GuideStore:
                 )
                 written.append(event)
         return tuple(written)
+
+    def add_crop(
+        self,
+        *,
+        taxon: str,
+        scientific_name: str,
+        label: str,
+        rank: str,
+        checked_on: str,
+        actor: str,
+    ) -> None:
+        """Keep a looked-up crop for this deployment. The first one kept for a taxon stays."""
+        self.db.execute(
+            "INSERT OR IGNORE INTO guide_crops(taxon, scientific_name, label, rank, checked_on,"
+            " added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (taxon, scientific_name, label, rank, checked_on, actor, self.clock.now()),
+        )
+
+    def added_crops(self) -> tuple[Crop, ...]:
+        rows = self.db.query("SELECT * FROM guide_crops ORDER BY added_at, taxon")
+        return tuple(
+            Crop(
+                key="ncbi-" + row["taxon"].rpartition(":")[2],
+                label_en=row["label"],
+                label_zh=row["label"],
+                scientific_name=row["scientific_name"],
+                taxon=row["taxon"],
+            )
+            for row in rows
+        )
 
     def events(self, session_id: str) -> tuple[GuideEvent, ...]:
         rows = self.db.query(

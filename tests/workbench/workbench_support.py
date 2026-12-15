@@ -23,6 +23,7 @@ from growbridge.archive.models import (
 )
 from growbridge.archive.store import Archive
 from growbridge.config import Greenhouse, Settings
+from growbridge.guide.services import GuideServices
 from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import DeviceNotes
@@ -37,6 +38,7 @@ from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
 from growbridge.workflow.access import Access
 from growbridge.workflow.device_test import DeviceTests
+from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.tasks import TaskBoard
@@ -81,6 +83,7 @@ class RecordingControl(WritingFakeControl):
             operator=request.operator,
             experiment_id=request.experiment_id,
             stage_id=request.stage_id,
+            outlet=request.outlet,
         )
         self.receipts[request.request_id] = record
         return record
@@ -137,10 +140,12 @@ class Bench:
         compute_factory=None,
         check_treatments: bool = False,
         multi_user: bool = False,
+        guide_factory=None,
     ):
         self.tmp_path = tmp_path
         self.flags = {"lan_port": lan_port, "compute_factory": compute_factory}
         self.flags |= {"check_treatments": check_treatments, "multi_user": multi_user}
+        self.flags |= {"guide_factory": guide_factory}
         self.clock = FakeClock()
         self.db = Database(tmp_path / "workbench.db")
         self.control = RecordingControl(self.clock)
@@ -183,6 +188,7 @@ class Bench:
         self.locks: GreenhouseLocks | None = None
         self.access: Access | None = None
         self.device_tests: DeviceTests | None = None
+        self.hand: HandControl | None = None
         if multi_user:
             registry = self.settings.greenhouse_registry()
             store = self.workflow.store
@@ -204,6 +210,11 @@ class Bench:
             self.test_alerts: list[tuple] = []
             self.device_tests.alert = lambda *args, **kwargs: self.test_alerts.append(args)
             self.locks.tests = self.workflow.device_tests = self.device_tests
+            self.hand = HandControl(
+                self.db, self.clock, self.control, self.locks, self.access, store, None
+            )
+            self.hand.tests = self.device_tests
+            self.locks.hand = self.device_tests.hand = self.workflow.hand_control = self.hand
         self.router = create_workbench(
             self.workflow,
             self.control,
@@ -221,8 +232,10 @@ class Bench:
             access=self.access,
             locks=self.locks,
             notes=self.notes,
-            guide=self.guide,
+            # a callable taking this bench, for a guide with a model or NCBI
+            guide=GuideServices(self.guide) if guide_factory is None else guide_factory(self),
             tests=self.device_tests if multi_user else None,
+            hand=self.hand,
         )
         self.app = create_app(self.settings, bridge=object(), workbench=self.router)
         self.lan = TestClient(self.app, base_url=f"http://{LAN_HOST}:{LAN_PORT}")

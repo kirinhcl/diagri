@@ -3,7 +3,7 @@
 import { formatDateTime } from "../format.js";
 import { labelOr } from "../i18n.js";
 
-const ROLES = new Set(["user", "orchestrator", "planner", "researcher", "auditor"]);
+const ROLES = new Set(["user", "orchestrator", "planner", "researcher", "auditor", "literature"]);
 const QUESTION_CHARS = 60;
 // The ids a row may carry and the catalog key naming each in the technical details.
 const ID_LABELS = {

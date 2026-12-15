@@ -8,7 +8,7 @@ This page is for new users and new contributors. It answers the questions that c
 
 ### Can a model switch the pump on, or change any other device setting?
 
-No. The tools for stage and device control, `run_pump` and `set_light` among them, are listed in `CONTROL_TOOLS` and are removed from every model role's tool set ([`agents/tools.py`](../../../src/growbridge/agents/tools.py)). The pump has further guards: validation blocks a run sheet that would start it, and the executor refuses to switch it on. The pump starts only when an operator calls `/wb/irrigation` from the LAN entry during a manual takeover, for at most `max_pump_seconds`.
+No. The tools for stage and device control, `run_pump` and `set_light` among them, are listed in `CONTROL_TOOLS` and are removed from every model role's tool set ([`agents/tools.py`](../../../src/growbridge/agents/tools.py)). The pump has further guards: validation blocks a run sheet that would start it, and the executor refuses to switch it on. The pump starts only through the irrigation path, for at most `max_pump_seconds` each time: when an operator on the LAN entry calls `/wb/irrigation` during a manual takeover or starts a planned irrigation from the stage page, or when the system starts a planned irrigation marked `automatic` while both switches are on (`auto_irrigation` in the configuration file, off by default, and the task's mark). Behind an SSH edge every run is guarded by a pump-off that the edge sends if it loses the server; that does not cover a Bluetooth drop between the Pi and the AC5, or a Pi crash.
 
 Detail: [Control and safety model](Control-and-Safety-Model.md), [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md).
 
@@ -52,7 +52,7 @@ Detail: [Tutorial: a simulated research round](Tutorial-Simulated-Round.md), [St
 
 ### Does it run on Linux or a Raspberry Pi?
 
-The code is written for both, but it has not been verified on a physical Raspberry Pi. On Linux the Bluetooth backend is Bleak on BlueZ ([`transport.py`](../../../src/growbridge/transport.py)), [`scripts/install_linux.py`](../../../scripts/install_linux.py) installs a systemd user service, and CI runs the test suite on `ubuntu-latest` against the simulated device. DiAGRI has one more limit outside macOS: there is no sandbox, so local analysis and the confirmatory analysis are refused with `sandbox_unavailable`.
+The code is written for both, but it has not been verified on a physical Raspberry Pi. On Linux the Bluetooth backend is Bleak on BlueZ ([`transport.py`](../../../src/growbridge/transport.py)), [`scripts/install_linux.py`](../../../scripts/install_linux.py) installs a systemd user service, and CI runs the test suite on `ubuntu-latest` against the simulated device. On Linux the analysis sandbox needs bubblewrap (the `bubblewrap` package, `/usr/bin/bwrap`); without it local analysis and the confirmatory analysis are refused with `sandbox_unavailable`.
 
 Detail: [Status and known limitations](Status-and-Known-Limitations.md), and "Deploy on Raspberry Pi" in the [README](../../../README.md).
 

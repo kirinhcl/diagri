@@ -3,6 +3,8 @@
 export default {
   "form.tooSmall": "Enter {min} or more.",
   "form.tooBig": "Enter {max} or less.",
+  "form.belowMinimum": "The controller runs this only from {min}: enter 0 (off) or {min} or more.",
+  "form.runsFrom": "Runs only from {min}; 0 is off.",
   "form.tooLong": "Use at most {max} characters.",
   "form.tooManyLines": "Use at most {max} lines.",
   "form.lineTooLong": "Each line may have at most {max} characters.",

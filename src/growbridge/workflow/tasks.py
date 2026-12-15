@@ -9,11 +9,16 @@ from collections.abc import Collection
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
+from growbridge.archive.ids import new_id
 from growbridge.archive.models import ResearchTask
 from growbridge.ports import Denied
 from growbridge.workflow.states import TASK_TERMINAL, TaskState
 
 S = TaskState
+
+# A task that depends on another runs once that one is in any of these states: the end of a
+# dependency releases the dependent task, whatever the outcome (design 2026-12-10, §6.1).
+ENDED_STATES = frozenset({S.NEEDS_ATTENTION, S.NEEDS_REVIEW, S.DONE, S.ENDED})
 
 NAMESPACE = "task_board"
 STEPS = (
@@ -42,6 +47,19 @@ _ALLOWED: dict[TaskState, frozenset[TaskState]] = {
 }
 _REASON_REQUIRED = frozenset({(S.RECONCILE, S.ENDED), (S.NEEDS_ATTENTION, S.ENDED)})
 _EXPIRABLE = (S.IN_PROGRESS, S.REMOTE_QUEUED, S.COMPUTING, S.FETCHING)
+# A retried task that had a deadline gets this long again. Only audits have one today, and they
+# get a day (runtime_agents.AUDIT_DEADLINE_SECONDS); the old deadline may be why it stopped.
+RETRY_DEADLINE_SECONDS = 86400.0
+RETRY_MARK = ":retry:"
+_NOT_COPIED = frozenset({"id", "trigger_event_id", "state", "deadline"})  # by a retry
+
+
+def retry_trigger(task: ResearchTask) -> str:
+    """The trigger of the task that asks ``task``'s question again: the first trigger of the chain
+    (its kind prefix, ``goal:`` or ``audit:STAGE:``, is what the language lookup and the audit
+    schedule read) and the task it replaces, which no run has claimed."""
+    first = task.trigger_event_id.split(RETRY_MARK, 1)[0]
+    return f"{first}{RETRY_MARK}{task.id}"
 
 
 class TaskBoard:
@@ -168,6 +186,18 @@ class TaskBoard:
         loaded = (self._load(row) for row in rows)
         return tuple(task for task in loaded if task.owner_role in wanted)
 
+    def ready_tasks(self, roles: Collection[str]) -> tuple[ResearchTask, ...]:
+        """``open_tasks`` without the tasks that still wait for a dependency to end. A dependency
+        that does not exist keeps its dependent waiting."""
+        open_ = self.open_tasks(roles)
+        wanted = sorted({dep for task in open_ for dep in task.depends_on})
+        if not wanted:
+            return open_
+        marks = ",".join("?" for _ in wanted)
+        rows = self.db.query(f"SELECT id, state FROM task_board WHERE id IN ({marks})", wanted)
+        ended = {row["id"] for row in rows if TaskState(row["state"]) in ENDED_STATES}
+        return tuple(task for task in open_ if all(dep in ended for dep in task.depends_on))
+
     def expire(self, now: float) -> tuple[ResearchTask, ...]:
         """Move active tasks past their deadline to needs-attention, once per deadline."""
         marks = ",".join("?" for _ in _EXPIRABLE)
@@ -184,6 +214,57 @@ class TaskBoard:
                 if applied:
                     expired.append(task)
         return tuple(expired)
+
+    def end(self, task_id: str, event_id: str, reason: str) -> ResearchTask:
+        """A person ends a task that needs attention, saying why. Replaying ``event_id`` returns
+        the task as it is now."""
+        with self.db.transaction():
+            if self._seen(task_id, event_id):
+                return self.get(task_id)
+            self._require_attention(self.get(task_id))
+            task, _ = self._advance(task_id, S.ENDED, event_id, reason)
+            return task
+
+    def retry(self, task_id: str, event_id: str) -> tuple[ResearchTask, ResearchTask]:
+        """A person runs a task that needs attention again; returns (the ended task, the new one).
+
+        The task ends (``event_id``) and a new task asks its question under ``retry_trigger``: a
+        dispatcher runs each trigger once, so the old task could never run again. Both happen or
+        neither; a repeat returns the same two tasks."""
+        with self.db.transaction():
+            old = self.get(task_id)
+            trigger = retry_trigger(old)
+            row = self.db.one("SELECT * FROM task_board WHERE trigger_event_id = ?", (trigger,))
+            if row is not None:
+                return old, self._retried_as(old, self._load(row))
+            self._require_attention(old)
+            deadline = None if old.deadline is None else self.clock.now() + RETRY_DEADLINE_SECONDS
+            fresh = {"id": new_id("task"), "trigger_event_id": trigger, "deadline": deadline}
+            new = old.model_copy(update={**fresh, "state": S.IN_PROGRESS})
+            ended, _ = self._advance(old.id, S.ENDED, event_id, f"retried as {new.id}")
+            return ended, self.create(new)
+
+    @staticmethod
+    def _retried_as(old: ResearchTask, found: ResearchTask) -> ResearchTask:
+        """``found`` holds the retry trigger of ``old``: the task an earlier retry made, or one
+        that took the trigger first (a model names its own triggers), which is refused."""
+        copied = found.model_dump(exclude=_NOT_COPIED) == old.model_dump(exclude=_NOT_COPIED)
+        if old.state is S.ENDED and copied:
+            return found
+        # says nothing about the task that holds it: it may be another project's
+        raise Denied("state", "this trigger_event_id is already used", reason="trigger_id_in_use")
+
+    @staticmethod
+    def _require_attention(task: ResearchTask) -> None:
+        """Only a task that needs attention waits on a person to end or retry it: one in
+        ``reconcile`` waits on its compute attempt, one in ``needs_review`` on a review."""
+        if task.state is not S.NEEDS_ATTENTION:
+            raise Denied(
+                "state",
+                f"task {task.id} is {task.state.value}, not needs_attention",
+                reason="task_not_needing_attention",
+                params={"task_id": task.id, "state": task.state.value},
+            )
 
     def record_revision(self, task_id: str) -> int:
         """Count one automatic revision; beyond ``max_revisions`` the task goes to the user."""
@@ -212,15 +293,7 @@ class TaskBoard:
         self, task_id: str, to: TaskState, event_id: str, reason: str
     ) -> tuple[ResearchTask, bool]:
         """Apply one event inside the caller's transaction; return (task, applied)."""
-        seen = self.db.one("SELECT task_id FROM task_events WHERE event_id = ?", (event_id,))
-        if seen is not None:
-            if seen["task_id"] != task_id:
-                raise Denied(
-                    "state",
-                    f"event {event_id} belongs to another task",
-                    reason="task_board_conflict",
-                    params={"task_id": task_id, "parent_task_id": None},
-                )
+        if self._seen(task_id, event_id):
             return self.get(task_id), False
         task = self.get(task_id)
         self._check_transition(task, to, reason)
@@ -234,6 +307,20 @@ class TaskBoard:
             (event_id, task_id, to.value, reason, self.clock.now()),
         )
         return moved, True
+
+    def _seen(self, task_id: str, event_id: str) -> bool:
+        """Whether ``event_id`` already advanced this task; one that advanced another is refused."""
+        seen = self.db.one("SELECT task_id FROM task_events WHERE event_id = ?", (event_id,))
+        if seen is None:
+            return False
+        if seen["task_id"] != task_id:
+            raise Denied(
+                "state",
+                f"event {event_id} belongs to another task",
+                reason="task_board_conflict",
+                params={"task_id": task_id, "parent_task_id": None},
+            )
+        return True
 
     @staticmethod
     def _check_transition(task: ResearchTask, to: TaskState, reason: str) -> None:

@@ -1,9 +1,11 @@
 import codes from "./codes.en.js";
 import denials from "./denials.en.js";
+import devices from "./devices.en.js";
 import evidence from "./evidence.en.js";
 import forms from "./forms.en.js";
 import guide from "./guide.en.js";
 import messages from "./messages.en.js";
+import vocab from "./vocab.en.js";
 
 export default {
   ...codes,
@@ -12,6 +14,8 @@ export default {
   ...forms,
   ...guide,
   ...evidence,
+  ...devices,
+  ...vocab,
   "app.title": "DiAGRI Workbench",
   "app.subtitle": "Workbench",
   "common.hello": "Hello, {name}",
@@ -123,6 +127,7 @@ export default {
   "tech.params": "Parameters",
   "tech.message": "Error message",
   "tech.recordId": "Record id",
+  "tech.notRunReason": "Not-run condition",
   "common.yes": "Yes",
   "common.no": "No",
   "common.showAll": "(show all)",
@@ -320,6 +325,22 @@ export default {
   "tasks.partialRan": "The pump ran for {duration}.",
   "tasks.doneAt": "{time}, {who}",
   "tasks.by": "by {who}",
+  "tasks.notRunGeneric": "The system did not run it; the reason is in the details.",
+  "tasks.notRun.auto_irrigation_disabled": "Automatic irrigation is switched off in the local configuration.",
+  "tasks.notRun.stage_not_running": "An operator paused the stage or took it over.",
+  "tasks.notRun.stage_paused": "The system had paused the stage or was checking it after a restart.",
+  "tasks.notRun.controls_disabled": "Device control is switched off in the local configuration.",
+  "tasks.notRun.link_down": "The link to the device was down.",
+  "tasks.notRun.readings_stale": "No fresh readings arrived from the device.",
+  "tasks.notRun.interlocked": "The pump interlock was set: an earlier pump-off was not confirmed.",
+  "tasks.notRun.device_unreadable": "The device state could not be read.",
+  "tasks.notRun.edge_guard_unavailable": "The edge could not store the pump-off in advance, so the pump was not started.",
+  "tasks.notRun.irrigation_running": "Another pump run was still running.",
+  "tasks.notRun.irrigation_too_soon": "The pump cooldown after the previous run had not passed.",
+  "tasks.notRun.not_sent": "The run did not reach the device; nothing changed.",
+  "tasks.notRun.attempts_exhausted": "Every attempt failed to reach the device.",
+  "tasks.notRun.run_refused": "The control service refused the run; the server log says why.",
+  "tasks.notRun.run_failed": "The run failed with an error; the server log says why.",
   "tasks.markDone": "Mark done",
   "tasks.markSkipped": "Skip",
   "tasks.recorded": "Recorded: {name}",
@@ -369,6 +390,11 @@ export default {
   "stage.pause.reason": "Reason (optional)",
   "stage.resume": "Resume stage",
   "stage.resume.note": "Hands the device back to the run sheet. Asks for your password again.",
+  "stage.resume.title": "Resume this stage?",
+  "stage.renew.line":
+    "The device capabilities changed after the approval (now: the light's power outlet O{outlet} is switched with the light). Continuing records a new approval of the same run sheet.",
+  "stage.renew.lineNoOutlet":
+    "The device capabilities changed after the approval. Continuing records a new approval of the same run sheet.",
   "stage.takeover": "Take over by hand",
   "stage.takeover.note": "You set the channels yourself until you hand back. Asks for your password again.",
   "stage.takeover.title": "Take over this stage by hand?",

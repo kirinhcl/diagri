@@ -117,7 +117,7 @@ async def test_the_orchestrator_is_told_the_context_and_what_was_said_before(env
     client = ScriptedClient([text_reply("planning basil")])
 
     def context(task):
-        return project_context(env.workflow, env.control, "Europe/Helsinki", task)
+        return project_context(env.workflow, env.control, "Europe/Helsinki", task, "en")
 
     await dispatcher(env, client, log, context).run_task(task.id)
 
@@ -143,11 +143,36 @@ async def test_the_orchestrator_is_told_the_context_and_what_was_said_before(env
     }
 
 
+async def test_each_rounds_protocol_is_named_as_the_workbench_names_it(env):
+    task = env.task("orchestrator", "ev-goal", input_refs=(f"round:{env.round_id}",))
+
+    (en,) = project_context(env.workflow, env.control, "UTC", task, "en")["rounds"]
+    (zh,) = project_context(env.workflow, env.control, "UTC", task, "zh")["rounds"]
+
+    assert env.protocol.id == "protocol-1"
+    assert (en["protocol_name"], zh["protocol_name"]) == ("Protocol 1", "协议 1")
+    assert en["protocol_id"] == env.protocol.id  # the tools still take the id
+
+
+async def test_the_context_says_how_each_protocol_variable_is_recorded(env):
+    task = env.task("planner", "ev-plan", input_refs=(f"round:{env.round_id}",))
+
+    en = project_context(env.workflow, env.control, "UTC", task, "en")["variables"]
+    zh = project_context(env.workflow, env.control, "UTC", task, "zh")["variables"]
+
+    assert env.protocol.variables == ("canopy_area_growth",)
+    assert env.protocol.analysis.primary_endpoint == "canopy_area_growth"
+    assert en == {
+        "canopy_area_growth": {"kind": "manual", "label": "Canopy area growth", "unit": "cm2/d"}
+    }
+    assert zh["canopy_area_growth"]["label"] == "冠层面积增长"
+
+
 async def test_the_next_stage_keeps_the_rounds_experiment(env):
     env.workflow.submit_run_sheet(env.round_id, env.sheet("stage-a"), env.operator)
     task = env.task("planner", "ev-plan", input_refs=(f"round:{env.round_id}",))
 
-    (listed,) = project_context(env.workflow, env.control, "UTC", task)["rounds"]
+    (listed,) = project_context(env.workflow, env.control, "UTC", task, "en")["rounds"]
 
     assert [s["stage_id"] for s in listed["stages"]] == ["stage-a"]
     assert listed["new_stage"]["stage_id"] == f"stage-{env.round_id}-2"
@@ -161,7 +186,7 @@ async def test_a_working_role_gets_the_context_but_not_the_conversation(env):
     client = ScriptedClient([text_reply("x")])
 
     def context(task):
-        return project_context(env.workflow, env.control, "UTC", task)
+        return project_context(env.workflow, env.control, "UTC", task, "en")
 
     await dispatcher(env, client, log, context).run_task(task.id)
 

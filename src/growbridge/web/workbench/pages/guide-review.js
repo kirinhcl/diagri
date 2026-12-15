@@ -16,6 +16,14 @@ const array = (value) => (Array.isArray(value) ? value : []);
 const enc = encodeURIComponent;
 const link = (href, text) => h("a", { class: "text-link", attrs: { href }, text });
 
+// The latest save came after every choice, so the protocol saved is what the choices make: there is nothing new to
+// save until something is chosen again.
+export function savedUnchanged(session) {
+  const last = array(session.saved).at(-1);
+  if (!last || !Number.isInteger(last.seq)) return false;
+  return array(session.steps).every((entry) => !entry.chosen || entry.chosen.seq < last.seq);
+}
+
 // When the project already holds a protocol with the review's id, the form saves its next version.
 const saveAsOf = (project, review) => (array(project.protocols).some((row) => row.protocol_id === review.protocol_id) ? review.protocol_id : "");
 
@@ -87,17 +95,11 @@ function recorder(ctx, { base, onSaved, box, holder }) {
   return record;
 }
 
-export async function reviewStep(ctx, { session, project, onSaved, onOpenStep = () => {} }) {
-  const base = `/guide/sessions/${enc(session.session.session_id)}`;
-  const review = await ctx.api.get(`${base}/review`);
-  const box = errorBox();
-  const holder = h("div", { class: "guide-review-form" });
-  const record = recorder(ctx, { base, onSaved, box, holder });
-  const ready = review.ready === true && Boolean(review.protocol);
-  const hash = ready && review.protocol.analysis ? review.protocol.analysis.script_sha256 : null;
-  const kept = hashBlock(ctx, hash);
-
-  const onSubmit = async ({ protocol }) => {
+// Saves the form's protocol (with the carried hash when kept) and tells the guide. `beforeSave()` runs first, once the
+// form's values are read; if it fails, nothing is posted. A refusal goes to `onRefused` before the form shows it.
+function saver(ctx, { review, hash, kept, box, record, beforeSave, onRefused }) {
+  const save = async ({ protocol }) => {
+    if (beforeSave) await beforeSave();
     const sent = kept.keep() && protocol.id === review.protocol_id ? withHash(protocol, hash) : protocol;
     const made = await ctx.api.post("/protocols", { protocol: sent }, { action: ctx.t("project.protocols.save") });
     const id = (made && made.protocol_id) ?? sent.id;
@@ -106,15 +108,43 @@ export async function reviewStep(ctx, { session, project, onSaved, onOpenStep = 
     box.hidden = true;
     await record({ protocol_id: id, version });
   };
+  return async (values) => {
+    try {
+      await save(values);
+    } catch (error) {
+      if (onRefused) onRefused(error);
+      throw error;
+    }
+  };
+}
 
-  if (!ready) holder.append(...notReady(ctx, { review, projectId: project.project_id }));
-  else {
-    const saveAs = saveAsOf(project, review);
-    saveDraft(`protocol:${project.project_id}-form`, protocolFormDraft(review.protocol, { saveAs }));
-    holder.append(protocolForm(ctx, { project, onSubmit, protocolId: saveAs }));
-  }
-  const lead = ready ? note(ctx.t("guide.review.lead")) : null;
-  return h("div", { class: "guide-review" }, missingSteps(ctx, review, onOpenStep), problemsBlock(ctx, review, onOpenStep), hintsBlock(ctx, review), lead, kept.element, holder, box);
+// The review in parts, for this step and for the foot of the one-page draft (guide-sheet.js): what stops a save
+// (`checks`), the carried script hash, the protocol form or why there is none (`body`), and the box for a failure to
+// tell the guide. Such a failure replaces what `holder` holds, so the protocol saved is never offered again. With
+// `offerForm` false a ready review makes no form (`body` is empty): the caller holds the save back.
+export function reviewParts(ctx, { session, project, review, holder, onSaved, onOpenStep = () => {}, beforeSave = null, onRefused = null, offerForm = true }) {
+  const base = `/guide/sessions/${enc(session.session.session_id)}`;
+  const box = errorBox();
+  const record = recorder(ctx, { base, onSaved, box, holder });
+  const ready = review.ready === true && Boolean(review.protocol);
+  const hash = ready && review.protocol.analysis ? review.protocol.analysis.script_sha256 : null;
+  const kept = hashBlock(ctx, hash);
+  const checks = [missingSteps(ctx, review, onOpenStep), problemsBlock(ctx, review, onOpenStep), hintsBlock(ctx, review)];
+  if (!ready) return { ready, checks, hash: kept.element, body: notReady(ctx, { review, projectId: project.project_id }), box };
+  if (!offerForm) return { ready, checks, hash: kept.element, body: [], box };
+  const onSubmit = saver(ctx, { review, hash, kept, box, record, beforeSave, onRefused });
+  const saveAs = saveAsOf(project, review);
+  saveDraft(`protocol:${project.project_id}-form`, protocolFormDraft(review.protocol, { saveAs }));
+  return { ready, checks, hash: kept.element, body: [protocolForm(ctx, { project, onSubmit, protocolId: saveAs })], box };
+}
+
+export async function reviewStep(ctx, { session, project, onSaved, onOpenStep = () => {}, beforeSave = null }) {
+  const review = await ctx.api.get(`/guide/sessions/${enc(session.session.session_id)}/review`);
+  const holder = h("div", { class: "guide-review-form" });
+  const parts = reviewParts(ctx, { session, project, review, holder, onSaved, onOpenStep, beforeSave });
+  holder.append(...parts.body);
+  const lead = parts.ready ? note(ctx.t("guide.review.lead")) : null;
+  return h("div", { class: "guide-review" }, parts.checks, lead, parts.hash, holder, parts.box);
 }
 
 // The review after a save with nothing chosen since: what was saved and the way on to step 8. There is no form,
@@ -144,7 +174,11 @@ function goalForm(ctx, { projectId, roundId, question, holder }) {
   return simpleForm({ fields, submitLabel: ctx.t("guide.round.send"), onSubmit, draftKey: `guide-goal:${roundId}`, ctx });
 }
 
-export function roundStep(ctx, { session, saved, onOpenStep = () => {} }) {
+// With `onChange`, a button that shows the one-page draft again so the next version can be made; it sends nothing.
+const changeButton = (ctx, onChange) =>
+  onChange ? h("button", { class: ["button", "button-quiet", "guide-change-protocol"], attrs: { type: "button" }, text: ctx.t("guide.round.change"), on: { click: onChange } }) : null;
+
+export function roundStep(ctx, { session, saved, onOpenStep = () => {}, onChange = null }) {
   if (!saved) {
     const open = () => onOpenStep("review");
     const back = h("button", { class: ["button", "guide-back-review"], attrs: { type: "button" }, text: ctx.t("guide.step.review"), on: { click: open } });
@@ -172,5 +206,5 @@ export function roundStep(ctx, { session, saved, onOpenStep = () => {} }) {
   const savedName = protocolName(ctx.t, saved.protocol_id, saved.version);
   const lead = ctx.t("guide.round.lead", { protocol: savedName, name: protocolName(ctx.t, saved.protocol_id) });
   holder.append(note(lead), make, link(hrefFor("project", { projectId }), ctx.t("guide.round.skip")));
-  return h("div", { class: "guide-round" }, holder, box);
+  return h("div", { class: "guide-round" }, holder, box, changeButton(ctx, onChange));
 }

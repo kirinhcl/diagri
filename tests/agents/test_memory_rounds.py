@@ -1,6 +1,7 @@
 """A project's closed rounds as a model reads them: reports, downgrades, people's decisions."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,6 +167,19 @@ def test_rounds_in_skip_are_left_out(world):
     world.round("r2")
 
     assert [r["round_id"] for r in round_summaries(world.src(), PROJECT, {"r2"})] == ["r1"]
+
+
+def test_a_round_names_its_protocol_in_the_language_of_the_task(world):
+    world.round("r1")
+    english = replace(world.src(), language="en")
+
+    (default,) = round_summaries(world.src(), PROJECT, ())
+    (summary,) = round_summaries(english, PROJECT, ())
+    record = round_record(english, PROJECT, "r1")
+
+    assert default["protocol_name"] == "协议「proto」"  # a typed id is the name a person gave
+    assert summary["protocol_name"] == record["protocol_name"] == "Protocol “proto”"
+    assert summary["protocol_id"] == "proto"
 
 
 def test_another_projects_rounds_never_appear(world):

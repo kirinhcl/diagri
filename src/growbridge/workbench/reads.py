@@ -24,7 +24,7 @@ from growbridge.observer.alerts import Alert, AlertBook, awaits_reading
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.device_notes import add_device_note_routes
-from growbridge.workbench.environment import add_environment_routes
+from growbridge.workbench.environment import add_environment_routes, powered_readings
 from growbridge.workbench.rounds import PathId, ProjectBudget
 from growbridge.workbench.scope import project_read, stage_read, visible_task
 from growbridge.workflow import denials
@@ -133,6 +133,22 @@ def _round_items(workflow: WorkflowService, owner: str | None) -> list[dict[str,
         items.append(
             _item("round_choice", round_id, row["project_id"], round_id, since, detail, names)
         )
+    return items
+
+
+def _catalog_items(workflow: WorkflowService, owner: str | None) -> list[dict[str, Any]]:
+    """Each pending catalog proposal, for the one who confirms them (``owner`` None)."""
+    if owner is not None:
+        return []
+    items = []
+    for record in workflow.catalog_proposals.records():
+        if record.state != "pending":
+            continue
+        proposal = record.proposal
+        entry = proposal.entry
+        detail = {"variable_id": entry.id, "label_en": entry.label_en, "label_zh": entry.label_zh}
+        since, project_id = proposal.at, proposal.origin.project_id
+        items.append(_item("catalog_proposal", proposal.id, project_id, None, since, detail))
     return items
 
 
@@ -313,7 +329,7 @@ def add_read_routes(
 ) -> None:
     _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, access)
     _project_routes(router, operator, workflow, tasks, budget, access, archive)
-    _stage_read_routes(router, operator, workflow, archive, clock, access)
+    _stage_read_routes(router, operator, workflow, archive, clock, access, control)
     environment = (router, operator, workflow, archive, control, clock, alerts, access)
     add_environment_routes(*environment, max_pump_seconds=max_pump_seconds, device_id=device_id)
     add_device_note_routes(router, operator, notes, access, device_id)
@@ -347,6 +363,7 @@ def _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, acc
             _stage_items(workflow, view.project)
             + _alert_items(alerts, clock.now(), clock.synced, view.alert)
             + _compute_items(compute, view.task)
+            + _catalog_items(workflow, view.owner)
         )
         fetched = {
             "round_choice": _round_items(workflow, view.owner),
@@ -403,7 +420,9 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None, arch
         }
 
 
-def _stage_read_routes(router, operator, workflow, archive, clock, access=None) -> None:
+def _stage_read_routes(
+    router, operator, workflow, archive, clock, access=None, control=None
+) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     cache = ReadingsCache(clock)
 
@@ -424,7 +443,9 @@ def _stage_read_routes(router, operator, workflow, archive, clock, access=None) 
         end = row.state_at if row.state in FINISHED_STAGES else clock.now()
 
         def compute() -> dict[str, Any]:
-            return bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+            found = bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+            outlet = None if control is None else control.capabilities().light_power_outlet
+            return powered_readings(found, outlet)
 
         key = (stage_id, points, row.state, row.state_at, started_at, row.experiment_id)
         return cache.get(key, compute)

@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 31 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 42 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -26,21 +26,28 @@ There are 31 fields. "Required" means the field has no default. The last column 
 | `token` | string | required | at least 24 characters | Bearer token of the bridge HTTP API. The CLI and the MCP server read it from this file. In DiAGRI mode it can read and cannot write. | no |
 | `data_dir` | path | required | any path; `~` is expanded | Directory for the databases, `daemon.lock` and `host_id`. | no |
 | `port` | integer | `8766` | 1024 to 65535 | Port of the listener on `127.0.0.1`. In DiAGRI mode a request is on the overlay entry only if it arrived on this port. | no |
-| `controls_enabled` | boolean | `false` | `true`, `false` | Allows writes to the device. While `false`, the bridge API answers 409 and the control service refuses with `controls_disabled`. | no |
+| `controls_enabled` | boolean | `false` | `true`, `false` | Allows writes to the device. While `false`, the bridge API answers 409 and the control service refuses with `controls_disabled`. `start_stage`, `resume_stage` and `handback` are refused with `controls_disabled` too when the run sheet needs device writes (a handback leaves the stage in `manual`), a stage that is refused keeps raising the critical alert `write_refused`, and a pause that would end by itself stays paused. | no |
+| `auto_irrigation` | boolean | `false` | `true`, `false` | With `controls_enabled`, lets a run-sheet irrigation task marked `automatic` start the pump at its time. While `false`, a run sheet with such a task is refused at `start_stage`, `resume_stage` and `handback` with `auto_irrigation_disabled`. | no |
 | `stale_seconds` | number | `20` | 5 to 120 | Age in seconds after which the latest sample counts as stale (`health.stale`). Ordinary writes need fresh data. | no |
 | `max_pump_seconds` | number | `5` | more than 0, at most 60 | Longest pump run in seconds, for `POST /pump` in bridge-only mode and `POST /wb/irrigation` in DiAGRI mode. | no |
 | `pump_cooldown_seconds` | number | `60` | 0 or more | Shortest time in seconds between two pump runs. | no |
 | `pump_outlet` | integer | `4` | 1 to 5 | Outlet the pump is plugged into. | no |
 | `light_outlet` | integer | `1` | 1 to 5 | Outlet of the light. | no |
+| `switch_light_outlet` | boolean | `false` | `true` or `false` | The light's mains plug is in `light_outlet`, and DiAGRI switches that outlet with the light: on when the light is set above 0, off at 0. Readings count the light as 0 while that outlet is off. Turning it on or off changes the device capabilities, so a stage approved before goes on with its run sheet only after an operator confirms a renewed approval when resuming or handing it back (`capabilities_changed`, `renewable`). Leave it off unless the light's plug is in that outlet and nothing else is. | no |
 | `exhaust_outlet` | integer | `2` | 1 to 5 | Outlet of the exhaust fan. | no |
+| `exhaust_min_level` | integer | `0` | 0 to 100 | The lowest level the controller runs the exhaust at; `0` means none. A level from 1 up to it is never planned or sent: the run-sheet check blocks it (`level_below_minimum`), the control layer refuses it before anything is sent, the planner and the forms are told, and the idle `exhaust` must be 0 or at least this. 0 (off) is always allowed. The SF-GGS-PS5 runs its blower at 25 when written 20, so set `25` there. Changing it changes the device capabilities: a stage approved before goes on only after an operator confirms a renewed approval (`capabilities_changed`, `renewable`), which is refused while its run sheet still sets the exhaust below the minimum. | yes |
 | `fan_outlet` | integer | `3` | 1 to 5 | Outlet of the circulation fan. | no |
 | `retention_days` | integer | `30` | 1 to 365 | Days of samples the daemon's sample store keeps. In DiAGRI mode only samples already copied to the project archive are deleted. | no |
 | `export_max_run_output_bytes` | integer | `200000000` | more than 0 | Largest total size in bytes of one analysis run's output files in a result export. Larger outputs are left out and the export's README says so. | yes |
 | `export_max_bytes` | integer | `1000000000` | more than 0 | Largest size in bytes of one result export zip. A larger export is refused with `export_too_large`. | yes |
+| `ble_ssh_host` | string | `""` | empty, or `[user@]host` made of letters, digits and `_.@:-` | When set, the daemon reaches the AC5 through a Linux edge device (for example a Raspberry Pi) over SSH instead of this machine's Bluetooth; the edge runs `python -m growbridge.remote_ble`. Empty keeps the local radio. | no |
+| `ble_ssh_python` | string | `""` | an absolute path on the edge device; must be set when `ble_ssh_host` is | Python interpreter on the edge device that has GrowBridge installed. | no |
+| `ble_ssh_identity` | path or unset | unset | any path; `~` is expanded | SSH private key for the edge device. It is provisioned separately (the split installer does this); the daemon never creates one. | no |
+| `ble_ssh_known_hosts` | path or unset | unset | any path; `~` is expanded | Known-hosts file that pins the edge device's host key. The connection always uses strict host-key checking. | no |
 | `auto_research` | boolean | `false` | `true`, `false` | Switches the daemon to DiAGRI mode: the runtime and the workbench routes start, the three bridge write routes answer 403, and the MCP server offers its read tools only. | it is the switch |
 | `multi_user` | boolean | `false` | `true`, `false` | With `auto_research`, turns on accounts with roles, greenhouse locks, project owners and per-operator visibility in the workbench (see [Multi-user](#multi-user)). Off, the workbench behaves as before. | yes |
 | `greenhouses` | list of tables | `[]` | each `{id, name, device_id}`, optionally `idle`; `id` is `[a-z0-9][a-z0-9-]{0,31}`; ids and devices unique; `device` must be one of them | The greenhouses operators can lock. Empty means one greenhouse, `gh-01`, for `device`. | yes |
-| `idle` | table | none | `light` 0–100, `exhaust` 0–100, `fan` 0–10; never `pump` | Idle levels of the one implicit greenhouse when `greenhouses` is empty (with registered greenhouses, set `idle` on each). See [Multi-user](#multi-user). | yes |
+| `idle` | table | none | `light` 0–100, `exhaust` 0 or `exhaust_min_level` to 100, `fan` 0–10; never `pump` | Idle levels of the one implicit greenhouse when `greenhouses` is empty (with registered greenhouses, set `idle` on each). See [Multi-user](#multi-user). | yes |
 | `lan_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the LAN entry. They join the trusted hosts and the allowed browser origins. | yes |
 | `overlay_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the overlay entry. They join the trusted hosts and the allowed browser origins (as `https://`). | yes |
 | `lan_bind` | string | `""` | an address of this machine | Address the LAN listener binds to. The listener starts only when `lan_bind` and `lan_port` are both set. | yes |
@@ -48,6 +55,10 @@ There are 31 fields. "Required" means the field has no default. The last column 
 | `report_time` | string | `"08:00"` | 24-hour `HH:MM`, `00:00` to `23:59` | Local time from which the daily report of the day before is produced. A report is produced only while a stage is active. | yes |
 | `report_timezone` | string | `"UTC"` | an IANA time zone name known to the host | Time zone of `report_time` and of the report dates. It is also the zone in which the operator console shows and takes times (served as `timezone` by `GET /wb/me`). An unknown name is refused on load. | yes |
 | `roles` | table of `RoleModel` | `{}` | keys are role names | Model configuration of each model role. While it is empty, `serve` builds no model client and no model role runs. | yes |
+| `ncbi_lookup` | boolean | `true` | `true`, `false` | Lets the setup guide check species names against NCBI Taxonomy. Only a scientific name is sent, never project text. `false` turns the lookup off. | yes |
+| `ncbi_email` | string or unset | unset | an email address | Sent to NCBI as the `email` parameter of a lookup, and to OpenAlex as the `mailto` parameter of the literature agent's paper search, only when set, so either can reach the operator. Unset, no email leaves the machine. | yes |
+| `literature_search` | boolean | `true` | `true` or `false` | Lets the literature agent search OpenAlex for papers, run a web search (Anthropic's web search tool; each search is charged to the project's cost budget) and fetch public web pages and PDFs. Only the search words and the page addresses leave the machine. `false` turns these tools off: they answer that the service is not set up. | yes |
+| `literature_limits` | table of `LiteratureLimits` | the defaults below | see [`LiteratureLimits` fields](#literaturelimits-fields) | Per-run limits of the literature agent's web tools, written as a `[literature_limits]` table. | yes |
 | `model_trace` | boolean | `false` | `true` or `false` | Write a complete JSONL trace of every model role run under `<data_dir>/model_traces` (private directories, mode 0700; files mode 0600). Off means no trace and no change to any run. | yes |
 | `backup_dir` | path or unset | unset | any path; `~` is expanded | Directory for the SQLite online backups. While unset there are no backups and the runtime raises a `backup_unconfigured` warning alert at start. | yes |
 | `backup_interval_seconds` | number | `21600` | 60 or more | Seconds between two backups. | yes |
@@ -66,7 +77,7 @@ A host that appears in both `lan_hosts` and `overlay_hosts` belongs to neither e
 
 ## `RoleModel` fields
 
-There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[roles.<role>]` table. All of them matter in DiAGRI mode only.
+There are 10 fields. Each key of `roles` holds one `RoleModel`, written as a `[roles.<role>]` table. All of them matter in DiAGRI mode only.
 
 | Field | Type | Default | Allowed values | What it does |
 | --- | --- | --- | --- | --- |
@@ -75,12 +86,30 @@ There are 9 fields. Each key of `roles` holds one `RoleModel`, written as a `[ro
 | `effort` | string | `"medium"` | `low`, `medium`, `high`, `xhigh`, `max` | Sent with every request as `output_config.effort`. |
 | `max_tokens` | integer | `16000` | 256 to 64000 | `max_tokens` of every request. |
 | `max_calls` | integer | `20` | 1 or more | Most model calls in one run of the role (`max_turns` of `run_agent` in [`agents/loop.py`](../../../src/growbridge/agents/loop.py)). A run that reaches it stops with `max_turns` and its task moves to `needs_attention`. The project call budget ([`agents/budget.py`](../../../src/growbridge/agents/budget.py)) applies as well. |
+| `max_seconds` | number or unset | unset | more than 0, at most 3600 | Most wall-clock seconds of one run of the role. Once it has passed, no further model call is made and the run stops with `time_limit`; its task moves to `needs_attention`, except that a role whose task needs a deliverable and has already delivered finishes instead. Unset means no limit. A replay does not read the clock: it ends at the model call where the recorded run ended. |
 | `tools` | list of strings | `[]` | tool names of the role (see [API reference](API-Reference.md#model-role-tools)) | Narrows the tools of the role. Empty means every tool the role may use. A control tool or a tool of another role is refused with `model_role` when the role runs, and the task moves to `needs_attention`. |
 | `data` | list of strings | `[]` | any strings | Checked on load. No code reads it: it does not restrict what a role can read. |
 | `input_per_mtok` | number or unset | unset | 0 or more | Price of `model` in USD per million input tokens, used for the cost budget. Set it together with `output_per_mtok`. Required when `model` is not the default model. |
 | `output_per_mtok` | number or unset | unset | 0 or more | Price of `model` in USD per million output tokens. Set it together with `input_per_mtok`. |
 
-Role names that are read are `orchestrator`, `planner`, `researcher` and `auditor` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry replaces that default, so set `max_calls` there if 8 is not what you want (`make_dispatcher` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+The setup guide reads the `[roles.guide]` entry; without it the guide uses effort `low` and `max_tokens` 8192. Each guide model call is limited to 90 seconds and is not retried. The guide is not a role of the dispatcher: it never runs as a task.
+
+Role names that are read by the dispatcher are `orchestrator`, `planner`, `researcher`, `auditor` and `literature` (`ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tools.py)). Other keys pass validation and are ignored. When `roles` has at least one key, a role that is not listed runs with the defaults above, except the auditor, whose default is the default model with at most 8 model calls per audit (`AUDIT_MAX_CALLS`); a `[roles.auditor]` entry overrides only the fields it sets, so an entry without `max_calls` keeps the 8. The literature agent's default is the default model with at most 40 model calls and 600 seconds per run (`LITERATURE_MAX_CALLS`, `LITERATURE_MAX_SECONDS`); a `[roles.literature]` entry overrides only the fields it sets (an empty entry, or one that sets only `effort`, keeps the 40 calls and the 600 seconds) (`make_dispatcher` and `literature_role` in [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py)).
+
+Migration: a `[roles.planner]` entry whose `tools` list names a removed tool (`lookup_crop_conditions`, `search_and_verify_sources`, `propose_evidence_card`, `propose_evidence_relation`) makes every planner run fail with `tool_not_allowed`; remove those names from the list.
+
+## `LiteratureLimits` fields
+
+There are 6 fields. `literature_limits` holds one `LiteratureLimits`; a value out of range, or a key that is not listed, is refused on load. Each limit counts within one run of the literature agent; a call past it is refused with `literature_run_limit` and the run goes on.
+
+| Field | Type | Default | Allowed values | What it does |
+| --- | --- | --- | --- | --- |
+| `web_searches_per_run` | integer | `5` | 1 to 20 | Most web searches (`search_web`) in one run. A failed search counts too. |
+| `fetches_per_run` | integer | `15` | 1 to 50 | Most page fetches (`fetch_source`) in one run. A refused fetch counts too. |
+| `max_source_bytes` | integer | `20000000` | 100000 to 100000000 | Largest page or PDF fetched, in bytes. A larger one is refused with `source_too_large` and nothing is stored. |
+| `max_text_chars` | integer | `2000000` | 10000 to 10000000 | Most characters of text kept from one source; the text of a longer one is cut and marked `truncated`. |
+| `page_chars` | integer | `8000` | 1000 to 20000 | Characters per page of `read_source` and of the first page `fetch_source` returns. |
+| `fetch_timeout_seconds` | number | `30` | more than 0, at most 120 | Most seconds one fetch may take, redirects included. |
 
 ## Job template files
 
@@ -104,7 +133,7 @@ Each `*.json` file in `compute_templates_dir` is one `JobTemplate` ([`compute/ba
 | 1 | The file exists at the given or default path (`~` expanded). | `FileNotFoundError` |
 | 2 | The file is valid TOML. | `tomllib.TOMLDecodeError` |
 | 3 | `data_dir` is present. | `KeyError` |
-| 4 | Every field has the type, range and pattern in the tables above, and there is no unknown key. `report_timezone` is a known zone. A role on a model other than the default states both prices. | `pydantic.ValidationError` |
+| 4 | Every field has the type, range and pattern in the tables above, and there is no unknown key. `report_timezone` is a known zone. A role on a model other than the default states both prices. The local device's idle `exhaust` is 0 or at least `exhaust_min_level`. | `pydantic.ValidationError` |
 | 5 | `pump_outlet`, `light_outlet`, `exhaust_outlet` and `fan_outlet` are four different numbers. | `ValueError: Each device must have a separate outlet` |
 
 Template files are not read by `load`; `serve` checks them at start. `load` does not check these: that `data_dir`, `backup_dir` or `compute_templates_dir` exist, that `lan_bind` and `lan_port` are set together, the role names in `roles`, and the tool names in `tools`.
@@ -186,7 +215,7 @@ multi_user = true
 id = "gh-01"
 name = "Greenhouse 1"
 device_id = "SF-GGS-PS5"
-idle = { light = 0, exhaust = 10, fan = 0 }
+idle = { light = 0, exhaust = 25, fan = 0 }
 ```
 
 ## Examples
@@ -199,7 +228,7 @@ token = "REPLACE_WITH_AT_LEAST_24_CHARACTERS"
 data_dir = "/absolute/path/to/data"
 ```
 
-Minimal DiAGRI configuration with both entries, backups and the four model roles on their defaults.
+Minimal DiAGRI configuration with both entries, backups and the model roles on their defaults.
 
 ```toml
 device = "YOUR_SCANNED_ADDRESS"
@@ -218,6 +247,8 @@ backup_dir = "/absolute/path/to/backup"
 [roles.planner]
 
 [roles.researcher]
+
+[roles.literature]
 ```
 
 ## See also

@@ -19,7 +19,7 @@
 
 怎么给工作台发请求，见[运行一轮研究](Run-a-Research-Round.md)。
 
-**暂停的原因写在告警里。** 阶段被系统暂停或被系统送进恢复待核对时，会产生告警 `stage_waiting`，并通过已配置的渠道发出。告警消息写明阶段、状态、事件以及事件携带的内容，例如：
+**暂停的原因写在告警里。** 阶段被系统暂停或被系统送进恢复待核对时，会产生告警 `stage_waiting`，并通过已配置的渠道发出。会自己结束的暂停（断网、读数过期或重启）改为产生 `auto_resume_pending`，到了最长等待时间才产生 `stage_waiting`。告警消息写明阶段、状态、事件以及事件携带的内容，例如：
 
 ```text
 Stage STAGE_ID is paused after external_change: {"differences": [{"actual": 5, "channel": "light", "expected": 60, "field": "level"}]}
@@ -39,16 +39,17 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 ## 所有暂停的共同点
 
-系统把一个 `running` 的阶段暂停时，会撤销阶段写入权，并作废它名下排队的写入。阶段保留养护写入权，所以养护规则继续执行，保护规则也继续执行。阶段不会自己恢复。
+系统把一个 `running` 的阶段暂停时，会撤销阶段写入权，并作废它名下排队的写入。阶段保留养护写入权，所以养护规则继续执行，保护规则也继续执行。因断网、读数过期或重启而暂停的阶段，在设备连续可达一个稳定窗口之后会自己恢复（见“阶段执行中 BLE 断连”）；其他暂停都等操作员。
 
 要继续，先重新认证，再发 `POST /wb/stages/STAGE_ID/resume`。下列情况下续跑会被拒绝：
 
 | 拒绝码与提示 | 怎么办 |
 | --- | --- |
 | `state`，`actions with unknown results must be settled first` | 见“写入结果未知”。 |
-| `state`，`device differs from the run sheet: ...` | 先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
+| `controls_disabled` | 设备控制已关闭，而运行单要写设备。见“设备控制关闭”。 |
+| `state`，`device differs from the run sheet: ...` | 只出现在不是断网、读数过期或重启引起的暂停上（例如 `external_change`、操作员暂停）；断网、读数过期或重启之后，续跑会把通道改回去，并记录干预 `realigned`，暂停到了 `max_wait_expired` 之后也一样。先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
 | `interlock` | 见“关泵未确认”。 |
-| `approval_invalid` | 审批已经对不上了，例如设备能力变了。暂停中的阶段不能重新审批，切换运行单又**无路由**。能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
+| `approval_invalid` | 审批已经对不上了。如果只是设备能力变了（`capabilities_changed`，`renewable` 为真），恢复或交还这个阶段，在确认框里确认续批即可：同一份运行单会记一条新批准（需要最近输入过密码）。其他原因（运行单、目标、recovery 编号变了）时，已开始的阶段不能重新审批，切换运行单又**无路由**，能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
 | `not_connected` | 读不到设备状态。等连接恢复。 |
 
 阶段暂停的时间超过运行单的 `max_wait_seconds`，会收到事件 `max_wait_expired`。运行单里 `on_expiry = "stop"` 时阶段变成 `stopped`，否则保持 `paused`。
@@ -59,7 +60,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 **系统已经做了。** 自己重连，不重放任何指令。离线期间没有为这个阶段写入任何东西。连接恢复后的第一次评估检查四件事：中断期间运行单里有档位变化到期（`due_action`）；设备状态和已写入的不一致，或者读不到（`device_differs`）；有写入结果未知（`unknown_result`）；中断时间超过运行单的 `sampling.max_gap_seconds`（`gap_too_long`）。任何一条成立，阶段就被暂停。都不成立，记下这段缺口，阶段继续。
 
-**你要做的。** 阶段是 `running` 就什么都不用做。是 `paused` 就检查设备，然后续跑。连接一直不恢复，到现场检查 AC5 和主机到它的距离。断连期间设备收不到任何指令，所以保持最后一次的设置。
+**你要做的。** 阶段是 `running` 就什么都不用做。是因 `disconnect_affects` 而 `paused`，系统会自己恢复它：设备控制已打开（运行单要写设备时）、自动浇水已打开（运行单里有自动浇水时）、连接有效、读数新鲜、水泵联锁已解除、服务器时钟没有跳变、设备状态读得到、没有结果未定的动作，并且这些条件连续满足运行单的 `sampling.interval_seconds`（读设备最多每 30 秒一次）。需要的开关关着时，暂停通知会写明是哪个开关，而不是承诺会自动恢复（消息码 `auto_resume_blocked`）：在本机配置里打开它并重启服务，或者手动续跑。它会把与运行单不一致的通道改回去，并记录一条 `outage_realign` 干预。你会先后看到信息级告警 `auto_resume_pending` 和 `auto_resumed`。想让阶段保持暂停，就接管它。如果最长等待时间（`max_wait_seconds`）先到了，严重告警 `auto_resume_expired` 会点名最后失败的那个条件：检查设备，然后手动续跑。连接一直不恢复，到现场检查 AC5 和主机到它的距离。断连期间设备收不到任何指令，所以保持最后一次的设置。
 
 ## 读数过期
 
@@ -67,11 +68,11 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 **系统已经做了。** 发现超过运行单 `sampling.max_gap_seconds` 的时间里没有一条有效读数，于是暂停了阶段。
 
-**你要做的。** 确认 `growbridge status` 显示的是当前的传感器数值，并到现场检查传感器。读数恢复之后再续跑，否则下一次评估阶段又会被暂停。
+**你要做的。** 确认 `growbridge status` 显示的是当前的传感器数值，并到现场检查传感器。因读数过期而暂停的阶段，条件连续满足一个稳定窗口后会像断网之后一样自己恢复。手动续跑的话，要等读数恢复之后，否则下一次评估阶段又会被暂停。
 
 ## 连接正常但读不到设备状态
 
-**你会看到。** 阶段是 `paused`，事件为 `readings_stale`。`stage_waiting` 告警和 `wf_history` 的记录里带有 `"reason": "state_unreadable"`；在 `wf_events` 里，它的事件 ID 包含 `state-unreadable`。
+**你会看到。** 阶段是 `paused`，事件为 `readings_stale`，告警是 `auto_resume_pending`（这个暂停可能自己结束；到了最长等待时间才有 `stage_waiting`）。`wf_history` 的记录里带有 `"reason": "state_unreadable"`；在 `wf_events` 里，它的事件 ID 包含 `state-unreadable`。
 
 **系统已经做了。** 连接和读数都正常，但回读设备状态（档位和模式）失败。失败时间短于 `sampling.max_gap_seconds` 时予以容忍，日程照常执行；只要有一次读取成功，计时就重新开始。失败超过这个上限后，执行 Agent 上报事件，阶段被暂停。保护规则要写的档位如果回读不到，会重发，最多每 30 秒一次。断连恢复后读不到状态，按“有差异”处理，上报的是 `disconnect_affects`。
 
@@ -109,6 +110,14 @@ POST /wb/stages/STAGE_ID/onsite-check
 
 **你要做的。** 先决定这次改动要不要保留。要回到运行单的设定，就接管再交还；交还的响应会列出差异，带上 `{"accept_as_intervention": true}` 会把差异记录下来。执行 Agent 之后的写入也会把设备上的这个通道切回手动模式。如果写入一直失败，先检查设备和接线，再续跑。
 
+## 控制器不保持的排风档位
+
+**你看到。** 把排风写到一个低档位（例如 20）时失败，提示 "read-back level differs from 20"，设备显示 25，阶段以 `external_change` 处于 `paused`。或者设置了 `exhaust_min_level` 后，运行单检查报告 `level_below_minimum`，写入以 `scope`（`level_below_minimum`）被拒绝，或启动时空闲档位里的排风被拒绝。
+
+**系统做了什么。** SF-GGS-PS5 在写入 1 到 24 时让排风以 25 运行（2026-12-07 观察到；25、35 和 40 到 100 都回读一致）。没有 `exhaust_min_level` 时 DiAGRI 不知道这一点：写入照样发出，回读是 25，执行器暂停。设置后，这样的档位在运行单里被阻断，并在发出任何内容之前被拒绝；0（关）始终允许。
+
+**你要做。** 先把空闲档位里 1 到 24 的排风改成 0 或 25，再在[配置](Configuration-Reference.md)里设置 `exhaust_min_level = 25` 并重启。也检查已批准的安全规则：把排风设在 1 到 24 的规则会引发告警 `safety_below_minimum`，它的保护写入会被拒绝，所以要批准一套改正后的安全设置（含这种规则的新设置会被拒绝批准）。排风只计划 0 或从 25 起。之前批准的 stage 需要续批，而运行单仍把排风设在 25 以下时续批会被拒绝：停止它，按 `redo` 提交一份排风为 0 或不低于 25 的运行单。没有这个设置时已经这样暂停的 stage：接管再交回；执行器会写运行单当前的档位，所以仍处在低档那一步的 stage 会再次暂停。
+
 ## 时钟异常
 
 **你会看到。** 阶段是 `paused`，事件为 `clock_anomaly`。
@@ -121,9 +130,17 @@ POST /wb/stages/STAGE_ID/onsite-check
 
 **你会看到。** `serve` 启动后，原来处于 `pending_review`、`running`、`paused` 或 `manual` 的阶段都变成 `recovery_check`，`prior_state` 记着原状态，写入权全部为空。
 
-**系统已经做了。** 撤销所有写入权。把可能已经发出的写入标为 `unknown`，不重发；把还在排队的写入作废。要求传输层确认旧的写入通路已经停止。如果有水泵动作尚未核定，设置联锁。审批保留。之后每次评估都尝试退出待核对，条件是：旧的写入通路已确认停止，没有联锁，回读之后没有剩下结果未知的动作；原来是 `running` 或 `paused` 的阶段，还要求设备状态和运行单一致。旧的写入通路确认停止、并且没有联锁之后，养护规则恢复执行；原来是 `manual` 的阶段除外。
+**系统已经做了。** 撤销所有写入权。把可能已经发出的写入标为 `unknown`，不重发；把还在排队的写入作废。要求传输层确认旧的写入通路已经停止。如果有水泵动作尚未核定，设置联锁。审批保留。之后每次评估都尝试退出待核对，条件是：旧的写入通路已确认停止，没有联锁，回读之后没有剩下结果未知的动作；原来是 `running` 或 `paused` 的阶段，还要求设备状态读得到；暂停由重启引起时，不再要求设备与运行单一致（有差异的话，阶段续跑时会改回去）。由关泵未确认、传输未确认、结束动作未确认或恢复编号变化引起的恢复，仍要求设备与运行单一致。旧的写入通路确认停止、并且没有联锁之后，养护规则恢复执行；原来是 `manual` 的阶段除外。
 
-**你要做的。** 读一下阶段。原来是 `running` 或 `paused` 的阶段退出后是 `paused`：续跑即可。原来是 `manual` 的退出后还是 `manual`，带一个新的人工写入权。原来是 `pending_review` 的退出后还是 `pending_review`：照常审批、启动。如果阶段一直停在 `recovery_check`，说明有一个条件不满足：到设备跟前检查，然后发现场核查请求。重启不会让你的会话失效。
+**你要做的。** 读一下阶段。原来是 `running` 或 `paused` 的阶段退出后是 `paused`；暂停由重启引起时，稳定窗口之后它会自己恢复（告警 `auto_resume_pending`、`auto_resumed`）。想让它保持暂停就接管它，否则也可以自己续跑。原来是 `manual` 的退出后还是 `manual`，带一个新的人工写入权。原来是 `pending_review` 的退出后还是 `pending_review`：照常审批、启动。如果阶段一直停在 `recovery_check`，说明有一个条件不满足：到设备跟前检查，然后发现场核查请求。重启不会让你的会话失效。
+
+## 设备控制关闭
+
+**你会看到。** 运行单要写设备时，启动、续跑和交还以 `controls_disabled` 被拒绝（只观察的运行单仍然可以启动）。被拒绝的交还会让阶段留在 `manual`。执行中的阶段如果一直被拒绝，会出现严重告警 `write_refused`（每个阶段、通道和原因一条）。重启之后，原状态是 `running`、`paused` 或 `manual`、运行单要写设备、正处于 `recovery_check` 的阶段，会立刻出现 `write_refused`，键为 `STAGE_ID:startup:controls_disabled`。设备控制关闭期间，本来会自动结束的暂停保持暂停（条件 `controls` 不满足）。
+
+**系统已经做了。** 没有向设备写任何东西。其他持续性的拒绝（`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）会产生同样的告警；短暂的情况（连接断开、联锁、读数过期）不会。
+
+**你要做的。** 在配置里设置 `controls_enabled = true`（或用 `--enable-controls` 启动），然后重启。某个通道的告警在该通道再次写入成功、或阶段不再是 `running` 时关闭；启动时的那条在下一次控制已开的启动时关闭。然后续跑或交还。
 
 ## 从备份恢复或更换写入主机
 
@@ -175,9 +192,38 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 
 结算会把这次尝试标为 `failed`，并删除它的远端目录。要更大的上限，需要发布一个 `max_storage_gb` 更高的新模板版本。
 
+## 抓取被拒
+
+**你会看到。** 文献任务以 `needs_attention` 结束，原因是「ended without proposing an evidence card or reporting that no sources were found」，或者它的轨迹里 `fetch_source` 返回了一条写明原因的拒绝。文献 Agent 只通过 `fetch_source` 读网页，被拒的抓取不会存档任何东西。
+
+**系统已做的。** 每次拒绝都写明原因（拒绝的 `reason`，登记在 [`denial_codes.py`](../../../src/growbridge/denial_codes.py)，工作台里有中英文文案）。拒绝之后运行继续，可以换别的来源再试。网页服务器连主机名和媒体类型里都能夹带文字，所以拒绝只会复述模型传入网址里的主机（重定向选出的主机显示为 `redirect`），内容类型也只会从一份固定的常见类型里取；其他一律显示为 `unrecognised`。
+
+| 原因 | 含义 | 你可以做什么 |
+| --- | --- | --- |
+| `scheme_not_allowed` | 网址不是 `http` 或 `https`，或者带有用户名、密码。 | 没有办法：这类网址永远不抓。换一个来源另开任务。 |
+| `host_not_resolved` | 主机名解析不出任何地址。 | 检查拼写；网站可能已关闭或名字有误。稍后再试。 |
+| `address_not_public` | 主机或某次重定向解析到非公网地址（内网、回环、链路本地等）。 | 没有办法，这是设计：服务器从不抓内部地址。 |
+| `http_status` | 最终响应不是 200；`status` 给出状态码。 | 404 或 403 说明页面已不存在，或不让程序访问，换来源；5xx 可能是暂时的。 |
+| `too_many_redirects` | 重定向超过 5 次。 | 找到页面的最终地址，写进任务里。 |
+| `content_type_not_allowed` | 页面不是 HTML、纯文本或 PDF。 | 找该来源的文本版或 PDF 版。 |
+| `source_too_large` | 页面或文件超过大小上限（`max_source_bytes`，默认 20 MB）。 | 在 `[literature_limits]` 里调高上限，或换一份较短的来源。 |
+| `fetch_timeout` | 服务器没有及时响应。 | 稍后再试。 |
+| `fetch_failed` | 抓取的其他任何失败：网址格式错误、重定向没有目标、压缩数据损坏或种类不支持、连接失败。 | 再试一次；反复出现说明这个页面无法这样抓取。 |
+| `no_readable_text` | 页面里没有能读出的文字（空页面、依赖脚本的页面、扫描版 PDF）。 | 换来源或找文本版。 |
+| `pdf_unreadable` | PDF 读不出来：已损坏、加密、过于复杂，或者文本抽取子进程撞到了时间或内存上限。 | 换一个来源。 |
+| `literature_run_limit` | 这次运行已经抓满 `fetches_per_run`（15）次或搜满 `web_searches_per_run`（5）次；`tool` 和 `limit` 说明是哪一个。 | 在 `[literature_limits]` 里调高上限，或让任务更窄一些。 |
+| `page_out_of_range` | `read_source` 要的页码超过最后一页（`pages` 是总页数）。 | 没有办法：Agent 会重新读。 |
+| `source_not_read_in_run` | 某张卡或 `read_source` 指向本次运行没读过的来源。 | 没有办法：Agent 必须先抓取或检索。 |
+| `source_file_missing` | 某张卡所依据（或 `read_source` 需要）的来源文件在 `sources/` 里缺失、损坏或读不出来；拒绝里写明它的 `sha256`。提议卡时和工作台下载来源时都会出现。 | 从当初复制 `sources/` 的地方恢复。数据库留着 sha256，所以能分辨是哪一个文件。 |
+| `source_backend_failed` | 论文或网页搜索失败（OpenAlex 或网页搜索工具；`backend` 说明是哪个）。这不是抓取被拒。 | 检查服务器能否连到该服务，然后再试。 |
+
+如果所有工具都回答 `unavailable`，说明服务没有设置好：`literature_search` 是 `false`，或者来源存档缺失。
+
+**你做。** 在任务的轨迹或对话里读到拒绝，按上表处理，然后换一个更好的来源或另一个主题，另开一个文献任务。对这次运行确实提议出来的卡，核实也是你的事：打开工作台的证据页（`/workbench`，证据），文献卡在那里显示原句、来源地址、三项核对（`quote_found`、`value_in_quote`、`doi_matches`），以及下载存档原文的按钮（始终保存为文件，从不在页面里打开）；只有原句确实支持论断时才核实这张卡。在你核实之前，其他角色看不到它的任何文字。
+
 ## 模型运行出了问题：看它的轨迹
 
-**你会看到。** 某个模型任务（编排、规划、研究、审计）以 `needs_attention` 结束、给出了错误的答案，或者以你没想到的方式调用了工具，而日志里看不出原因。
+**你会看到。** 某个模型任务（编排、规划、研究、审计、文献）以 `needs_attention` 结束、给出了错误的答案，或者以你没想到的方式调用了工具，而日志里看不出原因。
 
 **系统已经做了。** 除非 `model_trace` 开着，否则什么也没记。配置里写 `model_trace = true` 后，每次模型角色运行写一个 JSONL 文件：`<data_dir>/model_traces/<YYYY-MM-DD>/<task_id>-<HHMMSS>-<4 位十六进制>.jsonl`（目录权限 0700，文件权限 0600）。文件第一行记下这次运行的设置，`token` 除外。轨迹写不进去时，运行不受影响。轨迹不是档案记录，见[数据、档案与可追溯性](Data-Archive-and-Traceability.md)。
 
@@ -195,7 +241,8 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 
 **已知限制。**
 
-- 会访问本机以外的工具直接返回当时记录的结果，处理函数不会运行（`lookup_crop_conditions`、`search_and_verify_sources`、`submit_compute_job`、`get_compute_job`、`fetch_compute_artifacts`）。`submit_compute_job` 和 `fetch_compute_artifacts` 写下的内容在重放里不会发生，所以之后读取这些内容的本地步骤可能显示不一致，而这并不是代码变了。
+- 会访问本机以外的工具直接返回当时记录的结果，处理函数不会运行（`search_papers`、`search_web`、`fetch_source`、`submit_compute_job`、`get_compute_job`、`fetch_compute_artifacts`）。`read_source` 不在其中：它真的运行，读的是已存档的来源。
+- 重放读的是原数据目录（配置或轨迹里记录的 `data_dir`）下的 `sources/`，只读，从不复制也从不写入。如果用 `--data-dir` 指向一份搬走或备份出来的副本，或者换一台机器重放，`sources/` 不会自己跟过去，要一起带上：否则 `read_source` 会显示一条 `unavailable` 的不一致，写明缺失文件的 sha256（不会崩溃，也不会写入任何东西）。复制数据目录时把 `sources/` 一起复制。`submit_compute_job` 和 `fetch_compute_artifacts` 写下的内容在重放里不会发生，所以之后读取这些内容的本地步骤可能显示不一致，而这并不是代码变了。
 - 恢复出来的备份不是受支持的来源：它没有 `archive/` 和 `agent_work/` 下的文件。
 - 重放不会改动来源数据库的内容，但 SQLite 读取一个正在使用的数据库时，可能在它旁边创建 `-wal` 和 `-shm` 附属文件。运行前副本保持逐字节不变。
 
@@ -218,12 +265,19 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `audit_finding` | 监察 Agent 发现了需要人处理的事。信息或警告级，不会暂停任何东西，消息里写明内容。 | 读这条发现，以及项目对话里监察 Agent 的说明，必要时自己处理阶段。 |
 | `audit_schedule`（键 `schedule`） | 安排监察时出错。其他模型任务照常运行。 | 看日志。调度恢复后监察继续。 |
 | `audit_task`（键 `audit:stage`） | 一次监察运行失败，或者结束时需要处理。警告，每个阶段一条：同一阶段之后再失败的监察只累加次数。不会暂停任何东西，阶段执行不受影响。 | 看日志和消息里点名的任务，检查 SDK 和凭据。该阶段有一次监察以 `done` 结束，或者该阶段不再是当前阶段时，告警解决。 |
-| `stage_waiting` | 系统暂停了某个阶段，或把它送进了恢复待核对。消息里写明事件和事件携带的内容。 | 按事件名到上面对应的小节处理。阶段离开这个状态时告警自动解除。 |
+| `write_refused`（键 `STAGE_ID:CHANNEL:CODE`，或 `STAGE_ID:startup:controls_disabled`） | 对某个通道的写入因持续性原因一再被拒绝：`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope` 或 `host_unregistered`。严重。 | `controls_disabled` 见“设备控制关闭”；其他的按消息里点名的原因处理。该通道再次写入成功，或阶段不再是 `running` 时解决；读不到阶段时保持打开。启动时产生的那条（通道 `*`）在设备控制打开后的下一次启动时解决；它打开期间，不再为单个通道另开 `controls_disabled` 告警。 |
+| `safety_below_minimum`（键 `safety`） | 正在生效的安全设置里有规则把通道设在控制器最低档位以下，这些保护写入会被拒绝。严重。 | 批准一套规则档位为 0 或不低于下限的安全设置（见“控制器不保持的排风档位”）。它生效后告警关闭。 |
+| `auto_resume_pending` | 一次会自动结束的暂停正在等它的稳定窗口。信息。消息说它不会自动恢复时（消息码 `auto_resume_blocked`），是运行单需要的本机开关关着。 | 不用管，或接管阶段让它保持暂停。写明了开关的话：在本机配置里打开它并重启服务，或者自己恢复阶段。暂停结束时解决。 |
+| `auto_resumed` | 系统恢复了阶段，并改回了消息里列出的通道。信息。 | 想知道改了什么，就看记录下来的 `outage_realign` 干预。发出后立即解决。 |
+| `auto_resume_expired` | 最长等待时间先到了，阶段没能自己恢复。消息点名最后失败的条件（`link`、`readings`、`interlock`、`controls`、`clock`、`state_unreadable`、`unsettled`、`refused` 或 `window`）。严重。 | 解决那个条件，检查设备，然后手动续跑。阶段继续往下走时解决。 |
+| `stage_waiting` | 系统暂停了某个阶段，或把它送进了恢复待核对，阶段在等人处理（会自己结束的暂停改为产生 `auto_resume_pending`，直到最长等待时间用完）。消息里写明事件和事件携带的内容。 | 按事件名到上面对应的小节处理。阶段离开这个状态时告警自动解除。 |
 | `backup`、`backup_unconfigured` | 备份失败，或者没有配置 `backup_dir`。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `notify_unconfigured` | 没有配置任何通知渠道。告警会记录，但不会发出。 | 见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `monitor_unconfigured` | 两个心跳 URL 都没有设，主机或运行停了也没有人会被通知。 | 设置 `GROWBRIDGE_HEARTBEAT_HOST_URL` 和 `GROWBRIDGE_HEARTBEAT_RUN_URL`；见[通知、日报与备份](Notifications-Reports-and-Backup.md)。 |
 | `external_monitor`（键为 `host` 或 `run`） | 心跳或失败信号没有送达。 | 检查监控 URL 和网络；见同一页。 |
-| `model_client`、`agent_task`、`task_deadline` | 模型角色没启用，或者某个模型任务失败、超期（监察失败是上面的 `audit_task`）。阶段执行不受影响。 | 检查 SDK 和凭据。处理任务**无路由**。 |
+| `model_client` | 模型角色没启用。阶段执行不受影响。 | 检查 SDK 和凭据。 |
+| `task_deadline`（键 = 任务 id） | 某个模型任务到截止时间还没结束，因此被移到 `needs_attention`。警告。只有监察有截止时间（开出后一天），所以这是一次没有跑完的监察：运行中进程停了，或者运行抛出了错误（这时上面的 `audit_task` 也会说）。阶段执行不受影响。 | 看日志和消息里点名的任务。任务不再等人处理时，下一次 tick（一秒内）告警解决：任务已 `ended` 或已完成，或者被移回 `in_progress` 且还能运行（模型角色启用时运行）。任务在 `needs_attention`、或者被移回却不会再运行（调度器每个触发只运行一次任务，一个任务也只会超期一次）时，告警一直开着。用 `POST /wb/tasks/TASK_ID/end`（写明理由）或 `POST /wb/tasks/TASK_ID/retry` 处置；重试会结束原任务，新建一个问题相同、截止时间重新算（一天）、由模型循环运行的任务。两种办法下，告警都在下一次 tick 关闭。重试后又超期，会以新任务的 id 另开一条告警。 |
+| `agent_task`（键 = 任务 id） | 某个监察以外的模型任务失败（代码 `agent_task_failed`），或者结束时需要处理（`agent_task_attention`）。严重。阶段执行不受影响。 | 看日志和消息里点名的任务，检查 SDK 和凭据。任务不再等人处理时，模型循环的下一轮告警解决：任务已 `ended` 或已完成，或者被移回 `in_progress` 且还会再运行。任务在 `needs_attention`、运行失败后仍是 `in_progress`、或者被移回却不会再运行（调度器每个触发只运行一次任务）时，告警一直开着。重试运行后又需要处理，会开一条新告警。`needs_attention` 的任务用 `POST /wb/tasks/TASK_ID/end`（写明理由）或 `POST /wb/tasks/TASK_ID/retry` 处置；重试会结束原任务，新建一个问题相同、由模型循环运行的任务。两种办法下，告警都在下一轮关闭。重试后又需要处理，会以新任务的 id 另开一条告警。 |
 
 **锁存的看门狗告警。** 只要原因还在，`pump_unreadable` 和 `pump_watchdog` 就每 5 分钟重新写入一次。已读标记会保留；但原因还在时手动关掉（在数据库里解决）的告警，会在 5 分钟内作为一条新告警回来，并再发一次通知。应当消除原因，告警随后会自行解决。见[控制与安全模型](Control-and-Safety-Model.md)。
 

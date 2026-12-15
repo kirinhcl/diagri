@@ -13,7 +13,6 @@ import logging
 import os
 import secrets
 import shutil
-import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -41,6 +40,7 @@ from growbridge.config import Settings
 from growbridge.control.ledger import Ledger
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
+from growbridge.guide.services import guide_services
 from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
@@ -62,7 +62,7 @@ from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, StageRuntime
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry, project_outcomes
-from growbridge.research.sandbox import SANDBOX_EXEC, RefusingSandbox, SeatbeltSandbox
+from growbridge.research.sandbox import Sandbox, make_sandbox
 from growbridge.runtime_access import (
     AccessParts,
     build_access,
@@ -72,10 +72,12 @@ from growbridge.runtime_access import (
 )
 from growbridge.runtime_agents import make_dispatcher, role_tools, run_agents
 from growbridge.runtime_alerts import expire_tasks, stage_alerts
+from growbridge.runtime_auto import auto_step
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE
 from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
@@ -163,10 +165,8 @@ def register_write_host(settings: Settings, clock: Clock | None = None) -> str:
     return host_id
 
 
-def make_runtime_sandbox(deny_read: list[Path]) -> RefusingSandbox | SeatbeltSandbox:
-    if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
-        return SeatbeltSandbox(deny_read)
-    return RefusingSandbox()
+def make_runtime_sandbox(deny_read: list[Path]) -> Sandbox:
+    return make_sandbox(deny_read)
 
 
 def _listed(name: str) -> list[str]:
@@ -275,6 +275,7 @@ class Runtime:
         await self._await_link()
         await self.control.startup()
         await self.workflow.on_restart()
+        check_on_start(self)
 
     async def stop(self) -> None:
         if self.stopped:
@@ -285,12 +286,16 @@ class Runtime:
         for db in self.databases:
             db.close()
 
-    def workbench(self, role_tokens: Mapping[str, str] | None = None) -> APIRouter:
+    def workbench(
+        self, role_tokens: Mapping[str, str] | None = None, client: ModelClient | None = None
+    ) -> APIRouter:
         args = (self.workflow, self.control, self.archive, self.operators, self.settings)
         more = (self.book, self.tasks, self.budget, self.runner, self.holdout, self.compute)
         extra = {"conversation": self.conversation, **workbench_access(self.access_parts)}
         extra["notes"] = self.notes
-        extra["guide"] = self.guide
+        extra["guide"] = (
+            guide_services(self.guide, self.settings, self.budget, client) if self.guide else None
+        )
         return create_workbench(*args, role_tokens or {}, *more, **extra)
 
     @property
@@ -353,8 +358,9 @@ class Runtime:
     async def tick(self) -> None:
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", self._ingest),
-            ("executor", self.executor.tick),
+            ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
+            ("auto", lambda: auto_step(self)),
             ("device_tests", device_test_step(self.access_parts)),
             ("observer", self.observer.tick),
             ("outbox", self._deliver),
@@ -658,7 +664,7 @@ def build_runtime(
         unreadable.append(settings.backup_dir)
     sandbox = make_runtime_sandbox(unreadable)
     outcomes = project_outcomes(  # a holdout may only be registered before its outcomes exist
-        archive.batch_metrics, flow.store.projects_of_experiment, flow.catalog
+        archive.batch_metrics, flow.store.projects_of_experiment, lambda: flow.catalog
     )
     backups = Backups(
         dict(zip(DATABASES, dbs.values(), strict=True)),
@@ -689,7 +695,7 @@ def build_runtime(
         notes=DeviceNotes(dbs["observer"], clock),
         guide=GuideStore(dbs["workflow"], clock),
         runner=ConfirmatoryRunner(dbs["agents"], clock, sandbox, data_dir / "analysis"),
-        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, flow.catalog),
+        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
         sandbox=sandbox,
         operators=Operators(dbs["workflow"], clock),
         compute=build_compute(

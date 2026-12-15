@@ -122,6 +122,31 @@ def test_readings_cover_only_the_stage_window(bench, operator):
     assert stamps == [150]
 
 
+def test_stage_readings_draw_an_unpowered_light_as_off(bench, operator, monkeypatch):
+    caps = bench.control.capabilities().model_copy(update={"light_power_outlet": 1})
+    monkeypatch.setattr(bench.control, "capabilities", lambda: caps)
+    bench.pending()
+    store = bench.workflow.store
+    store.update_stage(store.find_stage("stage-1"), started_at=100.0)
+    bench.archive.append_sample(
+        SampleRecord(
+            id="dark",
+            experiment_id="experiment-stage-1",
+            stage_id="stage-1",
+            device_id="d1",
+            captured_at=150.0,
+            received_at=150.0,
+            clock_synced=True,
+            data={"light": {"level": 50, "on": 1}, "outlet": {"O1": {"on": 0}}},
+        )
+    )
+    bench.clock.wall = 200.0
+
+    samples = operator.get("/wb/stages/stage-1/readings").json()["samples"]
+
+    assert [s["data"]["light"] for s in samples] == [{"level": 0, "on": 0}]
+
+
 def _sample(bench, name, at):
     bench.archive.append_sample(
         SampleRecord(
@@ -423,6 +448,17 @@ def test_capabilities_answers_level_ranges_sensors_and_the_pump_cap(bench, opera
     assert body["level_ranges"] == {c.value: list(r) for c, r in LEVEL_RANGES.items()}
     assert body["sensors"] == bench.control.capabilities().sensors
     assert body["max_pump_seconds"] == bench.settings.max_pump_seconds
+    assert body["min_running_levels"] == {}
+
+
+def test_capabilities_answer_the_controller_minimums(bench, operator):
+    from growbridge.archive.models import Channel
+
+    bench.control.min_running_levels = {Channel.EXHAUST: 25}
+
+    body = operator.get("/wb/capabilities").json()
+
+    assert body["min_running_levels"] == {"exhaust": 25}
 
 
 def test_a_review_says_whether_the_current_run_sheet_is_approved(bench, operator):

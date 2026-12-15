@@ -20,7 +20,7 @@ function wikiCodes() {
 
 test("every wiki denial code is described in both languages", () => {
   const codes = wikiCodes();
-  assert.equal(codes.length, 38);
+  assert.equal(codes.length, 40);
   for (const code of [...codes, ...CLIENT_CODES]) {
     for (const lang of ["zh", "en"]) {
       const d = describeDenial(code, lang);
@@ -178,4 +178,20 @@ test("a run-sheet version conflict says to reload the page and make the change a
 test("the budget advice speaks to the reader, not about an operator", () => {
   assert.doesNotMatch(DENIALS.budget.zh.advice, /操作员/);
   assert.doesNotMatch(DENIALS.budget.en.advice, /an operator/i);
+});
+
+// The same reason comes with renewable true (a paused or manual stage: confirm on resume or hand
+// back) and false (a pending stage, blocking findings, a changed recovery number): the advice has to
+// fit both, or it points at a confirmation that never appears (design 2026-12-01-renew-approval).
+test("the capabilities_changed advice also covers a stage where no renewal is offered", () => {
+  const cases = [
+    ["zh", /确认续批/, /没有出现确认/, /待审/],
+    ["en", /confirm the renewal/, /no confirmation/i, /waiting for review/],
+  ];
+  for (const [lang, offered, notOffered, pending] of cases) {
+    const advice = makeT(lang)("msg.denial.capabilities_changed.action");
+    assert.match(advice, offered, lang);
+    assert.match(advice, notOffered, lang);
+    assert.match(advice, pending, lang);
+  }
 });

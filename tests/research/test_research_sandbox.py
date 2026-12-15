@@ -10,8 +10,10 @@ import pytest
 from growbridge.ports import Denied
 from growbridge.research.sandbox import (
     SANDBOX_EXEC,
+    BubblewrapSandbox,
     RefusingSandbox,
     SeatbeltSandbox,
+    bubblewrap_unavailable,
     make_sandbox,
 )
 
@@ -54,6 +56,8 @@ def test_make_sandbox_picks_a_backend_for_this_platform():
 
     if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
         assert isinstance(backend, SeatbeltSandbox)
+    elif sys.platform.startswith("linux") and bubblewrap_unavailable() is None:
+        assert isinstance(backend, BubblewrapSandbox)
     else:
         assert isinstance(backend, RefusingSandbox)
 
@@ -162,6 +166,25 @@ def test_the_child_cannot_see_credentials_from_the_parent_environment(tmp_path, 
 
 
 @needs_seatbelt
+def test_links_the_script_leaves_in_the_output_are_removed_and_reported(tmp_path, dirs):
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        """
+        import os, pathlib, sys
+        os.symlink("/etc/hosts", os.path.join(sys.argv[2], "leak.txt"))
+        pathlib.Path(sys.argv[2], "kept.txt").write_text("kept")
+        """,
+    )
+
+    result = SeatbeltSandbox().run(script, snapshot, out, TIMEOUT)
+
+    assert result.exit_code == 0, result.stderr
+    assert sorted(path.name for path in out.iterdir()) == ["kept.txt"]
+    assert "leak.txt" in result.stderr
+
+
+@needs_seatbelt
 def test_a_script_that_runs_too_long_is_stopped(tmp_path, dirs):
     snapshot, out = dirs
     script = write_script(tmp_path, "import time\ntime.sleep(30)\n")
@@ -170,6 +193,39 @@ def test_a_script_that_runs_too_long_is_stopped(tmp_path, dirs):
 
     assert result.timed_out is True
     assert result.exit_code != 0
+
+
+@needs_seatbelt
+def test_the_script_cannot_start_another_process(tmp_path, dirs):
+    """A child could outlive the script and change the output after the host has checked it;
+    macOS has no PID namespace to end it, so the script must be the only process."""
+    snapshot, out = dirs
+    script = write_script(
+        tmp_path,
+        """
+        import json, os, subprocess, sys
+        child = [sys.executable, "-c", "pass"]
+        attempts = {
+            "fork": lambda: os.fork() or os._exit(0),
+            "posix_spawn": lambda: os.posix_spawn(sys.executable, child, {}),
+            "subprocess": lambda: subprocess.run(child),
+        }
+        outcomes = {}
+        for name, attempt in attempts.items():
+            try:
+                attempt()
+                outcomes[name] = "started"
+            except PermissionError:
+                outcomes[name] = "denied"
+        print(json.dumps(outcomes))
+        """,
+    )
+
+    result = SeatbeltSandbox().run(script, snapshot, out, TIMEOUT)
+
+    assert result.exit_code == 0, result.stderr
+    attempts = ["fork", "posix_spawn", "subprocess"]
+    assert json.loads(result.stdout) == dict.fromkeys(attempts, "denied")
 
 
 FAKE_TOKEN = "fake-bridge-token-0000"

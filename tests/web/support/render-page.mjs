@@ -53,8 +53,10 @@ const ROUTES = [
   [/^\/evidence$/, () => "evidence.json"],
   [/^\/evidence\/relations$/, () => "evidence-relations.json"],
   [/^\/compute$/, () => "compute.json"],
+  [/^\/catalog$/, () => "catalog-page.json"],
   [/^\/greenhouses$/, () => "greenhouses.json"],
   [/^\/greenhouses\/[^/]+\/tests$/, () => "greenhouse-tests.json"],
+  [/^\/greenhouses\/[^/]+\/devices$/, () => "greenhouse-devices.json"],
   [/^\/admin\/operators$/, () => "admin-operators.json"],
   [/^\/admin\/locks$/, () => "admin-locks.json"],
   [/^\/guide\/sessions\/[^/]+$/, () => "guide-session.json"],
@@ -129,9 +131,11 @@ export function testCtx(options = {}) {
   if (typeof document === "undefined") installFakeDom();
   const files = { ...FIXTURES, ...fixtures };
   const crumbs = [];
+  const hashes = [];
   return {
     api: fakeApi(files, answers),
     crumbs,
+    hashes,
     t: makeT(lang),
     lang,
     me: meWith(files["me.json"], options),
@@ -139,6 +143,7 @@ export function testCtx(options = {}) {
     navigate: () => {},
     notify: () => {},
     reload: () => {},
+    replaceHash: (href) => hashes.push(href),
     setLang: () => {},
     setBreadcrumbs: (items) => crumbs.splice(0, crumbs.length, ...items),
     setCounts: () => {},
@@ -153,5 +158,5 @@ export async function renderPage(page, params = {}, options = {}) {
   const module = await import(new URL(`${page}.js`, PAGE_DIR).href);
   const result = await module.render(ctx, params);
   if (!result || !result.element) throw new Error(`${page}: render returned no element`);
-  return { element: result.element, ctx, refresh: result.refresh };
+  return { element: result.element, ctx, refresh: result.refresh, pollSeconds: result.pollSeconds };
 }

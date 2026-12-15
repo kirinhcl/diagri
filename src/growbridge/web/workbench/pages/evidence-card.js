@@ -5,11 +5,12 @@ import { h } from "../ui/dom.js";
 import { roleLabel } from "../ui/names.js";
 import { keyValues, techDetails, timeText } from "../ui/section.js";
 import { verifyForm } from "./evidence-forms.js";
+import { sourceBlock } from "./evidence-source.js";
 import { claimName, exactNumber, rangeText, variableName } from "./evidence-text.js";
 
 // Who entered a card: "you" for the signed-in operator, the agent's role for the model's own cards
 // (agents/handlers_evidence.py SOURCE), any other operator name as it was recorded.
-const AGENT_SOURCES = { "model:planner": "planner" };
+const AGENT_SOURCES = { "model:planner": "planner", "model:literature": "literature" };
 const BLOCKING = { superseded: "pill-waiting", retracted: "pill-onsite", dependency_invalid: "pill-onsite" };
 
 export function enteredBy(ctx, source) {
@@ -108,6 +109,7 @@ export function cardView(ctx, card, env) {
     h("div", { class: "evidence-head" }, h("h3", { class: "evidence-claim", text: card.claim }), h("span", { class: "evidence-pills" }, pills(ctx, card))),
     h("p", { class: "cell-sub", text: ctx.t("evidence.citedFrom", { citation: card.citation }) }),
     statusNotes(ctx, card, env),
+    sourceBlock(ctx, card),
     facts(ctx, card, env.variables),
     originLine(ctx, card),
     verificationBlock(ctx, card),

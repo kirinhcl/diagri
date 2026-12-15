@@ -1,3 +1,5 @@
+import pytest
+
 from growbridge.archive.models import (
     LEVEL_RANGES,
     CareRule,
@@ -365,6 +367,46 @@ def test_level_outside_device_range_blocks():
     narrow = CAPS.model_copy(update={"level_ranges": {**CAPS.level_ranges, Channel.LIGHT: (0, 50)}})
     findings = validate_run_sheet(make_run_sheet(), narrow)
     assert "level_range" in codes(findings, blocking=True)
+
+
+# --- the controller's minimum (design 2026-12-07-exhaust-minimum) -------------------------------
+
+MIN_25 = CAPS.model_copy(update={"min_running_levels": {Channel.EXHAUST: 25}})
+
+
+def with_exhaust_at(level):
+    action = TimedAction(id="exhaust-step", channel=Channel.EXHAUST, at="08:00", level=level)
+    return make_run_sheet(timed_actions=(*make_run_sheet().timed_actions, action))
+
+
+def test_an_exhaust_level_below_the_controller_minimum_blocks():
+    findings = validate_run_sheet(with_exhaust_at(20), MIN_25)
+
+    assert codes(findings, blocking=True).count("level_below_minimum") == 1
+
+
+def test_a_release_below_the_controller_minimum_blocks():
+    rule = humidity_rule(release=RuleAction(channel=Channel.EXHAUST, level=20))
+
+    findings = validate_run_sheet(make_run_sheet(feedback_rules=(rule,)), MIN_25)
+
+    found = [f for f in findings if f.code == "level_below_minimum"]
+    assert [(f.params["source_kind"], f.params["level"]) for f in found] == [
+        ("feedback_release", 20)
+    ]
+
+
+@pytest.mark.parametrize("level", [0, 25])
+def test_an_exhaust_off_or_at_the_minimum_is_not_flagged(level):
+    findings = validate_run_sheet(with_exhaust_at(level), MIN_25)
+
+    assert "level_below_minimum" not in codes(findings)
+
+
+def test_without_a_minimum_a_low_exhaust_is_not_flagged():
+    findings = validate_run_sheet(with_exhaust_at(20), CAPS)
+
+    assert "level_below_minimum" not in codes(findings)
 
 
 def test_validation_does_not_mutate_inputs():

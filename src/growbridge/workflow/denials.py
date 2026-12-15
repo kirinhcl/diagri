@@ -213,12 +213,14 @@ def approval_other_target(stage_id: str, message: str) -> Denied:
     )
 
 
-def capabilities_changed(stage_id: str, message: str) -> Denied:
+def capabilities_changed(stage_id: str, message: str, renewable: bool = False) -> Denied:
+    """``renewable``: the stage may go on with its run sheet once an operator confirms a new
+    approval of it when resuming or handing back (design 2026-12-01-renew-approval)."""
     return Denied(
         "approval_invalid",
         message,
         reason="capabilities_changed",
-        params={"stage_id": stage_id, "detail": message},
+        params={"stage_id": stage_id, "detail": message, "renewable": renewable},
     )
 
 
@@ -249,6 +251,22 @@ def safety_conflict(stage_id: str, conflicts: Sequence[str]) -> Denied:
         "; ".join(conflicts),
         reason="safety_conflict",
         params={"stage_id": stage_id},
+    )
+
+
+def controls_disabled() -> Denied:
+    return Denied(
+        "controls_disabled",
+        "device control is switched off in the local configuration",
+        reason="controls_disabled",
+    )
+
+
+def auto_irrigation_disabled() -> Denied:
+    return Denied(
+        "auto_irrigation_disabled",
+        "automatic irrigation is switched off in the local configuration",
+        reason="auto_irrigation_disabled",
     )
 
 
@@ -289,6 +307,16 @@ def stage_not_resumable(stage: StageRow) -> Denied:
         f"stage {stage.stage_id} is {stage.state.value}; it cannot resume",
         reason="stage_not_resumable",
         params=_stage(stage),
+    )
+
+
+def not_auto_resumable(stage_id: str) -> Denied:
+    return Denied(
+        "state",
+        f"stage {stage_id} is not paused by an outage, stale readings or a restart; "
+        "an operator must resume it",
+        reason="not_auto_resumable",
+        params={"stage_id": stage_id},
     )
 
 

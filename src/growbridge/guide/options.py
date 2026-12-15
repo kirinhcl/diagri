@@ -1,11 +1,12 @@
 """What a guided step offers to choose from. Options come from the system only (the catalog, a
 checked crop table, fixed lists), never from a model. Pure: same input, same options, same order."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from growbridge.archive.models import Model
-from growbridge.guide.crops import CROPS
+from growbridge.guide.crops import CROPS, Crop
+from growbridge.guide.ncbi import TaxonHit
 from growbridge.guide.steps import StepId
 from growbridge.vocab.catalog import Catalog, Variable
 
@@ -26,16 +27,56 @@ class StepOptions(Model):
     defaults: dict[str, Any] = {}
 
 
-def _crop_options() -> tuple[Option, ...]:
-    return tuple(
-        Option(
-            id=c.key,
-            value={"crop": c.label_en, "crop_taxon": c.taxon},
-            label_en=c.label_en,
-            label_zh=c.label_zh,
-        )
-        for c in CROPS
+RANK_ZH = {"species": "种", "subspecies": "亚种", "varietas": "变种", "forma": "变型"}
+
+
+def crop_label(hit: TaxonHit) -> str:
+    return hit.common_name or hit.scientific_name
+
+
+def taxon_option(hit: TaxonHit) -> Option:
+    """An option for a taxon NCBI returned: its name, rank, id and GenBank division."""
+
+    def label(rank: str) -> str:
+        return f"{hit.scientific_name} · {rank} · {hit.curie} · {hit.genbank_division}"
+
+    return Option(
+        id=f"ncbi-{hit.taxid}",
+        value={"crop": crop_label(hit), "crop_taxon": hit.curie},
+        label_en=label(hit.rank),
+        label_zh=label(RANK_ZH.get(hit.rank, hit.rank)),
     )
+
+
+def crop_option(crop: Crop) -> Option:
+    """The option for a crop of the table."""
+    return Option(
+        id=crop.key,
+        value={"crop": crop.label_en, "crop_taxon": crop.taxon},
+        label_en=crop.label_en,
+        label_zh=crop.label_zh,
+    )
+
+
+def crop_of_taxon(taxon: str, crops: Sequence[Crop]) -> Crop | None:
+    """The first crop of ``crops`` that is ``taxon``, whatever name it was found under."""
+    return next((crop for crop in crops if crop.taxon == taxon), None)
+
+
+def hit_options(hits: Sequence[TaxonHit], crops: Sequence[Crop]) -> tuple[Option, ...]:
+    """The options for the taxa NCBI returned, in its order: the table's crop for a taxon the
+    table has (a synonym or another spelling of it), so choosing it adds no second entry for the
+    same taxon; otherwise the taxon itself. Each option once."""
+    found: dict[str, Option] = {}
+    for hit in hits:
+        same = crop_of_taxon(hit.curie, crops)
+        option = taxon_option(hit) if same is None else crop_option(same)
+        found.setdefault(option.id, option)
+    return tuple(found.values())
+
+
+def _crop_options(crops: Sequence[Crop]) -> tuple[Option, ...]:
+    return tuple(crop_option(c) for c in crops)
 
 
 def _variable_options(catalog: Catalog, kinds: tuple[str, ...], shape: str) -> tuple[Option, ...]:
@@ -109,9 +150,11 @@ def option_in_answer(step: StepId, option: Option, answer: Mapping[str, Any]) ->
     return check is not None and check(option.value, answer)
 
 
-def options_for(step: StepId, catalog: Catalog, seed: int) -> StepOptions:
+def options_for(
+    step: StepId, catalog: Catalog, seed: int, crops: Sequence[Crop] = CROPS
+) -> StepOptions:
     if step == "crop":
-        return StepOptions(step=step, options=_crop_options())
+        return StepOptions(step=step, options=_crop_options(crops))
     if step == "treatments":
         return StepOptions(step=step, options=_variable_options(catalog, ("factor",), "factor"))
     if step == "measures":

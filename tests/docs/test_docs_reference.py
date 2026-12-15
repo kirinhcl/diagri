@@ -28,7 +28,7 @@ from wiki_pages import (
 
 from growbridge.agents.tools import ROLE_TOOLS
 from growbridge.cli import build_parser
-from growbridge.config import RoleModel, Settings
+from growbridge.config import LiteratureLimits, RoleModel, Settings
 from growbridge.denial_codes import DENIAL_CODES
 from growbridge.mcp_server import create_mcp
 from growbridge.ports import Denied
@@ -179,8 +179,12 @@ FIELD_COUNT = {"en": r"There are (\d+) fields", "zh-CN": r"共 (\d+) 个字段"}
 @pytest.mark.parametrize("language", LANGUAGES)
 @pytest.mark.parametrize(
     ("heading", "model"),
-    [("`Settings` fields", Settings), ("`RoleModel` fields", RoleModel)],
-    ids=["Settings", "RoleModel"],
+    [
+        ("`Settings` fields", Settings),
+        ("`RoleModel` fields", RoleModel),
+        ("`LiteratureLimits` fields", LiteratureLimits),
+    ],
+    ids=["Settings", "RoleModel", "LiteratureLimits"],
 )
 def test_the_field_table_lists_every_configuration_field(language, heading, model):
     body = wiki_section("Configuration-Reference.md", heading)[language]
@@ -236,12 +240,12 @@ async def test_the_readme_tool_table_lists_the_bridge_only_tools(language):
 
 ROLE_COUNT = {
     "en": (
-        r"The orchestrator has (\d+) tools, the planner (\d+), the researcher (\d+) "
-        r"and the auditor (\d+)"
+        r"The orchestrator has (\d+) tools, the planner (\d+), the researcher (\d+), "
+        r"the auditor (\d+) and the literature agent (\d+)"
     ),
     "zh-CN": (
         r"编排 Agent 有 (\d+) 个工具，计划 Agent 有 (\d+) 个，研究 Agent 有 (\d+) 个，"
-        r"监察 Agent 有 (\d+) 个"
+        r"监察 Agent 有 (\d+) 个，文献 Agent 有 (\d+) 个"
     ),
 }
 
@@ -262,7 +266,7 @@ def test_the_model_role_table_lists_every_tool_of_every_role(language):
 @pytest.mark.parametrize("language", LANGUAGES)
 def test_the_model_role_tool_counts_are_stated_correctly(language):
     body = wiki_section("API-Reference.md", "Model role tools")[language]
-    roles = ("orchestrator", "planner", "researcher", "auditor")
+    roles = ("orchestrator", "planner", "researcher", "auditor", "literature")
 
     assert stated_numbers(body, ROLE_COUNT[language]) == tuple(len(ROLE_TOOLS[r]) for r in roles)
 

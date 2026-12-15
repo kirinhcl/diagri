@@ -13,7 +13,7 @@ record of its own (``Archive.verify_evidence``); the card text is never edited.
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import StringConstraints
 
 from growbridge.archive.evidence_book import card_project, card_statuses, visible_cards
@@ -21,6 +21,7 @@ from growbridge.archive.evidence_status import Validity
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import EvidenceCard
 from growbridge.archive.store import Archive, EvidenceEntry
+from growbridge.literature.store import SourceStore
 from growbridge.ports import Actor, Denied
 from growbridge.vocab import Catalog
 from growbridge.vocab.card_checks import (
@@ -34,6 +35,7 @@ from growbridge.vocab.card_checks import (
     checked_card,
 )
 from growbridge.workbench.common import Body
+from growbridge.workbench.evidence_source import source_response
 from growbridge.workbench.rounds import PathId
 from growbridge.workbench.scope import project_read
 from growbridge.workflow import denials
@@ -104,9 +106,16 @@ def pickable_variables(catalog: Catalog) -> list[dict]:
 
 
 class EvidenceRoutes:
-    def __init__(self, archive: Archive, catalog: Catalog, access: Access | None = None):
+    def __init__(
+        self,
+        archive: Archive,
+        catalog: Callable[[], Catalog],
+        access: Access | None = None,
+        sources: SourceStore | None = None,
+    ):
         self.archive = archive
-        self.catalog = catalog
+        self.sources = sources
+        self.catalog = catalog  # called on each use: a confirmed entry shows at once
         self.access = access
 
     def enter(self, body: CardIn, actor: Actor) -> dict:
@@ -125,7 +134,7 @@ class EvidenceRoutes:
             growth_stage=body.growth_stage,
             conditions_note=body.conditions_note,
         )
-        card = checked_card(card, self.catalog)
+        card = checked_card(card, self.catalog())
         source = f"operator:{actor.id}"
         self.archive.add_evidence(card, source=source, verified_by=actor.id)
         return {"id": card.id, "verified": True, "source": source}
@@ -163,6 +172,13 @@ class EvidenceRoutes:
             "calibrated": record.calibrated,
         }
 
+    def source(self, card_id: str, actor: Actor) -> Response:
+        """The archived source of a card, as an attachment; seen exactly as the card is."""
+        self._check_seen(actor, card_id)
+        if self.sources is None:
+            raise self._not_found(card_id)
+        return source_response(self.archive, self.sources, card_id)
+
     def listing(
         self,
         actor: Actor,
@@ -189,7 +205,7 @@ class EvidenceRoutes:
             if wanted is not None and self._key(entry.card.variable) != wanted:
                 continue
             cards.append(self._row(entry, state, origins.get(entry.card.id)))
-        return {"cards": cards, "variables": pickable_variables(self.catalog)}
+        return {"cards": cards, "variables": pickable_variables(self.catalog())}
 
     def _entries(self, project_id: str | None, as_of: float | None) -> list[EvidenceEntry]:
         """The cards visible in the scope that existed at ``as_of``. A card entered later is left
@@ -204,12 +220,16 @@ class EvidenceRoutes:
     def _key(self, name: str | None) -> str | None:
         if name is None:
             return None
-        current = self.catalog.current(name)
+        current = self.catalog().current(name)
         return current.id if current else name
 
-    @staticmethod
-    def _row(entry: EvidenceEntry, state, origin) -> dict:
-        row = {**entry_json(entry), "status": state.model_dump(mode="json")}
+    def _row(self, entry: EvidenceEntry, state, origin) -> dict:
+        check = self.archive.evidence_check(entry.card.id)
+        row = {
+            **entry_json(entry),
+            "status": state.model_dump(mode="json"),
+            "check": None if check is None else check.model_dump(mode="json"),
+        }
         if origin is not None:
             row["origin"] = {
                 "round_id": origin.round_id,
@@ -225,10 +245,11 @@ def add_evidence_routes(
     archive: Archive,
     workflow,
     access: Access | None = None,
+    sources: SourceStore | None = None,
 ) -> None:
     """Mount the routes on ``router``; ``operator`` is the workbench's operator dependency."""
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
-    routes = EvidenceRoutes(archive, workflow.catalog, access)
+    routes = EvidenceRoutes(archive, lambda: workflow.catalog, access, sources)
 
     @router.post("/evidence")
     async def enter_card(body: CardIn, actor: Operator):
@@ -247,3 +268,14 @@ def add_evidence_routes(
         variable: str | None = None,
     ):
         return routes.listing(actor, project_id, as_of, status, variable)
+
+    @router.get("/evidence/{card_id}/source")  # reads up to 20 MB: off the event loop
+    def card_source(card_id: PathId, actor: Operator):  # plain def: FastAPI runs it in a thread
+        from growbridge.workbench.api import not_found  # api imports this module
+
+        try:
+            return routes.source(card_id, actor)
+        except Denied as error:
+            if error.reason in ("record_not_found", "source_file_missing"):
+                return not_found(error)
+            raise

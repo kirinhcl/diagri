@@ -128,6 +128,64 @@
       ],
       "action": true
     },
+    "write_refused": {
+      "params": [
+        "stage_id",
+        "channel",
+        "refusal",
+        "cause"
+      ],
+      "action": true
+    },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
+      ],
+      "action": true
+    },
+    "auto_resume_pending": {
+      "params": [
+        "stage_id",
+        "reason",
+        "window_seconds"
+      ],
+      "action": true
+    },
+    "auto_resume_blocked": {
+      "params": [
+        "stage_id",
+        "reason",
+        "condition"
+      ],
+      "action": true
+    },
+    "auto_resumed": {
+      "params": [
+        "stage_id",
+        "reason",
+        "gap_seconds",
+        "channels"
+      ],
+      "action": true
+    },
+    "auto_resume_expired": {
+      "params": [
+        "stage_id",
+        "condition"
+      ],
+      "action": true
+    },
+    "auto_irrigation_missed": {
+      "params": [
+        "stage_id",
+        "task_id",
+        "due_at",
+        "not_run_reason"
+      ],
+      "action": true
+    },
     "task_deadline": {
       "params": [
         "task_id",
@@ -224,6 +282,17 @@
       "action": true
     },
     "level_range": {
+      "params": [
+        "source_kind",
+        "source",
+        "channel",
+        "level",
+        "min",
+        "max"
+      ],
+      "action": true
+    },
+    "level_below_minimum": {
       "params": [
         "source_kind",
         "source",
@@ -351,6 +420,14 @@
       "action": true
     },
     "manual_task.irrigation": {
+      "params": [
+        "task_id",
+        "at_local",
+        "seconds"
+      ],
+      "action": true
+    },
+    "manual_task.automatic_irrigation": {
       "params": [
         "task_id",
         "at_local",
@@ -534,6 +611,13 @@
         "treatment_ids"
       ],
       "action": true
+    },
+    "measurement_task_missing": {
+      "params": [
+        "variables",
+        "variable_ids"
+      ],
+      "action": true
     }
   },
   "receipt": {
@@ -567,6 +651,12 @@
     "readback_mode": {
       "params": [
         "mode"
+      ],
+      "action": true
+    },
+    "partial_write": {
+      "params": [
+        "channel"
       ],
       "action": true
     },
@@ -620,6 +710,18 @@
         "mode"
       ],
       "action": true
+    },
+    "outlet_settled_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": false
+    },
+    "outlet_settled_not_applied": {
+      "params": [
+        "outlet"
+      ],
+      "action": true
     }
   },
   "task_end": {
@@ -639,6 +741,16 @@
     },
     "pump_off_watchdog": {
       "params": [],
+      "action": true
+    },
+    "pump_off_command": {
+      "params": [],
+      "action": false
+    },
+    "edge_pump_off": {
+      "params": [
+        "off_at"
+      ],
       "action": true
     },
     "pump_off_unconfirmed": {
@@ -915,6 +1027,13 @@
       "action": true,
       "of": "state"
     },
+    "not_auto_resumable": {
+      "params": [
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "stage_already_ended": {
       "params": [
         "stage_id",
@@ -1057,7 +1176,8 @@
     "capabilities_changed": {
       "params": [
         "stage_id",
-        "detail"
+        "detail",
+        "renewable"
       ],
       "action": true,
       "of": "approval_invalid"
@@ -1109,6 +1229,14 @@
     "task_end_needs_reason": {
       "params": [
         "task_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "task_not_needing_attention": {
+      "params": [
+        "task_id",
+        "state"
       ],
       "action": true,
       "of": "state"
@@ -1266,6 +1394,16 @@
       "action": true,
       "of": "controls_disabled"
     },
+    "auto_irrigation_disabled": {
+      "params": [],
+      "action": true,
+      "of": "auto_irrigation_disabled"
+    },
+    "edge_guard_unavailable": {
+      "params": [],
+      "action": true,
+      "of": "edge_guard"
+    },
     "right_revoked": {
       "params": [
         "right_id"
@@ -1323,6 +1461,14 @@
       "action": true,
       "of": "param"
     },
+    "outlet_not_switchable": {
+      "params": [
+        "outlet",
+        "role"
+      ],
+      "action": true,
+      "of": "param"
+    },
     "right_channel": {
       "params": [
         "right_id",
@@ -1336,6 +1482,15 @@
         "right_id",
         "channel",
         "level"
+      ],
+      "action": true,
+      "of": "scope"
+    },
+    "level_below_minimum": {
+      "params": [
+        "channel",
+        "level",
+        "min"
       ],
       "action": true,
       "of": "scope"
@@ -1450,6 +1605,15 @@
     "safety_unknown_sensors": {
       "params": [
         "sensors"
+      ],
+      "action": true,
+      "of": "approval_invalid"
+    },
+    "safety_below_minimum": {
+      "params": [
+        "names",
+        "channel",
+        "min"
       ],
       "action": true,
       "of": "approval_invalid"
@@ -2178,11 +2342,6 @@
       "action": false,
       "of": "param"
     },
-    "operator_only_evidence": {
-      "params": [],
-      "action": false,
-      "of": "param"
-    },
     "evidence_card_invalid": {
       "params": [],
       "action": false,
@@ -2191,6 +2350,13 @@
     "unknown_treatment": {
       "params": [
         "treatment_id"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "dependency_not_found": {
+      "params": [
+        "task_id"
       ],
       "action": false,
       "of": "param"
@@ -2213,6 +2379,124 @@
       ],
       "action": false,
       "of": "quota"
+    },
+    "literature_run_limit": {
+      "params": [
+        "tool",
+        "limit"
+      ],
+      "action": false,
+      "of": "quota"
+    },
+    "source_not_read_in_run": {
+      "params": [
+        "source_id"
+      ],
+      "action": false,
+      "of": "scope"
+    },
+    "quote_not_in_source": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "quote_too_short": {
+      "params": [
+        "min_chars"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "no_search_in_run": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "scheme_not_allowed": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "address_not_public": {
+      "params": [
+        "host"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "content_type_not_allowed": {
+      "params": [
+        "content_type"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "source_too_large": {
+      "params": [
+        "max_bytes"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "no_readable_text": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "pdf_unreadable": {
+      "params": [],
+      "action": false,
+      "of": "param"
+    },
+    "page_out_of_range": {
+      "params": [
+        "pages"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "host_not_resolved": {
+      "params": [
+        "host"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
+    "http_status": {
+      "params": [
+        "status"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
+    "too_many_redirects": {
+      "params": [],
+      "action": false,
+      "of": "unavailable"
+    },
+    "fetch_timeout": {
+      "params": [],
+      "action": false,
+      "of": "unavailable"
+    },
+    "fetch_failed": {
+      "params": [],
+      "action": false,
+      "of": "unavailable"
+    },
+    "source_backend_failed": {
+      "params": [
+        "backend"
+      ],
+      "action": false,
+      "of": "unavailable"
+    },
+    "source_file_missing": {
+      "params": [
+        "sha256"
+      ],
+      "action": false,
+      "of": "unavailable"
     },
     "relation_shape": {
       "params": [
@@ -2281,6 +2565,28 @@
     },
     "relation_note_required": {
       "params": [],
+      "action": true,
+      "of": "state"
+    },
+    "catalog_proposal_invalid": {
+      "params": [
+        "problems"
+      ],
+      "action": true,
+      "of": "param"
+    },
+    "catalog_id_taken": {
+      "params": [
+        "variable_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "catalog_proposal_not_pending": {
+      "params": [
+        "proposal_id",
+        "state"
+      ],
       "action": true,
       "of": "state"
     },
@@ -2496,6 +2802,57 @@
       "action": true,
       "of": "state"
     },
+    "devices_not_local": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_stage_running": {
+      "params": [
+        "greenhouse_id",
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_not_idle": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_not_taken": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_taken": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "devices_protected": {
+      "params": [
+        "greenhouse_id",
+        "channel"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "hand_open": {
+      "params": [
+        "greenhouse_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "operator_name_length": {
       "params": [
         "max_length"
@@ -2558,6 +2915,26 @@
       ],
       "action": true,
       "of": "param"
+    },
+    "guide_model_off": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
+    "guide_draft_stale": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
+    "guide_draft_running": {
+      "params": [],
+      "action": false,
+      "of": "state"
+    },
+    "guide_lookup_off": {
+      "params": [],
+      "action": false,
+      "of": "state"
     }
   }
 }

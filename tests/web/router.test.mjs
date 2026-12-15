@@ -57,3 +57,12 @@ test("the router passes focus to the alerts page", () => {
   assert.equal(hrefFor("alerts"), "#/alerts");
   assert.deepEqual(parseHash(hrefFor("alerts", { focus: "x/1" })), { page: "alerts", params: { focus: "x/1" } });
 });
+
+test("the guide's address can say the saved protocol is being changed, and nothing else", () => {
+  assert.deepEqual(parseHash("#/guide/g-1?change=1"), { page: "guide", params: { sessionId: "g-1", change: "1" } });
+  assert.deepEqual(parseHash("#/guide/g-1?change=0"), { page: "guide", params: { sessionId: "g-1" } });
+  assert.deepEqual(parseHash("#/guide/g-1?other=1"), { page: "guide", params: { sessionId: "g-1" } });
+  assert.deepEqual(parseHash("#/projects/p-1?change=1"), { page: "project", params: { projectId: "p-1" } });
+  assert.equal(hrefFor("guide", { sessionId: "g 1", change: true }), "#/guide/g%201?change=1");
+  assert.equal(hrefFor("guide", { sessionId: "g-1" }), "#/guide/g-1");
+});

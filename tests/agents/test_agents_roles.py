@@ -1,11 +1,20 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
 
-from growbridge.agents.roles import AUDITOR, INTENTS, ORCHESTRATOR, PLANNER, RESEARCHER, Handoff
+from growbridge.agents.roles import (
+    AUDITOR,
+    INTENTS,
+    LITERATURE,
+    ORCHESTRATOR,
+    PLANNER,
+    RESEARCHER,
+    Handoff,
+)
 from growbridge.agents.tools import CONTROL_TOOLS, ROLE_TOOLS
 from growbridge.archive.models import Budget
 
@@ -24,11 +33,12 @@ def handoff(**over) -> Handoff:
     return Handoff(**{**fields, **over})
 
 
-def test_four_roles_named_after_their_tool_sets():
-    assert {r.name for r in (ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR)} == set(ROLE_TOOLS)
+def test_five_roles_named_after_their_tool_sets():
+    roles = (ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE)
+    assert {r.name for r in roles} == set(ROLE_TOOLS)
 
 
-@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
 def test_prompt_states_duties_limits_and_data_rule(role):
     prompt = role.system.lower()
     assert "data" in prompt and "instruction" in prompt
@@ -74,7 +84,14 @@ def test_the_auditor_prompt_points_to_the_tools_that_hold_history_and_interventi
     assert "get_stage_records for the run sheet, the manual tasks and their records" in lines
 
 
-@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR])
+def test_the_planner_plans_a_minimum_channel_off_or_at_its_minimum():
+    lines = " ".join(PLANNER.system.split())
+
+    assert "min_running_levels" in lines
+    assert "plan 0 (off) or a level at or above it" in lines
+
+
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
 def test_every_role_carries_the_writing_rules(role):
     for phrase in ("language", "epoch seconds", "what the operator should do", "in your own words"):
         assert phrase in role.system
@@ -90,3 +107,58 @@ def test_publish_and_finding_fields_describe_operator_text():
         assert "operator" in publish[name].get("description", "")
     for name in ("summary", "evidence"):
         assert "operator" in finding[name].get("description", "")
+
+
+@pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
+def test_a_protocol_is_called_by_the_name_its_record_gives(role):
+    lines = " ".join(role.system.split())
+
+    # an example name in the prompt was copied as the name of a real protocol
+    assert re.search(r"protocol ['\u2018\u201c\"][A-Z]", lines) is None
+    assert 'a protocol by the "protocol_name" its round carries' in lines
+
+
+def test_the_planner_records_a_hand_measured_variable_with_a_measurement_task():
+    lines = " ".join(PLANNER.system.split())
+
+    assert 'context "variables"' in lines and 'kind "manual"' in lines
+    assert 'needs a manual task of kind "measurement"' in lines
+    assert "even when the value is worked out from images" in lines
+    assert "a photo task records no value" in lines
+
+
+@pytest.mark.parametrize("tool", ["validate_run_sheet", "save_plan_draft"])
+def test_the_run_sheet_schema_says_what_each_manual_task_kind_records(tool):
+    from growbridge.agents.handlers_common import DraftInput
+    from growbridge.agents.handlers_planner import ValidateInput
+    from growbridge.agents.tools import input_schema
+
+    model = {"validate_run_sheet": ValidateInput, "save_plan_draft": DraftInput}[tool]
+    sheet = input_schema(model)["properties"]["run_sheet"]
+    kind = sheet["properties"]["manual_tasks"]["items"]["properties"]["kind"]
+    text = " ".join(kind["description"].split())
+
+    assert kind["enum"] == ["irrigation", "measurement", "photo"]
+    assert '"measurement"' in text and "protocol variable" in text
+    assert '"photo"' in text and "records no value" in text
+
+
+def test_the_planner_cites_cards_and_names_what_is_missing():
+    """Design 2026-12-10, §6.8: the planner proposes no card; a value no card covers stays
+    uncited, and its final answer lists the cards that are missing."""
+    lines = " ".join(PLANNER.system.split())
+
+    assert "query_evidence" in lines and "no_evidence" in lines
+    assert "leave it uncited" in lines and "which cards are missing" in lines
+    assert "propose_evidence_card" not in lines and "propose_evidence_relation" not in lines
+
+
+def test_the_literature_agent_proposes_quoted_cards_or_reports_finding_nothing():
+    lines = " ".join(LITERATURE.system.split())
+
+    assert "propose_evidence_card" in lines and "word for word" in lines
+    assert "conditions_note" in lines and "growth_stage" in lines
+    assert "report_no_sources" in lines
+    assert "finished only when" in lines
+    assert "propose_evidence_relation" in lines
+    assert "until your first search or fetch in a run returns" in lines

@@ -74,3 +74,14 @@ def test_concurrent_appends_get_distinct_numbers(tmp_path):
     for thread in threads:
         thread.join()
     assert [e.seq for e in first.events(session.session_id)] == list(range(1, 2 * per_thread + 1))
+
+
+def test_added_crop_is_kept_once(store):
+    name = "Lactuca sativa var. longifolia"
+    kwargs = {"taxon": "NCBITaxon:1759395", "scientific_name": name, "rank": "varietas"}
+    kwargs |= {"checked_on": "2026-11-29", "actor": "op-1"}
+    store.add_crop(label=name, **kwargs)
+    store.add_crop(label="other", **kwargs)
+    (crop,) = store.added_crops()
+    assert crop.key == "ncbi-1759395" and crop.label_en == name and crop.label_zh == name
+    assert crop.taxon == "NCBITaxon:1759395" and crop.scientific_name == name

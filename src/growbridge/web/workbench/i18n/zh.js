@@ -1,9 +1,11 @@
 import codes from "./codes.zh.js";
 import denials from "./denials.zh.js";
+import devices from "./devices.zh.js";
 import evidence from "./evidence.zh.js";
 import forms from "./forms.zh.js";
 import guide from "./guide.zh.js";
 import messages from "./messages.zh.js";
+import vocab from "./vocab.zh.js";
 
 export default {
   ...codes,
@@ -12,6 +14,8 @@ export default {
   ...forms,
   ...guide,
   ...evidence,
+  ...devices,
+  ...vocab,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",
@@ -123,6 +127,7 @@ export default {
   "tech.params": "参数",
   "tech.message": "错误信息",
   "tech.recordId": "记录 id",
+  "tech.notRunReason": "未执行的条件",
   "common.yes": "是",
   "common.no": "否",
   "common.showAll": "（展开全文）",
@@ -320,6 +325,22 @@ export default {
   "tasks.partialRan": "水泵运行了 {duration}。",
   "tasks.doneAt": "{time}，{who}",
   "tasks.by": "记录人 {who}",
+  "tasks.notRunGeneric": "系统没有执行，原因见技术详情。",
+  "tasks.notRun.auto_irrigation_disabled": "本机配置里关闭了自动浇水。",
+  "tasks.notRun.stage_not_running": "操作员暂停了阶段，或接管了它。",
+  "tasks.notRun.stage_paused": "系统暂停了阶段，或在重启后核对它。",
+  "tasks.notRun.controls_disabled": "本机配置里关闭了设备控制。",
+  "tasks.notRun.link_down": "与设备的连接断开了。",
+  "tasks.notRun.readings_stale": "设备没有发来新的读数。",
+  "tasks.notRun.interlocked": "水泵联锁未解除：之前的关泵没有得到确认。",
+  "tasks.notRun.device_unreadable": "读不到设备状态。",
+  "tasks.notRun.edge_guard_unavailable": "边缘端没能预存关泵指令，所以没有开泵。",
+  "tasks.notRun.irrigation_running": "另一次浇水还在进行。",
+  "tasks.notRun.irrigation_too_soon": "距上一次浇水还没过冷却时间。",
+  "tasks.notRun.not_sent": "这次浇水没有送达设备，什么都没有改变。",
+  "tasks.notRun.attempts_exhausted": "每一次尝试都没有送达设备。",
+  "tasks.notRun.run_refused": "控制服务拒绝了这次浇水，原因见服务器日志。",
+  "tasks.notRun.run_failed": "浇水出错，原因见服务器日志。",
   "tasks.markDone": "标记完成",
   "tasks.markSkipped": "跳过",
   "tasks.recorded": "已记录：{name}",
@@ -369,6 +390,9 @@ export default {
   "stage.pause.reason": "原因（可选）",
   "stage.resume": "恢复阶段",
   "stage.resume.note": "让运行单重新控制设备。需要再次输入密码。",
+  "stage.resume.title": "恢复这个阶段？",
+  "stage.renew.line": "批准之后设备能力变了（现在：灯的电源插座 O{outlet} 随灯开关）。继续会按原运行单记一条新批准。",
+  "stage.renew.lineNoOutlet": "批准之后设备能力变了。继续会按原运行单记一条新批准。",
   "stage.takeover": "人工接管",
   "stage.takeover.note": "交还之前由你自己设置各通道。需要再次输入密码。",
   "stage.takeover.title": "人工接管这个阶段？",

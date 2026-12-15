@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+from growbridge.agents.context import task_language
 from growbridge.agents.handlers_common import Deps, ToolInput, bound_task
 from growbridge.agents.memory_rounds import round_record
 from growbridge.agents.tools import Tool
@@ -20,6 +23,7 @@ def read_round_history(deps: Deps, data: RoundHistoryInput) -> dict:
     src = deps.memory
     if src is None:
         raise Denied("unavailable", "history is not available", reason="unavailable", params={})
+    src = replace(src, language=task_language(task, deps.tasks))  # names as the model writes
     record = round_record(src, task.project_id, data.round_id)
     return {**record, "episodes": _round_episodes(src, task.project_id, data.round_id)}
 

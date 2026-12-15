@@ -48,12 +48,26 @@ function sensorValue(ctx, v, params) {
   return `${formatNumber(v, metric.precision, ctx.lang)} ${metric.unit}`;
 }
 
+// A write_refused alert raised at startup names every channel as "*".
+const ALL_CHANNELS = "*";
+const channelText = guarded(isText, (ctx, v) => (v === ALL_CHANNELS ? ctx.t("writeRefused.allChannels") : labelOr(ctx.t, "channel", v)));
+
+// Hours to at most two decimals (9, 9.5, 9.08), as the research notes print them.
+function hoursText(ctx, v) {
+  if (!isNum(v)) return DASH;
+  const rounded = Math.round(v * 100) / 100;
+  const decimals = rounded === Math.round(rounded) ? 0 : Math.round(rounded * 10) / 10 === rounded ? 1 : 2;
+  return formatNumber(rounded, decimals, ctx.lang);
+}
+
 function problem(ctx, p) {
   if (!p) return DASH;
   const vars = {
     channel: labelOr(ctx.t, "channel", p.channel),
     level: level(ctx, p.level, p),
     other: level(ctx, p.other, p),
+    hours: hoursText(ctx, p.hours),
+    wanted: hoursText(ctx, p.wanted),
   };
   return textOr(ctx.t, "findingProblem", p.kind, vars) ?? DASH;
 }
@@ -69,7 +83,7 @@ function replacementStep(ctx, v) {
 const EXACT = {
   at_local: guarded(isText, (ctx, v) => v),
   sensor: labelled("metric"),
-  channel: labelled("channel"),
+  channel: channelText,
   value: sensorValue,
   op: labelled("safety.op"),
   state: labelled("state"),
@@ -97,11 +111,18 @@ const EXACT = {
   task_kind: labelled("tasks.kind"),
   source_kind: labelled("findingSource"),
   step: labelled("tickStep"),
+  // one name per condition (readiness.py), worded for its alert: the auto-resume condition that
+  // should have held (auto_resume_expired), or what kept an automatic irrigation from running
+  condition: labelled("autoResume.condition"),
+  not_run_reason: labelled("tasks.notRun"),
+  refusal: labelled("writeRefused.reason"),
   signal: labelled("heartbeat"),
   failures: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "probe", x) : DASH)),
   channels: listOf((ctx, x) => (isText(x) ? labelOr(ctx.t, "channel", x) : DASH)),
   problems: listOf(problem),
   treatments: listOf((ctx, x) => quote(ctx, x)),
+  // catalog variables the server sends with both labels: the viewer's language, else English
+  variables: listOf((ctx, x) => quote(ctx, ctx.lang === "zh" && isText(x?.label_zh) ? x.label_zh : x?.label_en)),
   fraction: guarded(isNum, (ctx, v) => `${formatNumber(v * PERCENT, 0, ctx.lang)}%`),
   device_unit: guarded(isText, (ctx, v) => unitText(v)),
   rule_unit: guarded(isText, (ctx, v) => unitText(v)),
@@ -113,7 +134,7 @@ const LEVEL_NAMES = ["level", "min", "max", "expected", "protection_level"];
 const QUOTED_NAMES = ["source", "rule", "rule_a", "rule_b", "protection", "treatment", "control", "block", "metric", "name",
   "reason", "rule_variable", "card_variable", "card_taxon", "protocol_taxon"];
 // counts: these names, every name ending in "_count" (e.g. file_count, limit_count), and max_*/min_*
-const COUNT_NAMES = ["version", "current_version", "attempts", "depth", "count", "blocks", "min_blocks", "flips", "failed", "priority", "round", "mode", "top_rowid", "cursor"];
+const COUNT_NAMES = ["version", "current_version", "attempts", "depth", "count", "blocks", "min_blocks", "flips", "failed", "priority", "round", "mode", "top_rowid", "cursor", "outlet"];
 const BYTE_NAMES = ["bytes", "limit", "limit_bytes"];
 const TIME_NAMES = ["window_start", "window_end"];
 

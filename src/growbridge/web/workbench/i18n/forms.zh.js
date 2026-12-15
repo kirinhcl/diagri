@@ -2,6 +2,8 @@
 export default {
   "form.tooSmall": "请输入不小于 {min} 的数。",
   "form.tooBig": "请输入不大于 {max} 的数。",
+  "form.belowMinimum": "控制器只从 {min} 起运行它：请输入 0（关）或不小于 {min} 的数。",
+  "form.runsFrom": "只从 {min} 起运行；0 为关。",
   "form.tooLong": "最多 {max} 个字符。",
   "form.tooManyLines": "最多 {max} 行。",
   "form.lineTooLong": "每行最多 {max} 个字符。",

@@ -73,6 +73,17 @@ def test_a_protocol_without_level_factors_checks_nothing():
     assert allocated(PROTOCOL, 1) == HIGH and allocated(PROTOCOL, 5) is None
 
 
+def test_a_round_whose_treatment_fixes_no_level_checks_nothing():
+    """A level-less control beside a levelled treatment: its round may ramp the light freely."""
+    level_less = CONTROL.model_copy(update={"factors": {}})
+    mixed = PROTOCOL.model_copy(
+        update={"treatments": tuple(level_less if t == CONTROL else t for t in PROTOCOL.treatments)}
+    )
+
+    assert allocated(mixed, 2) == level_less
+    assert check_treatment(light(30, 50, 0), mixed, 2) == ()
+
+
 def reading(level):
     return {"light": {"level": level, "on": 1}, "sensor": {"temp": 22.0}}
 
@@ -95,6 +106,27 @@ def test_samples_without_a_level_cannot_be_checked_and_say_so():
 
     assert delivered(rows, CONTROL) == [] and unread(rows, CONTROL) == ["light"]
     assert unread([reading(40)], CONTROL) == []
+
+
+def unpowered(level):
+    """A dimmed light whose switched outlet O1 is off, as on the RTX3090 on 2026-12-01."""
+    return {**reading(level), "outlet": {"O1": {"on": 0}}}
+
+
+def test_a_light_without_power_counts_as_off():
+    rows = [unpowered(70)] * 10
+
+    assert delivered(rows, HIGH, light_outlet=1) == [
+        {"channel": "light", "kind": "never_at", "level": 70, "recorded": [0], "share": 0.0}
+    ]
+    assert delivered(rows, HIGH) == []  # unswitched: the dimmer is the light
+
+
+def test_a_light_outlet_that_cannot_be_read_leaves_the_light_unread():
+    rows = [reading(70)] * 3  # no outlet block
+
+    assert delivered(rows, HIGH, light_outlet=1) == []
+    assert unread(rows, HIGH, light_outlet=1) == ["light"]
 
 
 def test_the_device_fields_follow_the_device_driver():

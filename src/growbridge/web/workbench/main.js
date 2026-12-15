@@ -110,6 +110,12 @@ function makeCtx(frame) {
     navigate,
     notify,
     reload: () => route(),
+    // Puts `href` in the address bar without opening it again (no route, no new history entry), so a reload
+    // or a copied link opens the page as it now is.
+    replaceHash: (href) => {
+      history.replaceState(history.state, "", href);
+      state.at = location.hash;
+    },
     setLang,
     setBreadcrumbs: (items) => frame && frame.setBreadcrumbs(items),
     setCounts: (counts) => frame && frame.setCounts(counts),

@@ -1,6 +1,7 @@
 // The cards of the six answer steps of the guide (question, crop, treatments, measures, analysis, scale).
-// Each card sends exactly what the choose route takes: {answer, option_ids}. Options come from the
-// server's lists; nothing is invented here, and a step reopened shows the answer given before.
+// Each card sends exactly what the choose route takes: {answer, option_ids}, and {suggestion} when it was
+// opened on a drafted value. Options come from the server's lists; nothing is invented here, and a step
+// reopened shows the answer given before.
 import { ApiError } from "../api.js";
 import { textOr } from "../i18n.js";
 import { h } from "../ui/dom.js";
@@ -11,6 +12,7 @@ import { findingsList } from "./stage-actions.js";
 
 const OTHER = "__other__";
 const NCBI_TAXONOMY = "https://www.ncbi.nlm.nih.gov/taxonomy";
+const LOOKUP_NAME_MAX = 100; // the lookup route's bound on a name (MAX_NAME_LENGTH in guide/ncbi.py)
 const PILOT_BLOCKS = 2;
 const MIN_COUNT = 1;
 const array = (value) => (Array.isArray(value) ? value : []);
@@ -47,17 +49,31 @@ function fieldSet(ctx, specs, values = {}) {
   return { rows: entries.map((item) => item.row), read: (only = entries) => convert(only, zone, ctx.t), entry };
 }
 
-// Radios or check boxes sharing one name; chosen() lists the ticked ids in the order of `items`.
+// Radios or check boxes sharing one name; chosen() lists the ticked ids in the order shown. add(item, before)
+// puts a new choice before the one with id `before` (an id already shown is not added again); pick(id) ticks
+// that choice alone, as the person would.
 function choiceGroup({ name, legend, kind = "radio", items, selected = [], onChange }) {
-  const boxes = items.map((item) => {
+  const boxOf = (item) => {
     const input = h("input", { class: "input-check", attrs: { type: kind, name, value: item.id, checked: selected.includes(item.id) } });
     if (onChange) input.addEventListener("change", onChange);
     const hint = item.hint ? h("span", { class: "field-hint", text: item.hint }) : null;
     return { item, input, label: h("label", { class: "guide-choice" }, input, h("span", { text: item.label }), hint) };
-  });
+  };
+  const boxes = items.map(boxOf);
   const element = h("fieldset", { class: "field-group guide-choices" }, h("legend", { text: legend }), boxes.map((box) => box.label));
   const chosen = () => boxes.filter((box) => box.input.checked).map((box) => box.item.id);
-  return { element, chosen };
+  const add = (item, before = null) => {
+    if (boxes.some((box) => box.item.id === item.id)) return;
+    const box = boxOf(item);
+    const at = boxes.findIndex((entry) => entry.item.id === before);
+    element.insertBefore(box.label, at < 0 ? null : boxes[at].label);
+    boxes.splice(at < 0 ? boxes.length : at, 0, box);
+  };
+  const pick = (id) => {
+    for (const box of boxes) box.input.checked = box.item.id === id;
+    if (onChange) onChange();
+  };
+  return { element, chosen, add, pick };
 }
 
 // A drop-down whose choices change with other answers; the person's pick is kept while it stays offered.
@@ -118,9 +134,74 @@ function cropStart(prev, options) {
   return { selected: [OTHER], name: answer.crop || "", taxon: answer.crop_taxon || "" };
 }
 
-function cropBody(ctx, { session, options, post, box }) {
+// What one lookup came to, in the person's words: the taxa now offered above, the names not looked up or not
+// usable (their reasons in the details), nothing found, or NCBI out of reach.
+function lookupLines(ctx, name, found) {
+  const { t } = ctx;
+  const offered = array(found && found.options);
+  const dropped = array(found && found.dropped);
+  const sep = t("common.listSep");
+  if (found && found.error === "guide_lookup_unavailable") return [h("p", { class: "block-note warn", text: t("guide.crop.lookupUnavailable") })];
+  const lines = [
+    offered.length ? h("p", { class: "block-note", text: t("guide.crop.lookupFound", { names: offered.map((o) => labelOf(ctx, o)).join(sep) }) }) : null,
+    dropped.length ? h("p", { class: "block-note warn", text: t("guide.crop.lookupDropped", { names: dropped.map((d) => d.term).join(sep) }) }) : null,
+    dropped.length ? techDetails(t, dropped.map((d) => [d.term, d.reason])) : null,
+    offered.length || dropped.length ? null : h("p", { class: "block-note warn", text: t("guide.crop.lookupNone", { name }) }),
+  ];
+  return lines.filter(Boolean);
+}
+
+// The species lookup, when the deployment looks species up: one scientific name goes to the lookup route,
+// which records what NCBI answered; the taxa it offers (verified `ncbi-<taxid>` options, or the table's crop
+// for a taxon the table has) join the choices above `before`, and the first is ticked. Nothing is chosen for
+// the step until the card is saved. Enter in the field looks up rather than saving the card.
+function lookupBox(ctx, { base, group, known, before }) {
+  const { t } = ctx;
+  const field = fieldSet(ctx, [{ name: "lookup_name", label: t("guide.crop.lookupLabel"), hint: t("guide.crop.lookupHint") }]);
+  const input = field.entry("lookup_name").input;
+  input.setAttribute("maxlength", String(LOOKUP_NAME_MAX));
+  input.setAttribute("autocomplete", "off");
+  const status = h("div", { class: "guide-lookup-status", attrs: { "aria-live": "polite" } });
+  const refusal = errorBox();
+  const run = async () => {
+    if (button.disabled) return; // one lookup at a time, by click or by Enter
+    refusal.hidden = true;
+    const name = input.value.trim();
+    if (!name) {
+      status.replaceChildren(h("p", { class: "block-note warn", text: t("guide.crop.lookupEmpty") }));
+      return;
+    }
+    button.disabled = true;
+    try {
+      const found = await ctx.api.post(`${base}/lookup`, { names: [name] }, { action: t("guide.crop.lookupButton") });
+      const offered = array(found && found.options);
+      for (const option of offered) {
+        if (!known.some((entry) => entry.id === option.id)) known.push(option);
+        group.add({ id: option.id, label: labelOf(ctx, option) }, before);
+      }
+      if (offered.length) group.pick(offered[0].id);
+      status.replaceChildren(...lookupLines(ctx, name, found));
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      status.replaceChildren();
+      showErrors(refusal, error, ctx);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  const button = h("button", { class: ["button", "guide-lookup-button"], attrs: { type: "button" }, text: t("guide.crop.lookupButton"), on: { click: run } });
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    run();
+  });
+  return h("div", { class: "guide-lookup-box" }, field.rows, button, status, refusal);
+}
+
+function cropBody(ctx, { session, options, post, box, base }) {
   const prev = chosenOf(session, "crop");
   const start = cropStart(prev, options);
+  const known = [...options]; // the listed crops, then what lookups on this card offered
   const items = [...options.map((o) => ({ id: o.id, label: labelOf(ctx, o) })), { id: OTHER, label: ctx.t("guide.crop.other") }];
   const specs = [
     { name: "crop_name", label: ctx.t("guide.crop.name"), required: true },
@@ -132,6 +213,8 @@ function cropBody(ctx, { session, options, post, box }) {
   const sync = () => typed.toggleAttribute("hidden", group.chosen()[0] !== OTHER);
   const group = choiceGroup({ name: "crop", legend: ctx.t("guide.step.crop"), items, selected: start.selected, onChange: sync });
   sync();
+  const looksUp = Boolean(session.sheet && session.sheet.lookup === true);
+  const lookup = looksUp ? lookupBox(ctx, { base, group, known, before: OTHER }) : null;
   // Typed beside the choice and part of the same answer, so they are always on the card.
   const moreSpecs = [
     { name: "cultivar", label: ctx.t("guide.crop.cultivar") },
@@ -143,11 +226,11 @@ function cropBody(ctx, { session, options, post, box }) {
     if (!picked) return refuse(box, ctx.t("guide.crop.choose"));
     const extras = more.read();
     if (!extras) return null;
-    if (picked !== OTHER) return post({ ...options.find((o) => o.id === picked).value, ...extras }, [picked]);
+    if (picked !== OTHER) return post({ ...known.find((o) => o.id === picked).value, ...extras }, [picked]);
     const values = own.read();
     return values ? post({ crop: values.crop_name, crop_taxon: values.crop_taxon, ...extras }, []) : null;
   };
-  return { content: [group.element, typed, ...more.rows], submit };
+  return { content: [group.element, lookup, typed, ...more.rows].filter(Boolean), submit };
 }
 
 // --- treatments --------------------------------------------------------------------------------------
@@ -187,18 +270,20 @@ function factorItems(ctx, options) {
   });
 }
 
-// The factors of a carried treatment other than the one being edited: kept as they were, shown read-only.
-const otherFactors = (row, picked) => Object.fromEntries(Object.entries(row.factors || {}).filter(([key]) => key !== picked));
+// The factors of a treatment other than the one being edited: kept as they were, shown read-only.
+const otherFactors = (factors, picked) => Object.fromEntries(Object.entries(factors || {}).filter(([key]) => key !== picked));
 
-function keptFactors(ctx, { options, rowsBefore, picked }) {
+function factorName(ctx, options, key) {
+  const found = options.find((o) => o.id === key);
+  return found ? labelOf(ctx, found) : key;
+}
+
+// rows() gives each treatment's name and factors as the card holds them.
+function keptFactors(ctx, { options, rows, picked }) {
   const holder = h("div", { class: "guide-kept-factors" });
-  const nameOf = (key) => {
-    const found = options.find((o) => o.id === key);
-    return found ? labelOf(ctx, found) : key;
-  };
   const redraw = () => {
-    const lines = rowsBefore
-      .map((row) => [row.name, Object.entries(otherFactors(row, picked())).map(([key, value]) => `${nameOf(key)} ${value}`)])
+    const lines = rows()
+      .map((row) => [row.name, Object.entries(otherFactors(row.factors, picked())).map(([key, value]) => `${factorName(ctx, options, key)} ${value}`)])
       .filter(([, parts]) => parts.length > 0)
       .map(([name, parts]) => h("li", { text: `${name}: ${parts.join(ctx.t("common.listSep"))}` }));
     holder.replaceChildren(...(lines.length ? [note(ctx.t("guide.treatments.others")), h("ul", { class: "guide-kept-list" }, lines)] : []));
@@ -207,16 +292,61 @@ function keptFactors(ctx, { options, rowsBefore, picked }) {
   return { element: holder, redraw };
 }
 
+// Each treatment's factor levels by treatment id, as the card holds them: the saved levels, then the level column
+// of a factor as it was typed when another factor was chosen. A typed level that is not a number is kept as its
+// text, so that saving refuses it instead of dropping that factor from the treatment.
+function holdColumn(held, texts, factor) {
+  const next = new Map(held);
+  for (const text of texts) {
+    const id = text.id.trim();
+    if (!id) continue;
+    const typed = text.level.trim();
+    const level = typed !== "" && Number.isFinite(Number(typed)) ? Number(typed) : typed;
+    next.set(id, { ...(next.get(id) || {}), [factor]: level });
+  }
+  return next;
+}
+
+const levelText = (level) => (level === undefined || level === null ? "" : String(level));
+
+// The first treatment without a number for a factor, with that factor; null when none is missing. Every treatment
+// needs a number for every factor any treatment has, so a factor is never dropped from a treatment that was added
+// or whose ID was changed after the levels were held.
+function levelMissing(treatments) {
+  const keys = [...new Set(treatments.flatMap((treatment) => Object.keys(treatment.factors)))];
+  for (const treatment of treatments) {
+    const key = keys.find((name) => typeof treatment.factors[name] !== "number");
+    if (key !== undefined) return { treatment, key };
+  }
+  return null;
+}
+
 function treatmentsBody(ctx, { session, options, post, box }) {
   const before = answerOf(session, "treatments");
   const rowsBefore = array(before.treatments);
   const factorKey = Object.keys((rowsBefore[0] && rowsBefore[0].factors) || {})[0];
+  let held = new Map(rowsBefore.map((row) => [row.id, { ...(row.factors || {}) }]));
+  let shown = factorKey; // the factor whose levels the level column holds
   let kept = null;
-  const onFactor = () => kept && kept.redraw();
-  const factor = choiceGroup({ name: "factor", legend: ctx.t("guide.treatments.factor"), items: factorItems(ctx, options), selected: factorKey ? [factorKey] : [], onChange: onFactor });
-  kept = keptFactors(ctx, { options, rowsBefore, picked: () => factor.chosen()[0] || factorKey });
-  const control = selectField(ctx, { name: "control", label: ctx.t("guide.treatments.control"), picked: before.control_treatment_id || "" });
   let group = null;
+  // Choosing another factor moves the level column over to it: the column as typed is held for the factor it
+  // showed, and the chosen factor's held levels are shown. Levels typed before any factor was chosen stay.
+  const onFactor = () => {
+    const [next] = factor.chosen();
+    if (group && next && next !== shown) {
+      const texts = group.draft();
+      if (shown) {
+        held = holdColumn(held, texts, shown);
+        group.restore(texts.map((text) => ({ ...text, level: levelText((held.get(text.id.trim()) || {})[next]) })));
+      }
+      shown = next;
+    }
+    if (kept) kept.redraw();
+  };
+  const factor = choiceGroup({ name: "factor", legend: ctx.t("guide.treatments.factor"), items: factorItems(ctx, options), selected: factorKey ? [factorKey] : [], onChange: onFactor });
+  const heldRows = () => (group ? group.draft().map((text) => ({ name: text.name, factors: held.get(text.id.trim()) || {} })) : rowsBefore);
+  kept = keptFactors(ctx, { options, rows: heldRows, picked: () => factor.chosen()[0] || factorKey });
+  const control = selectField(ctx, { name: "control", label: ctx.t("guide.treatments.control"), picked: before.control_treatment_id || "" });
   const refreshControl = () => {
     if (!group) return;
     const ids = inputsNamed(group.element, "id").map((input) => input.value.trim()).filter(Boolean);
@@ -244,8 +374,12 @@ function treatmentsBody(ctx, { session, options, post, box }) {
     control.fail("");
     if (!found) return null;
     if (!control.value()) return control.fail(ctx.t("guide.treatments.noControl"));
-    const prior = new Map(rowsBefore.map((row) => [row.id, row]));
-    const treatments = found.map((row) => ({ id: row.id, name: row.name, description: row.description ?? "", factors: { ...otherFactors(prior.get(row.id) || {}, picked), [picked]: row.level } }));
+    const treatments = found.map((row) => ({ id: row.id, name: row.name, description: row.description ?? "", factors: { ...otherFactors(held.get(row.id), picked), [picked]: row.level } }));
+    const missing = levelMissing(treatments);
+    if (missing) {
+      const factorLabel = factorName(ctx, options, missing.key);
+      return refuse(box, ctx.t("guide.treatments.noLevel", { treatment: missing.treatment.name, factor: factorLabel }));
+    }
     return post({ treatments, control_treatment_id: control.value() }, [picked]);
   };
   return { content: [factor.element, group.element, kept.element, control.row], submit };
@@ -465,20 +599,23 @@ const LEAD_KEYS = Object.fromEntries(["question", "crop", "treatments", "measure
 const BODIES = { question: questionBody, crop: cropBody, treatments: treatmentsBody, measures: measuresBody, analysis: analysisBody, scale: scaleBody };
 
 // The card of one answer step. `onChosen(view, { stay })` is told the new session view once the answer is
-// saved; `stay` is set when the person has to look at something on this step first.
-export function stepCard(ctx, { session, step, options, onChosen }) {
+// saved; `stay` is set when the person has to look at something on this step first. `suggestion` ({draft,
+// seq}) names the drafted value the card was opened on and goes with the answer, so the server can tell an
+// unchanged draft from the person's own answer; `submitLabel` replaces the button's text.
+export function stepCard(ctx, { session, step, options, onChosen, suggestion = null, submitLabel = null }) {
   const base = `/guide/sessions/${enc(session.session.session_id)}`;
   const box = errorBox();
   const extra = h("div", { class: "guide-extra" });
   const title = ctx.t(`guide.step.${step}`);
   const post = async (answer, optionIds, { keepStep = false } = {}) => {
-    const view = await ctx.api.post(`${base}/steps/${step}/choose`, { answer, option_ids: optionIds }, { action: title });
+    const body = suggestion ? { answer, option_ids: optionIds, suggestion } : { answer, option_ids: optionIds };
+    const view = await ctx.api.post(`${base}/steps/${step}/choose`, body, { action: title });
     if (!keepStep) onChosen(view);
     return view;
   };
   const known = options || {};
   const built = BODIES[step](ctx, { session, options: array(known.options), defaults: known.defaults || {}, post, box, extra, base, done: onChosen });
-  const button = h("button", { class: "button button-primary", attrs: { type: "submit" }, text: ctx.t("guide.save") });
+  const button = h("button", { class: "button button-primary", attrs: { type: "submit" }, text: submitLabel || ctx.t("guide.save") });
   const form = h("form", { class: "form guide-form", attrs: { novalidate: true } }, built.content, box, extra, button);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

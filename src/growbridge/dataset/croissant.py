@@ -147,7 +147,14 @@ def _property(name: str, value: object) -> dict[str, Any]:
     return {"@type": "sc:PropertyValue", "name": name, "value": value}
 
 
-def _properties(inputs: ExportInputs, counts: Mapping[str, int]) -> list[dict[str, Any]]:
+def _local_variable_ids(tables: Mapping[str, bytes]) -> list[str]:
+    rows = csv.DictReader(io.StringIO(tables["variables.csv"].decode("utf-8"), newline=""))
+    return sorted(row["variable_id"] for row in rows if row["local"] == "true")
+
+
+def _properties(
+    tables: Mapping[str, bytes], inputs: ExportInputs, counts: Mapping[str, int]
+) -> list[dict[str, Any]]:
     snapshot = inputs.data.snapshot
     gaps = [[format_time(start), format_time(end)] for start, end in snapshot.gaps]
     return [
@@ -155,6 +162,11 @@ def _properties(inputs: ExportInputs, counts: Mapping[str, int]) -> list[dict[st
         _property("facility_type", FACILITY),
         _property("snapshot_catalog_version", inputs.data.catalog_record["version"]),
         _property("current_catalog_version", inputs.catalog.version),
+        _property("current_catalog_digest", inputs.catalog.digest),
+        _property(
+            "local_variable_ids",
+            json.dumps(_local_variable_ids(tables), separators=(",", ":")),
+        ),
         _property("coverage", snapshot.coverage),
         _property("gaps", json.dumps(gaps, separators=(",", ":"))),
         *(_property(name, value) for name, value in counts.items()),
@@ -208,5 +220,5 @@ def croissant(
         "distribution": [_file_object(t.file, tables[t.file]) for t in TABLES],
         "recordSet": [_record_set(t) for t in TABLES],
         **_provenance(inputs),
-        "additionalProperty": _properties(inputs, counts),
+        "additionalProperty": _properties(tables, inputs, counts),
     }

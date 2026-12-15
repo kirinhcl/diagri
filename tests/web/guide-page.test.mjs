@@ -1,12 +1,14 @@
-// The guide page: the step rail, the cards of the six answer steps, and the draft summary. The page
-// sends exactly what the server's choose route takes; it never invents an answer.
+// The cards of the guide's six answer steps (pages/guide-steps.js), opened through stepCard as the one-page
+// draft opens them. A card sends exactly what the server's choose route takes; it never invents an answer.
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
 import { clearDrafts } from "../../src/growbridge/web/workbench/drafts.js";
 import { ApiError } from "../../src/growbridge/web/workbench/api.js";
+import { stepCard } from "../../src/growbridge/web/workbench/pages/guide-steps.js";
+import { bindFormContext } from "../../src/growbridge/web/workbench/ui/forms.js";
 import { visibleText } from "./support/leaks.mjs";
-import { FIXTURES, renderPage } from "./support/render-page.mjs";
+import { FIXTURES, renderPage, testCtx } from "./support/render-page.mjs";
 
 afterEach(() => clearDrafts());
 
@@ -31,12 +33,6 @@ const pick = (root, name, value) => {
   assert.ok(input, `${name}=${value}`);
   input.checked = true;
   input.dispatchEvent(new Event("change"));
-};
-const railItems = (root) => byClass(root, "guide-rail-item");
-const titleOf = (item) => byClass(item, "guide-rail-title")[0].textContent;
-const currentTitle = (root) => {
-  const current = railItems(root).find((item) => item.getAttribute("aria-current") === "step");
-  return current ? titleOf(current) : null;
 };
 const submit = async (root) => {
   byTag(byClass(root, "guide-card")[0], "form")[0].dispatchEvent(new Event("submit", { cancelable: true }));
@@ -93,27 +89,19 @@ const OPTIONS = {
 const ALL = ["question", "crop", "treatments", "measures", "analysis", "scale"];
 const BEFORE = Object.fromEntries(ALL.map((step, index) => [step, ALL.slice(0, index)]));
 
-// The page for the step that is current once the steps before it are done (or for `view`).
+// The card of `step` once the steps before it are done (or for `view`), with its options as the server lists
+// them. `chosen` collects what the card tells onChosen: the view, and `stay` when it keeps the person there.
 async function open(step, { done = BEFORE[step], files = {}, answers = {}, lang = "zh", view } = {}) {
-  const options = OPTIONS[step] ? { [`guide-options-${step}.json`]: OPTIONS[step] } : {};
-  const fixtures = { "guide-session.json": view || session(done), ...options, ...files };
-  return renderPage("guide", { sessionId: "guide-1" }, { lang, fixtures, answers });
+  const ctx = testCtx({ lang, answers, fixtures: files });
+  bindFormContext(ctx);
+  const options = files[`guide-options-${step}.json`] || OPTIONS[step] || FIXTURES[`guide-options-${step}.json`];
+  const chosen = [];
+  const onChosen = (given, { stay = false } = {}) => chosen.push({ view: given, stay });
+  const element = stepCard(ctx, { session: view || session(done), step, options, onChosen });
+  return { element, ctx, chosen };
 }
 const chooseCalls = (ctx, step) => ctx.api.calls.filter((call) => call.method === "POST" && call.path === `${SESSION_PATH}/steps/${step}/choose`);
 const answering = (step, view) => ({ [`${SESSION_PATH}/steps/${step}/choose`]: () => view });
-
-test("the rail shows nine steps and opens the first pending one", async () => {
-  const { element } = await renderPage("guide", { sessionId: "guide-1" }, { lang: "zh" });
-  assert.equal(railItems(element).length, 9);
-  assert.equal(currentTitle(element), "研究问题");
-});
-
-test("the current step is the first pending one, and the review once all are answered", async () => {
-  const { element } = await open("scale", { view: session(ALL) });
-  assert.equal(currentTitle(element), "复核保存");
-  const mixed = await open("crop", { view: session(["question", "treatments"]) });
-  assert.equal(currentTitle(mixed.element), "作物");
-});
 
 test("choosing a listed crop sends its option id", async () => {
   const { element, ctx } = await open("crop", { answers: answering("crop", session(["question", "crop"], { source: { crop: "system" } })) });
@@ -169,10 +157,22 @@ test("the crop names follow the language of the page", async () => {
 });
 
 test("the question step sends both texts", async () => {
-  const { element, ctx } = await renderPage("guide", { sessionId: "guide-1" }, { answers: answering("question", session(["question"])) });
+  const { element, ctx, chosen } = await open("question", { answers: answering("question", session(["question"])) });
   change(named(element, "question")[0], "Does more light speed up growth?");
   await submit(element);
   assert.deepEqual(chooseCalls(ctx, "question")[0].body, { answer: ANSWERS.question, option_ids: [] });
+  assert.equal(chosen.length, 1, "the new view is handed on");
+});
+
+test("a card given a draft reference sends it with the answer, and a label for its button", async () => {
+  const suggestion = { draft: "d-0a1b2c3d4e5f", seq: 9 };
+  const ctx = testCtx({ answers: answering("question", session(["question"])) });
+  bindFormContext(ctx);
+  const element = stepCard(ctx, { session: session(), step: "question", options: FIXTURES["guide-options-question.json"], onChosen: () => {}, suggestion, submitLabel: "起草" });
+  assert.equal(byTag(element, "button").find((button) => button.getAttribute("type") === "submit").textContent, "起草");
+  change(named(element, "question")[0], "Does more light speed up growth?");
+  await submit(element);
+  assert.deepEqual(chooseCalls(ctx, "question")[0].body, { answer: ANSWERS.question, option_ids: [], suggestion });
 });
 
 test("the treatments step sends the factor, the rows and the control", async () => {
@@ -232,10 +232,7 @@ test("a reopened measures step keeps a variable the catalog no longer offers", a
   const kept = { variables: ["canopy_area_growth", "retired_height"], primary_endpoint: "retired_height" };
   const view = session(["question", "crop", "treatments", "measures"]);
   const withOld = { ...view, steps: view.steps.map((e) => (e.step === "measures" ? { ...e, chosen: { ...e.chosen, answer: kept, option_ids: ["canopy_area_growth"] } } : e)) };
-  const answers = { ...answering("measures", view), [`${SESSION_PATH}/steps/measures/reopen`]: () => withOld };
-  const { element, ctx } = await open("measures", { view: withOld, answers, files: { "guide-options-measures.json": OPTIONS.measures } });
-  byTag(railItems(element).find((item) => titleOf(item) === "测量"), "button")[0].dispatchEvent(new Event("click"));
-  await flush();
+  const { element, ctx } = await open("measures", { view: withOld, answers: answering("measures", view) });
   const row = named(element, "variable").find((el) => el.getAttribute("value") === "retired_height");
   assert.ok(row && row.hasAttribute("checked"));
   assert.match(text(element), /目录里已不再提供/);
@@ -279,17 +276,7 @@ test("an analysis without a hash shows no technical details for it", async () =>
 test("a step to recheck says so", async () => {
   const view = session(ALL, { status: { analysis: "needs_review" } });
   const { element } = await open("analysis", { view });
-  assert.equal(currentTitle(element), "分析计划");
   assert.match(text(element), /前面改过，请重看/);
-});
-
-test("the draft panel marks where each answer came from", async () => {
-  const view = session(["question", "crop", "treatments"], { source: { question: "own", crop: "system", treatments: "carried" } });
-  const { element } = await open("measures", { view });
-  const panel = text(byClass(element, "guide-draft")[0]);
-  const at = ["自己填写", "系统选项", "沿用上一版"].map((mark) => panel.indexOf(mark));
-  assert.ok(at.every((index) => index >= 0), panel);
-  assert.deepEqual([...at].sort((a, b) => a - b), at);
 });
 
 test("the sample-size helper fills the blocks", async () => {
@@ -339,78 +326,42 @@ test("the scale step sends the layout, the count, the units and the stages", asy
   assert.deepEqual(chooseCalls(ctx, "scale")[0].body, { answer: ANSWERS.scale, option_ids: ["series"] });
 });
 
-test("a blocking design finding keeps the page on the scale step", async () => {
+test("a blocking design finding keeps the person on the scale card", async () => {
   const finding = { code: "unbalanced_block", message: "Block 1 has 1 treatment.", blocking: true, variant: "", params: {} };
   const answers = {
     ...answering("scale", session(ALL)),
     [`GET ${SESSION_PATH}/review`]: () => ({ protocol: null, missing: [], problems: [], design: [finding], ready: false }),
   };
-  const { element } = await open("scale", { answers });
+  const { element, chosen } = await open("scale", { answers });
   await fillScale(element);
-  assert.equal(currentTitle(element), "规模");
+  assert.deepEqual(chosen.map((told) => told.stay), [true]);
   assert.ok(byClass(element, "findings").length > 0);
   assert.match(text(byClass(element, "guide-card")[0]), /这些结果会拦住设计/);
 });
 
-test("a design with only hints moves on to the review", async () => {
+test("a design with only hints lets the scale card go", async () => {
   const answers = { ...answering("scale", session(ALL)), [`GET ${SESSION_PATH}/review`]: () => ({ design: [{ code: "unbalanced_block", message: "", blocking: false }] }) };
-  const { element } = await open("scale", { answers });
+  const { element, chosen } = await open("scale", { answers });
   await fillScale(element);
-  assert.equal(currentTitle(element), "复核保存");
+  assert.deepEqual(chosen.map((told) => told.stay), [false]);
 });
 
 test("a refused answer is shown on the card and nothing moves", async () => {
   const refuse = () => {
     throw new ApiError(422, "guide_answer_invalid", "refused");
   };
-  const { element } = await open("crop", { answers: { [`${SESSION_PATH}/steps/crop/choose`]: refuse } });
+  const { element, chosen } = await open("crop", { answers: { [`${SESSION_PATH}/steps/crop/choose`]: refuse } });
   pick(element, "crop", "lettuce");
   await submit(element);
-  assert.equal(currentTitle(element), "作物");
+  assert.equal(chosen.length, 0);
   assert.ok(byClass(element, "form-status-error").some((box) => !box.hasAttribute("hidden")));
-});
-
-test("a finished step opens again and is reopened on the server", async () => {
-  const view = session(["question", "crop"]);
-  const answers = { [`${SESSION_PATH}/steps/question/reopen`]: () => view };
-  const { element, ctx } = await open("treatments", { view, answers });
-  assert.equal(currentTitle(element), "处理");
-  const done = railItems(element).find((item) => titleOf(item) === "研究问题");
-  byTag(done, "button")[0].dispatchEvent(new Event("click"));
-  await flush();
-  assert.ok(ctx.api.calls.some((call) => call.method === "POST" && call.path === `${SESSION_PATH}/steps/question/reopen`));
-  assert.equal(currentTitle(element), "研究问题");
-  assert.equal(named(element, "question")[0].value, ANSWERS.question.question);
 });
 
 test("a saved version with no comparison does not break the page", async () => {
   const view = { ...session(["question"]), saved: [{ protocol_id: "protocol-1-b714da", version: 1, digest: "d", edited: null }] };
-  const { element } = await open("crop", { view });
-  assert.equal(currentTitle(element), "作物");
-});
-
-test("no text of the page says AI, in either language", async () => {
-  for (const step of ["crop", "treatments", "measures", "analysis", "scale"]) {
-    for (const lang of ["zh", "en"]) {
-      const { element } = await open(step, { lang });
-      assert.doesNotMatch(text(element), /\bAI\b/, `${step} ${lang}`);
-    }
-  }
-});
-
-test("a failed read of the step options is shown on the page, at the start and after a save", async () => {
-  const boom = () => {
-    throw new TypeError("boom");
-  };
-  const first = await open("crop", { answers: { [`GET ${SESSION_PATH}/steps/crop`]: boom } });
-  assert.ok(byClass(first.element, "form-status-error").length > 0);
-  assert.equal(byClass(first.element, "guide-card").length, 0);
-  const answers = { ...answering("question", session(["question"])), [`GET ${SESSION_PATH}/steps/crop`]: boom };
-  const { element } = await renderPage("guide", { sessionId: "guide-1" }, { answers });
-  change(named(element, "question")[0], "Does more light speed up growth?");
-  await submit(element);
-  assert.ok(byClass(element, "form-status-error").length > 0);
-  assert.equal(byClass(element, "guide-card").length, 0);
+  const { element } = await renderPage("guide", { sessionId: "guide-1" }, { fixtures: { "guide-session.json": view } });
+  await flush();
+  assert.equal(byClass(element, "guide-block").length, 6);
 });
 
 const TABLE = [
@@ -498,4 +449,220 @@ test("a carried treatment with two factors keeps the other factor when re-saved"
   assert.match(text(element), /其他因子保持不变/);
   await submit(element);
   assert.deepEqual(chooseCalls(ctx, "treatments")[0].body.answer, two);
+});
+
+// --- switching the factor of a treatment with two factors ---------------------------------------------
+// Light held at 70 while the photoperiod changes, as a guide draft gives a photoperiod study since PR #56.
+// Switching the card's factor once wrote light's 70 into the photoperiod of both treatments.
+
+const PHOTOPERIOD = {
+  treatments: [
+    { id: "short_day", name: "Short day", description: "", factors: { light: 70, photoperiod: 12 } },
+    { id: "long_day", name: "Long day", description: "", factors: { light: 70, photoperiod: 20 } },
+  ],
+  control_treatment_id: "short_day",
+};
+const TWO_FACTORS = {
+  step: "treatments",
+  options: [option("light", "光照", "Light", { factor: "light", unit: "%" }), option("photoperiod", "光周期", "Photoperiod", { factor: "photoperiod", unit: "h/d" })],
+  defaults: {},
+};
+// A radio chosen as a browser chooses one: the others of its name are cleared (the fake DOM does not do it).
+const chooseRadio = (root, name, value) => {
+  for (const input of named(root, name)) input.checked = false;
+  pick(root, name, value);
+};
+const levels = (root) => named(root, "level").map((input) => input.value);
+async function openPhotoperiod() {
+  const view = session(ALL, { status: { treatments: "needs_review" }, answers: { treatments: PHOTOPERIOD } });
+  return open("treatments", { view, answers: answering("treatments", view), files: { "guide-options-treatments.json": TWO_FACTORS } });
+}
+
+test("choosing another factor shows that factor's levels", async () => {
+  const { element } = await openPhotoperiod();
+  assert.deepEqual(levels(element), ["70", "70"]);
+  chooseRadio(element, "factor", "photoperiod");
+  assert.deepEqual(levels(element), ["12", "20"]);
+});
+
+test("switching the factor and saving leaves every factor as it was", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  chooseRadio(element, "factor", "photoperiod");
+  await submit(element);
+  assert.deepEqual(chooseCalls(ctx, "treatments")[0].body, { answer: PHOTOPERIOD, option_ids: ["photoperiod"] });
+});
+
+test("levels typed before switching the factor are kept", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  change(named(element, "level")[1], "80");
+  chooseRadio(element, "factor", "photoperiod");
+  change(named(element, "level")[0], "10");
+  await submit(element);
+  const sent = chooseCalls(ctx, "treatments")[0].body.answer.treatments.map((row) => row.factors);
+  assert.deepEqual(sent, [{ light: 70, photoperiod: 10 }, { light: 80, photoperiod: 20 }]);
+});
+
+test("the other-factors line shows a level typed before switching", async () => {
+  const { element } = await openPhotoperiod();
+  change(named(element, "level")[1], "80");
+  chooseRadio(element, "factor", "photoperiod");
+  assert.match(text(element), /Long day: 光照 80/);
+});
+
+test("a factor left without a level is refused, not dropped", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  chooseRadio(element, "factor", "photoperiod");
+  change(named(element, "level")[1], "");
+  chooseRadio(element, "factor", "light");
+  await submit(element);
+  assert.equal(chooseCalls(ctx, "treatments").length, 0);
+  assert.match(text(element), /“Long day”的光周期没有数值/);
+});
+
+test("a treatment added after switching the factor is refused until it has every factor", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  chooseRadio(element, "factor", "photoperiod");
+  byTag(element, "button").find((button) => button.textContent === "加一个处理").dispatchEvent(new Event("click"));
+  const added = byClass(element, "row-group-row")[2];
+  change(named(added, "id")[0], "mid_day");
+  change(named(added, "name")[0], "Mid day");
+  change(named(added, "level")[0], "16");
+  await submit(element);
+  assert.equal(chooseCalls(ctx, "treatments").length, 0);
+  assert.match(text(element), /“Mid day”的光照没有数值/);
+});
+
+test("a treatment whose ID is changed is refused until it has every factor again", async () => {
+  const { element, ctx } = await openPhotoperiod();
+  change(named(element, "id")[1], "long");
+  await submit(element);
+  assert.equal(chooseCalls(ctx, "treatments").length, 0);
+  assert.match(text(element), /“Long day”的光周期没有数值/);
+});
+
+// --- the species lookup in the crop card ------------------------------------------------------------
+
+const LOOKUP_PATH = `${SESSION_PATH}/lookup`;
+const ROMAINE = option("ncbi-1759395", "Lactuca sativa var. longifolia · 变种", "Lactuca sativa var. longifolia · varietas", {
+  crop: "Lactuca sativa var. longifolia",
+  crop_taxon: "NCBITaxon:1759395",
+});
+const lookupCalls = (ctx) => ctx.api.calls.filter((call) => call.method === "POST" && call.path === LOOKUP_PATH);
+const lookupInput = (root) => named(root, "lookup_name")[0];
+const lookupButton = (root) => byClass(root, "guide-lookup-button")[0];
+const lookupStatus = (root) => byClass(root, "guide-lookup-status")[0];
+const radios = (root) => named(root, "crop").filter((el) => el.getAttribute("type") === "radio");
+const checkedIds = (root) => radios(root).filter((el) => el.checked).map((el) => el.getAttribute("value"));
+async function lookUp(element, name) {
+  change(lookupInput(element), name);
+  lookupButton(element).dispatchEvent(new Event("click"));
+  await flush();
+}
+const answeringLookup = (reply) => ({ [LOOKUP_PATH]: reply, ...answering("crop", session(["question", "crop"])) });
+
+test("the crop card looks a scientific name up and offers the verified taxon to choose", async () => {
+  const { element, ctx } = await open("crop", { answers: answeringLookup(() => ({ seq: 7, options: [ROMAINE], dropped: [], error: null })) });
+
+  await lookUp(element, "  Lactuca sativa var. longifolia ");
+
+  assert.deepEqual(lookupCalls(ctx).map((call) => call.body), [{ names: ["Lactuca sativa var. longifolia"] }]);
+  assert.deepEqual(checkedIds(element), ["ncbi-1759395"]);
+  assert.match(text(lookupStatus(element)), /Lactuca sativa var\. longifolia/);
+  assert.equal(lookupStatus(element).getAttribute("aria-live"), "polite");
+  await submit(element);
+  const [call] = chooseCalls(ctx, "crop");
+  assert.deepEqual(call.body, { answer: ROMAINE.value, option_ids: ["ncbi-1759395"] });
+});
+
+test("a looked-up name the table has under another name selects the table's crop, listed once", async () => {
+  const lettuce = FIXTURES["guide-options-crop.json"].options.find((o) => o.id === "lettuce");
+  const { element } = await open("crop", { answers: answeringLookup(() => ({ seq: 7, options: [lettuce], dropped: [], error: null })) });
+  const before = radios(element).length;
+
+  await lookUp(element, "Lactuca scariola var. sativa");
+
+  assert.equal(radios(element).length, before);
+  assert.deepEqual(checkedIds(element), ["lettuce"]);
+});
+
+test("a lookup that finds nothing, drops a name or cannot reach NCBI says so and offers nothing new", async () => {
+  const replies = [
+    { seq: 7, options: [], dropped: [], error: null },
+    { seq: 8, options: [], dropped: [{ term: "romaine lettuce", reason: "bad_name" }], error: null },
+    { seq: 9, options: [], dropped: [], error: "guide_lookup_unavailable" },
+  ];
+  const { element, ctx } = await open("crop", { lang: "en", answers: answeringLookup(() => replies.shift()) });
+  const before = radios(element).length;
+
+  await lookUp(element, "Lactuca nonexistens");
+  const none = text(lookupStatus(element));
+  await lookUp(element, "romaine lettuce");
+  const dropped = text(lookupStatus(element));
+  await lookUp(element, "Lactuca sativa");
+  const unreachable = text(lookupStatus(element));
+
+  assert.equal(lookupCalls(ctx).length, 3);
+  assert.equal(radios(element).length, before);
+  assert.match(none, /Lactuca nonexistens/);
+  assert.match(dropped, /romaine lettuce/);
+  assert.match(unreachable, /could not be reached/i);
+});
+
+test("Enter in the lookup field looks the name up and does not save the step", async () => {
+  const { element, ctx } = await open("crop", { answers: answeringLookup(() => ({ seq: 7, options: [ROMAINE], dropped: [], error: null })) });
+  change(lookupInput(element), "Lactuca sativa var. longifolia");
+
+  const enter = new Event("keydown", { cancelable: true });
+  enter.key = "Enter";
+  lookupInput(element).dispatchEvent(enter);
+  await flush();
+
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(lookupCalls(ctx).length, 1);
+  assert.equal(chooseCalls(ctx, "crop").length, 0);
+});
+
+test("an empty lookup is not sent, and a refused one is shown beside the box", async () => {
+  const refuse = () => {
+    throw new ApiError(422, "param", "names: too long", [], { reason: "guide_answer_invalid", params: { step: "crop" } });
+  };
+  const { element, ctx } = await open("crop", { answers: answeringLookup(refuse) });
+
+  await lookUp(element, "   ");
+  assert.equal(lookupCalls(ctx).length, 0);
+  await lookUp(element, "Lactuca sativa");
+
+  assert.equal(lookupCalls(ctx).length, 1);
+  const box = byClass(element, "guide-lookup-box")[0];
+  assert.ok(byClass(box, "form-status-error").some((el) => !el.hidden), "the refusal is shown in the lookup box");
+});
+
+test("without NCBI on the deployment the crop card has no lookup box, only the link out", async () => {
+  const view = { ...session(["question"]), sheet: { ...BASE.sheet, lookup: false } };
+  const { element } = await open("crop", { view });
+
+  assert.equal(lookupInput(element), undefined);
+  assert.equal(byClass(element, "guide-lookup").length, 1);
+});
+
+test("a second Enter while a lookup is on its way sends nothing more", async () => {
+  let answer = null;
+  const pending = new Promise((resolve) => {
+    answer = resolve;
+  });
+  const { element, ctx } = await open("crop", { answers: answeringLookup(() => pending) });
+  change(lookupInput(element), "Lactuca sativa var. longifolia");
+  const enter = () => {
+    const event = new Event("keydown", { cancelable: true });
+    event.key = "Enter";
+    lookupInput(element).dispatchEvent(event);
+  };
+
+  enter();
+  enter();
+  answer({ seq: 7, options: [ROMAINE], dropped: [], error: null });
+  await flush();
+
+  assert.equal(lookupCalls(ctx).length, 1);
+  assert.deepEqual(checkedIds(element), ["ncbi-1759395"]);
 });

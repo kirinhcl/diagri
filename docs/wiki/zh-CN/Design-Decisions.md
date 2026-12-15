@@ -80,15 +80,15 @@
 
 - **背景。** 连接看上去还在，回读却可能失败。如果把“读不到”当成“没有差异”，阶段就会在一个谁也没见过的状态上继续执行。
 - **决定。** 执行 Agent 把“没有差异”和“读不到”分开处理。掉线恢复之后读不到状态，按有差异处理，阶段暂停。阶段执行期间读不到状态，在 `max_gap_seconds` 之内可以容忍，超过之后按读数过期上报，阶段暂停。保护规则要设的档位如果回读不到，不假定它已经生效，而是重新下发，每个通道最多每 30 秒一次。
-- **后果。** 需要操作员处理的暂停会多一些，换来的是系统不凭猜测行动。同样的原则在别处也有体现：监听端口对不上就没有入口（第 6 条），前一个动作结果未知时不做普通写入（第 3 条）。
+- **后果。** 需要操作员处理的暂停会多一些，换来的是系统不凭猜测行动。同样的原则在别处也有体现：监听端口对不上就没有入口（第 6 条），前一个动作结果未知时不做普通写入（第 3 条）。断网或重启之后把设备改回运行单，现在由系统完成，但只在状态读得到时：读不到状态，阶段仍然停在暂停或恢复待核对。
 - **落实在。** [`executor/engine.py`](../../../src/growbridge/executor/engine.py)（`_differences`、`_state_unreadable`、`_verified`）和[测试](../../../tests/executor/test_executor_unreadable.py)。架构文档 4.4、7.7 节。
 
-## 12. 水泵只能由操作员在局域网入口启动
+## 12. 水泵由操作员启动；两道开关都打开时，系统也可以在计划时间启动
 
 - **背景。** 水泵运行时 BLE 连接如果断开，程序没有把握把它关上。
-- **决定。** 运行单校验会拦下任何将要启动水泵的动作（`pump_action`）。运行单中水泵若不是由主机控制的计划（`pump_device_owned`），同样会被拦下：把水泵交给 AC5 自带定时器（归属 `device`）或干脆不列出水泵的运行单都会被拒绝。水泵永远不交给设备定时器，因为 DiAGRI 从不让水泵自行启动，而水泵看门狗会关掉任何在 DiAGRI 未灌溉时仍开着的水泵。`submit` 从不开泵（`pump_on_forbidden`）。唯一能开泵的路径是 `irrigate`：需要人工写入权，时长不超过 `max_pump_seconds`，并遵守冷却时间 `pump_cooldown_seconds`。工作台只对局域网入口上的操作员开放这个功能。关泵另有专用路径；关泵没有得到确认期间，关泵联锁会阻止普通写入。
-- **后果。** 这一版没有自动灌溉。浇水要么由人在现场触发，要么作为人工作业手工完成。
-- **落实在。** [`planning/validate.py`](../../../src/growbridge/planning/validate.py)、[`control/rights.py`](../../../src/growbridge/control/rights.py)、[`control/service.py`](../../../src/growbridge/control/service.py)、[`workbench/api.py`](../../../src/growbridge/workbench/api.py)。架构文档 4.5、7.6、7.8 节。操作步骤见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。
+- **决定。** 运行单校验会拦下任何将要启动水泵的动作（`pump_action`）。运行单中水泵若不是由主机控制的计划（`pump_device_owned`），同样会被拦下：把水泵交给 AC5 自带定时器（归属 `device`）或干脆不列出水泵的运行单都会被拒绝。水泵永远不交给设备定时器，而水泵看门狗会关掉任何在 DiAGRI 未灌溉时仍开着的水泵。`submit` 从不开泵（`pump_on_forbidden`）。唯一能开泵的路径是 `irrigate`：需要写入权，时长不超过 `max_pump_seconds`，并遵守冷却时间 `pump_cooldown_seconds`。局域网入口上的操作员可以用它，在接管期间手动浇水，或在阶段页启动计划内灌溉。系统也能用它，但只限标为 `automatic` 的计划内灌溉，而且要两道开关同时打开：本机的 `auto_irrigation` 设置（默认关闭）和任务自己的 `automatic` 标记。系统在准点窗口内（到点起两小时）启动，走的是同一个 `irrigate(..., planned=True)`，检查和人启动计划内灌溉时一样。SSH 边缘设备上的每一次水泵运行都有守护：结束这次运行的关泵指令在开泵之前就存到边缘设备，边缘设备与服务器的会话一旦结束，就自己发出。存不下守护，水泵就不启动（`edge_guard`）。所以关泵的保证是服务器的计时，加上边缘设备在会话丢失时的关泵。关泵另有专用路径；关泵没有得到确认期间，关泵联锁会阻止普通写入。
+- **后果。** 现在没有人在场也可能浇水，这是人来启动时不会出现的情况，关泵的保证也不如有人看着。这个保证不覆盖水泵运行时 Pi 到 AC5 的蓝牙中断，也不覆盖 Pi 崩溃：这两种情况下，边缘设备存着的关泵指令都送不到设备。`auto_irrigation` 默认关闭；该运行的没有运行时，会发出 `auto_irrigation_missed` 告警。人仍然可以手动浇水，或启动计划内灌溉。
+- **落实在。** [`planning/validate.py`](../../../src/growbridge/planning/validate.py)、[`control/rights.py`](../../../src/growbridge/control/rights.py)、[`control/service.py`](../../../src/growbridge/control/service.py)、[`workbench/api.py`](../../../src/growbridge/workbench/api.py)、[`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py)、[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)。架构文档 4.5、7.6、7.8 节。操作步骤见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。
 
 ## 另见
 
