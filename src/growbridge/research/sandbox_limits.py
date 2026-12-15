@@ -32,8 +32,10 @@ CPU_GRACE_SECONDS = 1
 WATCH_SECONDS = 0.25  # how often the parent checks a running script's memory
 STOP_NOTES = {
     "memory": "\n[sandbox] stopped: the run's memory passed its limit\n",
+    "memory_unread": "\n[sandbox] stopped: the run's memory could not be read to check its limit\n",
     "cpu": "\n[sandbox] stopped: the run used up its CPU time\n",
 }
+STOPPED_BY = {"memory_unread": "memory"}  # the limit a stop is reported as, where it differs
 RUSAGE_INFO_V0 = 0  # <libproc.h> flavour; v0 already carries the physical footprint
 
 # Runs as ``python -I -c BOOT <cpu> <fsize> <nofile> <script> <args...>``, each limit given as
@@ -202,14 +204,18 @@ def _wait(process: subprocess.Popen, deadline: float, watch: Watch) -> str | Non
 
 
 def _memory_watch(process: subprocess.Popen, limit: int | None) -> Watch:
-    """``"memory"`` once the child's footprint passes ``limit``; never when there is none. The
-    child is not reaped while it is watched, so its process id cannot have been reused."""
+    """``"memory"`` once the child's footprint passes ``limit``; never when there is none. A
+    footprint that cannot be read stops a child still running (fails closed); one that has
+    ended is reaped here and left to finish. The child is not reaped while it is watched, so its
+    process id cannot have been reused."""
     if limit is None:
         return lambda: None
 
     def watch() -> str | None:
         used = footprint(process.pid)
-        return "memory" if used is not None and used > limit else None
+        if used is None:
+            return "memory_unread" if process.poll() is None else None
+        return "memory" if used > limit else None
 
     return watch
 
@@ -225,8 +231,8 @@ def execute_captured(
     """Run with no stdin and only ``env`` (default: an empty environment), keeping a bounded
     part of the output. The child stays in the caller's process group, so Ctrl-C on the server
     and a service manager stopping it reach the child too. At the timeout, or once its footprint
-    passes ``memory_limit`` (None: not watched), the child itself is killed and the run marked
-    so, with what it printed until then."""
+    passes ``memory_limit`` or cannot be read (None: not watched), the child itself is killed
+    and the run marked so, with what it printed until then."""
     process = subprocess.Popen(
         command,
         env=dict(env or {}),
@@ -253,7 +259,8 @@ def execute_captured(
     if stop is None:
         return SandboxResult(process.returncode, stdout.text(), stderr.text(), False)
     note = STOP_NOTES.get(stop, "")
-    return SandboxResult(-1, stdout.text(), stderr.text() + note, stop == "timeout", stop)
+    named = STOPPED_BY.get(stop, stop)
+    return SandboxResult(-1, stdout.text(), stderr.text() + note, stop == "timeout", named)
 
 
 def named_stop(result: SandboxResult, exits: Mapping[int, str]) -> SandboxResult:

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from growbridge.ports import Denied
+from growbridge.research import sandbox_limits
 from growbridge.research.sandbox import (
     SANDBOX_EXEC,
     BubblewrapSandbox,
@@ -709,3 +710,48 @@ def test_the_footprint_of_this_process_is_its_physical_memory():
 @pytest.mark.skipif(sys.platform == "darwin", reason="off macOS the footprint is not read")
 def test_the_footprint_is_unknown_off_macos():
     assert footprint(os.getpid()) is None
+
+
+def test_a_watched_run_whose_memory_cannot_be_read_is_stopped(tmp_path, monkeypatch):
+    """A cap that cannot be checked stops the run rather than letting it go unwatched."""
+    monkeypatch.setattr(sandbox_limits, "footprint", lambda pid: None)
+    code = "import time; print('started', flush=True); time.sleep(30)"
+
+    started = time.monotonic()
+    result = execute_captured(
+        [sys.executable, "-I", "-c", code], tmp_path, 20.0, memory_limit=1 << 30
+    )
+
+    assert (result.stopped_by, result.timed_out, result.exit_code) == ("memory", False, -1)
+    assert time.monotonic() - started < 10
+    assert "could not be read" in result.stderr
+
+
+class _FinishedChild:
+    pid = 0
+
+    def poll(self):
+        return 0  # reaped: its footprint is gone with it
+
+
+class _RunningChild:
+    pid = 0
+
+    def poll(self):
+        return None
+
+
+def test_an_unreadable_footprint_stops_only_a_child_still_running(monkeypatch):
+    monkeypatch.setattr(sandbox_limits, "footprint", lambda pid: None)
+
+    assert sandbox_limits._memory_watch(_FinishedChild(), 1 << 30)() is None
+    assert sandbox_limits._memory_watch(_RunningChild(), 1 << 30)() is not None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS only")
+def test_a_watched_run_that_ends_by_itself_names_no_limit(tmp_path):
+    command = [sys.executable, "-I", "-c", "raise SystemExit(3)"]
+
+    result = execute_captured(command, tmp_path, 20.0, memory_limit=1 << 30)
+
+    assert (result.exit_code, result.timed_out, result.stopped_by) == (3, False, None)
