@@ -9,7 +9,7 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
 from . import __version__
@@ -154,6 +154,22 @@ def _raise_again(stop_signals: list[int]) -> None:
         signal.raise_signal(signum)
 
 
+def _once(hook: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+    """``hook`` run at most once to its end: a later call waits for the first call's run (and
+    gets its outcome) instead of starting another; a run that was cancelled before its end is
+    started again. Cancelling a caller cancels the run it waits for, so a further stop signal
+    still ends the process."""
+    run: asyncio.Future[None] | None = None
+
+    async def call() -> None:
+        nonlocal run
+        if run is None or run.cancelled():
+            run = asyncio.ensure_future(hook())
+        await run
+
+    return call
+
+
 async def _serve_listeners(app, settings, stop_signals: list[int] | None = None) -> None:
     """The loopback listener (behind the overlay proxy), plus the on-site listener when both
     ``lan_bind`` and ``lan_port`` are set. The entry of a request follows the listener that
@@ -215,7 +231,7 @@ async def _serve_auto_research(settings) -> list[int]:
     re-raise of the signal is held back, so the ``finally`` here then stops the runtime."""
     from .api import create_app
     from .runtime import build_runtime
-    from .runtime_auto import before_bridge_closes, stop_auto
+    from .runtime_auto import before_bridge_closes
     from .runtime_compute import ComputeConfigError, compute_options, install_input_guard
     from .runtime_heartbeat import heartbeats_from_env
 
@@ -238,8 +254,10 @@ async def _serve_auto_research(settings) -> list[int]:
     ticker = asyncio.create_task(_tick_forever(runtime))
     agents = None if client is None else asyncio.create_task(_agents_forever(runtime, client))
     # the lifespan shutdown (uvicorn runs it on SIGTERM and SIGINT) stops the ticker and an
-    # automatic run in flight before it stops the bridge, so that run's pump-off goes out
-    stopping = before_bridge_closes(runtime, ticker)
+    # automatic run in flight before it stops the bridge, so that run's pump-off goes out; a
+    # second Ctrl-C while the listeners drain skips the lifespan shutdown, so the ``finally``
+    # below calls the same hook (once: a later call waits for the first one's run)
+    stopping = _once(before_bridge_closes(runtime, ticker))
     app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stopping)
     stop_signals: list[int] = []
     try:
@@ -250,7 +268,7 @@ async def _serve_auto_research(settings) -> list[int]:
             background_task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
         try:
-            await stop_auto(runtime)  # done by then unless the lifespan shutdown was skipped
+            await stopping()  # done by then unless the lifespan shutdown was skipped
         finally:
             await runtime.stop()
     return stop_signals
