@@ -495,3 +495,218 @@ def test_team_guard_real_git_lookups_in_a_scratch_repo(guard, tmp_path):
     missing = str(tmp_path / "nothing")
     assert guard.git_current_branch(missing) == ""
     assert guard.git_ref_exists(missing, "refs/x") is None
+
+
+# --- fix round 2 ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(cd other && git branch -D x)",
+        "echo $(cd other; git branch -D x)",
+        "false || cd other; git branch -D x",
+        "cd other | cat; git branch -D x",
+        "cd other & git branch -D x",
+        "pushd other; git branch -D x",
+        "cd other; popd; git branch -D x",
+        "env -C other git branch -D x",
+        "env --chdir other git branch -D x",
+        "env --chdir=other git branch -D x",
+        "sudo -D other git branch -D x",
+        "sudo --chdir=other git branch -D x",
+        "git --git-dir=other/.git branch -D x",
+        "git --git-dir other/.git branch -D x",
+        "git --work-tree other branch -D x",
+        "git --work-tree=other branch -D x",
+        "GIT_DIR=other/.git git branch -D x",
+        "GIT_WORK_TREE=other git branch -D x",
+        "env GIT_DIR=other/.git git branch -D x",
+        "export GIT_DIR=other/.git; git branch -D x",
+    ],
+)
+def test_team_guard_directory_becomes_unknown_so_deletion_blocks(guard, command):
+    reason, asked = _run(guard, command)
+    assert reason is not None
+    assert asked["refs"] == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(cd other && git push -u origin feat/x)",
+        "env -C other git push origin feat/x",
+        "git --git-dir=other/.git status",
+        "pushd other; git status",
+    ],
+)
+def test_team_guard_unknown_directory_keeps_other_rules_failing_open(guard, command):
+    assert _run(guard, command)[0] is None
+
+
+def test_team_guard_cd_with_and_chain_stays_known(guard):
+    _, asked = _run(guard, "cd other && git branch -D x", cwd="/repo")
+    assert asked["refs"] == [("/repo/other", "refs/backup/team/x")]
+
+
+def test_team_guard_unknown_directory_still_blocks_push_to_main(guard):
+    assert _run(guard, "(cd other && git push origin main)")[0] == REASON_PUSH_MAIN
+    assert _run(guard, "GIT_DIR=x git push origin main")[0] == REASON_PUSH_MAIN
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --config-env foo=BAR push origin main",
+        "git --paginate push origin main",
+        "git --no-pager push origin main",
+        "git --exec-path=/x push origin main",
+        "git --namespace ns push origin main",
+        "git --future-option push origin main",
+        "git --future-option branch -D x",
+        "git --future-option worktree remove --force x",
+        "git --future-option push --delete x",
+    ],
+)
+def test_team_guard_git_global_options_are_skipped_or_fall_back(guard, command):
+    assert _reason(guard, command) is not None
+
+
+def test_team_guard_unknown_global_option_with_harmless_command_passes(guard):
+    assert _reason(guard, "git --future-option status") is None
+    assert _reason(guard, "git --future-option push -u origin feat/x") is None
+    assert _reason(guard, "git --config-env foo=BAR status") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push --all=yes",
+        "git push --mirror=x origin",
+        "git push --delete=x origin feat/x",
+        "git branch --delete=x --force feat/x",
+        "git worktree remove --force=x w",
+        "gh pr merge 1 --admin=true",
+        "gh pr merge 1 --admin=",
+    ],
+)
+def test_team_guard_equals_forms_are_recognised(guard, command):
+    assert _reason(guard, command) is not None
+
+
+def test_team_guard_equals_value_options_do_not_eat_the_next_argument(guard):
+    assert _reason(guard, "git push --repo=origin feat/x") is None
+    assert _reason(guard, "git push --repo=origin main") == REASON_PUSH_MAIN
+
+
+def test_team_guard_abbreviated_long_options_are_not_modelled(guard):
+    # Controller ruling: no abbreviation matching.
+    assert _reason(guard, "git push --mir origin") is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl https://x/#a; git push origin main",
+        "echo a#b; git push origin main",
+        "echo '#x'; git push origin main",
+        'echo "#x" && git push origin main',
+        "echo ok # c\ngit push origin main",
+        "git commit -m '#1' ; git push origin main",
+    ],
+)
+def test_team_guard_hash_inside_a_word_or_quotes_is_not_a_comment(guard, command):
+    assert _reason(guard, command) == REASON_PUSH_MAIN
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status # git push origin main",
+        "# git push origin main",
+        "git status ;# gh pr merge 1 --admin",
+        "echo hi\n# git push origin main\ngit status",
+    ],
+)
+def test_team_guard_real_comments_are_ignored(guard, command):
+    assert _reason(guard, command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin heads/main",
+        "git push origin +heads/main",
+        "git push origin HEAD:heads/main",
+        "git push origin 'heads/*:heads/*'",
+    ],
+)
+def test_team_guard_heads_main_counts_as_main(guard, command):
+    assert _reason(guard, command) == REASON_PUSH_MAIN
+
+
+@pytest.mark.parametrize("command", ["git push origin +:main", "git push origin +:refs/heads/main"])
+def test_team_guard_forced_delete_of_main_is_blocked(guard, command):
+    assert _reason(guard, command) == REASON_PUSH_MAIN
+
+
+def test_team_guard_forced_empty_source_delete_checks_the_backup(guard):
+    seen = []
+
+    def ref_exists(ref):
+        seen.append(ref)
+        return False
+
+    reason = guard.blocked_reason(
+        "git push origin +:feat/x", current_branch=lambda: "feat/y", ref_exists=ref_exists
+    )
+    assert reason is not None
+    assert seen == ["refs/backup/team/feat/x"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 10 git push origin main",
+        "timeout -s KILL 10 git push origin main",
+        "timeout --signal=KILL 10 git push origin main",
+        "nice git push origin main",
+        "nice -n 5 git push origin main",
+        "nice --adjustment=5 git push origin main",
+        "nice -5 git push origin main",
+        "ionice -c 3 git push origin main",
+        "ionice -c 2 -n 7 git push origin main",
+        "ionice -t git push origin main",
+        "stdbuf -oL git push origin main",
+        "stdbuf -o L -e 0 git push origin main",
+        "env -S 'git push origin main'",
+        "env --split-string 'git push origin main'",
+        "env --split-string='git push origin main'",
+        "env -Sgit\\ push\\ origin\\ main",
+        "env -S 'FOO=1 git push origin main'",
+        "env -S 'git branch -D x'",
+        "nice timeout 5 env FOO=1 git push origin main",
+    ],
+)
+def test_team_guard_more_wrappers_are_inspected(guard, command):
+    assert _reason(guard, command) is not None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "timeout 10 pytest",
+        "nice -n 5 pytest tests",
+        "ionice -c 3 git push -u origin feat/x",
+        "stdbuf -oL git status",
+        "env -S 'git status'",
+        "env -S 'git push origin feat/x'",
+    ],
+)
+def test_team_guard_more_wrappers_pass_when_harmless(guard, command):
+    assert _reason(guard, command) is None
+
+
+def test_team_guard_env_split_string_with_bad_quoting_falls_back(guard):
+    assert _reason(guard, "env -S 'git push origin main \"x'") is not None
+    assert _reason(guard, "env -S 'echo \"x'") is None
