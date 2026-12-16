@@ -94,7 +94,7 @@ Before every push, after `git fetch origin`, run the reviewer's three searches o
 ```sh
 git diff origin/main...HEAD | grep -nE '^\+.*([0-9]{1,3}\.){3}[0-9]{1,3}'
 git diff origin/main...HEAD | grep -nE '^\+.*[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]' | grep -v 'noreply@anthropic\.com'
-git diff origin/main...HEAD | grep -nE '^\+.*(/[U]sers/|/home/[a-z]|PRIVATE KEY|ghp_|sk-[A-Za-z0-9]|passw(or)?d *[=:])'
+git diff origin/main...HEAD | grep -nE '^\+.*(/[U]sers/|/home/[a-z]|PRIVATE KEY|ghp_|\bsk-[A-Za-z0-9]|passw(or)?d *[=:])'
 ```
 
 Each must print nothing, except loopback (`127.0.0.1`) and documentation example addresses in tests. A hit that must go: do not push; remove it and rewrite the unpushed commit (`git commit --amend` for the last one). If you cannot, stop and report it under `## 没做完或存疑` without pushing.
