@@ -484,9 +484,10 @@ def test_an_attempt_on_a_sandbox_that_cannot_start_python_is_released(
 def test_seatbelt_is_refused_where_its_bootstrap_fails_and_is_tried_again_later(
     unproven, monkeypatch
 ):
-    with monkeypatch.context() as patch:
-        patch.setattr(sandbox_limits, "BOOT", "raise SystemExit(3)")
-        assert isinstance(make_sandbox(), RefusingSandbox)
+    for boot in ("raise SystemExit(3)", "pass"):  # fails; ends well without starting the script
+        with monkeypatch.context() as patch:
+            patch.setattr(sandbox_limits, "BOOT", boot)
+            assert isinstance(make_sandbox(), RefusingSandbox), boot
 
     assert isinstance(make_sandbox(), SeatbeltSandbox)  # a failed proof is not remembered
 
