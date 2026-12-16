@@ -10,6 +10,7 @@ from growbridge.sim.clock import START
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import SESSION_SECONDS
+from growbridge.workflow import permissions
 
 HOLDOUTS = "/wb/holdouts"
 BODY = {
@@ -261,12 +262,15 @@ def test_after_registering_the_outcomes_leave_the_development_data(seeded, opera
 # --- listing -----------------------------------------------------------------------------------
 
 
-def test_the_list_shows_each_holdout_with_its_reads_and_needs_no_reauthentication(seeded, operator):
+def test_the_list_shows_each_holdout_with_its_reads_and_needs_no_reauthentication(
+    seeded, operator, monkeypatch
+):
     made = register(seeded, operator).json()
     holdout_id = made["holdout_id"]
     seeded.holdout.register_model(holdout_id, "m" * 64, "f" * 64, "p" * 64)
     seeded.holdout.evaluate(holdout_id, "script-a", "m" * 64, seeded.project_id)
-    seeded.clock.advance(3600)  # the reauthentication is old; reading does not need it
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
+    seeded.clock.advance(3600)  # the login is older than the window; reading does not need it
 
     response = listing(seeded, operator)
 

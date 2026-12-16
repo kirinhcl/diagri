@@ -15,6 +15,7 @@ from growbridge.ports import Finding
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import SESSION_SECONDS
+from growbridge.workflow import permissions
 from growbridge.workflow.states import RoundState, TaskState
 
 GOAL = "does more light speed up canopy growth?"
@@ -489,9 +490,10 @@ def test_goals_without_a_request_id_are_separate_tasks(bench, operator):
     assert first["task_id"] != second["task_id"] and second["reused"] is False
 
 
-def test_projects_goals_and_reads_never_wait_for_a_reauthentication(bench, operator):
+def test_projects_goals_and_reads_never_wait_for_a_reauthentication(bench, operator, monkeypatch):
     project_id, round_id = funded(bench, operator)
-    bench.clock.advance(3600 * 6)  # the session is still alive, the reauthentication is old
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
+    bench.clock.advance(3600 * 6)  # the session is still alive, the login older than the window
 
     assert bench.post(operator, "/wb/projects", {"name": "later"}).status_code == 200
     goal = bench.post(operator, "/wb/goals", {"project_id": project_id, "goal": GOAL})
@@ -655,9 +657,10 @@ def test_aborting_twice_is_a_state_conflict(bench, operator):
     assert again.status_code == 409 and detail(again)["code"] == "state"
 
 
-def test_choice_and_abort_never_wait_for_a_reauthentication(bench, operator):
+def test_choice_and_abort_never_wait_for_a_reauthentication(bench, operator, monkeypatch):
     stopped(bench, operator)
-    bench.clock.advance(3600 * 6)  # the session is still alive, the reauthentication is old
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
+    bench.clock.advance(3600 * 6)  # the session is still alive, the login older than the window
 
     assert choose(bench, operator, "redo").status_code == 200
     assert bench.post(operator, f"/wb/rounds/{bench.round_id}/abort").status_code == 200

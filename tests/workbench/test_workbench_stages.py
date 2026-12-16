@@ -197,7 +197,7 @@ def test_a_login_covers_resume_for_the_whole_session(bench, operator):
 def test_stop_and_pause_never_wait_for_a_reauthentication(bench, operator, monkeypatch):
     monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
     running(bench, operator)
-    bench.clock.advance(3600 * 6)  # the session is still alive, the reauthentication is old
+    bench.clock.advance(3600 * 6)  # the session is still alive, the login older than the window
 
     assert act(bench, operator, "pause", body={"reason": "late"}).status_code == 200
     assert act(bench, operator, "stop").status_code == 200

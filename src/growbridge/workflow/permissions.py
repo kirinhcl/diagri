@@ -6,8 +6,9 @@ from growbridge.ports import Actor, Denied
 
 # How long a login, or a later POST /wb/reauth, counts as the re-authentication that approvals,
 # takeovers and the other guarded operations ask for: as long as an operator login lasts
-# (workbench.auth.SESSION_SECONDS; a test keeps the two equal), so nothing asks for the password
-# again while the login holds. Lowering this alone tightens every such check again.
+# (workbench.auth.SESSION_SECONDS), so nothing asks for the password again while the login holds.
+# Lowering this one value tightens every such check again; that is a new decision, and the test
+# holding it equal to the session length (test_workflow_permissions) changes with it.
 REAUTH_SECONDS = 8 * 3600
 
 

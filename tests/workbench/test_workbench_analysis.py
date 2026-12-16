@@ -17,6 +17,7 @@ from growbridge.sim.clock import START
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import SESSION_SECONDS
+from growbridge.workflow import permissions
 
 SCRIPT = "print('analysis')\n"
 PROTOCOL = "protocol-1"
@@ -216,14 +217,15 @@ def test_the_answer_says_plainly_that_a_frozen_script_cannot_be_corrected(seeded
 
 
 def test_the_state_shows_the_freeze_and_each_snapshots_run_without_a_reauthentication(
-    seeded, operator
+    seeded, operator, monkeypatch
 ):
     before = status_of(seeded, operator).json()
     freeze(seeded, operator)
     snap = snapshot_of(seeded)  # data comes after the freeze
     assert status_of(seeded, operator).json()["snapshots"][0]["run_status"] == "none"
     run(seeded, operator, snap.id)
-    seeded.clock.advance(3600)  # the reauthentication is old; reading does not need it
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
+    seeded.clock.advance(3600)  # the login is older than the window; reading does not need it
 
     after = status_of(seeded, operator)
 

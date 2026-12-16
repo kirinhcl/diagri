@@ -14,6 +14,7 @@ from growbridge.compute.service import ComputeService
 from growbridge.sim.compute import FakeBackend
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import SESSION_SECONDS
+from growbridge.workflow import permissions
 
 BALANCE = "/wb/compute/balance"
 OVERVIEW = "/wb/compute"
@@ -190,14 +191,15 @@ def test_a_budget_can_be_raised_later(bench, operator):
 
 
 def test_the_overview_shows_the_balance_budgets_and_open_jobs_without_reauthentication(
-    bench, operator
+    bench, operator, monkeypatch
 ):
     bench.post(operator, BALANCE, {"cpu_hours": 500.0})
     bench.post(operator, budget_path(), {"cpu_hours": 40.0, "storage_gb": 20.0})
     attempt = bench.run(
         bench.compute.submit_compute_job("task-ev-1", "researcher", "segment", {"epochs": 3}, {})
     )
-    bench.clock.advance(3600)  # the reauthentication is old; reading does not need it
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
+    bench.clock.advance(3600)  # the login is older than the window; reading does not need it
 
     response = operator.get(OVERVIEW)
 
