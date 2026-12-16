@@ -514,6 +514,7 @@ test("resume asks and renews when the review says the approval can be renewed", 
   assert.match(text, /恢复这个阶段？/);
   assert.match(text, /灯的电源插座 O1 随灯开关/);
   assert.match(text, /按原运行单记一条新批准/);
+  assert.match(text, /设备变化记为一次干预/); // the renewal is an intervention too
   assert.deepEqual(posts, [[path, { renew_approval: true }]]);
 });
 

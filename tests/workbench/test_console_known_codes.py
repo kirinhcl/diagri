@@ -100,6 +100,12 @@ def test_console_lists_every_history_event_the_workflow_names():
     assert events <= known()["history.event"]
 
 
+def test_console_lists_every_intervention_kind_the_workflow_names():
+    kinds = strings(calls(WORKFLOW.glob("*.py")), "_intervention", 1)
+    assert {"takeover", "accepted", "approval_renewed"} <= kinds  # the scan sees each caller
+    assert kinds <= known()["history.kind"]
+
+
 def test_console_lists_every_finding_code():
     found = calls(PLANNING.glob("*.py"))
     findings = strings(found, "Finding", None, "code")

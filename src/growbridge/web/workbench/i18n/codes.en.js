@@ -195,6 +195,7 @@ export default {
   "history.kind.accepted": "Device differences accepted",
   "history.kind.realigned": "Device put back to the run sheet on resume",
   "history.kind.outage_realign": "Device put back to the run sheet after an outage",
+  "history.kind.approval_renewed": "Run sheet approved again after the device capabilities changed",
   "history.kind.unexpected_watering": "Unexpected watering",
   "history.kind.edge_pump_off": "Pump switched off by the edge when it lost the server",
   "history.field.accepted": "Recorded as an intervention",

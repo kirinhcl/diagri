@@ -195,6 +195,7 @@ export default {
   "history.kind.accepted": "接受设备差异",
   "history.kind.realigned": "继续时把设备改回运行单",
   "history.kind.outage_realign": "断线后把设备改回运行单",
+  "history.kind.approval_renewed": "设备能力变了，按原运行单重新批准",
   "history.kind.unexpected_watering": "意外浇水",
   "history.kind.edge_pump_off": "边缘设备与服务器断开时关了水泵",
   "history.field.accepted": "记为干预",

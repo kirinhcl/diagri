@@ -27,7 +27,7 @@ from growbridge.archive.models import (
 )
 from growbridge.archive.store import Archive
 from growbridge.export.readiness import export_state
-from growbridge.planning.evidence_validity import GATE_CODES, evidence_review
+from growbridge.planning.evidence_validity import evidence_review, past_review
 from growbridge.planning.measurement_tasks import check_measurement_tasks
 from growbridge.ports import Actor, Denied, Finding, StageRuntime
 from growbridge.research.notes import TEXT_LANGUAGE
@@ -207,10 +207,7 @@ def _review_findings(
         findings = (*findings, *check_measurement_tasks(sheet, protocol, workflow.catalog))
     if stage.state is StageState.PENDING_REVIEW:
         return findings
-    return tuple(
-        item.model_copy(update={"blocking": False}) if item.code in GATE_CODES else item
-        for item in findings
-    )
+    return past_review(findings)  # as renewing a started stage's approval counts them
 
 
 def review_json(workflow: WorkflowService, stage_id: str, archive: Archive | None = None) -> dict:
