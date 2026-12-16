@@ -79,6 +79,7 @@ flowchart TD
     agents -.-> workflow
     agents -.-> libs
     control -.-> bridge
+    control -.-> libs
     archive -.-> bridge
 ```
 
@@ -92,7 +93,8 @@ Checked with grep on the working tree, `executor/`, `observer/`, `compute/`, `pl
 | --- | --- | --- |
 | [`workbench/api.py`](../../../src/growbridge/workbench/api.py), [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py), [`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) | `WorkflowService`, `TaskBoard`, `Archive`, `AlertBook`, `ComputeService` (in `reads.py`), and `require_operator` from `workflow/permissions.py` | The workbench is handed the real services and names their classes in its type annotations. `rounds.py` types the call budget with a protocol of its own, so `workbench/` imports nothing from `agents/`. |
 | [`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | `TaskBoard` | The dispatcher's task board parameter is typed with the class. |
-| [`control/service.py`](../../../src/growbridge/control/service.py), [`control/device.py`](../../../src/growbridge/control/device.py) | `Bridge`, `BridgeError` from `service.py` | The control service wraps the bridge. No other DiAGRI package imports it. |
+| [`control/service.py`](../../../src/growbridge/control/service.py), [`control/device.py`](../../../src/growbridge/control/device.py), [`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py) | `Bridge`, `BridgeError` from `service.py` (`pump_guard.py` imports `Bridge` only) | The control service wraps the bridge; the pump guard arms the edge's pump-off through it. No other DiAGRI package imports it. |
+| [`control/refusals.py`](../../../src/growbridge/control/refusals.py) | `protection_sensor_findings` from [`planning/validate.py`](../../../src/growbridge/planning/validate.py) | Approving a safety configuration reuses the run-sheet check of each protection rule's sensor and unit instead of keeping a second copy. |
 | [`archive/source.py`](../../../src/growbridge/archive/source.py) | `Store` from `store.py` | The adapter that reads the bridge's sample history into the archive. |
 | `agents/handlers_*.py` | Functions and result types from `planning/` and `research/`, and the `archive/snapshot.py` module | The tool handlers call the pure checks and the analysis library directly. |
 

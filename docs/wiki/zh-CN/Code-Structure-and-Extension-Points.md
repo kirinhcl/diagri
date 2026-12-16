@@ -79,6 +79,7 @@ flowchart TD
     agents -.-> workflow
     agents -.-> libs
     control -.-> bridge
+    control -.-> libs
     archive -.-> bridge
 ```
 
@@ -92,7 +93,8 @@ flowchart TD
 | --- | --- | --- |
 | [`workbench/api.py`](../../../src/growbridge/workbench/api.py)、[`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py)、[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) | `WorkflowService`、`TaskBoard`、`Archive`、`AlertBook`、`ComputeService`（在 `reads.py` 里），以及 `workflow/permissions.py` 里的 `require_operator` | 工作台拿到的是真实的服务对象，类型标注里直接写了它们的类。`rounds.py` 用自己定义的协议给调用预算标类型，所以 `workbench/` 不从 `agents/` 导入任何东西。 |
 | [`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | `TaskBoard` | 调度器的任务看板参数用这个类做类型标注。 |
-| [`control/service.py`](../../../src/growbridge/control/service.py)、[`control/device.py`](../../../src/growbridge/control/device.py) | `service.py` 里的 `Bridge`、`BridgeError` | 控制服务包在桥接层外面。DiAGRI 的其他包都不导入它。 |
+| [`control/service.py`](../../../src/growbridge/control/service.py)、[`control/device.py`](../../../src/growbridge/control/device.py)、[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py) | `service.py` 里的 `Bridge`、`BridgeError`（`pump_guard.py` 只导入 `Bridge`） | 控制服务包在桥接层外面；水泵守护通过它给边缘端布置关泵指令。DiAGRI 的其他包都不导入它。 |
+| [`control/refusals.py`](../../../src/growbridge/control/refusals.py) | [`planning/validate.py`](../../../src/growbridge/planning/validate.py) 里的 `protection_sensor_findings` | 批准安全配置时，直接复用运行单检查里核对每条保护规则传感器和单位的那一项，不另外保留一份副本。 |
 | [`archive/source.py`](../../../src/growbridge/archive/source.py) | `store.py` 里的 `Store` | 这是把桥接层的样本历史读进项目档案的适配器。 |
 | `agents/handlers_*.py` | `planning/` 和 `research/` 里的函数与结果类型，以及 `archive/snapshot.py` 模块 | 工具处理函数直接调用这些纯函数检查和分析库。 |
 
