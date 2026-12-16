@@ -20,6 +20,7 @@ from growbridge.archive.models import (
     RightKind,
     RunSheet,
 )
+from growbridge.planning.evidence_validity import past_review
 from growbridge.planning.measurement_tasks import check_measurement_tasks
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import safety_contradictions
@@ -79,6 +80,7 @@ class Renewal(NamedTuple):
 
     old: Approval
     new: Approval
+    by: Actor  # the operator who confirmed it
 
 
 def _renewed(renewal: Renewal | None) -> dict[str, Any]:
@@ -449,17 +451,15 @@ class WorkflowService(StageRecovery):
             return None
         last, sheet = approvals[-1], self._sheet(stage)
         same_sheet = (
-            last.run_sheet_digest == sheet.digest()
-            and last.run_sheet_version == sheet.version
+            (last.run_sheet_digest, last.run_sheet_version) == (sheet.digest(), sheet.version)
             and (last.stage_id, last.experiment_id) == (stage.stage_id, stage.experiment_id)
             and last.device_id == sheet.device_id
             and last.recovery_number == self.control.recovery_number()
         )
         if not same_sheet or last.capability_version == self.control.capabilities().version:
             return None
-        if any(finding.blocking for finding in self._findings(sheet, stage.round_id)):
-            return None
-        return last
+        found = past_review(self._findings(sheet, stage.round_id))  # as its review counts them
+        return None if any(finding.blocking for finding in found) else last
 
     def _check_approval(self, stage: StageRow, sheet: RunSheet) -> None:
         approval = self.store.valid_approval(stage.stage_id)
@@ -532,8 +532,7 @@ class WorkflowService(StageRecovery):
         interlock and no unsettled actions, checked in that order. An approval that only the
         device capabilities outdated is renewed when the operator asked (``renew``, with a recent
         re-authentication); the automatic path never asks, so it is refused like a plain resume.
-        The renewal is returned unwritten, for the transition to record, so a later refusal
-        leaves none."""
+        The transition records the renewal returned here, so a refusal before it leaves none."""
         renewal = None
         old = self.renewable_approval(stage.stage_id)
         if old is None:
@@ -541,7 +540,7 @@ class WorkflowService(StageRecovery):
         elif renew and actor is not None:
             now = self.clock.now()
             require_operator(actor, now, recent=True)
-            renewal = Renewal(old, self._approval_for(sheet, actor, now))
+            renewal = Renewal(old, self._approval_for(sheet, actor, now), actor)
         else:
             with self.db.transaction():
                 self.store.void_approvals(stage.stage_id, self.clock.now())
@@ -554,8 +553,8 @@ class WorkflowService(StageRecovery):
             raise denials.unsettled_actions(stage.stage_id, len(unsettled))
         return renewal
 
-    def _renewing(self, renewal: Renewal | None) -> Hook | None:
-        """The transition's record of a renewed approval: the old ones voided, the new one in."""
+    def _renewing(self, stage: StageRow, renewal: Renewal | None) -> Hook | None:
+        """A renewal's record: the old approvals voided, the new one in, an intervention noted."""
         if renewal is None:
             return None
 
@@ -563,7 +562,8 @@ class WorkflowService(StageRecovery):
             self.store.void_approvals(renewal.new.stage_id, renewal.new.approved_at)
             self.store.add_approval(renewal.new)
 
-        return record
+        noted = self._intervention(stage, "approval_renewed", renewal.by, _renewed(renewal))
+        return _chain(record, noted)
 
     def _release_care(self, holders: tuple[StageRow, ...]) -> None:
         for holder in holders:
@@ -679,7 +679,7 @@ class WorkflowService(StageRecovery):
             detail={**detail, "differences": listed, **_renewed(renewal)},
             extra=_chain(
                 self._intervention(stage, kind, by, {"differences": listed}) if diffs else None,
-                self._renewing(renewal),
+                self._renewing(stage, renewal),
             ),
         )
         return self._runtime(await self._apply(stage, plan))
@@ -756,7 +756,7 @@ class WorkflowService(StageRecovery):
             grants=(Grant(RightKind.STAGE, "right_number"), Grant(RightKind.CARE, "care_right")),
             detail={**detail, **accepted_by, **_renewed(renewal)},
             extra=_chain(
-                record if accept_as_intervention and diffs else None, self._renewing(renewal)
+                record if accept_as_intervention and diffs else None, self._renewing(stage, renewal)
             ),
         )
         return self._runtime(await self._apply(stage, plan)), diffs

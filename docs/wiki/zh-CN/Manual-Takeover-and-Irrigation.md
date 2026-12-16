@@ -108,16 +108,17 @@ POST /wb/stages/STAGE_ID/handback
 {"accept_as_intervention": false}
 ```
 
-请求体可以不带，默认是 `false`。交还不需要重新认证。
+请求体可以不带，默认是 `false`。交还不需要重新认证，续批时除外（第 1 步）。
 
 应该得到 `{"stage": {...}, "differences": [...]}`，阶段处于 `running`。每条差异包含 `channel`、`field`（`level` 或 `mode`）、`expected` 和 `actual`：比较的是设备此刻的状态和运行单在当前时点的目标。
 
 系统做的事（[`workflow/service.py`](../../../src/growbridge/workflow/service.py) 的 `handback`）：
 
-1. 先读设备。读不到时请求被拒绝，拒绝码 `not_connected`，阶段保留人工写入权。
-2. 撤销人工写入权，授予新的阶段写入权和养护写入权。
-3. `accept_as_intervention` 为 `true` 并且至少有一条差异时，把这些差异记成一条 `accepted` 人工干预。为 `false` 时不再多记什么。
-4. 阶段进入 `running`。接管之前是 `paused` 的阶段也一样。
+1. 先做恢复时的检查：审批有效，运行单要写设备时设备控制已开，水泵联锁未生效，没有结果未定的动作。被拒绝时阶段仍是 `manual`，你仍然可以停止它。如果审批只因设备能力变了而失效（拒绝码 `approval_invalid`，原因 `capabilities_changed`，`renewable` 为真），交还时带上 `"renew_approval": true`，这需要最近重新认证过；控制台会在交还的确认框里问你。这样同一份运行单会记一条新批准，设备变化记为干预 `approval_renewed`，两者都随交还一起保存。
+2. 读设备。读不到时请求被拒绝，拒绝码 `not_connected`，阶段保留人工写入权。
+3. 撤销人工写入权，授予新的阶段写入权和养护写入权。
+4. `accept_as_intervention` 为 `true` 并且至少有一条差异时，把这些差异记成一条 `accepted` 人工干预。为 `false` 时不再多记什么。
+5. 阶段进入 `running`。接管之前是 `paused` 的阶段也一样。
 
 两种情况下，执行 Agent 都会在下一次评估时把每个主机控制的通道调回运行单规定的档位。`accept_as_intervention` 决定的是记录什么，不是设备接下来怎么动。
 
@@ -125,7 +126,7 @@ POST /wb/stages/STAGE_ID/handback
 
 ## 接管期间守护进程重启了
 
-阶段进入 `recovery_check`，人工写入权作废。各项核对通过后，阶段回到 `manual`，并给原来那位操作员发一个新的人工写入权。见[故障处理手册](Troubleshooting-Runbook.md)里的“进程重启”。
+阶段进入 `recovery_check`，人工写入权作废。各项核对通过后，阶段回到 `manual`，并给原来那位操作员发一个新的人工写入权。如果这期间设备能力变了，交还时确认续批（第 1 步）。见[故障处理手册](Troubleshooting-Runbook.md)里的“进程重启”。
 
 ## 拒绝码与处理办法
 
@@ -136,6 +137,7 @@ POST /wb/stages/STAGE_ID/handback
 | `entry` | 灌溉请求是从覆盖网络入口发的，会话属于另一个入口，或者缺少 `Origin` 或 `x-growbridge-ui` 请求头。 | 到现场，从局域网地址登录。 |
 | `reauth_required` | 接管前没有近期的重新认证。 | 做第 1 步，再重发。 |
 | `state` | 阶段不是 `running` 或 `paused`（接管时），或者不是 `manual`（写入、灌溉、交还时），或者请求处理期间阶段变了。 | 读一下阶段，再重发，或者先接管。 |
+| `approval_invalid` | 交还时：阶段没有对得上的审批。原因是 `capabilities_changed` 且 `renewable` 为真时，只是设备能力变了。 | 带上 `"renew_approval": true` 交还（第 1 步）。没有 `renewable` 时，运行单有阻断性问题，或者和它的审批对不上了：停止阶段，再选择轮次怎么继续。 |
 | `pump_on_forbidden` | `POST /wb/manual/pump` 的档位不是 0。 | 改用 `POST /wb/irrigation`。 |
 | `cooldown` | 上一次灌溉开始还不到 `pump_cooldown_seconds` 秒，或者有一次灌溉正在进行。 | 等一等，换一个 `request_id` 再发。 |
 | `scope` | `seconds` 超过了 `max_pump_seconds`，通道在运行单里不是主机控制的，或者人工写入权在另一位操作员手里。 | 缩短时长，或者让发起接管的操作员来发请求。 |

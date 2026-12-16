@@ -8,7 +8,7 @@ statuses and origins the viewing project may see, then call them.
 """
 
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from growbridge.archive.evidence_book import card_statuses, visible_cards
@@ -30,6 +30,17 @@ Point = tuple[str, str, str]  # source kind, source name, cited card id
 # The codes ``check_evidence_validity`` blocks with: the one list every caller uses, so a stage
 # past review shows each of them as information (workbench/rounds.py), a new one included.
 GATE_CODES = frozenset({"superseded_source", "retracted_source", "dependency_invalid_source"})
+
+
+def past_review(findings: Iterable[Finding]) -> tuple[Finding, ...]:
+    """The findings as they count for a stage past review: the evidence-validity blockers only
+    inform, since the stage already runs; every other finding keeps its weight. The review read
+    (workbench/rounds.py) and renewing a started stage's approval (workflow/service.py) both use
+    this, so the console and the server agree on what blocks."""
+    return tuple(
+        item.model_copy(update={"blocking": False}) if item.code in GATE_CODES else item
+        for item in findings
+    )
 
 
 def _points(sheet: RunSheet) -> Iterator[Point]:

@@ -195,3 +195,22 @@ test("the capabilities_changed advice also covers a stage where no renewal is of
     assert.match(advice, pending, lang);
   }
 });
+
+// A started stage cannot switch its run sheet (no route) and cannot be approved or started again:
+// when resume or hand back offers no renewal, stopping it is what is left, and the round then asks
+// how it goes on. The advice for a missing approval and for changed capabilities says so.
+test("the approval advice sends a started stage to stop, never to a run sheet switch", () => {
+  const cases = [
+    ["zh", /停止/, /轮次/, /换新版运行单/],
+    ["en", /stop/i, /round/, /switch to a new run sheet/i],
+  ];
+  for (const [lang, stop, round, switching] of cases) {
+    const t = makeT(lang);
+    for (const key of ["capabilities_changed", "approval_none_valid"]) {
+      const advice = t(`msg.denial.${key}.action`);
+      assert.match(advice, stop, `${key}/${lang}`);
+      assert.match(advice, round, `${key}/${lang}`);
+      assert.doesNotMatch(advice, switching, `${key}/${lang}`);
+    }
+  }
+});

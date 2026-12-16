@@ -81,7 +81,7 @@ Every route that needs an operator can return `session`, `entry` and `model_role
 | `POST` | `/wb/stages/{stage_id}/resume` | operator | LAN, overlay | yes | `reauth_required`, `state`, `approval_invalid`, `interlock`, `not_connected`, grant codes |
 | `POST` | `/wb/stages/{stage_id}/stop` | operator | LAN, overlay | no | `state`, grant codes |
 | `POST` | `/wb/stages/{stage_id}/takeover` | operator | LAN, overlay | yes | `reauth_required`, `state`, grant codes |
-| `POST` | `/wb/stages/{stage_id}/handback` | operator | LAN, overlay | no | `state`, `not_connected`, grant codes |
+| `POST` | `/wb/stages/{stage_id}/handback` | operator | LAN, overlay | no (yes with `renew_approval`) | `reauth_required`, `state`, `approval_invalid`, `controls_disabled`, `interlock`, `not_connected`, grant codes |
 | `POST` | `/wb/stages/{stage_id}/onsite-check` | operator | LAN, overlay | no | `state`, grant codes |
 | `POST` | `/wb/drafts/run-sheet` | operator, the planner's role token | LAN, overlay | no | only `session`, `entry`, `state`, and `model_role` for another role's token |
 | `POST` | `/wb/manual/{channel}` | operator | LAN, overlay | no | `pump_on_forbidden`, `state`, write codes |
@@ -169,7 +169,7 @@ A "stage runtime" below is a `StageRuntime` without its run sheet: `stage_id`, `
 | `POST` | `/wb/stages/{stage_id}/approve` | `expected_digest` (required, 1 to 128 characters; no other field): the digest of the run sheet that was reviewed. The route refuses with `state` when the current sheet differs, and with `422` when the body or the field is missing or another field is sent | the `Approval` |
 | `POST` | `/wb/stages/{stage_id}/start` | none | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/pause` | optional `reason` (at most 200, default `operator request`) | stage runtime |
-| `POST` | `/wb/stages/{stage_id}/resume` | optional `renew_approval` (boolean, default `false`): renew the approval of the same run sheet when only the device capabilities changed | stage runtime |
+| `POST` | `/wb/stages/{stage_id}/resume` | optional `renew_approval` (boolean, default `false`): renew the approval of the same run sheet when only the device capabilities changed; the renewal is recorded as the intervention `approval_renewed` | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/stop` | none | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/takeover` | none | stage runtime |
 | `POST` | `/wb/stages/{stage_id}/handback` | optional `accept_as_intervention` (boolean, default `false`) and `renew_approval` (boolean, default `false`, as for `resume`; needs a recent password) | `stage` (stage runtime) and `differences` (a list of `channel`, `field`, `expected`, `actual`) |

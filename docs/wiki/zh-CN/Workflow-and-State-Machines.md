@@ -95,10 +95,10 @@ stateDiagram-v2
 | `pending_review` → `running` | `start_stage`：审批有效，没有安全配置冲突，关泵联锁未生效，这台设备上没有其他进行中的阶段 | 操作员或工作流身份 |
 | `running` → `paused` | `pause_stage` | 操作员或观察身份 |
 | `running` → `paused` | `DISCONNECT_AFFECTS`、`READINGS_STALE`、`EXTERNAL_CHANGE`、`CLOCK_ANOMALY`、`RESULT_UNKNOWN`、`RULE_PAUSE`、`ALERT_PAUSE` | 执行 Agent 的事件；`ALERT_PAUSE` 来自观察与通知 Agent |
-| `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未定的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”） | 操作员 |
+| `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未定的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要最近重新认证）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
 | `paused` → `running` | `auto_resume`：暂停由断网、读数过期、重启引起，或来自一次读回和边缘设备都确认已关泵的 `pump_off_unconfirmed` 恢复，条件连续满足一个稳定窗口 | 运行时（`runtime_auto.py`），无操作员 |
 | `running`、`paused` → `manual` | `takeover` | 操作员 |
-| `manual` → `running` | `handback`；设备控制关闭且运行单要写设备时以 `controls_disabled` 拒绝（阶段仍是 `manual`）；列出与运行单的差异，可以记为人工干预 | 操作员 |
+| `manual` → `running` | `handback`：先做 `resume_stage` 的检查（审批有效，或像恢复一样确认了续批；运行单要写设备时设备控制已开；联锁未生效；没有结果未定的动作）；被拒绝时（例如 `controls_disabled`）阶段仍是 `manual`；列出与运行单的差异，可以记为人工干预 | 操作员 |
 | `running`、`paused`、`manual` → `recovery_check` | `TRANSPORT_UNCONFIRMED`、`PUMP_OFF_UNCONFIRMED`；从 `running` 出发还包括结束动作未确认的 `END_ACTIONS` | 执行 Agent 的事件 |
 | 任一非终态 → `recovery_check` | 进程启动、恢复编号变化 | 运行时 |
 | `recovery_check` → `paused`、`manual` 或 `pending_review` | 解除条件成立 | 运行时，每次 tick 对每个处于 `recovery_check` 的阶段尝试；操作员用 `record_onsite_check` |

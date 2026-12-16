@@ -108,16 +108,17 @@ POST /wb/stages/STAGE_ID/handback
 {"accept_as_intervention": false}
 ```
 
-The body is optional; the default is `false`. Handback needs no re-authentication.
+The body is optional; the default is `false`. Handback needs no re-authentication, except to renew the approval (step 1).
 
 You should get `{"stage": {...}, "differences": [...]}` with the stage in `running`. Each difference has `channel`, `field` (`level` or `mode`), `expected` and `actual`: it compares the device now with what the run sheet wants at this moment.
 
 What the system does ([`workflow/service.py`](../../../src/growbridge/workflow/service.py), `handback`):
 
-1. It reads the device first. If the device cannot be read, the request is refused with `not_connected` and the stage keeps its manual right.
-2. It revokes the manual right and grants a new stage write right and care write right.
-3. With `accept_as_intervention` set to `true` and at least one difference, it records the differences as an `accepted` intervention. With `false` nothing more is recorded.
-4. The stage goes to `running`, also when it was `paused` before the takeover.
+1. It makes the checks of a resume first: a valid approval, device control on when the run sheet writes, no pump interlock, no unsettled action. A refusal leaves the stage `manual`, where you can still stop it. When only the device capabilities outdated the approval (refusal `approval_invalid` with `capabilities_changed` and `renewable` true), hand back with `"renew_approval": true`, which needs a recent re-authentication; the console asks in its hand-back dialog. The same run sheet then gets a new approval, and the device change is recorded as the intervention `approval_renewed`, both with the handback.
+2. It reads the device. If the device cannot be read, the request is refused with `not_connected` and the stage keeps its manual right.
+3. It revokes the manual right and grants a new stage write right and care write right.
+4. With `accept_as_intervention` set to `true` and at least one difference, it records the differences as an `accepted` intervention. With `false` nothing more is recorded.
+5. The stage goes to `running`, also when it was `paused` before the takeover.
 
 In both cases the executor brings every host-controlled channel back to the run sheet's level on its next tick. `accept_as_intervention` decides what is recorded, not what the device does next.
 
@@ -125,7 +126,7 @@ Any operator may hand a stage back, not only the one who took over.
 
 ## If the daemon restarts during a takeover
 
-The stage goes to `recovery_check` and the manual right is void. Once the checks pass, the stage returns to `manual` with a new manual right for the same operator. See "Process restart" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
+The stage goes to `recovery_check` and the manual right is void. Once the checks pass, the stage returns to `manual` with a new manual right for the same operator. If the device capabilities changed meanwhile, confirm the renewal when you hand back (step 1). See "Process restart" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
 
 ## Refusals and what to do
 
@@ -136,6 +137,7 @@ A refusal has the body `{"detail": {"code": "...", "message": "..."}}`.
 | `entry` | Irrigation was sent on the overlay entry, the session belongs to the other entry, or the `Origin` or `x-growbridge-ui` header is missing. | Go on site and log in on the LAN address. |
 | `reauth_required` | Takeover without a recent re-authentication. | Step 1, then repeat. |
 | `state` | The stage is not `running` or `paused` (takeover) or not `manual` (write, irrigation, handback), or it changed while the request ran. | Read the stage, then repeat or take over first. |
+| `approval_invalid` | Handback: the stage has no approval that fits. With `capabilities_changed` and `renewable` true, only the device capabilities changed. | Hand back with `"renew_approval": true` (step 1). Without `renewable` the run sheet has blocking findings or no longer matches its approval: stop the stage, then choose how the round goes on. |
 | `pump_on_forbidden` | `POST /wb/manual/pump` with a level other than 0. | Use `POST /wb/irrigation`. |
 | `cooldown` | The last irrigation started less than `pump_cooldown_seconds` ago, or one is running. | Wait and send it again with a new `request_id`. |
 | `scope` | `seconds` is above `max_pump_seconds`, the channel is not host-controlled in the run sheet, or another operator holds the manual right. | Shorten the run, or have the operator who took over send the request. |
