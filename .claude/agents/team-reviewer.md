@@ -46,7 +46,7 @@ git show --stat <commit>
    ```sh
    gh pr diff <N> | grep -nE '^\+.*([0-9]{1,3}\.){3}[0-9]{1,3}'
    gh pr diff <N> | grep -nE '^\+.*[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]' | grep -v 'noreply@anthropic\.com'
-   gh pr diff <N> | grep -nE '^\+.*(/[U]sers/|/home/[a-z]|PRIVATE KEY|ghp_|sk-[A-Za-z0-9]|passw(or)?d *[=:])'
+   gh pr diff <N> | grep -nE '^\+.*(/[U]sers/|/home/[a-z]|PRIVATE KEY|ghp_|\bsk-[A-Za-z0-9]|passw(or)?d *[=:])'
    ```
 
    Judge each hit: loopback and documentation example addresses in tests are fine; a real device address, host name, token, password, personal e-mail or user path is a required change.
