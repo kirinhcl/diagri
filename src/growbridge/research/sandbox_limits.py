@@ -206,12 +206,14 @@ def _wait(process: subprocess.Popen, deadline: float, watch: Watch) -> str | Non
 def _memory_watch(process: subprocess.Popen, limit: int | None) -> Watch:
     """``"memory"`` once the child's footprint passes ``limit``; never when there is none. A
     footprint that cannot be read stops a child still running (fails closed); one that has
-    ended is reaped here and left to finish. The child is not reaped while it is watched, so its
-    process id cannot have been reused."""
+    ended is reaped here and left to finish. A child once reaped is never read again: its process
+    id may already belong to another process."""
     if limit is None:
         return lambda: None
 
     def watch() -> str | None:
+        if process.returncode is not None:  # reaped: its id may already be another process's
+            return None
         used = footprint(process.pid)
         if used is None:
             return "memory_unread" if process.poll() is None else None

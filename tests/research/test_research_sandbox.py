@@ -729,6 +729,7 @@ def test_a_watched_run_whose_memory_cannot_be_read_is_stopped(tmp_path, monkeypa
 
 class _FinishedChild:
     pid = 0
+    returncode = None
 
     def poll(self):
         return 0  # reaped: its footprint is gone with it
@@ -736,9 +737,14 @@ class _FinishedChild:
 
 class _RunningChild:
     pid = 0
+    returncode = None
 
     def poll(self):
         return None
+
+
+class _ReapedChild(_RunningChild):
+    returncode = 0  # reaped earlier: its process id may already be another process's
 
 
 def test_an_unreadable_footprint_stops_only_a_child_still_running(monkeypatch):
@@ -746,6 +752,12 @@ def test_an_unreadable_footprint_stops_only_a_child_still_running(monkeypatch):
 
     assert sandbox_limits._memory_watch(_FinishedChild(), 1 << 30)() is None
     assert sandbox_limits._memory_watch(_RunningChild(), 1 << 30)() is not None
+
+
+def test_the_footprint_of_a_reaped_child_is_never_read(monkeypatch):
+    monkeypatch.setattr(sandbox_limits, "footprint", lambda pid: 1 << 40)
+
+    assert sandbox_limits._memory_watch(_ReapedChild(), 1 << 30)() is None
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS only")
