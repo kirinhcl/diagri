@@ -240,9 +240,10 @@ class HoldoutRegistry:
         )
         return tuple(_holdout(row) for row in rows)
 
-    def _holdout(self, holdout_id: str) -> sqlite3.Row:
+    def _holdout(self, holdout_id: str, project_id: str | None = None) -> sqlite3.Row:
+        """The holdout's row; with ``project_id``, another project's holdout answers as unknown."""
         row = self.db.one("SELECT * FROM holdouts WHERE holdout_id = ?", (holdout_id,))
-        if row is None:
+        if row is None or (project_id is not None and row["project_id"] != project_id):
             raise Denied(
                 "state",
                 f"holdout {holdout_id} is not registered",
@@ -304,10 +305,13 @@ class HoldoutRegistry:
 
         return keep
 
-    def evaluate(self, holdout_id: str, reader: str, model_sha: str) -> Label:
-        """Log one read of the holdout outcomes by a registered model; label what it may be."""
+    def evaluate(self, holdout_id: str, reader: str, model_sha: str, project_id: str) -> Label:
+        """Log one read of the holdout outcomes by a registered model; label what it may be.
+
+        Only ``project_id``'s own holdout can be read. Another project's answers as an unknown
+        one before anything is logged, so its single confirmatory read stays unspent."""
         with self.db.transaction():
-            self._holdout(holdout_id)
+            self._holdout(holdout_id, project_id)
             model = self.db.one(
                 "SELECT 1 FROM holdout_models WHERE holdout_id = ? AND model_sha = ?",
                 (holdout_id, model_sha),

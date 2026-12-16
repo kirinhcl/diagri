@@ -25,7 +25,7 @@
 | `stale` | 最新样本比 `stale_seconds` 更旧。阶段写入和人工写入都要求数据新鲜。 | 控制服务 | 等到有新样本（`GET /health` 里可以看到 `stale`），再重新发送请求。 |
 | `request_id_reused` | 这个 `request_id` 已经用于另一组参数。 | 控制服务 | 新动作用新的 `request_id`。只有重发完全相同的请求时才复用 ID。 |
 | `not_operator` | 调用方既不是操作员也不是模型角色，或者操作员名字为空。 | [`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)；控制服务（`onsite_check`）；`AlertBook.mark_read` | 以已登录的操作员身份重做这个操作。 |
-| `model_role` | 模型角色请求了阶段、审批或控制类操作；给角色配置了不属于它的工具；该角色不是模型角色；或者没有为它配置模型。 | `workflow/permissions.py`；[`agents/tools.py`](../../../src/growbridge/agents/tools.py)；[`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | 模型角色对此无能为力，需要操作员来做。如果是配置文件里的 `tools` 引起的，去掉那个工具名。 |
+| `model_role` | 模型角色请求了阶段、审批或控制类操作；给角色配置了不属于它的工具；该角色不是模型角色；没有为它配置模型；或者打开 `multi_user` 时，角色令牌去读阶段、实验变量、回执或告警这些存有操作员数据的接口（reason 为 `role_token_unscoped`）。 | `workflow/permissions.py`；[`agents/tools.py`](../../../src/growbridge/agents/tools.py)；[`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py)；[`workflow/access.py`](../../../src/growbridge/workflow/access.py) | 模型角色对此无能为力，需要操作员来做。如果是配置文件里的 `tools` 引起的，去掉那个工具名。 |
 | `reauth_required` | 这个操作要求最近 300 秒内重新认证过。 | `workflow/permissions.py` | 调用 `POST /wb/reauth`，然后重发请求。 |
 | `entry` | 请求不是从已登记的入口进来的，没有通过 `Origin` 和 `X-GrowBridge-UI` 检查，进来的入口和会话所属的入口不一致，或者该操作只在局域网入口提供。 | `workbench/api.py` | 使用 `lan_hosts` 或 `overlay_hosts` 里的地址和对应的端口，并带上这两个请求头。灌溉要从局域网入口发起。 |
 | `approval_invalid` | 阶段没有有效审批；审批已经对不上（运行单内容或版本、阶段、实验、设备、能力版本或恢复编号变了）；运行单有阻断性问题；或者安全配置没有审批人、给设备没有的传感器设了冻结读数门槛，或有规则把通道设在控制器最低档位以下（`safety_below_minimum`）。 | 工作流服务；控制服务（`approve_safety`） | 解决校验发现的问题，再重新审批这个阶段；安全配置则改正后重新批准。 |
@@ -42,7 +42,7 @@
 | `already_run` | 这个快照上已经跑过确认性分析，或者正在跑（路由 `POST /wb/analysis/runs`）。 | `research/analysis.py` | 不要再跑；确认性分析只运行一次。 |
 | `batches` | 登记留出数据时，开发批次少于 2 个，没有留出批次，同一个批次同时在两边，或者批次名为空或重复（路由 `POST /wb/holdouts`）。 | [`research/holdout.py`](../../../src/growbridge/research/holdout.py) | 登记时至少提供 2 个开发批次和 1 个留出批次。 |
 | `model_unregistered` | 评估之前，模型没有在这份留出数据上登记，或者给出的模型哈希不是登记过的那个。 | `research/holdout.py` | 先登记模型、特征和预处理方式。 |
-| `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明 Linux 后端为什么被拒绝。 |
+| `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明后端为什么被拒绝。 |
 | `unsettled` | 控制服务还没有启动完；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续。 |
 | `cooldown` | 有一次灌溉正在进行，或者距上一次开始还不到 `pump_cooldown_seconds`。 | 控制服务 | 等一等，再重新发送灌溉请求。 |
 | `unavailable` | 某个可选后端没有配置：搜索、计算服务、沙箱或留出数据登记。 | [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) | 调用方无法解决；守护进程构建时就没有这个后端。 |

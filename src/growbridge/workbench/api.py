@@ -59,7 +59,7 @@ from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
 from growbridge.workbench.scope import project_read, project_write, stage_read, stage_write
 from growbridge.workflow import denials
-from growbridge.workflow.access import Access
+from growbridge.workflow.access import Access, refuse_role_token
 from growbridge.workflow.device_test import DeviceTests
 from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
@@ -413,6 +413,10 @@ class Workbench:
             require_operator(actor, self.clock.now())
             return actor
 
+        async def reader(actor: Annotated[Actor, Depends(principal)]) -> Actor:
+            refuse_role_token(self.access, actor)  # with several operators, before any lookup
+            return actor
+
         async def fresh(actor: Annotated[Actor, Depends(principal)]) -> Actor:
             require_operator(actor, self.clock.now(), recent=True)
             return actor
@@ -427,6 +431,7 @@ class Workbench:
             return actor
 
         self.anyone, self.operator, self.fresh, self.on_site = principal, operator, fresh, on_site
+        self.reader = reader
 
     # --- session -------------------------------------------------------------------------------
 
@@ -678,8 +683,8 @@ class Workbench:
     # --- reads ---------------------------------------------------------------------------------
 
     def _read_routes(self) -> None:
-        router, anyone = self.router, self.anyone
-        Anyone = Annotated[Actor, Depends(anyone)]  # noqa: N806
+        router, reader = self.router, self.reader
+        Anyone = Annotated[Actor, Depends(reader)]  # noqa: N806
 
         @router.get("/stages/{stage_id}")
         async def stage(stage_id: str, actor: Anyone):
@@ -736,7 +741,7 @@ class Workbench:
         assert book is not None
 
         @router.get("/alerts")
-        async def alerts(actor: Annotated[Actor, Depends(self.anyone)]):
+        async def alerts(actor: Annotated[Actor, Depends(self.reader)]):
             shown = [
                 a for a in book.open() if self.access is None or self.access.sees_alert(actor, a)
             ]

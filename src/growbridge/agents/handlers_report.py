@@ -602,7 +602,7 @@ def publish(deps: Deps, data: PublishInput) -> dict:
     facts = _facts(deps, protocol, data, frozen, table, check, manual)
     decision = _decide(deps, protocol, frozen, facts)
     if data.holdout_id is not None and data.model_sha is not None:
-        read = deps.holdout.evaluate(data.holdout_id, ROLE, data.model_sha)
+        read = deps.holdout.evaluate(data.holdout_id, ROLE, data.model_sha, task.project_id)
         decision = decision if read == "confirmatory" else _capped(decision, HOLDOUT_NOTE)
     if not manual.complete:  # a check that saw only some tasks cannot back a confirmatory claim
         decision = _capped(decision, UNCHECKED_NOTE)

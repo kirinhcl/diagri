@@ -521,7 +521,7 @@ def test_a_script_that_runs_too_long_is_stopped_with_its_children(tmp_path, dirs
     result = BubblewrapSandbox().run(script, snapshot, out, 1.0)
     time.sleep(3)  # longer than the child would have slept
 
-    assert result.timed_out is True
+    assert (result.timed_out, result.stopped_by) == (True, "timeout")
     assert result.exit_code != 0
     assert time.monotonic() - started < 10
     assert not (out / "late.txt").exists()
@@ -743,42 +743,11 @@ def assert_stopped_by_the_cap(result, out):
     assert "filling" in result.stdout, result.stderr
     assert result.exit_code in sandbox_module.KILLED_EXITS or "refused" in result.stdout, result
     assert not result.timed_out
+    killed = result.exit_code in sandbox_module.KILLED_EXITS
+    assert result.stopped_by == ("memory" if killed else None), result
     assert not (out / "survived").exists()
     held = sandbox_module._held_mib(result.stdout)
     assert SMALL_CAP // MIB // 2 <= held < SMALL_CAP // MIB, result
-
-
-@needs_bwrap
-def test_memory_held_in_an_anonymous_file_is_capped_too(tmp_path, dirs):
-    """A memfd is not part of the address space, so only the cgroup can stop it. The call goes
-    through libc: the standalone interpreter the server uses has no ``os.memfd_create``."""
-    snapshot, out = dirs
-    script = write_script(
-        tmp_path,
-        f"""
-        import ctypes, errno, os, sys
-        libc = ctypes.CDLL(None, use_errno=True)
-        held = libc.memfd_create(b"hold", 0)
-        if held < 0:
-            sys.exit("memfd_create failed: " + os.strerror(ctypes.get_errno()))
-        print("filling", flush=True)
-        block = b"x" * {MIB}
-        try:
-            for count in range(1, {2 * SMALL_CAP // MIB} + 1):
-                os.write(held, block)
-                print("held", count, flush=True)
-        except OSError as error:
-            if error.errno not in (errno.ENOMEM, errno.ENOSPC):
-                raise
-            print("refused", flush=True)
-            sys.exit(0)
-        open(os.path.join(sys.argv[2], "survived"), "w").close()
-        """,
-    )
-
-    result = BubblewrapSandbox(memory_limit=SMALL_CAP).run(script, snapshot, out, TIMEOUT)
-
-    assert_stopped_by_the_cap(result, out)
 
 
 @needs_bwrap

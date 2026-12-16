@@ -86,6 +86,7 @@ class AnalysisRun(Model):
     out_dir: str
     stdout: str = ""
     stderr: str = ""
+    stopped_by: str | None = None  # the sandbox limit that stopped the script, if one did
 
 
 def classify(protocol: ResearchProtocol, facts: AnalysisFacts) -> AnalysisDecision:
@@ -480,6 +481,7 @@ class ConfirmatoryRunner:
             out_dir=str(started.out_dir),
             stdout=result.stdout,
             stderr=result.stderr,
+            stopped_by=result.stopped_by,
         )
 
     def _claim(

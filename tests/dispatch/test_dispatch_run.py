@@ -197,8 +197,8 @@ async def test_running_out_of_turns_sends_the_task_to_needs_attention(env):
 
 
 async def test_a_task_moved_elsewhere_during_the_run_is_left_where_it_is(env):
-    env.task("researcher")
-    client = ScriptedClient(script_calls(call("get_compute_job", attempt_id="a")))
+    task = env.task("researcher")
+    client = ScriptedClient(script_calls(call("get_compute_job", task_id=task.id, attempt_id="a")))
     original = client.create
 
     async def create_then_expire(**kwargs):

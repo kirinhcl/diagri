@@ -1,6 +1,8 @@
+import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -8,13 +10,21 @@ from growbridge.archive.db import Database
 from growbridge.archive.ids import file_digest
 from growbridge.archive.models import Snapshot
 from growbridge.ports import Denied
+from growbridge.research import sandbox as sandbox_module
+from growbridge.research import sandbox_limits
 from growbridge.research.analysis import (
     AnalysisFacts,
     ConfirmatoryRunner,
     classify,
     conclusion,
 )
-from growbridge.research.sandbox import SandboxResult
+from growbridge.research.sandbox import (
+    SANDBOX_EXEC,
+    RefusingSandbox,
+    SandboxResult,
+    SeatbeltSandbox,
+    make_sandbox,
+)
 from growbridge.research.stats import BlockEstimate
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.fixtures import make_protocol
@@ -370,6 +380,27 @@ def test_a_timed_out_run_is_not_confirmatory(db, tmp_path, snapshot_dir, script)
     assert run.status == "failed"
 
 
+def test_a_run_stopped_by_a_limit_names_the_limit(db, tmp_path, snapshot_dir, script):
+    note = "[sandbox] stopped: memory"
+    runner = failing_runner(db, tmp_path, exit_code=-1, stderr=note, stopped_by="memory")
+    protocol = make_protocol()
+    runner.freeze_analysis(protocol, script)
+
+    run = runner.run(protocol, make_snapshot(snapshot_dir), snapshot_dir, script)
+
+    assert (run.status, run.timed_out, run.stopped_by) == ("failed", False, "memory")
+    assert (Path(run.out_dir).parent / "stderr.txt").read_text() == note  # kept with the run
+
+
+def test_a_run_that_ended_by_itself_names_no_limit(runner, script, snapshot_dir):
+    protocol = make_protocol()
+    runner.freeze_analysis(protocol, script)
+
+    run = runner.run(protocol, make_snapshot(snapshot_dir), snapshot_dir, script)
+
+    assert run.stopped_by is None
+
+
 def test_a_forged_snapshot_object_is_caught_by_the_manifest_digest(runner, script, snapshot_dir):
     protocol = make_protocol()
     runner.freeze_analysis(protocol, script)
@@ -396,3 +427,76 @@ def test_a_missing_manifest_or_unlisted_extra_file_is_caught(runner, script, sna
         runner.run(protocol, snapshot, snapshot_dir, script)
 
     assert extra.value.code == missing.value.code == "snapshot_incomplete"
+
+
+# --- a sandbox that cannot start Python refuses ------------------------------------------------
+
+needs_seatbelt = pytest.mark.skipif(
+    sys.platform != "darwin" or not os.path.exists(SANDBOX_EXEC),
+    reason="sandbox-exec is only available on macOS",
+)
+
+
+@pytest.fixture
+def unproven(monkeypatch):
+    """No start of Python under Seatbelt is remembered from before, nor kept after the test."""
+    monkeypatch.setattr(sandbox_module, "_SEATBELT_PROVEN", set())
+
+
+def no_interpreter_allowed(monkeypatch):
+    monkeypatch.setattr(sandbox_module, "interpreter_executables", lambda: [])
+
+
+@needs_seatbelt
+def test_seatbelt_is_refused_where_its_profile_lets_no_python_start(
+    unproven, monkeypatch, tmp_path
+):
+    no_interpreter_allowed(monkeypatch)
+
+    backend = make_sandbox()
+
+    assert isinstance(backend, RefusingSandbox)
+    with pytest.raises(Denied) as caught:
+        backend.run(tmp_path / "job.py", tmp_path, tmp_path, 5.0)
+    assert caught.value.code == "sandbox_unavailable"
+
+
+@needs_seatbelt
+def test_an_attempt_on_a_sandbox_that_cannot_start_python_is_released(
+    unproven, monkeypatch, db, tmp_path, snapshot_dir, script
+):
+    no_interpreter_allowed(monkeypatch)
+    runner = ConfirmatoryRunner(db, FakeClock(), make_sandbox(), tmp_path / "work")
+    protocol = make_protocol()
+    runner.freeze_analysis(protocol, script)
+    snapshot = make_snapshot(snapshot_dir)
+
+    with pytest.raises(Denied) as caught:
+        runner.run(protocol, snapshot, snapshot_dir, script)
+
+    assert caught.value.code == "sandbox_unavailable"
+    assert runner.status("snap-1", protocol) == "none"
+    working = ConfirmatoryRunner(db, FakeClock(), RecordingSandbox(), tmp_path / "work")
+    assert working.run(protocol, snapshot, snapshot_dir, script).label == "confirmatory"
+
+
+@needs_seatbelt
+def test_seatbelt_is_refused_where_its_bootstrap_fails_and_is_tried_again_later(
+    unproven, monkeypatch
+):
+    for boot in ("raise SystemExit(3)", "pass"):  # fails; ends well without starting the script
+        with monkeypatch.context() as patch:
+            patch.setattr(sandbox_limits, "BOOT", boot)
+            assert isinstance(make_sandbox(), RefusingSandbox), boot
+
+    assert isinstance(make_sandbox(), SeatbeltSandbox)  # a failed proof is not remembered
+
+
+@needs_seatbelt
+def test_seatbelt_is_kept_once_python_started_under_it_and_the_proof_is_remembered(
+    unproven, monkeypatch
+):
+    assert isinstance(make_sandbox(), SeatbeltSandbox)
+
+    no_interpreter_allowed(monkeypatch)
+    assert isinstance(make_sandbox(), SeatbeltSandbox)  # proven once: no second probe

@@ -1,7 +1,10 @@
 """Who may see and act on what when the workbench is multi-user (design 2026-11-16, §6, §7).
 
 Only operator identities are checked: model, workflow and observer identities keep the scope they
-always had (a model works for its bound task's project). An operator sees and acts on the
+always had (a model works for its bound task's project, through its tools). The ``sees_*`` checks
+let every non-operator through, so the workbench refuses a model role token first on the reads it
+could otherwise call (``refuse_role_token``): the token is bound to no task, so there is no
+project to scope it to. An operator sees and acts on the
 projects they own; an administrator sees everything but acts on another's stage only to pause or
 stop it. Acting on a stage also needs the greenhouse lock of the stage's device. What a caller may
 not see is answered exactly as if it did not exist (``hidden``).
@@ -137,3 +140,15 @@ def guard_round(access: Access | None, actor: Actor, store: WorkflowStore, round
 def guard_sheet(access: Access | None, project_id: str, device_id: str) -> None:
     if access is not None:
         access.require_sheet_device(project_id, device_id)
+
+
+def refuse_role_token(access: Access | None, actor: Actor) -> None:
+    """With several operators, a model role token reads no operator's data: it is bound to no
+    task, so there is no project to scope it to. Checked before any lookup."""
+    if access is not None and actor.kind == "model":
+        raise Denied(
+            "model_role",
+            "a role token reads no operator's data when several operators share the workbench",
+            reason="role_token_unscoped",
+            params={},
+        )

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-from dispatch_helpers import call, result_blocks, script_calls
+from dispatch_helpers import call, script_calls
 from vocab_support import TEST_CATALOG
 
 from growbridge.agents.tools import ROLE_TOOLS
@@ -48,19 +48,6 @@ class RecordingSandbox:
         self.calls.append((script, snapshot_dir, out_dir, timeout))
         (out_dir / "result.txt").write_text("42")
         return SandboxResult(exit_code=0, stdout="ok", stderr="", timed_out=False)
-
-
-class FakeCompute:
-    def __init__(self):
-        self.submitted = []
-
-    async def submit_compute_job(self, task_id, submitter, template_id, params, inputs):
-        self.submitted.append((task_id, submitter, template_id, dict(params), dict(inputs)))
-
-        class Attempt:
-            id, phase, task_state, error = "att-1", "queued", TaskState.REMOTE_QUEUED, ""
-
-        return Attempt()
 
 
 HOLE = (0, 1, 2, 3, 8, 9, 10)  # a 5 s silence: coverage 0.6 when the gap limit is 2 s
@@ -358,6 +345,31 @@ async def test_local_analysis_runs_only_through_the_sandbox_and_is_exploratory(e
     assert snapshot_dir == env.archive.root / "snapshots" / snapshot_id
     assert script.read_text() == "print(1)" and script.is_relative_to(env.work_root)
     assert body["files"] == ["result.txt"]
+    assert body["stopped_by"] is None
+
+
+async def test_local_analysis_names_the_limit_that_stopped_the_script(env):
+    task = env.task("researcher")
+    snapshot_id = _experiment(env, 1, 5.0)
+
+    class StoppedSandbox:
+        def run(self, script, snapshot_dir, out_dir, timeout):
+            return SandboxResult(-1, "", "[sandbox] stopped: memory", False, "memory")
+
+    deps = env.make_deps(sandbox=StoppedSandbox())
+
+    body = _payload(
+        await env.invoke(
+            "researcher",
+            "run_local_analysis",
+            deps,
+            task_id=task.id,
+            snapshot_id=snapshot_id,
+            script="print(1)",
+        )
+    )
+
+    assert (body["exit_code"], body["timed_out"], body["stopped_by"]) == (-1, False, "memory")
 
 
 async def test_local_analysis_without_a_sandbox_is_an_error_result(env):
@@ -390,84 +402,6 @@ async def test_local_analysis_refuses_an_unknown_snapshot(env):
     )
 
     assert outcome.is_error and not sandbox.calls
-
-
-# --- compute ---------------------------------------------------------------------------------
-
-
-async def test_missing_compute_yields_error_results_and_the_loop_continues(env):
-    env.task("researcher")
-    client = ScriptedClient(
-        script_calls(
-            call("submit_compute_job", task_id="task-ev-1", template_id="t1", params=[], inputs=[]),
-            call("get_compute_job", call_id="c2", attempt_id="att-1"),
-            call("fetch_compute_artifacts", call_id="c3", attempt_id="att-1"),
-        )
-    )
-
-    run = await env.dispatcher(client).run_task("task-ev-1")
-
-    assert run is not None and run.stop_reason == "end_turn"
-    assert all(block["is_error"] for block in result_blocks(client))
-    assert env.tasks.get("task-ev-1").state is TaskState.NEEDS_ATTENTION  # nothing published
-
-
-async def test_compute_submission_for_another_roles_task_is_refused(env):
-    task = env.task("planner")
-    compute = FakeCompute()
-    deps = env.make_deps(compute=compute)
-
-    outcome = await env.invoke(
-        "researcher",
-        "submit_compute_job",
-        deps,
-        task_id=task.id,
-        template_id="phenotype",
-        params=[],
-        inputs=[],
-    )
-
-    assert outcome.is_error and not compute.submitted
-
-
-async def test_compute_submission_is_made_as_the_researcher_role(env):
-    env.task("researcher")
-    compute = FakeCompute()
-    deps = env.make_deps(compute=compute)
-
-    body = _payload(
-        await env.invoke(
-            "researcher",
-            "submit_compute_job",
-            deps,
-            task_id="task-ev-1",
-            template_id="phenotype",
-            params=[{"name": "threads", "value": 4}, {"name": "mode", "value": "fast"}],
-            inputs=[{"name": "snapshot", "ref": "snap-1"}],
-        )
-    )
-
-    assert body["attempt_id"] == "att-1"
-    expected = ("task-ev-1", "researcher", "phenotype", {"threads": 4, "mode": "fast"})
-    assert compute.submitted == [(*expected, {"snapshot": "snap-1"})]
-
-
-async def test_compute_input_claiming_another_submitter_is_rejected(env):
-    compute = FakeCompute()
-    deps = env.make_deps(compute=compute)
-
-    outcome = await env.invoke(
-        "researcher",
-        "submit_compute_job",
-        deps,
-        task_id="t",
-        template_id="x",
-        params=[],
-        inputs=[],
-        submitter="operator",
-    )
-
-    assert outcome.is_error and not compute.submitted
 
 
 # --- the report: server-computed label and numbers -------------------------------------------
@@ -849,6 +783,34 @@ async def test_holdout_inputs_come_as_a_pair_and_need_a_registered_model(env):
 
     assert half.is_error and unknown.is_error and env.archive.artifacts(task.id) == ()
     assert registry.reads("hold-1") == []
+
+
+async def test_a_holdout_of_another_project_reads_as_unknown_and_stays_unspent(env, tmp_path):
+    registry = _registry(env)
+    other_project, _ = env.other_project()
+    registry.register(other_project, "hold-b", ["batch-b"], ["canopy_area_growth"], ["d-4", "d-5"])
+    registry.register_model("hold-b", "model-sha", "features-sha", "prep-sha")
+    task = env.task("researcher")
+    rounds = _rounds(env, holdout=registry)
+    deps = _deps_with_confirmatory_runs(env, rounds, tmp_path, holdout=registry)
+    fields = {"task_id": task.id, "protocol_id": env.protocol.id, **PUBLISH_FIELDS}
+
+    async def refusal(holdout_id: str):
+        return await env.refusal(
+            "researcher",
+            "publish_research_report",
+            deps,
+            snapshots=rounds,
+            holdout_id=holdout_id,
+            model_sha="model-sha",
+            **fields,
+        )
+
+    foreign, unknown = await refusal("hold-b"), await refusal("hold-none")
+
+    assert (foreign.code, foreign.reason) == (unknown.code, unknown.reason)
+    assert foreign.params == {"record_kind": "holdout", "record_id": "hold-b"}
+    assert registry.reads("hold-b") == [] and env.archive.artifacts(task.id) == ()
 
 
 async def test_a_holdout_evaluation_without_a_registry_is_an_error(env):

@@ -27,6 +27,7 @@ from growbridge.agents.handlers_report import PublishInput, own_task, publish
 from growbridge.agents.tools import Tool
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.ids import new_id
+from growbridge.compute import refusals as compute_refusals
 from growbridge.planning import manual_tasks
 from growbridge.planning.window import MEASUREMENT_GRACE_SECONDS
 from growbridge.ports import Denied
@@ -77,6 +78,7 @@ class SubmitJobInput(ToolInput):
 
 
 class AttemptInput(ToolInput):
+    task_id: str  # the researcher task; the attempt must be one of its project's
     attempt_id: str = Field(pattern=ATTEMPT_ID)
 
 
@@ -112,6 +114,7 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
         "label": "exploratory",
         "exit_code": result.exit_code,
         "timed_out": result.timed_out,
+        "stopped_by": result.stopped_by,  # the sandbox limit that stopped the script, if any
         "stdout": clip(result.stdout, MAX_OUTPUT),
         "stderr": clip(result.stderr, MAX_OUTPUT),
         "files": sorted(p.name for p in out_dir.iterdir()),
@@ -276,6 +279,22 @@ def _compute(deps: Deps):
     return deps.compute
 
 
+def _own_attempt(deps: Deps, task_id: str, attempt_id: str):
+    """The compute service, once the attempt was submitted under a task of the bound task's
+    project. Another project's attempt, and one whose task is gone, answer as an unknown
+    attempt, before anything is polled, fetched or written."""
+    compute = _compute(deps)
+    task = own_task(deps, task_id)
+    owner_id = compute.attempt_task(attempt_id, ROLE)  # an unknown attempt is refused here
+    try:
+        owner = deps.tasks.get(owner_id)
+    except Denied:  # the attempt's task is gone: answered like the attempt itself
+        raise compute_refusals.attempt_not_found(attempt_id) from None
+    if owner.project_id != task.project_id:
+        raise compute_refusals.attempt_not_found(attempt_id)
+    return compute
+
+
 def build_researcher_tools(deps: Deps) -> list[Tool]:
     async def submit_job(data: SubmitJobInput) -> dict:
         compute = _compute(deps)
@@ -292,7 +311,8 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
         }
 
     async def get_job(data: AttemptInput) -> dict:
-        attempt = await resolve(_compute(deps).get_compute_job(data.attempt_id, ROLE))
+        compute = _own_attempt(deps, data.task_id, data.attempt_id)
+        attempt = await resolve(compute.get_compute_job(data.attempt_id, ROLE))
         return {
             "attempt_id": attempt.id,
             "phase": attempt.phase,
@@ -301,7 +321,7 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
         }
 
     async def fetch(data: AttemptInput) -> dict:
-        compute = _compute(deps)
+        compute = _own_attempt(deps, data.task_id, data.attempt_id)  # before the folder is made
         out_dir = deps.work_root / "compute" / data.attempt_id
         out_dir.mkdir(parents=True, exist_ok=True)
         files = await resolve(compute.fetch_compute_artifacts(data.attempt_id, ROLE, out_dir))
@@ -362,14 +382,16 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
         ),
         Tool(
             "get_compute_job",
-            "Read the state of a compute job.",
+            "Read the state of a compute job. Pass the researcher task_id you are working on; "
+            "a job of another project is unknown.",
             AttemptInput,
             get_job,
             external=True,
         ),
         Tool(
             "fetch_compute_artifacts",
-            "Fetch and verify the outputs of a compute job.",
+            "Fetch and verify the outputs of a compute job. Pass the researcher task_id you are "
+            "working on; a job of another project is unknown.",
             AttemptInput,
             fetch,
             writes=True,
