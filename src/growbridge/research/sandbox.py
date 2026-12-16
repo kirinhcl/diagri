@@ -392,6 +392,34 @@ class SeatbeltSandbox:
         return _finish(out, named_stop(result, SEATBELT_EXITS))
 
 
+SEATBELT_PROBE = "import pathlib, sys\npathlib.Path(sys.argv[2], 'started').write_text('yes')\n"
+# Only a success is remembered, per interpreter and denied roots; a failure is probed again.
+_SEATBELT_PROVEN: set[tuple[str, ...]] = set()
+
+
+def seatbelt_unavailable(backend: SeatbeltSandbox) -> str | None:
+    """Why ``backend`` cannot start Python on this host, or None once a probe script started
+    under its profile and bootstrap and wrote to its output. Where Python cannot start, every
+    run would fail and use up its attempt; the host refuses analysis instead."""
+    key = (sys.executable, *map(str, backend.deny_read))
+    if key in _SEATBELT_PROVEN:
+        return None
+    with tempfile.TemporaryDirectory(prefix="growbridge-seatbelt-probe-") as folder:
+        root = Path(folder)
+        script, out = root / "probe.py", root / "out"
+        out.mkdir()
+        script.write_text(SEATBELT_PROBE)
+        try:
+            result = backend.run(script, root, out, PROBE_TIMEOUT_SECONDS)
+        except (OSError, UnsafeOutput) as error:
+            return f"the probe could not start: {error}"
+        if result.exit_code != 0 or not (out / "started").is_file():
+            tail = result.stderr.strip()[-300:]
+            return f"Python did not start in the sandbox (exit {result.exit_code}): {tail}"
+    _SEATBELT_PROVEN.add(key)
+    return None
+
+
 def _system_layout() -> tuple[list[Path], list[str]]:
     """The system paths that exist here: those to mount read-only, and ``--symlink`` options for
     those that are links (on a merged-/usr host ``/lib`` points into ``/usr`` and stays a link)."""
@@ -743,7 +771,12 @@ def make_sandbox(deny_read: Sequence[Path] | None = None) -> Sandbox:
     """The isolation backend of this host (``deny_read`` defaults to the home directory); a
     refusing one where none is usable, never an unprotected run."""
     if sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC):
-        return SeatbeltSandbox(deny_read)
+        seatbelt = SeatbeltSandbox(deny_read)
+        problem = seatbelt_unavailable(seatbelt)
+        if problem is None:
+            return seatbelt
+        LOG.warning("analysis scripts cannot run: Python does not start in Seatbelt (%s)", problem)
+        return RefusingSandbox("no usable isolation backend on this host")
     if sys.platform.startswith("linux"):
         problem = bubblewrap_unavailable()
         if problem is None:

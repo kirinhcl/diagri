@@ -156,7 +156,7 @@ GROWBRIDGE_DEV_SECRET='YOUR_DEV_SECRET' .venv/bin/python scripts/dev_workbench.p
 
 | 测试 | 什么时候跳过 | 原因 |
 | --- | --- | --- |
-| [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 25 个，[`tests/e2e/test_e2e_assembly.py`](../../../tests/e2e/test_e2e_assembly.py) 里的 1 个 | 不是 macOS，或者没有 `/usr/bin/sandbox-exec`。 | 它们在 macOS 的沙箱（`SeatbeltSandbox`）里真正运行脚本，或者检查沙箱禁止读取哪些目录。没有可用后端时代码使用 `RefusingSandbox`，第一个文件里的其他测试覆盖了它。 |
+| [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 25 个，[`tests/research/test_research_analysis.py`](../../../tests/research/test_research_analysis.py) 里的 4 个，[`tests/e2e/test_e2e_assembly.py`](../../../tests/e2e/test_e2e_assembly.py) 里的 1 个 | 不是 macOS，或者没有 `/usr/bin/sandbox-exec`。 | 它们在 macOS 的沙箱（`SeatbeltSandbox`）里真正运行脚本，检查沙箱禁止读取哪些目录，或者检查 Python 在沙箱里起不来时它在启动时就被拒绝。没有可用后端时代码使用 `RefusingSandbox`，第一个文件里的其他测试覆盖了它。 |
 | [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里另外 2 个 | 不是 macOS。 | 它们读取进程的物理内存占用，只有 macOS（通过 libproc）提供这个数。 |
 | [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里另外 1 个 | 是 macOS。 | 它检查在其他系统上读不到内存占用。 |
 | [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 里的 31 个和 [`tests/research/test_research_sandbox_limits_linux.py`](../../../tests/research/test_research_sandbox_limits_linux.py) 里的 8 个；没有 `/proc` 的系统上是 33 个和 8 个 | 不是 Linux，或者这台机器不能带用户命名空间运行 `/usr/bin/bwrap`，或者没有 `/usr/bin/prlimit`，或者不能启动带内存和任务数限制的 systemd 用户 scope。CI 的 `ubuntu-latest`（Ubuntu 26.04）会运行这些测试。 | 它们在 Linux 的沙箱（`BubblewrapSandbox`）里真正运行脚本，或者去掉一个进程限额后运行它的自检。同样这两个文件里检查工厂函数、bwrap 和 prlimit 参数以及退出码的测试在所有平台上都运行。 |
@@ -165,7 +165,7 @@ GROWBRIDGE_DEV_SECRET='YOUR_DEV_SECRET' .venv/bin/python scripts/dev_workbench.p
 | [`tests/literature/test_isolated.py`](../../../tests/literature/test_isolated.py) 里的 1 个 | 不是 Linux。 | 它检查文献工作进程在地址空间上限下运行，只有 Linux 强制执行这个上限。 |
 | [`tests/docs/test_build_wiki_site.py`](../../../tests/docs/test_build_wiki_site.py) 里的 1 个 | 没有安装 `zensical`（即 `docs`）。 | 它构建整个网站，并检查没有链接跑出站点。CI 装了 `docs`，所以在 CI 里会运行。 |
 
-CI 安装 `dev` 和 `docs`，不装 `agents`，所以这五个 `anthropic` 测试在所有 CI 作业里都会被跳过。Linux 作业还会跳过 28 个只在 macOS 上运行的测试，macOS 作业还会跳过 41 个 Linux 沙箱测试、那个检查内存占用的测试和那个地址空间测试。合计每个 Linux 作业跳过 33 个，每个 macOS 作业跳过 48 个。
+CI 安装 `dev` 和 `docs`，不装 `agents`，所以这五个 `anthropic` 测试在所有 CI 作业里都会被跳过。Linux 作业还会跳过 32 个只在 macOS 上运行的测试，macOS 作业还会跳过 41 个 Linux 沙箱测试、那个检查内存占用的测试和那个地址空间测试。合计每个 Linux 作业跳过 37 个，每个 macOS 作业跳过 48 个。
 
 ## 规则：不联网、不碰蓝牙、不用真实凭据
 
