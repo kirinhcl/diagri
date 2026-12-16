@@ -110,7 +110,7 @@ No credential goes into the configuration file. `serve` reads them from its own 
 
 1. Install the optional client: `.venv/bin/python -m pip install pyfirecrest`. It is not in `constraints-tested.txt`, and nothing here has run against the real CSC service.
 2. Put one reviewed template per JSON file into `compute_templates_dir` (the fields of `JobTemplate` in [`compute/backend.py`](../../../src/growbridge/compute/backend.py)). The `script` is a Slurm batch script: it must start with `#!`, must set a time limit (`#SBATCH --time`) and must not set its own job name. A free text parameter must declare a `pattern`; the rules are in [Configuration reference](Configuration-Reference.md). Parameters reach it only as the environment variables `DIAGRI_PARAM_<NAME>`, input locations as `DIAGRI_INPUT_<NAME>`, and results must be written to `DIAGRI_OUTPUT_DIR`. The service logs each template's id, version and file digest at start.
-3. FirecREST reports no project balance. Read it in MyCSC and enter it: `POST /wb/compute/balance` with `{"cpu_hours": 500}`. Then give each research task a budget: `POST /wb/compute/tasks/TASK_ID/budget` with `{"cpu_hours": 40, "storage_gb": 20}`. Until both exist every submission is refused with `quota`. Both need a recent re-authentication.
+3. FirecREST reports no project balance. Read it in MyCSC and enter it: `POST /wb/compute/balance` with `{"cpu_hours": 500}`. Then give each research task a budget: `POST /wb/compute/tasks/TASK_ID/budget` with `{"cpu_hours": 40, "storage_gb": 20}`. Until both exist every submission is refused with `quota`. Both need a re-authentication; the login counts as one for as long as it lasts.
 4. The API reports no CPU use either, so each job is charged at its template's full `max_cpu_hours`. Enter a fresh balance from MyCSC from time to time; `GET /wb/compute` shows the entry, the budgets, what is used and reserved, and the open jobs.
 
 The installers in `scripts/` write no environment into the launchd or systemd service. To use these variables in a background service you have to add them to the service definition yourself. Not verified. A real model call has not been made in any test either: the tests stub it.
@@ -153,14 +153,14 @@ The two real listeners are not covered by a test; the tests reach the same appli
    {"name": "YOUR_OPERATOR", "secret": "YOUR_OPERATOR_SECRET"}
    ```
 
-   You should get `{"operator": "YOUR_OPERATOR", "entry": "lan", "reauth_seconds": 300}` and the cookie `growbridge_operator`, valid for 8 hours on paths under `/wb`.
+   You should get `{"operator": "YOUR_OPERATOR", "entry": "lan", "reauth_seconds": 28800}` and the cookie `growbridge_operator`, valid for 8 hours on paths under `/wb`. For those 8 hours the login also counts as the re-authentication that approving, taking over and the other guarded requests ask for (`reauth_seconds`), so they do not ask for the secret again.
 4. To use the operator console instead, open the entry address followed by `/workbench`, for example `http://YOUR_LAN_HOST:9443/workbench`, and sign in with the account you made with `growbridge operator add` in step 4. The console is served only in DiAGRI mode; in bridge-only mode `/workbench` answers `404`. It shows times in the zone set by `report_timezone` (UTC by default). The device-write buttons need the same registered write host as the routes.
 5. `GET /wb/alerts` with that cookie returns `{"alerts": [...]}`. On a new setup expect `backup_unconfigured` when `backup_dir` is unset, and `model_client` when model roles could not start. `runtime` with key `write_host` means the host is not registered. With no notification channel configured, expect the standing warning `notify_unconfigured`: alerts are recorded but not sent; see [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md).
 6. The bridge write endpoints `POST /control/{device}`, `POST /outlet` and `POST /pump` now answer `403` with `Device writes go through the workbench`. The dashboard controls and the MCP write tools call those endpoints, so they stop working; reading still works.
 
 ## 8. Approve the safety configuration
 
-Protection rules exist only after an operator approves a safety configuration. Within 300 seconds of logging in or re-authenticating, send:
+Protection rules exist only after an operator approves a safety configuration. While the login lasts (it counts as the re-authentication this needs), send:
 
 ```http
 POST /wb/safety/approve

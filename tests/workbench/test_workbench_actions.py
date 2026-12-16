@@ -7,6 +7,7 @@ import pytest
 
 from growbridge.archive.models import Channel
 from growbridge.sim.fixtures import make_safety
+from growbridge.workbench.auth import SESSION_SECONDS
 
 
 def detail(response) -> dict:
@@ -290,13 +291,12 @@ def test_safety_approval_is_stamped_with_the_session_operator(bench, operator):
     assert bench.control.safety_config.approved_at == bench.clock.now()
 
 
-def test_safety_approval_needs_a_recent_reauthentication(bench, operator):
-    bench.clock.advance(301)
+def test_a_login_covers_safety_approval_for_the_whole_session(bench, operator):
+    bench.clock.advance(SESSION_SECONDS - 1)
 
     response = bench.post(operator, "/wb/safety/approve", safety_body())
 
-    assert response.status_code == 403 and detail(response)["code"] == "reauth_required"
-    assert bench.control.safety_config.version == 1
+    assert response.status_code == 200 and bench.control.safety_config.version == 2
 
 
 def test_safety_approval_by_a_model_is_refused(bench):

@@ -14,9 +14,15 @@ from growbridge.archive.models import (
 from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, Difference, StageEventKind
 from growbridge.sim.fixtures import humidity_rule, make_run_sheet, make_safety
+from growbridge.workbench.auth import SESSION_SECONDS
 from growbridge.workflow.permissions import REAUTH_SECONDS
 
 STAGE, CARE, MANUAL = RightKind.STAGE, RightKind.CARE, RightKind.MANUAL
+
+
+def late_login(world) -> Actor:
+    """The operator, signed in one second short of the end of the login session."""
+    return world.op.model_copy(update={"reauth_at": world.clock.now() - SESSION_SECONDS + 1})
 
 
 def moves(world, stage_id="stage-1"):
@@ -377,6 +383,14 @@ async def test_stage_switch_needs_a_newer_version_and_recent_reauth(world):
     assert caught.value.code == "reauth_required"
 
 
+async def test_stage_switch_needs_no_reauth_while_the_login_lasts(world):
+    await world.running()
+
+    runtime = await world.svc.switch_run_sheet("stage-1", world.sheet(version=2), late_login(world))
+
+    assert runtime.run_sheet.version == 2
+
+
 async def test_stage_switch_to_a_sheet_with_a_safety_conflict_is_denied(world):
     await world.running()
     world.control.conflicts = ("conflict",)
@@ -604,6 +618,17 @@ async def test_renewal_needs_a_recent_reauthentication(world):
 
     assert caught.value.reason == "reauth_required"
     assert world.state() == "manual" and renewed(world) == []
+
+
+async def test_returning_to_automatic_needs_no_reauth_while_the_login_lasts(world):
+    await taken_over(world, paused=True)
+    world.control.capability_version = "caps-2"
+
+    runtime, _ = await world.svc.handback(
+        "stage-1", late_login(world), accept_as_intervention=False, renew_approval=True
+    )
+
+    assert runtime.state.value == "running" and len(renewed(world)) == 1
 
 
 async def test_a_refused_resume_leaves_no_new_approval(world):

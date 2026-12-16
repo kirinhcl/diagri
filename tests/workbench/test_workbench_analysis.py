@@ -6,7 +6,7 @@ import hashlib
 
 import pytest
 from fastapi.testclient import TestClient
-from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS, SECRET
+from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS
 
 from growbridge.api import create_app
 from growbridge.archive import snapshot as snapshots
@@ -16,6 +16,8 @@ from growbridge.research.sandbox import RefusingSandbox, SandboxResult
 from growbridge.sim.clock import START
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workbench.api import create_workbench
+from growbridge.workbench.auth import SESSION_SECONDS
+from growbridge.workflow import permissions
 
 SCRIPT = "print('analysis')\n"
 PROTOCOL = "protocol-1"
@@ -126,15 +128,13 @@ def test_who_froze_comes_from_the_session_never_from_the_body(seeded, operator):
     assert seeded.runner.frozen_info(latest(seeded)).frozen_by == "alice"
 
 
-def test_freezing_needs_a_recent_reauthentication(seeded, operator):
-    seeded.clock.advance(301)
+def test_a_login_covers_freezing_for_the_whole_session(seeded, operator):
+    seeded.clock.advance(SESSION_SECONDS - 1)
 
-    stale = freeze(seeded, operator)
+    frozen = freeze(seeded, operator)
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert seeded.runner.frozen_info(latest(seeded)) is None
-    assert seeded.post(operator, "/wb/reauth", {"secret": SECRET}).status_code == 200
-    assert freeze(seeded, operator).status_code == 200
+    assert frozen.status_code == 200
+    assert seeded.runner.frozen_info(latest(seeded)).frozen_by == "alice"
 
 
 def test_freezing_the_same_script_again_is_idempotent_and_another_is_refused(seeded, operator):
@@ -217,14 +217,15 @@ def test_the_answer_says_plainly_that_a_frozen_script_cannot_be_corrected(seeded
 
 
 def test_the_state_shows_the_freeze_and_each_snapshots_run_without_a_reauthentication(
-    seeded, operator
+    seeded, operator, monkeypatch
 ):
     before = status_of(seeded, operator).json()
     freeze(seeded, operator)
     snap = snapshot_of(seeded)  # data comes after the freeze
     assert status_of(seeded, operator).json()["snapshots"][0]["run_status"] == "none"
     run(seeded, operator, snap.id)
-    seeded.clock.advance(3600)  # the reauthentication is old; reading does not need it
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
+    seeded.clock.advance(3600)  # the login is older than the window; reading does not need it
 
     after = status_of(seeded, operator)
 
@@ -309,15 +310,14 @@ def test_a_snapshot_runs_only_once(seeded, operator):
     assert len(seeded.sandbox.runs) == 1
 
 
-def test_running_needs_a_recent_reauthentication(seeded, operator):
+def test_a_login_covers_running_for_the_whole_session(seeded, operator):
     freeze(seeded, operator)
     snap = snapshot_of(seeded)
-    seeded.clock.advance(301)
+    seeded.clock.advance(SESSION_SECONDS - 1)
 
-    stale = run(seeded, operator, snap.id)
+    started = run(seeded, operator, snap.id)
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert nothing_ran(seeded, snap.id)
+    assert started.status_code == 200 and len(seeded.sandbox.runs) == 1
 
 
 def test_who_started_the_run_comes_from_the_session(seeded, operator):

@@ -84,7 +84,7 @@ The **Run sheet** section of the stage page shows exactly what would be approved
 | End actions | light 0, pump 0 |
 | Findings | 5 hints, none blocking: three manual tasks need someone on site; the two light actions cite no evidence card |
 
-Approving asks for the operator's secret again (re-authentication) and binds the approval to the digest the operator read (`expected_digest`, here `8bc36a6f…`). A sheet changed after the review would not match. Then the operator starts the stage, and it is `running`. No model role can approve or start anything: those tools do not exist for them.
+When this round was recorded, approving more than 300 seconds after signing in asked for the operator's secret again (re-authentication), so the script re-authenticated first; today the login counts as that re-authentication for its whole 8 hours. Approving binds the approval to the digest the operator read (`expected_digest`, here `8bc36a6f…`). A sheet changed after the review would not match. Then the operator starts the stage, and it is `running`. No model role can approve or start anything: those tools do not exist for them.
 
 ## 5. The stage runs
 

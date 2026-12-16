@@ -15,7 +15,7 @@ const ROWS = [
   ["request_id_reused", "这个请求编号已用于另一个不同的操作。", "新的操作请用新的请求编号；只有重复发送完全相同的请求时才能沿用。", "This request ID was already used for a different action.", "Use a new request ID for a new action. Reuse one only to repeat the identical request."],
   ["not_operator", "只有登录的操作员才能做这个操作。", "请以操作员身份登录后重试。", "Only a signed-in operator can do this.", "Sign in as an operator and try again."],
   ["model_role", "AI 角色不能做这个操作。", "这件事要由操作员来做。", "An AI role is not allowed to do this.", "An operator has to do it."],
-  ["reauth_required", "这个操作需要你在最近 5 分钟内重新输入密码。", "输入密码确认后，操作会再试一次。", "This action needs you to enter your password again within the last 5 minutes.", "Enter your password to confirm, and the action will be tried once more."],
+  ["reauth_required", "这个操作需要你重新输入一次密码。", "输入密码确认后，操作会再试一次。", "This action needs you to enter your password again.", "Enter your password to confirm, and the action will be tried once more."],
   ["entry", "请求不是从允许的入口发来的。", "请使用登记过的地址访问；浇水只能在实验室内网里进行。", "The request did not come in through an allowed entry.", "Use a registered address. Irrigation works only from the lab network."],
   ["approval_invalid", "这个阶段没有有效的批准，或批准后内容已变化。", "处理运行单上的问题后，重新批准这个阶段。", "The stage has no valid approval, or it changed after it was approved.", "Resolve the findings on the run sheet and approve the stage again."],
   ["state", "对象不存在、当前状态不允许这个操作，或请求执行时它已经变了。", "刷新页面看最新状态，再决定是否重试。", "The item does not exist, is not in a state that allows this, or changed while the request ran.", "Refresh the page to see the current state, then decide whether to try again."],
