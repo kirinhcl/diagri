@@ -4,7 +4,11 @@ from collections.abc import Collection
 
 from growbridge.ports import Actor, Denied
 
-REAUTH_SECONDS = 300
+# How long a login, or a later POST /wb/reauth, counts as the re-authentication that approvals,
+# takeovers and the other guarded operations ask for: as long as an operator login lasts
+# (workbench.auth.SESSION_SECONDS; a test keeps the two equal), so nothing asks for the password
+# again while the login holds. Lowering this alone tightens every such check again.
+REAUTH_SECONDS = 8 * 3600
 
 
 def require_kind(actor: Actor, allowed: Collection[str]) -> None:
@@ -22,7 +26,8 @@ def require_kind(actor: Actor, allowed: Collection[str]) -> None:
 
 
 def require_operator(actor: Actor, now: float, recent: bool = False) -> None:
-    """The actor must be an authenticated operator, with a recent re-authentication if asked."""
+    """The actor must be an authenticated operator, with a re-authentication (the login counts)
+    within REAUTH_SECONDS if asked."""
     require_kind(actor, ("operator",))
     if recent and (actor.reauth_at is None or now - actor.reauth_at > REAUTH_SECONDS):
         raise Denied(

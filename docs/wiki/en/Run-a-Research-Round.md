@@ -15,7 +15,7 @@ Every request follows these rules:
 1. Send it to an entry address: `http://YOUR_LAN_HOST:LAN_PORT` on site, or `https://YOUR_OVERLAY_HOST` over the overlay network. Other addresses are refused with `entry`.
 2. Log in once with `POST /wb/login` and the body `{"name": "YOUR_OPERATOR", "secret": "..."}`. The answer sets the cookie `growbridge_operator`, valid for 8 hours and only on the entry it was issued on.
 3. Every request that is not a `GET` needs two headers: `Origin`, equal to the address you are using, and `x-growbridge-ui: 1`.
-4. Approve, resume, takeover, safety approval, setting the call budget, freezing an analysis script and starting an analysis run need a re-authentication within the last 300 seconds. Login counts. Later, send `POST /wb/reauth` with `{"secret": "..."}` first.
+4. Approve, resume, takeover, safety approval, setting the call budget, freezing an analysis script and starting an analysis run need a re-authentication. The login counts as one for as long as it lasts (8 hours), so none of them asks for the secret again while you are logged in. If one is ever refused with `reauth_required`, send `POST /wb/reauth` with `{"secret": "..."}` and repeat it.
 5. A refusal has the body `{"detail": {"code": "...", "message": "..."}}`. The status is `409` for `state`, `401` for `session`, `429` for `locked` and `403` for every other code. A malformed body is `422`.
 
 With `curl`, the first requests look like this. `login.json` holds the login body; keep it private and delete it afterwards.
@@ -80,7 +80,7 @@ POST /wb/rounds
 
 The answer is `{"round_id": "...", "state": "designing"}`. Keep the ids: no route lists projects or rounds.
 
-**Set the call budget.** Without a budget every model run is refused with `budget`. This request needs a recent re-authentication.
+**Set the call budget.** Without a budget every model run is refused with `budget`. This request needs a re-authentication; the login counts as one for as long as it lasts.
 
 ```http
 POST /wb/projects/PROJECT_ID/budget
@@ -118,7 +118,7 @@ The tests use a scripted model; see [`test_e2e_http_round.py`](../../../tests/e2
 
 ## Freeze the analysis script before the first stage
 
-A result can be called confirmatory only if its analysis was fixed before the outcome data existed (see [Research methodology](Research-Methodology.md)). In DiAGRI mode the operator fixes it with one request, before any stage of the protocol has started. The request needs a re-authentication within the last 300 seconds.
+A result can be called confirmatory only if its analysis was fixed before the outcome data existed (see [Research methodology](Research-Methodology.md)). In DiAGRI mode the operator fixes it with one request, before any stage of the protocol has started. The request needs a re-authentication; the login counts as one for as long as it lasts.
 
 ```sh
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
@@ -138,7 +138,7 @@ The answer is `{"protocol_id": "...", "version": 1, "script_sha256": "...", "fro
 
 ## Register a holdout before the outcome data exists
 
-A prediction model needs data it has never touched. The operator registers the held-out batches before any outcome measurement of them is recorded. The request needs a re-authentication within the last 300 seconds.
+A prediction model needs data it has never touched. The operator registers the held-out batches before any outcome measurement of them is recorded. The request needs a re-authentication; the login counts as one for as long as it lasts.
 
 ```sh
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
@@ -190,7 +190,7 @@ POST /wb/evidence
 {"source_class": "handbook", "citation": "Handbook of Lettuce Production, 3rd ed., p. 41", "claim": "200 umol m-2 s-1 suits lettuce", "value": 200, "unit": "umol m-2 s-1"}
 ```
 
-A card you enter is verified by you in the same step; the answer has the new `id` to give the planner. Neither call asks for a recent re-authentication.
+A card you enter is verified by you in the same step; the answer has the new `id` to give the planner. Neither call asks for a re-authentication.
 
 ### When a card stops being valid
 
@@ -350,7 +350,7 @@ The researcher analyzes the frozen snapshot and calls `publish_research_report`.
 
 ### Run the frozen analysis
 
-When the researcher has frozen a snapshot (step 6), the operator starts the one run of the frozen script on it. The request needs a re-authentication within the last 300 seconds.
+When the researcher has frozen a snapshot (step 6), the operator starts the one run of the frozen script on it. The request needs a re-authentication; the login counts as one for as long as it lasts.
 
 ```sh
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
@@ -385,7 +385,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/wb/tasks/TASK_ID/retry"
 ```
 
-Both need a recent re-authentication. The retry answers with `retry_task_id`: the new task, which the model loop runs on its next pass. The old task's `agent_task` alert closes on that pass too. There is **no route** to read or list research tasks, or to settle a task in `needs_review`.
+Both need a re-authentication; the login counts as one for as long as it lasts. The retry answers with `retry_task_id`: the new task, which the model loop runs on its next pass. The old task's `agent_task` alert closes on that pass too. There is **no route** to read or list research tasks, or to settle a task in `needs_review`.
 
 ## Export the results
 

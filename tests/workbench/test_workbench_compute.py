@@ -13,6 +13,7 @@ from growbridge.compute.backend import JobTemplate, ParamSpec
 from growbridge.compute.service import ComputeService
 from growbridge.sim.compute import FakeBackend
 from growbridge.workbench.api import create_workbench
+from growbridge.workbench.auth import SESSION_SECONDS
 
 BALANCE = "/wb/compute/balance"
 OVERVIEW = "/wb/compute"
@@ -99,15 +100,13 @@ def test_an_operator_records_the_balance_and_the_server_names_them(bench, operat
     assert bench.compute.overview()["balance"]["entered_by"] == "alice"
 
 
-def test_recording_a_balance_needs_a_recent_reauthentication(bench, operator):
-    bench.clock.advance(301)
+def test_a_login_covers_recording_a_balance_for_the_whole_session(bench, operator):
+    bench.clock.advance(SESSION_SECONDS - 1)
 
-    stale = bench.post(operator, BALANCE, {"cpu_hours": 500.0})
+    recorded = bench.post(operator, BALANCE, {"cpu_hours": 500.0})
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert bench.compute.overview()["balance"] is None
-    assert bench.post(operator, "/wb/reauth", {"secret": SECRET}).status_code == 200
-    assert bench.post(operator, BALANCE, {"cpu_hours": 500.0}).status_code == 200
+    assert recorded.status_code == 200
+    assert bench.compute.overview()["balance"]["entered_by"] == "alice"
 
 
 @pytest.mark.parametrize(
@@ -156,13 +155,12 @@ def test_a_budget_for_a_task_that_does_not_exist_is_out_of_scope(bench, operator
     assert bench.compute.overview()["tasks"] == []
 
 
-def test_a_budget_needs_a_recent_reauthentication(bench, operator):
-    bench.clock.advance(301)
+def test_a_login_covers_a_budget_for_the_whole_session(bench, operator):
+    bench.clock.advance(SESSION_SECONDS - 1)
 
-    stale = bench.post(operator, budget_path(), {"cpu_hours": 40.0, "storage_gb": 20.0})
+    budgeted = bench.post(operator, budget_path(), {"cpu_hours": 40.0, "storage_gb": 20.0})
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert bench.compute.overview()["tasks"] == []
+    assert budgeted.status_code == 200 and len(bench.compute.overview()["tasks"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -316,13 +314,13 @@ def test_an_operator_settles_a_stuck_attempt_and_the_server_names_them(bench, op
     assert bench.compute.overview()["tasks"][0]["cpu_hours_reserved"] == 0.0
 
 
-def test_settling_needs_a_recent_reauthentication(bench, operator, stuck):
-    bench.clock.advance(301)
+def test_a_login_covers_settling_for_the_whole_session(bench, operator, stuck):
+    bench.clock.advance(SESSION_SECONDS - 601)  # `stuck` spent 600 s: one second is left
 
-    stale = bench.post(operator, settle_path(stuck.id), {"reason": "stuck"})
+    settled = bench.post(operator, settle_path(stuck.id), {"reason": "stuck"})
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert bench.compute.overview()["tasks"][0]["cpu_hours_reserved"] == 10.0
+    assert settled.status_code == 200
+    assert bench.compute.overview()["tasks"][0]["cpu_hours_reserved"] == 0.0
 
 
 @pytest.mark.parametrize("body", [{}, {"reason": ""}, {"reason": "   "}, {"reason": "x" * 501}])

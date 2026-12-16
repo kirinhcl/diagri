@@ -5,6 +5,7 @@ from vocab_support import TEST_CATALOG
 from workbench_support import Bench
 
 from growbridge.vocab.catalog import Variable
+from growbridge.workbench.auth import SESSION_SECONDS
 
 CATALOG = "/wb/catalog"
 PROPOSALS = "/wb/catalog/proposals"
@@ -61,14 +62,13 @@ def test_single_user_proposes_and_confirms(bench, operator):
     assert "score" in listed["quantities"] and listed["packaged"]
 
 
-def test_confirm_needs_a_fresh_sign_in(bench, operator):
+def test_a_login_covers_confirming_for_the_whole_session(bench, operator):
     pid = propose(bench, operator).json()["id"]
-    bench.clock.advance(301)
+    bench.clock.advance(SESSION_SECONDS - 1)
 
     reply = review(bench, operator, pid)
 
-    assert reply.status_code == 403 and detail(reply)["code"] == "reauth_required"
-    assert bench.workflow.catalog.get("leaf_spad") is None
+    assert reply.status_code == 200 and bench.workflow.catalog.get("leaf_spad") is not None
 
 
 def test_multi_user_only_an_admin_confirms(multi):

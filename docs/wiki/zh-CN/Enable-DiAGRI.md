@@ -110,7 +110,7 @@ max_tokens = 16000
 
 1. 安装可选的客户端：`.venv/bin/python -m pip install pyfirecrest`。它不在 `constraints-tested.txt` 里，这里的一切也没有对真实的 CSC 服务运行过。
 2. 把每个审核过的模板放成 `compute_templates_dir` 里的一个 JSON 文件（字段见 [`compute/backend.py`](../../../src/growbridge/compute/backend.py) 里的 `JobTemplate`）。`script` 是 Slurm 批处理脚本：必须以 `#!` 开头，必须设置运行时限（`#SBATCH --time`），不能自己设置作业名。自由文本参数必须声明 `pattern`；全部规则见[配置参考](Configuration-Reference.md)。参数只以环境变量 `DIAGRI_PARAM_<NAME>` 传给脚本，输入位置以 `DIAGRI_INPUT_<NAME>` 传入，结果必须写进 `DIAGRI_OUTPUT_DIR`。服务启动时会记录每个模板的 id、版本和文件摘要。
-3. FirecREST 不报告项目余额。请在 MyCSC 读到后录入：`POST /wb/compute/balance`，请求体 `{"cpu_hours": 500}`。然后给每个研究任务设预算：`POST /wb/compute/tasks/TASK_ID/budget`，请求体 `{"cpu_hours": 40, "storage_gb": 20}`。两样都有之前，每次提交都会被 `quota` 拒绝。两者都需要近期重新认证。
+3. FirecREST 不报告项目余额。请在 MyCSC 读到后录入：`POST /wb/compute/balance`，请求体 `{"cpu_hours": 500}`。然后给每个研究任务设预算：`POST /wb/compute/tasks/TASK_ID/budget`，请求体 `{"cpu_hours": 40, "storage_gb": 20}`。两样都有之前，每次提交都会被 `quota` 拒绝。两者都需要重新认证；登录本身就算一次，在登录有效期内一直有效。
 4. 接口也不报告 CPU 用量，所以每个作业按模板的 `max_cpu_hours` 全额计账。请时不时从 MyCSC 录入新的余额；`GET /wb/compute` 显示录入的余额、各任务预算、已用和已预留的量，以及进行中的作业。
 
 `scripts/` 里的安装脚本不会往 launchd 或 systemd 服务里写环境变量。要在后台服务里用这些变量，得自己改服务定义。未验证。真实的模型调用也没有在任何测试里发生过：测试里都是打桩的。
@@ -153,14 +153,14 @@ max_tokens = 16000
    {"name": "YOUR_OPERATOR", "secret": "YOUR_OPERATOR_SECRET"}
    ```
 
-   应该得到 `{"operator": "YOUR_OPERATOR", "entry": "lan", "reauth_seconds": 300}`，以及 Cookie `growbridge_operator`。它有效 8 小时，只对 `/wb` 下的路径生效。
+   应该得到 `{"operator": "YOUR_OPERATOR", "entry": "lan", "reauth_seconds": 28800}`，以及 Cookie `growbridge_operator`。它有效 8 小时，只对 `/wb` 下的路径生效。这 8 小时里，登录本身也算审批、接管等受保护请求要求的重新认证（`reauth_seconds`），所以它们不会再要你输入密钥。
 4. 想用操作员控制台的话，在入口地址后面加 `/workbench` 打开，例如 `http://YOUR_LAN_HOST:9443/workbench`，用第 4 步 `growbridge operator add` 建的账号登录。控制台只在 DiAGRI 模式下提供；仅桥接模式下 `/workbench` 返回 `404`。它按 `report_timezone` 设置的时区显示时间（默认 UTC）。设备写入按钮和路由一样，需要已登记的写入主机。
 5. 带上这个 Cookie 请求 `GET /wb/alerts`，返回 `{"alerts": [...]}`。新装的环境里，没填 `backup_dir` 会有 `backup_unconfigured`，模型角色没起来会有 `model_client`。出现 `runtime`、键为 `write_host` 的告警，说明主机没有登记。没有配置任何通知渠道时，会有一条一直挂着的 `notify_unconfigured` 警告：告警会记录，但不会发出；见[通知、日报与备份](Notifications-Reports-and-Backup.md)。
 6. 仅桥接模式的写入接口 `POST /control/{device}`、`POST /outlet` 和 `POST /pump` 现在返回 `403`，提示 `Device writes go through the workbench`。控制台上的控制按钮和 MCP 的写入工具调用的就是这几个接口，所以它们不再可用；读取不受影响。
 
 ## 8. 批准安全配置
 
-保护规则要等操作员批准了安全配置才存在。在登录或重新认证后的 300 秒内发送：
+保护规则要等操作员批准了安全配置才存在。在登录有效期内发送（登录本身就算这一步要求的重新认证）：
 
 ```http
 POST /wb/safety/approve

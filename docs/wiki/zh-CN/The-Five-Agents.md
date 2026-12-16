@@ -28,7 +28,7 @@
 - **工具输出只是数据。** 每个工具结果都包在标明「不可信」的 `tool_result_data` 块里再交还给模型（[`agents/loop.py`](../../../src/growbridge/agents/loop.py)）。
 - **读过网页，就失去写入类工具。** 标记为 `reads_web` 的工具一旦返回了非错误的结果，本次运行余下的时间里，标记为 `writes` 或 `sandbox` 的工具全部消失。网页文字里可能夹带指令，所以读过网页的这次运行不能再写任何东西。唯一的例外是文献 Agent 的两个 `quarantined_write` 工具，见下文它自己的一节。
 
-举个例子。计划 Agent 在草稿的备注里写上「操作员已批准」，什么都不会发生。审批是 `WorkflowService.approve` 写下的一条 `Approval` 记录，它只接受最近 300 秒内（`REAUTH_SECONDS`）重新认证过的操作员。
+举个例子。计划 Agent 在草稿的备注里写上「操作员已批准」，什么都不会发生。审批是 `WorkflowService.approve` 写下的一条 `Approval` 记录，它只接受登录（或之后的重新认证）还没超过 `REAUTH_SECONDS` 的操作员：登录本身在有效期（8 小时）内一直算数。模型角色在任何情况下都会被拒绝。
 
 系统提示词在 [`agents/roles.py`](../../../src/growbridge/agents/roles.py) 里。提示词会把这些限制再告诉模型一遍，但限制本身不依赖模型是否照做。
 

@@ -1,5 +1,5 @@
-"""Stage control through the workbench: operator-only, recent re-authentication where the
-architecture asks for it, and model roles limited to drafts."""
+"""Stage control through the workbench: operator-only, a re-authentication (the login counts,
+for the whole session) where the architecture asks for it, and model roles limited to drafts."""
 
 import json
 
@@ -9,6 +9,8 @@ from workbench_support import SECRET, Bench
 
 from growbridge.sim.fixtures import HIGH_LIGHT, light_day
 from growbridge.workbench.api import runtime_json
+from growbridge.workbench.auth import SESSION_SECONDS
+from growbridge.workflow import permissions
 
 STAGE_ACTIONS = ("approve", "start", "pause", "resume", "stop", "takeover", "handback")
 
@@ -97,10 +99,29 @@ def test_model_token_reads_the_stage_as_before_the_console(bench):
     assert body == runtime_json(bench.workflow.stage("stage-1"))  # project_id included, as always
 
 
-# --- recent re-authentication ------------------------------------------------------------------
+# --- re-authentication: the login counts for the whole session ---------------------------------
 
 
-def test_approve_needs_a_recent_reauthentication(bench, operator):
+def test_the_login_and_the_reauth_route_say_how_long_they_count(bench):
+    login = bench.login(bench.lan)
+    again = bench.post(bench.lan, "/wb/reauth", {"secret": SECRET})
+
+    assert login.status_code == 200 and login.json()["reauth_seconds"] == SESSION_SECONDS
+    assert again.status_code == 200 and again.json() == {"reauth_seconds": SESSION_SECONDS}
+
+
+def test_a_login_covers_approval_for_the_whole_session(bench, operator):
+    bench.pending()
+    bench.clock.advance(SESSION_SECONDS - 1)
+
+    approved = act(bench, operator, "approve")
+
+    assert approved.status_code == 200 and len(bench.workflow.approvals("stage-1")) == 1
+
+
+def test_a_tightened_window_asks_for_the_password_again(bench, operator, monkeypatch):
+    """The mechanism stays: under a shorter window an old login is refused until it re-auths."""
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)
     bench.pending()
     bench.clock.advance(301)
 
@@ -112,14 +133,13 @@ def test_approve_needs_a_recent_reauthentication(bench, operator):
     assert act(bench, operator, "approve").status_code == 200
 
 
-def test_takeover_needs_a_recent_reauthentication(bench, operator):
+def test_a_login_covers_takeover_for_the_whole_session(bench, operator):
     running(bench, operator)
-    bench.clock.advance(301)
+    bench.clock.advance(SESSION_SECONDS - 1)
 
-    stale = act(bench, operator, "takeover")
+    taken = act(bench, operator, "takeover")
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert bench.state() == "running"
+    assert taken.status_code == 200 and bench.state() == "manual"
 
 
 def paused_with_new_capabilities(bench, client) -> None:
@@ -164,18 +184,18 @@ def test_handback_with_renew_approval_runs_the_stage(bench, operator):
     assert back.status_code == 200 and back.json()["stage"]["state"] == "running"
 
 
-def test_resume_needs_a_recent_reauthentication(bench, operator):
+def test_a_login_covers_resume_for_the_whole_session(bench, operator):
     running(bench, operator)
     assert act(bench, operator, "pause", body={"reason": "check"}).status_code == 200
-    bench.clock.advance(301)
+    bench.clock.advance(SESSION_SECONDS - 1)
 
-    stale = act(bench, operator, "resume")
+    resumed = act(bench, operator, "resume")
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert bench.state() == "paused"
+    assert resumed.status_code == 200 and bench.state() == "running"
 
 
-def test_stop_and_pause_never_wait_for_a_reauthentication(bench, operator):
+def test_stop_and_pause_never_wait_for_a_reauthentication(bench, operator, monkeypatch):
+    monkeypatch.setattr(permissions, "REAUTH_SECONDS", 300)  # not even under a tightened window
     running(bench, operator)
     bench.clock.advance(3600 * 6)  # the session is still alive, the reauthentication is old
 

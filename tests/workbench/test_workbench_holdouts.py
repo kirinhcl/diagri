@@ -2,13 +2,14 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS, SECRET
+from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS
 
 from growbridge.api import create_app
 from growbridge.archive.models import ManualMeasurement
 from growbridge.sim.clock import START
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workbench.api import create_workbench
+from growbridge.workbench.auth import SESSION_SECONDS
 
 HOLDOUTS = "/wb/holdouts"
 BODY = {
@@ -79,15 +80,13 @@ def test_the_id_and_the_registrant_come_from_the_server_never_the_body(seeded, o
     assert body["holdout_id"] != "mine" and body["registered_by"] == "alice"
 
 
-def test_registering_needs_a_recent_reauthentication(seeded, operator):
-    seeded.clock.advance(301)
+def test_a_login_covers_registering_for_the_whole_session(seeded, operator):
+    seeded.clock.advance(SESSION_SECONDS - 1)
 
-    stale = register(seeded, operator)
+    registered = register(seeded, operator)
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert seeded.holdout.holdouts(seeded.project_id) == ()
-    assert seeded.post(operator, "/wb/reauth", {"secret": SECRET}).status_code == 200
-    assert register(seeded, operator).status_code == 200
+    assert registered.status_code == 200
+    assert len(seeded.holdout.holdouts(seeded.project_id)) == 1
 
 
 def test_an_unknown_project_is_refused_as_out_of_scope(seeded, operator):
