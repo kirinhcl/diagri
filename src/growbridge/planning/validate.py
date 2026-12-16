@@ -1,6 +1,6 @@
 """Program checks on a run sheet before human review (spec 6.2, 6.4, 7.4). Pure functions."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 
 from growbridge.archive.models import (
     LEVEL_RANGES,
@@ -114,7 +114,7 @@ def _check_pump_ownership(sheet: RunSheet) -> list[Finding]:
 
 
 def _sensor_rules(sheet: RunSheet | None, safety: SafetyConfig | None):
-    for rule in sheet.feedback_rules if sheet else ():
+    for rule in sheet.feedback_rules if sheet is not None else ():
         yield rule.id, rule.sensor, rule.unit
     for protection in _protections(safety):
         yield protection.id, protection.sensor, protection.unit
@@ -132,7 +132,10 @@ def protection_sensor_findings(safety: SafetyConfig, sensors: Mapping[str, str])
     return _sensor_findings(_sensor_rules(None, safety), sensors)
 
 
-def _sensor_findings(rules, sensors: Mapping[str, str]) -> list[Finding]:
+def _sensor_findings(
+    rules: Iterable[tuple[str, str, str]], sensors: Mapping[str, str]
+) -> list[Finding]:
+    """``rules`` are (rule id, sensor, unit)."""
     findings: list[Finding] = []
     for rule_id, sensor, unit in rules:
         known = sensors.get(sensor)

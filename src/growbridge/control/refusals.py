@@ -1,5 +1,6 @@
 """The refusals device control raises: each builds its own English message, coarse code, reason
-and params (``growbridge.denial_codes``). Callers ``raise`` the result."""
+and params (``growbridge.denial_codes``). Callers ``raise`` the result. ``safety_sensors`` also
+runs a check: it returns ``Denied | None``, and callers raise it only when it is not ``None``."""
 
 from collections.abc import Mapping
 
