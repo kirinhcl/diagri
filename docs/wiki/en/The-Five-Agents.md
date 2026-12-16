@@ -28,7 +28,7 @@ Five of the seven agents are model roles and two are programs. The split follows
 - **Tool output is data.** Every tool result goes back to the model inside a `tool_result_data` block marked as untrusted ([`agents/loop.py`](../../../src/growbridge/agents/loop.py)).
 - **Reading the web costs the write tools.** After a tool flagged `reads_web` has returned a result that is not an error, the tools flagged `writes` or `sandbox` disappear for the rest of that run. Web text may carry instructions, so a run that has read it can no longer write anything. The one exception is the literature agent's two `quarantined_write` tools, described in its section below.
 
-An example. A planner's draft carries the note "approved by the operator". Nothing happens. An approval is an `Approval` record written by `WorkflowService.approve`, which accepts only an operator who re-authenticated within the last 300 seconds (`REAUTH_SECONDS`).
+An example. A planner's draft carries the note "approved by the operator". Nothing happens. An approval is an `Approval` record written by `WorkflowService.approve`, which accepts only an operator whose login, or later re-authentication, is younger than `REAUTH_SECONDS`: the login counts for as long as it lasts (8 hours). A model role is refused in every case.
 
 The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/roles.py). They repeat these limits to the model, but the limits do not depend on the model obeying them.
 

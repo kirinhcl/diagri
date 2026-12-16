@@ -15,7 +15,7 @@
 1. 发到入口地址：在现场用 `http://YOUR_LAN_HOST:LAN_PORT`，经覆盖网络用 `https://YOUR_OVERLAY_HOST`。发到别的地址会被拒绝，拒绝码 `entry`。
 2. 先用 `POST /wb/login` 登录一次，请求体 `{"name": "YOUR_OPERATOR", "secret": "..."}`。响应会设置 Cookie `growbridge_operator`，有效 8 小时，并且只在签发它的那个入口上有效。
 3. 除 `GET` 以外的请求都要带两个请求头：`Origin`（和你正在用的地址一致）和 `x-growbridge-ui: 1`。
-4. 审批、续跑、接管、批准安全配置、设置调用预算、冻结分析脚本和启动分析运行，要求最近 300 秒内重新认证过。登录本身算一次。之后需要先发 `POST /wb/reauth`，请求体 `{"secret": "..."}`。
+4. 审批、续跑、接管、批准安全配置、设置调用预算、冻结分析脚本和启动分析运行，要求重新认证过。登录本身就算一次，在登录有效期（8 小时）内一直有效，所以登录期间这些操作都不会再要你输入密钥。万一某个请求被 `reauth_required` 拒绝，先发 `POST /wb/reauth`，请求体 `{"secret": "..."}`，再重发。
 5. 被拒绝时，响应体是 `{"detail": {"code": "...", "message": "..."}}`。`state` 对应状态码 `409`，`session` 对应 `401`，`locked` 对应 `429`，其余拒绝码都是 `403`。请求体格式不对是 `422`。
 
 用 `curl` 的话，开头几个请求是这样的。`login.json` 里放登录请求体，注意保密，用完删掉。
@@ -80,7 +80,7 @@ POST /wb/rounds
 
 响应是 `{"round_id": "...", "state": "designing"}`。这些 ID 要自己记下来：没有路由能列出项目或轮次。
 
-**设置调用预算。** 没有预算时，每次模型运行都会被拒绝，拒绝码 `budget`。这个请求需要最近重新认证过。
+**设置调用预算。** 没有预算时，每次模型运行都会被拒绝，拒绝码 `budget`。这个请求需要重新认证过；登录本身就算一次，在登录有效期内一直有效。
 
 ```http
 POST /wb/projects/PROJECT_ID/budget
@@ -118,7 +118,7 @@ GET /wb/rounds/ROUND_ID
 
 ## 在第一个阶段之前冻结分析脚本
 
-只有分析方法在结局数据出现之前就已经定下来，结果才可以标为确认性（见[研究方法](Research-Methodology.md)）。在 DiAGRI 模式下，操作员用一个请求把它定下来，时间必须在这个协议的任何阶段启动之前。这个请求要求最近 300 秒内重新认证过。
+只有分析方法在结局数据出现之前就已经定下来，结果才可以标为确认性（见[研究方法](Research-Methodology.md)）。在 DiAGRI 模式下，操作员用一个请求把它定下来，时间必须在这个协议的任何阶段启动之前。这个请求要求重新认证过；登录本身就算一次，在登录有效期内一直有效。
 
 ```sh
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
@@ -138,7 +138,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 
 ## 在结局数据出现之前登记留出集
 
-评价预测模型，需要它从没碰过的数据。操作员要在留出批次的任何结局测量被记录之前，先把这些批次登记下来。这个请求要求最近 300 秒内重新认证过。
+评价预测模型，需要它从没碰过的数据。操作员要在留出批次的任何结局测量被记录之前，先把这些批次登记下来。这个请求要求重新认证过；登录本身就算一次，在登录有效期内一直有效。
 
 ```sh
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
@@ -190,7 +190,7 @@ POST /wb/evidence
 {"source_class": "handbook", "citation": "Handbook of Lettuce Production, 3rd ed., p. 41", "claim": "200 umol m-2 s-1 适合生菜", "value": 200, "unit": "umol m-2 s-1"}
 ```
 
-你录入的卡由你当场核实；响应里的 `id` 就是要告诉计划 Agent 的卡编号。这两个调用都不要求近期重新认证。
+你录入的卡由你当场核实；响应里的 `id` 就是要告诉计划 Agent 的卡编号。这两个调用都不要求重新认证。
 
 ### 卡不再有效时
 
@@ -350,7 +350,7 @@ POST /wb/rounds/ROUND_ID/abort
 
 ### 运行冻结的分析
 
-研究 Agent 冻结了快照（第 6 步）之后，操作员对它启动冻结脚本的那唯一一次运行。这个请求要求最近 300 秒内重新认证过。
+研究 Agent 冻结了快照（第 6 步）之后，操作员对它启动冻结脚本的那唯一一次运行。这个请求要求重新认证过；登录本身就算一次，在登录有效期内一直有效。
 
 ```sh
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
@@ -385,7 +385,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/wb/tasks/TASK_ID/retry"
 ```
 
-两者都要求最近重新认证过。重试的回答里有 `retry_task_id`：新任务，模型循环下一轮就会运行它；原任务的 `agent_task` 告警也在这一轮关闭。读取或列出研究任务、处理 `needs_review` 的任务，都**无路由**。
+两者都要求重新认证过；登录本身就算一次，在登录有效期内一直有效。重试的回答里有 `retry_task_id`：新任务，模型循环下一轮就会运行它；原任务的 `agent_task` 告警也在这一轮关闭。读取或列出研究任务、处理 `needs_review` 的任务，都**无路由**。
 
 ## 导出结果
 

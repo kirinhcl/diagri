@@ -7,6 +7,7 @@ from workbench_support import Bench
 
 from growbridge.archive.models import LEVEL_RANGES, Channel
 from growbridge.ports import Capabilities
+from growbridge.workbench.auth import SESSION_SECONDS
 from growbridge.workbench.devices import PumpIn
 
 # the production tent: O1 light power (switched with the light), O2 exhaust, O3 fan, O4 pump
@@ -99,14 +100,14 @@ def test_only_the_holder_and_administrators_read_the_panel(bench):
     assert view(bench.user("root"))["refusal"]["reason"] == "greenhouse_not_held"
 
 
-def test_take_needs_a_fresh_sign_in(bench):
+def test_a_login_covers_taking_the_device_for_the_whole_session(bench):
     alice = bench.user("alice")
-    bench.clock.advance(301)
+    bench.clock.advance(SESSION_SECONDS - 1)
 
     reply = bench.post(alice, f"{BASE}/hand")
 
-    assert reply.status_code == 403 and reply.json()["detail"]["code"] == "reauth_required"
-    assert bench.hand.open_session("SIMULATED") is None
+    assert reply.status_code == 200, reply.text
+    assert bench.hand.open_session("SIMULATED") is not None
 
 
 def test_level_outlet_and_pump_off_round_trip(bench):

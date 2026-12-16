@@ -5,6 +5,7 @@ re-authentication."""
 import pytest
 
 from growbridge.archive.models import Budget, ResearchTask
+from growbridge.workbench.auth import SESSION_SECONDS
 from growbridge.workflow.states import TaskState
 
 QUESTION = "draft a run sheet for the light series"
@@ -134,14 +135,14 @@ def test_a_retry_is_refused_while_the_call_budget_allows_no_model_call(bench, op
 
 
 @pytest.mark.parametrize("action", SETTLE)
-def test_settling_needs_a_recent_reauthentication(bench, operator, action):
+def test_a_login_covers_settling_for_the_whole_session(bench, operator, action):
     waiting(bench, operator)
-    bench.clock.advance(301)
+    bench.clock.advance(SESSION_SECONDS - 1)
 
-    stale = settle(bench, operator, action)
+    settled = settle(bench, operator, action)
 
-    assert stale.status_code == 403 and detail(stale)["code"] == "reauth_required"
-    assert bench.tasks.get("task-1").state is TaskState.NEEDS_ATTENTION
+    assert settled.status_code == 200, settled.text
+    assert bench.tasks.get("task-1").state is TaskState.ENDED
 
 
 @pytest.mark.parametrize("action", SETTLE)

@@ -3,6 +3,8 @@
 import pytest
 from workbench_support import SECRET, Bench
 
+from growbridge.workbench.auth import SESSION_SECONDS
+
 
 @pytest.fixture
 def bench(tmp_path):
@@ -42,13 +44,13 @@ def test_rows_say_which_greenhouse_this_installation_controls(bench):
     assert [rows[g]["controlled"] for g in ("gh-01", "gh-02", "gh-03")] == [True, False, False]
 
 
-def test_lock_needs_reauth(bench):
+def test_a_login_covers_locking_for_the_whole_session(bench):
     alice = bench.user("alice")
-    bench.clock.advance(3600)
+    bench.clock.advance(SESSION_SECONDS - 1)
 
     response = bench.post(alice, "/wb/greenhouses/lock", {"greenhouse_ids": ["gh-01"]})
 
-    assert code(response) == "reauth_required"
+    assert response.json() == {"locked": ["gh-01"]}
 
 
 def test_release_over_http(bench):

@@ -1,17 +1,26 @@
 import pytest
 
 from growbridge.ports import Actor, Denied, StageEventKind
+from growbridge.workbench.auth import SESSION_SECONDS
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 
 NOW = 1_800_000_000.0
+LATE_IN_THE_LOGIN = NOW - SESSION_SECONDS + 1  # signed in one second short of the session's end
 
 
 def actor(kind: str, reauth_at: float | None = None) -> Actor:
     return Actor(kind=kind, id=f"{kind}-1", reauth_at=reauth_at)
 
 
-def test_permissions_reauth_window_is_five_minutes():
-    assert REAUTH_SECONDS == 300
+def test_permissions_reauth_window_is_the_whole_login_session():
+    """A login counts as the re-authentication for as long as the login lasts; a session length
+    changed on its own, or a window tightened, fails here first."""
+    assert REAUTH_SECONDS == SESSION_SECONDS
+
+
+def test_permissions_a_login_counts_as_reauth_until_its_session_ends():
+    require_operator(actor("operator", NOW - 301), NOW, recent=True)
+    require_operator(actor("operator", LATE_IN_THE_LOGIN), NOW, recent=True)
 
 
 def test_permissions_operator_passes():
@@ -82,6 +91,22 @@ async def test_workflow_approve_needs_recent_reauth(world):
     with pytest.raises(Denied) as caught:
         world.svc.approve("stage-1", stale)
     assert caught.value.code == "reauth_required"
+
+
+async def test_workflow_approve_needs_no_reauth_while_the_login_lasts(world):
+    await world.pending()
+    signed_in = world.op.model_copy(update={"reauth_at": world.clock.now() - SESSION_SECONDS + 1})
+    world.svc.approve("stage-1", signed_in)
+    assert len(world.svc.approvals("stage-1")) == 1
+
+
+async def test_workflow_a_model_that_just_signed_in_still_cannot_approve(world):
+    await world.pending()
+    model = Actor(kind="model", id="planner", reauth_at=world.clock.now())
+    with pytest.raises(Denied) as caught:
+        world.svc.approve("stage-1", model)
+    assert caught.value.code == "model_role"
+    assert world.svc.approvals("stage-1") == ()
 
 
 async def test_workflow_workflow_identity_cannot_approve(world):

@@ -74,14 +74,6 @@ def test_who_entered_the_card_comes_from_the_session_never_from_the_body(bench, 
     assert entry.source == "operator:alice" and entry.verified_by == "alice"
 
 
-def test_entering_a_card_needs_no_recent_reauthentication(bench, operator):
-    bench.clock.advance(301)
-
-    response = enter(bench, operator)
-
-    assert response.status_code == 200
-
-
 @pytest.mark.parametrize(
     "fields",
     [
