@@ -1627,6 +1627,16 @@
       "action": true,
       "of": "approval_invalid"
     },
+    "safety_unit_mismatch": {
+      "params": [
+        "rule",
+        "sensor",
+        "device_unit",
+        "rule_unit"
+      ],
+      "action": true,
+      "of": "approval_invalid"
+    },
     "safety_below_minimum": {
       "params": [
         "names",

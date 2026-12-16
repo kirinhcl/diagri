@@ -1,6 +1,11 @@
 """The refusals device control raises: each builds its own English message, coarse code, reason
-and params (``growbridge.denial_codes``). Callers ``raise`` the result."""
+and params (``growbridge.denial_codes``). Callers ``raise`` the result. ``safety_sensors`` also
+runs a check: it returns ``Denied | None``, and callers raise it only when it is not ``None``."""
 
+from collections.abc import Mapping
+
+from growbridge.archive.models import SafetyConfig
+from growbridge.planning.validate import protection_sensor_findings
 from growbridge.ports import Denied
 
 
@@ -60,9 +65,38 @@ def safety_needs_approver() -> Denied:
 def safety_unknown_sensors(names: list[str]) -> Denied:
     return Denied(
         "approval_invalid",
-        f"frozen thresholds name sensors the device does not have: {', '.join(names)}",
+        f"the safety configuration names sensors the device does not have: {', '.join(names)}",
         reason="safety_unknown_sensors",
         params={"sensors": names},
+    )
+
+
+def safety_unit_mismatch(rule: str, sensor: str, device_unit: str, rule_unit: str) -> Denied:
+    return Denied(
+        "approval_invalid",
+        f"protection rule {rule}: sensor {sensor!r} reports {device_unit!r}, "
+        f"the rule uses {rule_unit!r}",
+        reason="safety_unit_mismatch",
+        params={"rule": rule, "sensor": sensor, "device_unit": device_unit, "rule_unit": rule_unit},
+    )
+
+
+def safety_sensors(config: SafetyConfig, sensors: Mapping[str, str]) -> Denied | None:
+    """The refusal for a safety configuration that names a sensor the device lacks (in a frozen
+    threshold or a protection rule) or has a rule in another unit than the device reports; else
+    ``None``. Such a check or rule never gets a reading it can use, so it would silently never
+    act. Rules get the run-sheet check's own test. All unknown names come first, in one refusal;
+    with every name known, the first rule in another unit."""
+    found = protection_sensor_findings(config, sensors)
+    unknown = set(config.frozen.minutes) - set(sensors)
+    unknown |= {finding.params["sensor"] for finding in found if finding.code == "unknown_sensor"}
+    if unknown:
+        return safety_unknown_sensors(sorted(unknown))
+    other = next((finding.params for finding in found if finding.code == "unit_mismatch"), None)
+    if other is None:
+        return None
+    return safety_unit_mismatch(
+        other["rule"], other["sensor"], other["device_unit"], other["rule_unit"]
     )
 
 

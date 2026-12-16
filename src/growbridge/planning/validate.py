@@ -1,6 +1,6 @@
 """Program checks on a run sheet before human review (spec 6.2, 6.4, 7.4). Pure functions."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 
 from growbridge.archive.models import (
     LEVEL_RANGES,
@@ -113,8 +113,8 @@ def _check_pump_ownership(sheet: RunSheet) -> list[Finding]:
     ]
 
 
-def _sensor_rules(sheet: RunSheet, safety: SafetyConfig | None):
-    for rule in sheet.feedback_rules:
+def _sensor_rules(sheet: RunSheet | None, safety: SafetyConfig | None):
+    for rule in sheet.feedback_rules if sheet is not None else ():
         yield rule.id, rule.sensor, rule.unit
     for protection in _protections(safety):
         yield protection.id, protection.sensor, protection.unit
@@ -123,9 +123,22 @@ def _sensor_rules(sheet: RunSheet, safety: SafetyConfig | None):
 def _check_sensors(
     sheet: RunSheet, caps: Capabilities, safety: SafetyConfig | None
 ) -> list[Finding]:
+    return _sensor_findings(_sensor_rules(sheet, safety), caps.sensors)
+
+
+def protection_sensor_findings(safety: SafetyConfig, sensors: Mapping[str, str]) -> list[Finding]:
+    """The same check on a safety configuration alone: approving one (device control) refuses a
+    protection rule it finds, since that rule would never get a reading it can use."""
+    return _sensor_findings(_sensor_rules(None, safety), sensors)
+
+
+def _sensor_findings(
+    rules: Iterable[tuple[str, str, str]], sensors: Mapping[str, str]
+) -> list[Finding]:
+    """``rules`` are (rule id, sensor, unit)."""
     findings: list[Finding] = []
-    for rule_id, sensor, unit in _sensor_rules(sheet, safety):
-        known = caps.sensors.get(sensor)
+    for rule_id, sensor, unit in rules:
+        known = sensors.get(sensor)
         if known is None:
             findings.append(
                 _block(

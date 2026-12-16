@@ -13,7 +13,7 @@ from growbridge.archive.models import (
     SamplingPlan,
     TimedAction,
 )
-from growbridge.planning.validate import validate_run_sheet
+from growbridge.planning.validate import protection_sensor_findings, validate_run_sheet
 from growbridge.ports import Capabilities
 from growbridge.sim.fixtures import humidity_rule, make_run_sheet, make_safety
 from growbridge.vocab import load_catalog, packaged_text
@@ -67,6 +67,28 @@ def test_safety_rule_with_unknown_sensor_or_unit_blocks():
     bad_unit = make_safety(rules=(rule.model_copy(update={"unit": "F"}),))
     assert "unknown_sensor" in codes(validate_run_sheet(make_run_sheet(), CAPS, bad_sensor))
     assert "unit_mismatch" in codes(validate_run_sheet(make_run_sheet(), CAPS, bad_unit))
+
+
+def test_the_protection_sensor_check_runs_on_a_safety_configuration_alone():
+    """Approving a safety configuration (control) uses this, with no run sheet at hand."""
+    rule = make_safety().rules[0]
+    safety = make_safety(
+        rules=(
+            rule.model_copy(update={"id": "x", "sensor": "co2"}),
+            rule.model_copy(update={"id": "y", "unit": "F"}),
+            rule,
+        )
+    )
+
+    found = protection_sensor_findings(safety, CAPS.sensors)
+
+    assert [(f.code, f.params["rule"]) for f in found] == [
+        ("unknown_sensor", "x"),
+        ("unit_mismatch", "y"),
+    ]
+    sensor_codes = {"unknown_sensor", "unit_mismatch"}
+    in_sheet = validate_run_sheet(make_run_sheet(), CAPS, safety)
+    assert found == [f for f in in_sheet if f.code in sensor_codes]
 
 
 def test_planning_action_on_device_managed_channel_blocks():

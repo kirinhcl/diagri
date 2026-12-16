@@ -224,9 +224,8 @@ class ControlService:
     def approve_safety(self, config: SafetyConfig, operator: str) -> int:
         if not operator.strip():
             raise refusals.safety_needs_approver()
-        unknown = sorted(set(config.frozen.minutes) - set(SENSORS))
-        if unknown:  # a misspelt name would silently switch that sensor's frozen check off
-            raise refusals.safety_unknown_sensors(unknown)
+        if refused := refusals.safety_sensors(config, SENSORS):  # a misspelt name or another
+            raise refused  # unit would silently switch that frozen check or protection rule off
         minimums = self.device.min_running_levels()
         if low := rights.rules_below_minimum(config, minimums):  # their writes would be refused
             channel = low[0].action.channel
