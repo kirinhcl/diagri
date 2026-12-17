@@ -51,7 +51,7 @@
 
 ## 依赖规则
 
-规则是：一个服务只导入 `ports.py` 里的协议和 `archive/models.py` 里的模型，不导入另一个服务的类。各个服务在 `runtime.py` 以及从它拆出去的 `runtime_*.py` 模块（例如 `runtime_agents.py`、`runtime_backup.py` 和 `runtime_access.py`）里创建，也由这些模块把协作对象交给每个服务。正因为这样，测试才能给工作流服务一个 `FakeControl`，或者给执行 Agent 一个 `FakeClock`，而不用启动其他任何东西。为什么要这样拆分，见[设计决策记录](Design-Decisions.md)。代码在不少地方偏离了这条规则，下面全部列出。
+规则是：一个服务只导入 `ports.py` 里的协议和 `archive/models.py` 里的模型，不导入另一个服务的类。各个服务在 `runtime.py` 以及从它拆出去的 `runtime_*.py` 模块（例如 `runtime_agents.py`、`runtime_backup.py` 和 `runtime_access.py`）里创建，也由这些模块把协作对象交给每个服务。正因为这样，测试才能给工作流服务一个 `FakeControl`，或者给执行 Agent 一个 `FakeClock`，而不用启动其他任何东西。为什么要这样拆分，见[设计决策记录](Design-Decisions.md)。代码在不少地方偏离了这条规则，上面列出的包里的例外下面全部列出。
 
 ```mermaid
 flowchart TD
@@ -104,11 +104,11 @@ flowchart TD
     workbench -.-> libs
 ```
 
-实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/`，也没有画下表提到、但本页不介绍的包：`vocab/`、`literature/`、`guide/` 和 `export/`。
+实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/`；没有画下表提到、但上面的包列表没有列出的 `vocab/`、`literature/`、`guide/` 和 `export/`；也没有画 `workbench/` 导入的顶层模块 `irrigation_run.py` 和 `jsonsafe.py`。`research/stats.py` 导入 `planning/treatment.py` 没有单独的虚线，因为这两个包在同一个框里。
 
-除了这两个契约模块，每个包还可以导入公共的基础设施：`archive/clock.py`、`archive/db.py`、`archive/ids.py`、`workflow/states.py`（它不导入包里的任何其他模块）、`config.py`、`outlets.py`（从原始样本读出插座的通断和灯是否通电；它不从 `growbridge` 导入任何东西），以及 `codes.py` 和 `denial_codes.py`（消息代码，`ports.py` 自己就导入它们）。
+除了这两个契约模块，每个包还可以导入公共的基础设施：`archive/clock.py`、`archive/db.py`、`archive/ids.py`、`workflow/states.py`（它不导入包里的任何其他模块）、`config.py`、`outlets.py`（从原始样本读出插座的通断和灯是否通电；它不从 `growbridge` 导入任何东西），以及 `codes.py` 和 `denial_codes.py`（消息代码：`ports.py` 导入 `codes.py`，`codes.py` 又导入 `denial_codes.py`）。
 
-用 grep 在当前工作区核对的结果是：只有 `compute/` 完全符合规则。其余的包在下面这些地方有例外：
+用 grep 在当前工作区核对的结果是：在上面"DiAGRI 的其余部分"列出的包里，只有 `compute/` 完全符合规则。那份列表没有列出的 `vocab/` 也符合规则：它只导入 `ports.py` 以及项目档案的 `models.py`、`ids.py`、`clock.py` 和 `db.py`。列出的其余包在下面这些地方有例外。那份列表也没有列出 `literature/`、`guide/`、`export/` 和 `dataset/`，这里不列它们的例外。
 
 | 位置 | 导入了什么 | 为什么 |
 | --- | --- | --- |

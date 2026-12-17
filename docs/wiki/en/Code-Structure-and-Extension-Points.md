@@ -51,7 +51,7 @@ Four top-level modules hold the services together:
 
 ## The dependency rule
 
-The rule: a service imports the protocols in `ports.py` and the models in `archive/models.py`, and not another service's class. `runtime.py`, with the `runtime_*.py` modules split out of it (such as `runtime_agents.py`, `runtime_backup.py` and `runtime_access.py`), is where the services are built and each is handed its collaborators. This is what lets a test give the workflow service a `FakeControl`, or the executor a `FakeClock`, without starting anything else. The reasons behind the split are on [Design decisions](Design-Decisions.md). The code departs from the rule in many places; all of them are listed below.
+The rule: a service imports the protocols in `ports.py` and the models in `archive/models.py`, and not another service's class. `runtime.py`, with the `runtime_*.py` modules split out of it (such as `runtime_agents.py`, `runtime_backup.py` and `runtime_access.py`), is where the services are built and each is handed its collaborators. This is what lets a test give the workflow service a `FakeControl`, or the executor a `FakeClock`, without starting anything else. The reasons behind the split are on [Design decisions](Design-Decisions.md). The code departs from the rule in many places; those in the packages listed above are all listed below.
 
 ```mermaid
 flowchart TD
@@ -104,11 +104,11 @@ flowchart TD
     workbench -.-> libs
 ```
 
-Solid arrows are imports the rule allows. Dotted arrows are the departures listed below; one arrow stands for all the departures from one package into another. An arrow into `archive/` stands for its modules other than the contracts and the shared infrastructure, such as `store.py` with `Archive`. The diagram leaves out `sim/`, and the packages that the table names but this page does not describe: `vocab/`, `literature/`, `guide/` and `export/`.
+Solid arrows are imports the rule allows. Dotted arrows are the departures listed below; one arrow stands for all the departures from one package into another. An arrow into `archive/` stands for its modules other than the contracts and the shared infrastructure, such as `store.py` with `Archive`. The diagram leaves out `sim/`; `vocab/`, `literature/`, `guide/` and `export/`, which the table names but the package list above does not; and the top-level `irrigation_run.py` and `jsonsafe.py` that `workbench/` imports. `research/stats.py` importing `planning/treatment.py` has no arrow of its own, because both packages are in the same box.
 
-Besides the two contract modules, every package may import the shared infrastructure: `archive/clock.py`, `archive/db.py`, `archive/ids.py`, `workflow/states.py` (which imports nothing from the package), `config.py`, `outlets.py` (an outlet's on/off and a light's power read from a raw sample; it imports nothing from `growbridge`), and `codes.py` with `denial_codes.py` (the message codes, which `ports.py` itself imports).
+Besides the two contract modules, every package may import the shared infrastructure: `archive/clock.py`, `archive/db.py`, `archive/ids.py`, `workflow/states.py` (which imports nothing from the package), `config.py`, `outlets.py` (an outlet's on/off and a light's power read from a raw sample; it imports nothing from `growbridge`), and `codes.py` with `denial_codes.py` (the message codes: `ports.py` imports `codes.py`, which imports `denial_codes.py`).
 
-Checked with grep on the working tree, only `compute/` follows the rule exactly. The other packages depart from it in these places:
+Checked with grep on the working tree: of the packages listed under "The rest of DiAGRI" above, only `compute/` follows the rule exactly. `vocab/`, which that list leaves out, follows it too: it imports only `ports.py` and the archive's `models.py`, `ids.py`, `clock.py` and `db.py`. The other listed packages depart from it in the places below. The list also leaves out `literature/`, `guide/`, `export/` and `dataset/`, and their departures are not listed here.
 
 | Where | What it imports | Why it is there |
 | --- | --- | --- |
