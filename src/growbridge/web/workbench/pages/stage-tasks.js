@@ -14,6 +14,7 @@ const REASON_CHARS = 200; // the server keeps a note up to this long
 export const AHEAD_SECONDS = 86400; // upcoming occurrences are listed one day ahead
 export const SHOWN_ROWS = 9; // three days of a typical sheet; older occurrences fold away
 const DONE = new Set(["done", "late"]);
+const ON_SITE = "lan"; // the entry (`me.entry`) a planned irrigation may be started from
 // a planned irrigation runs once per occurrence and never after its deadline (then "missed"); one
 // the system did not run ("not_run") stays open to a person until its deadline, as on the server
 const RUNNABLE = new Set(["upcoming", "open"]);
@@ -26,12 +27,14 @@ export function visibleRows(body) {
   return rows.filter((row) => row.due_at <= until).reverse();
 }
 
-// What the row offers: record it (due within the hour or past), and run a planned irrigation.
-export function rowActions(row, body) {
+// What the row offers: record it (due within the hour or past), and run a planned irrigation, which
+// only the on-site entry offers (the server refuses it elsewhere; an unknown entry offers none).
+export function rowActions(row, body, entry) {
   const due = (body.now || 0) >= row.due_at - (body.early_seconds || 0);
   const started = body.stage_state !== "pending_review";
   const record = due && started;
-  const irrigate = record && row.kind === "irrigation" && Boolean(row.seconds) && body.stage_state === "running" && runnable(row, body);
+  const onSite = entry === ON_SITE;
+  const irrigate = record && onSite && row.kind === "irrigation" && Boolean(row.seconds) && body.stage_state === "running" && runnable(row, body);
   return { record, irrigate };
 }
 
@@ -144,7 +147,7 @@ export async function plannedIrrigation(env, row) {
 
 function actionsCell(env, body, row) {
   const { ctx, stage, onChanged } = env;
-  const allowed = rowActions(row, body);
+  const allowed = rowActions(row, body, ctx.me && ctx.me.entry);
   if (!allowed.record) return "—";
   const box = errorBox();
   const base = `/stages/${encodeURIComponent(stage.stage_id)}/manual-tasks`;
