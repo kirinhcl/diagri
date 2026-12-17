@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from growbridge.archive.models import ActionState, Channel
-from growbridge.ports import Denied
+from growbridge.archive.models import ActionState, Channel, RightKind, RuleAction
+from growbridge.ports import Denied, RightScope
 from growbridge.sim.fixtures import make_safety
 
 PUMP_ON = 0.6  # long enough to notice a gate held through the whole run
@@ -55,6 +55,30 @@ async def test_control_reconcile_settles_applied_unknown_action_and_unblocks_wri
     assert "not applied" not in settled.error
     assert rig.sink.actions[-1] == settled
     after = await rig.service.submit(rig.request(number, Channel.LIGHT, 10))
+    assert after.state is ActionState.CONFIRMED
+
+
+def care_right(rig) -> int:
+    levels = (RuleAction(channel=Channel.LIGHT, level=40), RuleAction(channel=Channel.FAN, level=5))
+    scope = RightScope(device_id="SIMULATED", channels=(Channel.LIGHT, Channel.FAN), levels=levels)
+    return rig.service.grant(RightKind.CARE, scope)
+
+
+async def test_control_care_write_is_held_on_a_channel_with_an_unknown_result(rig):
+    number = care_right(rig)
+    rig.sim.lose_replies = True
+    first = await rig.service.submit(rig.request(number, Channel.LIGHT, 40, "care-lost"))
+    rig.sim.lose_replies = False
+    assert first.state is ActionState.UNKNOWN
+
+    with pytest.raises(Denied) as error:  # check the device, never resend
+        await rig.service.submit(rig.request(number, Channel.LIGHT, 40, "care-again"))
+    assert error.value.code == "unsettled"
+    other = await rig.service.submit(rig.request(number, Channel.FAN, 5, "care-fan"))
+    assert other.state is ActionState.CONFIRMED  # care on the other channels keeps running
+
+    assert await rig.service.reconcile_unsettled() == ()
+    after = await rig.service.submit(rig.request(number, Channel.LIGHT, 40, "care-settled"))
     assert after.state is ActionState.CONFIRMED
 
 

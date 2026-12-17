@@ -80,6 +80,26 @@ async def test_executor_care_does_not_run_the_experiment_timed_actions(rig):
     assert {key for key, _ in rig.written()} == {"light"}  # care only: no exhaust base action
 
 
+async def test_executor_care_write_with_an_unknown_result_is_not_sent_again(rig):
+    await rig.at("05:59")
+    await rig.start()
+    await pause(rig)
+    await rig.tick()  # light off, confirmed
+    await rig.at("06:01")
+    rig.sim.lose_replies = True  # applied, never answered: the result is unknown
+    (lost,) = (await rig.tick()).writes
+    assert rig.control.receipt(lost).state is ActionState.UNKNOWN
+    sent = len(rig.writes())
+
+    for _ in range(3):
+        await rig.pass_time(5)
+        report = await rig.tick()
+        assert report.writes == ()
+        assert any(item.endswith(": unsettled") for item in report.denied)
+
+    assert len(rig.writes()) == sent  # check the device, never resend
+
+
 async def test_executor_care_pauses_during_manual_takeover(rig):
     await rig.at("05:59")
     await rig.start()

@@ -48,6 +48,20 @@ async def test_idle_writes_once_per_phase(make_rig):
     assert len(rig.writes()) == sent
 
 
+async def test_idle_write_with_an_unknown_result_is_not_sent_again(make_rig):
+    rig = await idle_rig(make_rig)
+    rig.sim.lose_replies = True  # applied, never answered: every result is unknown
+    first = (await rig.tick()).writes
+    assert first and all(rig.control.receipt(item).state.value == "unknown" for item in first)
+    sent = len(rig.writes())
+
+    for _ in range(3):
+        await rig.pass_time(5)
+        assert (await rig.tick()).writes == ()
+
+    assert len(rig.writes()) == sent  # check the device, never resend
+
+
 async def test_idle_never_touches_the_pump(make_rig):
     rig = await idle_rig(make_rig)
 
