@@ -18,12 +18,13 @@ from pathlib import Path
 
 # The system python3 can be older than 3.11, which lacks tomllib. Run as a script, it re-runs
 # itself once with the project's .venv python; failing that it says so in one line.
-# Everything up to the tomllib import must stay valid on Python 3.9.
+# Python compiles the whole file before running any of it, so every line must still parse on
+# Python 3.9, and everything up to the tomllib import must also run there.
 MIN_PYTHON = (3, 11)
 OLD_PYTHON_MESSAGE = (
     "team_record needs Python 3.11 or newer; run it with the project's .venv python"
 )
-REEXEC_MARKER = "TEAM_RECORD_REEXEC"  # set for the re-run, so it never re-runs again
+REEXEC_MARKER = "TEAM_RECORD_REEXEC"  # only the re-run sees it, so that re-run never re-runs
 GIT_TIMEOUT_SECONDS = 10
 
 
@@ -82,6 +83,9 @@ if sys.version_info < MIN_PYTHON:  # noqa: UP036 - pyproject targets 3.11, the c
     if __name__ == "__main__":
         _reexec_with_project_python(os.path.abspath(__file__))
     sys.exit(OLD_PYTHON_MESSAGE)
+elif __name__ == "__main__":
+    # The version passed: commands this run starts may need a re-run of their own.
+    os.environ.pop(REEXEC_MARKER, None)
 
 import tomllib  # noqa: E402 - only after the version check above
 
