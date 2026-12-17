@@ -65,7 +65,7 @@
 | 操作员 | Cookie `growbridge_operator`，由 `POST /wb/login` 设置：HttpOnly、SameSite=Strict、路径 `/wb`、8 小时，在覆盖网络入口上带 `Secure`。 | 请求必须从已登记的入口进来，并且是会话建立时的那个入口。除 `GET`、`HEAD`、`OPTIONS` 以外的方法，还需要一个在允许范围内、并且和请求的 `Host` 一致的 `Origin`，以及请求头 `X-GrowBridge-UI: 1`。恢复编号一变，会话就失效。 |
 | 模型角色 | 请求头 `Authorization: Bearer <role token>`。令牌来自 `GROWBRIDGE_ROLE_TOKEN_<ROLE>`。 | 不要求入口，也不检查 `Origin`。只要带了这个请求头，就不再看 Cookie。仅桥接模式的 `token` 在这里不被接受。 |
 
-表中的"重新认证"指近期重新认证：操作员在最近 300 秒内登录过，或调用过 `POST /wb/reauth`（[`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py) 的 `REAUTH_SECONDS`）。请求体里下文没有列出的字段会被丢弃，所以请求体无法声明身份、权限或入口。
+表中的"重新认证"指最近 8 小时内的重新认证：操作员在 `REAUTH_SECONDS`（8 小时，见 [`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)）内登录过，或调用过 `POST /wb/reauth`。这正好是一次会话的长度，所以一次登录在整个会话期间都覆盖这些路由，不会再要密码；会话结束后操作员重新登录即可。模型角色照旧被拒绝（`model_role`），关泵和交还的路由从不要求重新认证（阶段交还只有带 `renew_approval` 时才要求）。请求体里下文没有列出的字段会被丢弃，所以请求体无法声明身份、权限或入口。
 
 凡是需要操作员的路由，都可能返回 `session`、`entry` 和 `model_role`。最后一列列出该路由另外可能返回的拒绝码。"授予类拒绝码"指 `host_unregistered`、`right_held` 和 `scope`，在控制服务授予写入权时产生。"写入类拒绝码"指 `controls_disabled`、`host_unregistered`、`right_invalid`、`scope`、`unsettled`、`interlock`、`not_connected`、`stale` 和 `request_id_reused`，在控制服务受理动作时产生。
 
@@ -172,7 +172,7 @@
 | `POST` | `/wb/stages/{stage_id}/resume` | 可选 `renew_approval`（布尔，默认 `false`）：只有设备能力变了时，按同一份运行单续批；续批记为干预 `approval_renewed` | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/stop` | 无 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/takeover` | 无 | 阶段运行信息 |
-| `POST` | `/wb/stages/{stage_id}/handback` | 可选 `accept_as_intervention`（布尔，默认 `false`）和 `renew_approval`（布尔，默认 `false`，同 `resume`；需要最近输入过密码） | `stage`（阶段运行信息）和 `differences`（由 `channel`、`field`、`expected`、`actual` 组成的列表） |
+| `POST` | `/wb/stages/{stage_id}/handback` | 可选 `accept_as_intervention`（布尔，默认 `false`）和 `renew_approval`（布尔，默认 `false`，同 `resume`；需要重新认证，登录期间都算） | `stage`（阶段运行信息）和 `differences`（由 `channel`、`field`、`expected`、`actual` 组成的列表） |
 | `POST` | `/wb/stages/{stage_id}/onsite-check` | `note`（1 到 500） | 阶段运行信息 |
 | `POST` | `/wb/drafts/run-sheet` | `round_id`（1 到 100）、`run_sheet`（一个 `RunSheet`） | `stage_id` 和 `findings`（由 `code`、`variant`、`params`、`message`、`blocking` 组成的列表） |
 | `POST` | `/wb/manual/{channel}` | 路径参数 `channel`：`light`、`exhaust`、`fan` 或 `pump`；请求体 `stage_id`、`request_id`、`level`（整数：灯和排风 0 到 100，风扇 0 到 10，水泵只能是 0；设置了 `exhaust_min_level` 时，排风为 0 或从这个下限起）、可选 `note`（最长 200） | 对应的 `ActionRecord` |

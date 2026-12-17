@@ -91,11 +91,11 @@ stateDiagram-v2
 | 转换 | 触发 | 谁 |
 | --- | --- | --- |
 | 新建 → `pending_review` | `submit_run_sheet` 创建阶段 | 操作员、工作流身份或模型角色 |
-| 保持 `pending_review` | `approve` 记下一条审批；提交更高版本的运行单会让旧审批作废 | `approve`：近期重新认证过的操作员 |
+| 保持 `pending_review` | `approve` 记下一条审批；提交更高版本的运行单会让旧审批作废 | `approve`：重新认证过的操作员（登录后 8 小时内都算） |
 | `pending_review` → `running` | `start_stage`：审批有效，没有安全配置冲突，关泵联锁未生效，这台设备上没有其他进行中的阶段 | 操作员或工作流身份 |
 | `running` → `paused` | `pause_stage` | 操作员或观察身份 |
 | `running` → `paused` | `DISCONNECT_AFFECTS`、`READINGS_STALE`、`EXTERNAL_CHANGE`、`CLOCK_ANOMALY`、`RESULT_UNKNOWN`、`RULE_PAUSE`、`ALERT_PAUSE` | 执行 Agent 的事件；`ALERT_PAUSE` 来自观察与通知 Agent |
-| `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未定的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要最近重新认证）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
+| `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未定的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要重新认证，登录期间都算）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
 | `paused` → `running` | `auto_resume`：暂停由断网、读数过期、重启引起，或来自一次读回和边缘设备都确认已关泵的 `pump_off_unconfirmed` 恢复，条件连续满足一个稳定窗口 | 运行时（`runtime_auto.py`），无操作员 |
 | `running`、`paused` → `manual` | `takeover` | 操作员 |
 | `manual` → `running` | `handback`：先做 `resume_stage` 的检查（审批有效，或像恢复一样确认了续批；运行单要写设备时设备控制已开；联锁未生效；没有结果未定的动作）；被拒绝时（例如 `controls_disabled`）阶段仍是 `manual`；列出与运行单的差异，可以记为人工干预 | 操作员 |
@@ -105,7 +105,7 @@ stateDiagram-v2
 | `running` → `ended` | 先 `END_CONDITION_MET`，再收到已确认的 `END_ACTIONS` | 执行 Agent 的事件 |
 | `paused` → `stopped`，或保持 `paused` | `MAX_WAIT_EXPIRED`，去向由运行单的 `on_expiry` 决定 | 执行 Agent 的事件 |
 | 任一非终态 → `stopped` | `stop_stage`、`abort_round`；处于 `pending_review` 时还可以用 `revoke_approval` | 操作员 |
-| `running`、`paused` 状态不变 | `switch_run_sheet`：换成新版本运行单，写入权全部换新 | 近期重新认证过的操作员 |
+| `running`、`paused` 状态不变 | `switch_run_sheet`：换成新版本运行单，写入权全部换新 | 重新认证过的操作员（登录后 8 小时内都算） |
 
 写入权跟着状态走。进入 `running` 时授予新的阶段写入权。进入 `paused` 时撤销它，养护写入权保留。进入 `manual` 时两者都撤销，另授人工写入权。进入 `recovery_check` 时三者全部撤销。进入 `ended` 时撤销阶段写入权，养护写入权保留到下一个阶段启动。每一次变化都是一个 `Plan`：先交接旧写入权，再授予新的，最后把状态和历史记录放在一个事务里保存（`_apply`、`_commit`）。写入权本身的说明见[控制与安全模型](Control-and-Safety-Model.md)。
 
@@ -158,7 +158,7 @@ stateDiagram-v2
 
 触发来源有三类，得到的信任程度各不相同。
 
-- **操作员指令。** 调用方的 `Actor` 来自工作台会话。[`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py) 的 `require_operator` 拒绝其他一切身份，模型角色得到的拒绝码是 `model_role`。`approve` 和 `switch_run_sheet` 还要求 300 秒内重新认证过；工作台的续跑和接管路由也有同样的要求。原因是：正是这些决定，把设备交给了一份方案。
+- **操作员指令。** 调用方的 `Actor` 来自工作台会话。[`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py) 的 `require_operator` 拒绝其他一切身份，模型角色得到的拒绝码是 `model_role`。`approve` 和 `switch_run_sheet` 还要求 `REAUTH_SECONDS`（8 小时）内重新认证过；工作台的续跑和接管路由也有同样的要求。原因是：正是这些决定，把设备交给了一份方案。登录本身就算这次重新认证，会话也正好有效 8 小时，所以已登录的操作员不会被再要密码；会话结束后重新登录即可。关泵和不续批的交还从不等重新认证。
 - **事件。** 执行 Agent 和观察与通知 Agent 通过 `StagePort.report` 上报 `StageEvent`。事件不带身份，它只陈述一个事实（例如「回读不一致」），对当前状态意味着什么，由工作流服务判断。事件可以让阶段暂停、结束、停止或转入待核对，但绝不能让阶段启动或续跑。
 - **模型角色。** 它可以提交运行单草稿，由此产生一个 `pending_review` 的阶段。研究 Agent 的工具在核对轮次确实属于任务所在的项目之后，可以把轮次从 `data_verification` 推到 `analysis`，再从 `analysis` 推到 `delivered`。对已经启动的阶段，模型角色什么都做不了。
 

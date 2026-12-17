@@ -1,6 +1,8 @@
 """Command-line tests: main(argv) runs in-process against a temporary record."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -229,21 +231,158 @@ def test_team_cli_documented_entry_point_runs_as_subprocess(tmp_path):
     assert (tmp_path / "tasks").is_dir()
 
 
-def test_team_record_on_old_python_prints_one_line_and_exits_1():
-    # tomllib is blocked, so the message proves the version check runs before that import
-    script = Path(__file__).resolve().parents[2] / "scripts" / "team_record.py"
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+OLD_PYTHON_MESSAGE = (
+    "team_record needs Python 3.11 or newer; run it with the project's .venv python\n"
+)
+MARKER = "TEAM_RECORD_REEXEC"
+OLD = (3, 9, 6, "final", 0)
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+
+def _executable(path: Path, text: str = "#!/bin/sh\nexit 0\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _copy_scripts(repo: Path) -> Path:
+    (repo / "scripts").mkdir(parents=True)
+    for name in ("team_record.py", "team_record_cli.py"):
+        shutil.copy(SCRIPTS / name, repo / "scripts" / name)
+    return repo / "scripts" / "team_record.py"
+
+
+def _fake_venv_python(repo: Path) -> Path:
+    """A stand-in interpreter that shows how it was started, echoes stdin and exits 7."""
+    text = (
+        '#!/bin/sh\nprintf "%s\\n" "marker=$TEAM_RECORD_REEXEC" "cwd=$(pwd -P)" "$@"\ncat\nexit 7\n'
+    )
+    return _executable(repo / ".venv" / "bin" / "python", text)
+
+
+def _clean_env() -> dict:
+    return {key: value for key, value in os.environ.items() if key not in (MARKER, "GIT_DIR")}
+
+
+def _run_as_old_python(script: Path, *args: str, cwd: Path, env: dict, stdin: str = ""):
+    # tomllib is blocked, so reaching the message or the re-run proves both come before it
     code = (
         "import runpy, sys\n"
         "sys.modules['tomllib'] = None\n"
         "sys.version_info = (3, 10, 12, 'final', 0)\n"
         f"runpy.run_path({str(script)!r}, run_name='__main__')\n"
     )
-    argv = [sys.executable, "-I", "-c", code]
-    done = subprocess.run(argv, capture_output=True, text=True, check=False)
-    assert done.returncode == 1
-    assert done.stderr == (
-        "team_record needs Python 3.11 or newer; run it with the project's .venv python\n"
+    argv = [sys.executable, "-I", "-c", code, *args]
+    return subprocess.run(
+        argv,
+        cwd=cwd,
+        env={**_clean_env(), **env},
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
     )
+
+
+def test_team_record_old_python_picks_first_usable_venv(rec, tmp_path):
+    venv = _executable(tmp_path / "main" / ".venv" / "bin" / "python")
+    missing = tmp_path / "gone" / ".venv" / "bin" / "python"
+    candidates = [str(missing), str(venv)]
+    assert rec.python_to_reexec(OLD, {}, sys.executable, candidates) == str(venv)
+
+
+def test_team_record_old_python_without_venv_gets_none(rec, tmp_path):
+    missing = tmp_path / ".venv" / "bin" / "python"
+    plain = tmp_path / "plain" / "python"
+    plain.parent.mkdir()
+    plain.write_text("not executable", encoding="utf-8")
+    assert rec.python_to_reexec(OLD, {}, sys.executable, [str(missing), str(plain)]) is None
+
+
+def test_team_record_old_python_already_rerun_gets_none(rec, tmp_path):
+    venv = _executable(tmp_path / ".venv" / "bin" / "python")
+    assert rec.python_to_reexec(OLD, {MARKER: "1"}, sys.executable, [str(venv)]) is None
+
+
+def test_team_record_old_python_skips_the_running_interpreter(rec, tmp_path):
+    same = tmp_path / "same" / "python"
+    same.parent.mkdir()
+    same.symlink_to(sys.executable)
+    assert rec.python_to_reexec(OLD, {}, sys.executable, [str(same)]) is None
+    venv = _executable(tmp_path / ".venv" / "bin" / "python")
+    assert rec.python_to_reexec(OLD, {}, sys.executable, [str(same), str(venv)]) == str(venv)
+
+
+def test_team_record_new_python_is_never_rerun(rec, tmp_path):
+    venv = _executable(tmp_path / ".venv" / "bin" / "python")
+    assert rec.python_to_reexec((3, 11, 0, "final", 0), {}, sys.executable, [str(venv)]) is None
+
+
+def test_team_record_on_old_python_reruns_with_main_checkout_venv(tmp_path):
+    # GIT_DIR stands in for a worktree: git names another checkout than the script's own
+    subprocess.run(["git", "init", "-q", str(tmp_path / "main")], check=True)
+    _fake_venv_python(tmp_path / "main")
+    script = _copy_scripts(tmp_path / "worktree")
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir()
+    env = {"GIT_DIR": str(tmp_path / "main" / ".git")}
+    done = _run_as_old_python(script, "init", "two words", cwd=cwd, env=env, stdin="from stdin")
+    assert done.returncode == 7, done.stderr
+    expected = ["marker=1", f"cwd={cwd.resolve()}", str(script), "init", "two words"]
+    assert done.stdout.splitlines() == [*expected, "from stdin"]
+
+
+def test_team_record_on_old_python_without_git_uses_its_own_repo_venv(tmp_path):
+    _fake_venv_python(tmp_path / "repo")
+    script = _copy_scripts(tmp_path / "repo")
+    env = {"GIT_DIR": str(tmp_path / "no-repo")}
+    done = _run_as_old_python(script, "board", cwd=tmp_path, env=env)
+    assert done.returncode == 7, done.stderr
+    assert done.stdout.splitlines()[2:] == [str(script), "board"]
+
+
+def test_team_record_on_old_python_without_venv_prints_one_line_and_exits_1(tmp_path):
+    script = _copy_scripts(tmp_path / "repo")
+    env = {"GIT_DIR": str(tmp_path / "no-repo")}
+    done = _run_as_old_python(script, "board", cwd=tmp_path, env=env)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", OLD_PYTHON_MESSAGE)
+
+
+def test_team_record_rerun_that_is_still_old_does_not_loop(tmp_path):
+    _fake_venv_python(tmp_path / "repo")
+    script = _copy_scripts(tmp_path / "repo")
+    env = {"GIT_DIR": str(tmp_path / "no-repo"), MARKER: "1"}
+    done = _run_as_old_python(script, "board", cwd=tmp_path, env=env)
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", OLD_PYTHON_MESSAGE)
+
+
+def _system_python_is_old() -> bool:
+    try:
+        done = subprocess.run(
+            [SYSTEM_PYTHON, "-c", "import sys; print(sys.version_info < (3, 11))"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and done.stdout.strip() == "True"
+
+
+@pytest.mark.skipif(not _system_python_is_old(), reason="no system python older than 3.11")
+def test_team_record_runs_under_a_real_old_system_python(tmp_path):
+    repo = tmp_path / "repo"
+    script = _copy_scripts(repo)
+    _executable(repo / ".venv" / "bin" / "python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    env = {**_clean_env(), "GIT_DIR": str(tmp_path / "no-repo")}
+    argv = [SYSTEM_PYTHON, str(script), "--help"]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "usage:" in done.stdout
 
 
 @pytest.fixture

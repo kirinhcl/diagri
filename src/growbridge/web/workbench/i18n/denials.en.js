@@ -115,7 +115,7 @@ export default {
   "msg.denial.model_no_controls": "Stage and approval controls are not available to this role: {role}.",
   "msg.denial.not_operator": "Only a signed-in operator can do this.",
   "msg.denial.not_operator.action": "Sign in as an operator and try again.",
-  "msg.denial.reauth_required": "This needs a recent sign-in, and your last one is too old.",
+  "msg.denial.reauth_required": "A sign-in covers this for 8 hours, and yours is older.",
   "msg.denial.reauth_required.action": "Enter your password when asked, then repeat the action.",
   "msg.denial.compute_task_unknown": "The compute accounts do not know this task.",
   "msg.denial.compute_task_unknown.action": "Pick the task on the Compute page and try again.",

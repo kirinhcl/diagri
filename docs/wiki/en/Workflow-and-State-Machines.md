@@ -77,11 +77,11 @@ A restart or a recovery number change also sends `running`, `paused` and `manual
 | Transition | Trigger | Who |
 | --- | --- | --- |
 | new → `pending_review` | `submit_run_sheet` creates the stage | operator, workflow identity or model role |
-| stays `pending_review` | `approve` records an approval; a newer run sheet version voids the old one | `approve`: operator with recent re-authentication |
+| stays `pending_review` | `approve` records an approval; a newer run sheet version voids the old one | `approve`: operator with a re-authentication (a login counts for its 8 hours) |
 | `pending_review` → `running` | `start_stage`: valid approval, no safety conflict, no pump interlock, no other live stage on the device | operator or workflow identity |
 | `running` → `paused` | `pause_stage` | operator or observer identity |
 | `running` → `paused` | `DISCONNECT_AFFECTS`, `READINGS_STALE`, `EXTERNAL_CHANGE`, `CLOCK_ANOMALY`, `RESULT_UNKNOWN`, `RULE_PAUSE`, `ALERT_PAUSE` | executor event; `ALERT_PAUSE` comes from the observer |
-| `paused` → `running` | `resume_stage`: valid approval, device control on when the run sheet writes, no interlock, no unsettled action; the device matches the run sheet, or the pause is one that ends by itself and the differences are put back and recorded (see "Automatic resume"). When only the device capabilities outdated the approval, the operator confirms its renewal for the same run sheet (`renew_approval`, recent re-authentication); the renewal is saved with the transition and recorded as the intervention `approval_renewed`. The automatic resume never renews | operator |
+| `paused` → `running` | `resume_stage`: valid approval, device control on when the run sheet writes, no interlock, no unsettled action; the device matches the run sheet, or the pause is one that ends by itself and the differences are put back and recorded (see "Automatic resume"). When only the device capabilities outdated the approval, the operator confirms its renewal for the same run sheet (`renew_approval`, with a re-authentication, which the login covers); the renewal is saved with the transition and recorded as the intervention `approval_renewed`. The automatic resume never renews | operator |
 | `paused` → `running` | `auto_resume`: the pause came from an outage, stale readings, a restart, or a `pump_off_unconfirmed` recovery whose pump-off the read-back and the edge both confirmed, and the conditions held for a stable window | the runtime (`runtime_auto.py`), no operator |
 | `running`, `paused` → `manual` | `takeover` | operator |
 | `manual` → `running` | `handback`: the checks of `resume_stage` first (valid approval or a confirmed renewal as for resume, device control on when the run sheet writes, no interlock, no unsettled action); a refusal, for example `controls_disabled`, leaves the stage `manual`; the differences to the run sheet are listed and can be recorded as an intervention | operator |
@@ -91,7 +91,7 @@ A restart or a recovery number change also sends `running`, `paused` and `manual
 | `running` → `ended` | `END_CONDITION_MET`, then `END_ACTIONS` confirmed | executor event |
 | `paused` → `stopped`, or stays `paused` | `MAX_WAIT_EXPIRED`; the run sheet's `on_expiry` decides | executor event |
 | every state that is not final → `stopped` | `stop_stage`, `abort_round`; from `pending_review` also `revoke_approval` | operator |
-| `running`, `paused` keep their state | `switch_run_sheet`: a new version with new write rights | operator with recent re-authentication |
+| `running`, `paused` keep their state | `switch_run_sheet`: a new version with new write rights | operator with a re-authentication (a login counts for its 8 hours) |
 
 Write rights move with the state. Entering `running` grants a new stage right. `paused` revokes it and keeps the care right. `manual` revokes both and grants a manual right. `recovery_check` revokes all three. `ended` revokes the stage right and keeps the care right until the next stage starts. Each change is a `Plan`: hand the old rights over first, grant the new ones, then save the state and its history row in one transaction (`_apply`, `_commit`). What a right is, is on [Control and safety model](Control-and-Safety-Model.md).
 
@@ -135,7 +135,7 @@ Only part of it is triggered by code today:
 
 There are three kinds of trigger, and they differ in how much they are trusted.
 
-- **An operator command.** The caller's `Actor` comes from a workbench session. `require_operator` in [`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py) refuses every other kind; a model role gets `model_role`. `approve` and `switch_run_sheet` also need a re-authentication within 300 seconds, and the workbench routes ask the same for resume and takeover. Reason: these are the decisions that put the device under a plan.
+- **An operator command.** The caller's `Actor` comes from a workbench session. `require_operator` in [`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py) refuses every other kind; a model role gets `model_role`. `approve` and `switch_run_sheet` also need a re-authentication within `REAUTH_SECONDS` (8 hours), and the workbench routes ask the same for resume and takeover. Reason: these are the decisions that put the device under a plan. A login counts as that re-authentication and a session lasts 8 hours as well, so a logged-in operator is not asked for the password again; once the session ends, the operator logs in again. Pump-off and a handback without renewal never wait for a re-authentication.
 - **An event.** The executor and the observer report a `StageEvent` through `StagePort.report`. An event carries no identity. It is a statement of fact ("the read-back differs"), and the workflow service decides what it means for the current state. An event can pause, end or stop a stage, or hold it for checking. It can never start or resume one.
 - **A model role.** It can file a run-sheet draft, which creates a stage in `pending_review`. The researcher's tools can move a round from `data_verification` to `analysis` and from `analysis` to `delivered`, after checking that the round belongs to the task's project. A model role can do nothing to a stage that has started.
 
