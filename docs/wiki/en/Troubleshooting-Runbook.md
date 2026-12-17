@@ -41,7 +41,7 @@ Event names are the values of `StageEventKind` in [`ports.py`](../../../src/grow
 
 When the system pauses a `running` stage, it revokes the stage write right and voids its queued writes. The stage keeps its care write right, so care rules go on, and protection rules go on. A pause caused by an outage, stale readings or a restart ends by itself once the device has been reachable for a stable window (see "BLE disconnect during a running stage"); every other pause waits for an operator.
 
-To continue, send `POST /wb/stages/STAGE_ID/resume` after a re-authentication. Resume is refused when:
+To continue, send `POST /wb/stages/STAGE_ID/resume`. It needs a re-authentication, which your login covers for its whole 8 hours; after that, log in again. Resume is refused when:
 
 | Code and message | What to do |
 | --- | --- |
@@ -49,7 +49,7 @@ To continue, send `POST /wb/stages/STAGE_ID/resume` after a re-authentication. R
 | `controls_disabled` | Device control is switched off and the run sheet writes. See "Device control switched off". |
 | `state`, `device differs from the run sheet: ...` | Only for a pause that an outage, stale readings or a restart did not cause (for example `external_change` or an operator pause); after an outage, stale readings or a restart, resume puts the channels back and records the intervention `realigned`, also once the pause reached `max_wait_expired`. Take over and hand back: `POST .../takeover`, then `POST .../handback`. The answer lists the differences and the executor then brings the channels back to the run sheet. See [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md). |
 | `interlock` | See "Pump-off unconfirmed". |
-| `approval_invalid` | The approval no longer fits. When only the device capabilities changed (`capabilities_changed` with `renewable` true), resume or hand back the stage and confirm the renewal in the dialog: the same run sheet gets a new approval (password needed recently), and the device change is recorded as the intervention `approval_renewed`. The renewal checks the run sheet under the device and safety configuration as they are now; a card the sheet cites that was superseded or retracted after the start does not hold it back, since past review those findings only inform. For any other reason (run sheet, target, recovery number) a started stage cannot be approved again, and switching its run sheet has **no route**; the only request left for the stage is `stop`. Then choose `redo` with `POST /wb/rounds/ROUND_ID/choice` and file a new run sheet, or abort the round; see [Run a research round](Run-a-Research-Round.md). |
+| `approval_invalid` | The approval no longer fits. When only the device capabilities changed (`capabilities_changed` with `renewable` true), resume or hand back the stage and confirm the renewal in the dialog: the same run sheet gets a new approval (it needs a re-authentication, which your login covers), and the device change is recorded as the intervention `approval_renewed`. The renewal checks the run sheet under the device and safety configuration as they are now; a card the sheet cites that was superseded or retracted after the start does not hold it back, since past review those findings only inform. For any other reason (run sheet, target, recovery number) a started stage cannot be approved again, and switching its run sheet has **no route**; the only request left for the stage is `stop`. Then choose `redo` with `POST /wb/rounds/ROUND_ID/choice` and file a new run sheet, or abort the round; see [Run a research round](Run-a-Research-Round.md). |
 | `not_connected` | The device state cannot be read. Wait for the link. |
 
 A stage paused longer than the run sheet's `max_wait_seconds` gets the event `max_wait_expired`. With `on_expiry = "stop"` in the run sheet it is then `stopped`; otherwise it stays `paused`.
@@ -176,7 +176,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 {"reason": "job 123456 finished on CSC but is no longer listed; outputs lost"}
 ```
 
-It needs a recent re-authentication. The attempt becomes `failed`; if its usage was not charged yet, the whole reservation is charged (the real use is unknown), your name and the reason are stored, and the service tries to cancel the job and remove its directory (what fails is written into the attempt's `error`). Settling twice is refused with `state`. A failed attempt can then be retried by the researcher. If the job's outputs are still on CSC you can instead leave the attempt alone and fix the cause (credentials, network); the tick resumes by itself.
+It needs a re-authentication, which your login covers for its whole 8 hours. The attempt becomes `failed`; if its usage was not charged yet, the whole reservation is charged (the real use is unknown), your name and the reason are stored, and the service tries to cancel the job and remove its directory (what fails is written into the attempt's `error`). Settling twice is refused with `state`. A failed attempt can then be retried by the researcher. If the job's outputs are still on CSC you can instead leave the attempt alone and fix the cause (credentials, network); the tick resumes by itself.
 
 ## Compute outputs too large
 

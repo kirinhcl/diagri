@@ -17,7 +17,7 @@ The reasons behind these rules are on [Control and safety model](Control-and-Saf
 
 ## 1. Re-authenticate
 
-Takeover needs a re-authentication within the last 300 seconds. Login counts. If it was longer ago:
+Takeover needs a re-authentication within the last 8 hours (`REAUTH_SECONDS` in [`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)). Logging in counts, and a login lasts 8 hours as well, so nothing asks for your password again while you are logged in; once the session ends, log in again. A model role is refused takeover whatever it sends (`model_role`), and pump-off and a handback that renews no approval never wait for a re-authentication. Only when a request is refused with `reauth_required` does the console ask for your password, and it then sends:
 
 ```http
 POST /wb/reauth
@@ -25,7 +25,7 @@ POST /wb/reauth
 {"secret": "YOUR_OPERATOR_SECRET"}
 ```
 
-You should get `{"reauth_seconds": 300}`.
+You should get `{"reauth_seconds": 28800}`.
 
 ## 2. Take over
 
@@ -114,7 +114,7 @@ You should get `{"stage": {...}, "differences": [...]}` with the stage in `runni
 
 What the system does ([`workflow/service.py`](../../../src/growbridge/workflow/service.py), `handback`):
 
-1. It makes the checks of a resume first: a valid approval, device control on when the run sheet writes, no pump interlock, no unsettled action. A refusal leaves the stage `manual`, where you can still stop it. When only the device capabilities outdated the approval (refusal `approval_invalid` with `capabilities_changed` and `renewable` true), hand back with `"renew_approval": true`, which needs a recent re-authentication; the console asks in its hand-back dialog. The same run sheet then gets a new approval, and the device change is recorded as the intervention `approval_renewed`, both with the handback.
+1. It makes the checks of a resume first: a valid approval, device control on when the run sheet writes, no pump interlock, no unsettled action. A refusal leaves the stage `manual`, where you can still stop it. When only the device capabilities outdated the approval (refusal `approval_invalid` with `capabilities_changed` and `renewable` true), hand back with `"renew_approval": true`, which needs the re-authentication of step 1 (your login covers it); the console asks in its hand-back dialog. The same run sheet then gets a new approval, and the device change is recorded as the intervention `approval_renewed`, both with the handback.
 2. It reads the device. If the device cannot be read, the request is refused with `not_connected` and the stage keeps its manual right.
 3. It revokes the manual right and grants a new stage write right and care write right.
 4. With `accept_as_intervention` set to `true` and at least one difference, it records the differences as an `accepted` intervention. With `false` nothing more is recorded.
@@ -135,7 +135,7 @@ A refusal has the body `{"detail": {"code": "...", "message": "..."}}`.
 | Code | Why | What to do |
 | --- | --- | --- |
 | `entry` | Irrigation was sent on the overlay entry, the session belongs to the other entry, or the `Origin` or `x-growbridge-ui` header is missing. | Go on site and log in on the LAN address. |
-| `reauth_required` | Takeover without a recent re-authentication. | Step 1, then repeat. |
+| `reauth_required` | Takeover with no re-authentication in the last 8 hours. | Step 1 (or log in again), then repeat. |
 | `state` | The stage is not `running` or `paused` (takeover) or not `manual` (write, irrigation, handback), or it changed while the request ran. | Read the stage, then repeat or take over first. |
 | `approval_invalid` | Handback: the stage has no approval that fits. With `capabilities_changed` and `renewable` true, only the device capabilities changed. | Hand back with `"renew_approval": true` (step 1). Without `renewable` the run sheet has blocking findings or no longer matches its approval: stop the stage, then choose how the round goes on. |
 | `pump_on_forbidden` | `POST /wb/manual/pump` with a level other than 0. | Use `POST /wb/irrigation`. |
@@ -174,7 +174,7 @@ The routes are listed under "Multi-user routes" in [API reference](API-Reference
 
 With several users (`multi_user` on), whoever holds a greenhouse can also set its devices by hand while no round is running there: to prepare the chamber, to check a device for longer than a test, or to water by hand. The "Devices by hand" block sits on the Greenhouses page above "Device test", one for each greenhouse you hold that this installation drives.
 
-1. Press "Take the devices by hand" and enter your password again. This works only on an idle greenhouse: no stage started since its last release, and no device test running or waiting to be settled. While a stage runs, the block links to the stage page instead; press "Take over by hand" there (see [Take over](#2-take-over)) and the block then writes under that takeover.
+1. Press "Take the devices by hand". Your login counts as the re-authentication this needs (see [step 1](#1-re-authenticate)), so no password is asked while you are logged in. This works only on an idle greenhouse: no stage started since its last release, and no device test running or waiting to be settled. While a stage runs, the block links to the stage page instead; press "Take over by hand" there (see [Take over](#2-take-over)) and the block then writes under that takeover.
 2. While you have the devices by hand, the idle settings leave them alone, and no stage and no device test starts in this greenhouse.
 3. Drag the sliders for the light (0 to 100), the exhaust (0 to 100) and the fan (0 to 10). Letting go of a slider sends one write; while a write is on its way, only the latest value waits behind it. Next to each slider is what the controller read back. When `exhaust_min_level` is set, an exhaust level from 1 up to below it is not sent: the panel says the controller runs the exhaust only from that level and asks for 0 (off) or that level or more.
 4. The exhaust and the fan have their own power outlets, O2 and O3. You can switch these two off and on; switching off asks first and reminds you that safety rules cannot run the device while it is off. When one is off, the block says "Power outlet is off" under its device, whatever its level, and keeps warning about it after you hand back, while the block is closed. The light's outlet (O1) switches with the light, O4 powers the pump and O5 is not used: they have no switch here.

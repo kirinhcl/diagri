@@ -70,6 +70,23 @@ test("the sign-in, re-authentication and lock-out reasons shown on screen say pa
   }
 });
 
+// A sign-in counts as the re-authentication for its whole 8 hours (REAUTH_SECONDS in
+// workflow/permissions.py equals the session length): the refusal names that window, not a short
+// one, and the resume and takeover notes promise no password prompt while the sign-in holds.
+test("the re-authentication refusal names the 8-hour sign-in, and resume and takeover ask for no password", () => {
+  const cases = [
+    ["zh", /8 小时/, /刚刚|太久|分钟|300/, /密码/],
+    ["en", /8 hours/, /recent|too old|minute|300/i, /password/i],
+  ];
+  for (const [lang, window, shortWindow, password] of cases) {
+    const parts = messageParts(testCtx({ lang }), "denial", "reauth_required", {});
+    assert.match(parts.text, window, lang);
+    assert.doesNotMatch(`${parts.text} ${parts.action}`, shortWindow, lang);
+    const t = makeT(lang);
+    for (const key of ["stage.resume.note", "stage.takeover.note"]) assert.doesNotMatch(t(key), password, `${key}/${lang}`);
+  }
+});
+
 const CODES = JSON.parse(readFileSync(new URL("./fixtures/message-codes.json", import.meta.url), "utf8"));
 const DEMO = {
   "msg.denial.demo_paused": "阶段现在是{state}，不能再暂停。",
