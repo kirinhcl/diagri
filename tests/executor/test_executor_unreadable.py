@@ -83,18 +83,17 @@ async def test_executor_protection_is_resent_when_its_level_cannot_be_read_back(
 
     await rig.start()
     await rig.tick()
-    await overheat(rig)
+    await overheat(rig)  # the protection write goes out and is confirmed
     sent = len(rig.writes())
     unreadable(rig)
 
-    await rig.pass_time(1)
-    await rig.tick()
-    assert len(rig.writes()) == sent + 1  # re-asserted once
-    for _ in range(20):  # a 1 Hz tick must not write a record per tick
+    resent = []
+    for second in range(1, 66):  # a 1 Hz tick must not write a record per tick
         await rig.pass_time(1)
         await rig.tick()
-    assert len(rig.writes()) == sent + 1
+        if len(rig.writes()) > sent:
+            resent.append(second)
+            sent = len(rig.writes())
 
-    await rig.pass_time(PROTECTION_RESEND_SECONDS)
-    await rig.tick()
-    assert len(rig.writes()) == sent + 2
+    every = int(PROTECTION_RESEND_SECONDS)  # counted from the last protection write
+    assert resent == [every, 2 * every]
