@@ -11,14 +11,77 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-# The system python3 can be older than 3.11, which lacks tomllib: say so in one line.
-if sys.version_info < (3, 11):  # noqa: UP036 - pyproject targets 3.11, the caller may not
-    sys.exit("team_record needs Python 3.11 or newer; run it with the project's .venv python")
+# The system python3 can be older than 3.11, which lacks tomllib. Run as a script, it re-runs
+# itself once with the project's .venv python; failing that it says so in one line.
+# Everything up to the tomllib import must stay valid on Python 3.9.
+MIN_PYTHON = (3, 11)
+OLD_PYTHON_MESSAGE = (
+    "team_record needs Python 3.11 or newer; run it with the project's .venv python"
+)
+REEXEC_MARKER = "TEAM_RECORD_REEXEC"  # set for the re-run, so it never re-runs again
+GIT_TIMEOUT_SECONDS = 10
+
+
+def python_to_reexec(
+    version: Sequence[object], env: Mapping[str, str], current: str, candidates: Iterable[str]
+) -> str | None:
+    """The interpreter to re-run this script with, or None to stop with the version message."""
+    if tuple(version[:2]) >= MIN_PYTHON or env.get(REEXEC_MARKER):
+        return None
+    running = os.path.realpath(current) if current else ""
+    for candidate in candidates:
+        usable = os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+        if usable and os.path.realpath(candidate) != running:
+            return candidate
+    return None
+
+
+def _git_common_dir(cwd: Path) -> Path | None:
+    argv = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+    try:
+        done = subprocess.run(
+            argv,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = done.stdout.strip()
+    return Path(path) if done.returncode == 0 and os.path.isabs(path) else None
+
+
+def venv_python_candidates(script: Path) -> list[str]:
+    """The main checkout's .venv python (git finds it from any worktree), then this repo's own."""
+    common = _git_common_dir(script.parent)
+    roots = ([common.parent] if common is not None else []) + [script.resolve().parents[1]]
+    return list(dict.fromkeys(str(root / ".venv" / "bin" / "python") for root in roots))
+
+
+def _reexec_with_project_python(script: str) -> None:
+    """Become the project's python running the same command; return if none fits."""
+    candidates = venv_python_candidates(Path(script))
+    target = python_to_reexec(sys.version_info, os.environ, sys.executable, candidates)
+    if target is None:
+        return
+    try:
+        os.execve(target, [target, script, *sys.argv[1:]], {**os.environ, REEXEC_MARKER: "1"})
+    except OSError:
+        return
+
+
+if sys.version_info < MIN_PYTHON:  # noqa: UP036 - pyproject targets 3.11, the caller may not
+    if __name__ == "__main__":
+        _reexec_with_project_python(os.path.abspath(__file__))
+    sys.exit(OLD_PYTHON_MESSAGE)
 
 import tomllib  # noqa: E402 - only after the version check above
 
