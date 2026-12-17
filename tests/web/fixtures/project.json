@@ -23,7 +23,22 @@
       "version": 1,
       "created_at": 1794779648.807931,
       "primary_endpoint": "canopy_area_growth",
-      "method": "paired_block"
+      "method": "paired_block",
+      "check": {
+        "event": "protocol_saved",
+        "rulebook_version": 1,
+        "findings": [
+          {
+            "code": "missing_control",
+            "blocking": true,
+            "message": "no control group",
+            "variant": "undefined",
+            "params": { "control": "control" },
+            "rules": ["R-001"]
+          }
+        ],
+        "at": 1794779648.9
+      }
     }
   ],
   "budget": {

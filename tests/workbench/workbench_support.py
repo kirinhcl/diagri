@@ -141,6 +141,7 @@ class Bench:
         check_treatments: bool = False,
         multi_user: bool = False,
         guide_factory=None,
+        rulebook=None,
     ):
         self.tmp_path = tmp_path
         self.flags = {"lan_port": lan_port, "compute_factory": compute_factory}
@@ -157,6 +158,8 @@ class Bench:
             check_treatments=check_treatments,
             catalog=TEST_CATALOG,
         )
+        if rulebook is not None:
+            self.workflow.rulebook = rulebook
         self.archive = Archive(self.db, tmp_path / "archive", self.clock)
         self.alerts = AlertBook(self.db, self.clock, "SIMULATED")  # as serve: the local device
         self.notes = DeviceNotes(self.db, self.clock)

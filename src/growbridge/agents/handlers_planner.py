@@ -87,7 +87,9 @@ def build_planner_tools(deps: Deps) -> list[Tool]:
                 reason="protocol_not_found",
                 params={"protocol_id": data.protocol_id, "project_id": data.project_id},
             )
-        return {"findings": findings_json(check_experimental_design(protocol))}
+        return {
+            "findings": findings_json(check_experimental_design(protocol), deps.workflow.rulebook)
+        }
 
     def sample_size(data: SampleSizeInput) -> dict:
         size = estimate_sample_size(data.effect, data.sd, data.alpha, data.power, data.design)
@@ -104,7 +106,7 @@ def build_planner_tools(deps: Deps) -> list[Tool]:
             *evidence_gate(sheet, deps.archive),
             *evidence_review(sheet, deps.archive, deps.workflow.catalog, protocol),
         )
-        return {"findings": findings_json(findings)}
+        return {"findings": findings_json(findings, deps.workflow.rulebook)}
 
     def save_draft(data: DraftInput) -> dict:
         return submit_draft(deps, ROLE, data)

@@ -182,6 +182,8 @@ class Finding(Model):
     # what the console builds its text from; message stays as the English wording for API clients
     variant: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
+    # ids of the rulebook rules that ask for this check
+    rules: tuple[str, ...] = ()
 
 
 class RawSample(Model):

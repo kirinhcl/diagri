@@ -8,6 +8,7 @@ import { answerLost, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
 import { approveBody, availableActions, heldByEntry, sheetCheck } from "../stage-rules.js";
 import { confirmAction } from "../ui/dialog.js";
 import { h } from "../ui/dom.js";
+import { ruleLine } from "../ui/rules.js";
 import { advancedJson } from "../ui/field-forms.js";
 import { confirmOrCancel, errorLines, formControls, simpleForm } from "../ui/forms.js";
 import { messageParts, messageView } from "../messages.js";
@@ -175,7 +176,15 @@ function howToFix(ctx, parts) {
   return h("p", { class: "finding-fix", text: `${ctx.t("stage.review.howToFix")} ${actions.join(" ")}` });
 }
 
-export function findingsList(ctx, findings) {
+// The rules behind a group's findings, each once; nothing when none of its items names a rule.
+function rulesBlock(ctx, book, group) {
+  if (!book) return null;
+  const ids = [...new Set(group.items.flatMap((item) => item.rules || []))];
+  if (!ids.length) return null;
+  return h("div", { class: "finding-rules" }, h("p", { text: ctx.t("stage.review.rules") }), h("ul", { class: "rule-list" }, ids.map((id) => ruleLine(ctx, book, id))));
+}
+
+export function findingsList(ctx, findings, book = null) {
   const groups = groupFindings(findings);
   if (!groups.length) return note(ctx.t("stage.review.noFindings"));
   const pillClass = (blocking) => ["pill", blocking ? "pill-onsite" : "pill-waiting"];
@@ -192,6 +201,7 @@ export function findingsList(ctx, findings) {
       ),
       howToFix(ctx, parts),
       h("ul", { class: "finding-items" }, parts.map((p) => h("li", { class: "finding-text", text: p.text }))),
+      rulesBlock(ctx, book, group),
       techDetails(ctx.t, groupDetails(ctx, group, parts)),
     );
   };

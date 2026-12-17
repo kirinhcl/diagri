@@ -158,9 +158,9 @@ def test_operator_creates_a_project_a_protocol_and_a_round(bench, operator):
     project_id = created.json()["project_id"]
 
     saved = bench.post(operator, "/wb/protocols", {"protocol": protocol_json(project_id)})
-    assert saved.status_code == 200
+    assert saved.status_code == 200 and saved.json()["protocol_id"] == "protocol-1"
     expected = make_protocol(project_id=project_id, stages=("vegetative",))
-    assert saved.json() == {"protocol_id": "protocol-1", "version": 1, "digest": expected.digest()}
+    assert (saved.json()["version"], saved.json()["digest"]) == (1, expected.digest())
 
     body = {"project_id": project_id, "protocol_id": "protocol-1"}
     made = bench.post(operator, "/wb/rounds", body)

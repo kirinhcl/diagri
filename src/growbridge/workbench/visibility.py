@@ -8,10 +8,10 @@ checks each rule's routes with two operators. A new read route needs an entry an
 - device: the lock holder of the local greenhouse, or of the greenhouse named (and
   administrators).
 - alerts, inbox, compute: filtered item by item.
-- public: every signed-in operator (evidence cards are literature, and the device's capabilities
-  are the hardware's fixed ranges the forms check against: neither is anyone's data). The catalog
-  is public too; it hides a proposal's guide session and project from all but its proposer and
-  administrators.
+- public: every signed-in operator (evidence cards are literature, the device's capabilities
+  are the hardware's fixed ranges the forms check against, and the design rulebook is a fixed
+  published text: none is anyone's data). The catalog is public too; it hides a proposal's guide
+  session and project from all but its proposer and administrators.
 - self: the caller's own session and locks. admin: administrators only.
 
 A model role token reaches only ``/wb/me`` and the stage, experiment-variables, receipt and alert
@@ -43,6 +43,7 @@ READ_RULES: dict[str, str] = {
     "/wb/projects/{project_id}/conversation": "project",
     "/wb/protocols/{protocol_id}/analysis": "project",
     "/wb/receipts/{request_id:path}": "receipt",
+    "/wb/rulebook": "public",
     "/wb/rounds/{round_id}": "round",
     "/wb/rounds/{round_id}/report": "round",
     "/wb/rounds/{round_id}/export": "round",

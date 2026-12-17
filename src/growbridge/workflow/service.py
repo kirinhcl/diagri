@@ -50,6 +50,7 @@ from growbridge.workflow.auto_resume import (
     pause_cause,
     pause_gap_seconds,
 )
+from growbridge.workflow.design_checks import DesignCheckRecorder, DesignCheckStore
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
@@ -124,7 +125,7 @@ log = logging.getLogger(__name__)
 Choice = Literal["redo", "next", "verify", "abort"]
 
 
-class WorkflowService(StageRecovery):
+class WorkflowService(StageRecovery, DesignCheckRecorder):
     """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``."""
 
     def __init__(
@@ -147,6 +148,7 @@ class WorkflowService(StageRecovery):
         self.check_treatments = check_treatments
         self.on_intervention = on_intervention  # hands each recorded intervention on, once saved
         self.store = WorkflowStore(db)
+        self.checks = DesignCheckStore(db)  # which rulebook checked each design (append-only)
         self.base_catalog = catalog or packaged_catalog()
         self.catalog_proposals = CatalogProposals(db, clock)
         merge = merged_catalog(self.base_catalog, self.catalog_proposals.confirmed_entries())
@@ -207,7 +209,7 @@ class WorkflowService(StageRecovery):
                 raise denials.protocol_variables_invalid(protocol.id, protocol.version, problems)
             if problems := taxon_problems(protocol.crop_taxon, protocol.cultivar):
                 raise denials.protocol_crop_taxon_invalid(protocol.id, protocol.version, problems)
-            self.store.put_protocol(protocol, self.clock.now())
+            self._put_protocol_checked(protocol)
             return protocol
         if saved.digest() != protocol.digest():
             raise denials.protocol_version_exists(protocol.id, protocol.version)
@@ -260,6 +262,7 @@ class WorkflowService(StageRecovery):
                 self._replace_run_sheet(rnd, stage, run_sheet)
             if rnd.state is RoundState.DESIGNING:
                 self.store.update_round(round_id, state=RoundState.STAGE_REVIEW)
+            self._record_check("run_sheet_submitted", run_sheet, findings)
         return findings
 
     def _check_experiment_owner(self, sheet: RunSheet) -> None:
@@ -357,14 +360,11 @@ class WorkflowService(StageRecovery):
         sheet = self._sheet(stage)
         if expected_digest is not None and expected_digest != sheet.digest():
             raise denials.run_sheet_changed_since_review(stage_id, expected_digest, sheet.digest())
-        blocking = [f for f in self._findings(sheet, stage.round_id) if f.blocking]
-        if blocking:
-            message = "the run sheet has blocking findings"
-            raise denials.approval_blocking_findings(stage_id, message, len(blocking))
+        found = self._approval_findings(sheet, stage_id, stage.round_id)  # blocking: refused
         approval = self._approval_for(sheet, actor, now)
         with self.db.transaction():
             self.store.void_approvals(stage_id, now)
-            self.store.add_approval(approval)
+            self._add_approval_checked(approval, sheet, found)
             self.store.update_stage(stage, recovery_number=approval.recovery_number)
         return approval
 
