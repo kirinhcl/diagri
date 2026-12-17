@@ -487,7 +487,7 @@ def test_team_guard_main_exit_codes(guard, capsys):
   - 对账：`inventory` 的每一项都建任务或更新任务；`merged_prs` 里的任务转 `merged`（需要部署的再转 `awaiting-deploy`）。
   - 派活：先 `check-claims`、`decisions-for`；用 Agent 工具，`subagent_type` 是角色名，开发代理 `isolation: "worktree"`、`run_in_background: true`，同时最多 3 个；派活说明列出任务文件全文、相关决定、划定路径、做完标准。
   - 审查：改动路径落在 `src/growbridge/control/`、`src/growbridge/executor/`、`src/growbridge/workflow/` 下时，再派 `team-safety-reviewer`；两轮不过转 `blocked`。
-  - 合并：`gh pr checks N` 四项全过、审查通过的仍是最终 diff，才 `gh pr merge N --merge --delete-branch`；一次一个；被应用安全检查拦下的操作记进报告，等负责人下次"开工"重做。
+  - 合并：`gh pr checks N` 四项全过、审查通过的仍是最终 diff，才 `gh pr merge N --merge --delete-branch`；一次一个；被应用安全检查拦下的操作记进报告的 `## 等开工重做`，等负责人下次"开工"重做；无人值守的班次照常派活，但从不自己重做被拦下的操作。唯一的例外是代理 worktree 被拒（EnterWorktree 需要人批准）：不手工建 worktree，也不不加隔离地派活，`set-state <T> blocked`，本班可经第 4 步 (c) 再试一次；第二次仍被拒就留在 `blocked`，写进 `## 等开工重做`（`<T>: dispatch <subagent_type> with isolation "worktree"`）；被拒的修改轮把编号的审查意见简短写进 `blocked` 说明和那一条，重试或重做时放进派活说明。
   - 给负责人：只限 spec §4 三类；中文大白话、附建议答案；先看 `asks.md` 今天是否已经发过，发过就只写进报告；用 ToolSearch 找 `PushNotification`，有就推送。负责人在会话里回答时，原话和日期记进 `asks.md`。
   - 收班：`board`、`validate`（有问题写进报告）、报告写到 `shifts/<班次 id>.md`（开头是给负责人的中文摘要：做完了什么 / 等你的 / 下一步）、`git -C <root> add -A && git -C <root> commit`、`git -C <root> push`、`lock release`。
   - 负责人说"开工"且 `asks.md` 里有等部署的事：按 `deploy.md` 走。
