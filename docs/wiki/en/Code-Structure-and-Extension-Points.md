@@ -51,12 +51,12 @@ Four top-level modules hold the services together:
 
 ## The dependency rule
 
-A service imports the protocols in `ports.py` and the models in `archive/models.py`. It does not import another service's class. `runtime.py`, with `runtime_agents.py` and `runtime_backup.py`, is where the concrete classes are named and each service is handed its collaborators. This is what lets a test give the workflow service a `FakeControl`, or the executor a `FakeClock`, without starting anything else. The reasons behind the split are on [Design decisions](Design-Decisions.md).
+The rule: a service imports the protocols in `ports.py` and the models in `archive/models.py`, and not another service's class. `runtime.py`, with the `runtime_*.py` modules split out of it (such as `runtime_agents.py`, `runtime_backup.py` and `runtime_access.py`), is where the services are built and each is handed its collaborators. This is what lets a test give the workflow service a `FakeControl`, or the executor a `FakeClock`, without starting anything else. The reasons behind the split are on [Design decisions](Design-Decisions.md). The code departs from the rule in many places; all of them are listed below.
 
 ```mermaid
 flowchart TD
     cli["cli.py<br/>growbridge command"]
-    runtime["runtime.py<br/>wiring and tick loop"]
+    runtime["runtime.py and runtime_*.py<br/>wiring and tick loop"]
     subgraph services["DiAGRI services"]
         workflow["workflow/"]
         control["control/"]
@@ -67,7 +67,7 @@ flowchart TD
         archive["archive/"]
         compute["compute/"]
     end
-    libs["planning/ and research/<br/>pure checks and analysis"]
+    libs["planning/ and research/<br/>checks and analysis"]
     contracts["ports.py and archive/models.py<br/>protocols and shared models"]
     bridge["service.py and store.py<br/>the bridge"]
     cli --> runtime
@@ -75,28 +75,68 @@ flowchart TD
     runtime --> libs
     services --> contracts
     libs --> contracts
-    workbench -.-> workflow
-    agents -.-> workflow
-    agents -.-> libs
+    workflow -.-> control
+    workflow -.-> observer
+    workflow -.-> libs
+    workflow -.-> bridge
+    observer -.-> control
+    observer -.-> archive
+    observer -.-> workflow
+    observer -.-> libs
+    executor -.-> observer
     control -.-> bridge
     control -.-> libs
     archive -.-> bridge
+    archive -.-> agents
+    libs -.-> archive
+    libs -.-> agents
+    agents -.-> workflow
+    agents -.-> observer
+    agents -.-> archive
+    agents -.-> compute
+    agents -.-> libs
+    workbench -.-> workflow
+    workbench -.-> observer
+    workbench -.-> archive
+    workbench -.-> compute
+    workbench -.-> control
+    workbench -.-> agents
+    workbench -.-> libs
 ```
 
-Solid arrows are imports the rule allows. Dotted arrows are the departures listed below.
+Solid arrows are imports the rule allows. Dotted arrows are the departures listed below; one arrow stands for all the departures from one package into another. An arrow into `archive/` stands for its modules other than the contracts and the shared infrastructure, such as `store.py` with `Archive`. The diagram leaves out `sim/`, and the packages that the table names but this page does not describe: `vocab/`, `literature/`, `guide/` and `export/`.
 
-Besides the two contract modules, every package may import the shared infrastructure: `archive/clock.py`, `archive/db.py`, `archive/ids.py`, `workflow/states.py` (which imports nothing from the package) and `config.py`.
+Besides the two contract modules, every package may import the shared infrastructure: `archive/clock.py`, `archive/db.py`, `archive/ids.py`, `workflow/states.py` (which imports nothing from the package), `config.py`, `outlets.py` (an outlet's on/off and a light's power read from a raw sample; it imports nothing from `growbridge`), and `codes.py` with `denial_codes.py` (the message codes, which `ports.py` itself imports).
 
-Checked with grep on the working tree, `executor/`, `observer/`, `compute/`, `planning/`, `research/` and `workflow/` follow the rule exactly. The other packages depart from it in these places:
+Checked with grep on the working tree, only `compute/` follows the rule exactly. The other packages depart from it in these places:
 
 | Where | What it imports | Why it is there |
 | --- | --- | --- |
-| [`workbench/api.py`](../../../src/growbridge/workbench/api.py), [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py), [`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) | `WorkflowService`, `TaskBoard`, `Archive`, `AlertBook`, `ComputeService` (in `reads.py`), and `require_operator` from `workflow/permissions.py` | The workbench is handed the real services and names their classes in its type annotations. `rounds.py` types the call budget with a protocol of its own, so `workbench/` imports nothing from `agents/`. |
-| [`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | `TaskBoard` | The dispatcher's task board parameter is typed with the class. |
-| [`control/service.py`](../../../src/growbridge/control/service.py), [`control/device.py`](../../../src/growbridge/control/device.py), [`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py) | `Bridge`, `BridgeError` from `service.py` (`pump_guard.py` imports `Bridge` only) | The control service wraps the bridge; the pump guard arms the edge's pump-off through it. No other DiAGRI package imports it. |
+| [`workflow/service.py`](../../../src/growbridge/workflow/service.py) | Checks from `planning/` (`evidence_validity.py`, `measurement_tasks.py`, `treatment.py`, `validate.py`, `writes.py`), and from `vocab/` the catalog with `check_protocol`, `taxon_problems`, `CatalogDesk` and `CatalogProposals` | The workflow service runs the planning checks on a run sheet when it is submitted, approved and started, checks a new protocol's variables and crop against the catalog, and builds the catalog, with its confirmed proposals, that those checks read. |
+| [`workflow/device_test.py`](../../../src/growbridge/workflow/device_test.py) | `BridgeError` from `service.py`; `refusals` from `control/refusals.py` and `changed_nothing` from `control/device.py` | When the link fails while a device test snapshots its channel, the bridge's error becomes the control package's `no_live_link` refusal and nothing is written. `changed_nothing` tells whether the test write certainly left the device as it was. |
+| [`workflow/hand_control.py`](../../../src/growbridge/workflow/hand_control.py) | `switchable` from `control/outlet_roles.py`, `not_switchable` from `control/rights.py` | A switch by hand asks the control package which outlets may be switched, and refuses the others with its refusal. |
+| [`workflow/access.py`](../../../src/growbridge/workflow/access.py), [`workflow/naming.py`](../../../src/growbridge/workflow/naming.py) | `Alert` from `observer/alerts.py`; `TEXT_LANGUAGE` from `research/notes.py` | The access rules decide which alerts an operator sees. Names fall back to the language of the plain-text fields. |
+| [`observer/service.py`](../../../src/growbridge/observer/service.py) | `ControlService` from `control/service.py`, `Archive` from `archive/store.py` | `build_observer` takes the real control service and archive. It hands the control service's readings to the observer, and its safety configuration, its light outlet and the archive to the observer's watches. |
+| [`observer/frozen_watch.py`](../../../src/growbridge/observer/frozen_watch.py), [`observer/light_watch.py`](../../../src/growbridge/observer/light_watch.py), [`observer/stage_checks.py`](../../../src/growbridge/observer/stage_checks.py) | `Archive` from `archive/store.py`; `stage_checks.py` also `outside_window` from `archive/snapshot.py`, and `manual_tasks` and `window.py` from `planning/` | The watches work on the archive directly: frozen periods and sensor history, light history, task records and measurements. The stage checks reuse the planning package's task schedule and data window. |
+| [`observer/episodes.py`](../../../src/growbridge/observer/episodes.py) | `FINISHED_STATES` from `workflow/store.py` | An episode of a finished stage ends when the stage did. |
+| [`executor/watchdog.py`](../../../src/growbridge/executor/watchdog.py) | `AlertHook` and `Severity` from `observer/alerts.py` | The unexpected-pump watchdog raises its alerts through a hook the runtime sets, typed with the observer's types. |
+| [`planning/evidence_validity.py`](../../../src/growbridge/planning/evidence_validity.py) | `Archive` from `archive/store.py`, and `archive/evidence_book.py`, `evidence_ledger.py` and `evidence_status.py` | Next to its pure checks, the module has wrappers that read the cited cards, their statuses and their origins from the archive. |
+| `planning/` (`evidence_validity.py`, `measurement_tasks.py`, `requirements.py`, `treatment.py`, `validate.py`) | `Catalog`, with `packaged_catalog` and `Variable`, from `vocab/` | The checks look variables up in the variable catalog. |
+| [`research/round_cards.py`](../../../src/growbridge/research/round_cards.py) | `load_report` and `report_snapshots` from `agents/memory_rounds.py`, `MemorySources` from `agents/memory_sources.py`, `EvidenceOrigin` from `archive/evidence_ledger.py`, and `Catalog` and `checked_card` from `vocab/` | Turning a delivered round's report into an evidence card reads the report and the snapshots it rests on through the agents' round-memory functions, and checks the card against the catalog. |
+| [`research/stats.py`](../../../src/growbridge/research/stats.py), [`research/holdout.py`](../../../src/growbridge/research/holdout.py) | `unit_of` from `planning/treatment.py` (in `stats.py`); `Catalog` and `packaged_catalog` from `vocab/` | The statistics find the allocation a measured position belongs to with the planning function. Both modules look variables up in the catalog. |
+| [`control/service.py`](../../../src/growbridge/control/service.py), [`control/device.py`](../../../src/growbridge/control/device.py), [`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py) | `Bridge`, `BridgeError` from `service.py` (`pump_guard.py` imports `Bridge` only) | The control service wraps the bridge; the pump guard arms the edge's pump-off through it. |
 | [`control/refusals.py`](../../../src/growbridge/control/refusals.py) | `protection_sensor_findings` from [`planning/validate.py`](../../../src/growbridge/planning/validate.py) | Approving a safety configuration reuses the run-sheet check of each protection rule's sensor and unit instead of keeping a second copy. |
 | [`archive/source.py`](../../../src/growbridge/archive/source.py) | `Store` from `store.py` | The adapter that reads the bridge's sample history into the archive. |
-| `agents/handlers_*.py` | Functions and result types from `planning/` and `research/`, and the `archive/snapshot.py` module | The tool handlers call the pure checks and the analysis library directly. |
+| [`archive/datacopy.py`](../../../src/growbridge/archive/datacopy.py) | `TRACE_DIR` from `agents/trace.py`, `SOURCES_DIR` from `literature/store.py` | A copy of the data directory leaves out the model traces and the shared source store, and takes their directory names from the packages that own them. |
+| [`archive/snapshot.py`](../../../src/growbridge/archive/snapshot.py) | `Catalog` and `packaged_catalog` from `vocab/` | A frozen snapshot records the catalog entries of the variables it holds. |
+| `agents/handlers_*.py` | Functions and result types from `planning/` and `research/`; `archive/snapshot.py` and `archive/evidence_relations.py`; `compute/refusals.py`; two alert kinds from `observer/stage_checks.py`, and `observer/episodes.py`; `literature/` and `vocab/` | The tool handlers call the checks, the analysis library, the literature search and the catalog directly. The auditor's findings use the stage checks' alert kinds. |
+| [`agents/context.py`](../../../src/growbridge/agents/context.py), `agents/memory*.py`, [`agents/evidence_query.py`](../../../src/growbridge/agents/evidence_query.py), `agents/literature_*.py` | `TaskBoard`, `listing.py`, `naming.py` and `denials.py` from `workflow/`; `allocated` and `protocol_variables` from `planning/`; `episodes.py` from `observer/`; `Archive` and the evidence modules from `archive/`; `TEXT_LANGUAGE` from `research/notes.py`; `literature/quotes.py`, `literature/store.py` and `vocab/` | A role's context and memory are put together from the task board, the project listing, the observer's episodes and the closed rounds. The evidence query reads cards with their status from the archive. The literature role's cards are checked against the archived source text and the catalog, and the end of a literature task is summarised from the archive. |
+| [`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | `TaskBoard` from `workflow/tasks.py`, `Archive` from `archive/store.py`, `copy_data_dir` from `archive/datacopy.py`, `TEXT_LANGUAGE` from `research/notes.py` | The dispatcher's task board and archive parameters are typed with their classes. When the trace settings ask for it, it copies the data directory next to a run's trace before the run. |
+| [`workbench/api.py`](../../../src/growbridge/workbench/api.py), [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py), [`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) and most other `workbench/` modules | From `workflow/`: `service.py` (`WorkflowService`), `tasks.py` (`TaskBoard`), `store.py`, `access.py`, `locks.py`, `device_test.py`, `hand_control.py`, `permissions.py` (`require_operator`), `listing.py`, `naming.py` and the denial modules. From `archive/`: `store.py` (`Archive`), `readings.py` and the evidence modules. `alerts.py` (`AlertBook`) and `device_notes.py` from `observer/`; `service.py` (`ComputeService`) from `compute/`; `conversation.py` and `budget.py` from `agents/`; `outlet_roles.py` from `control/` | The workbench is handed the real services and names their classes in its type annotations. `rounds.py` types the call budget with a protocol of its own, but imports the `BudgetUsage` that the protocol returns. |
+| The same `workbench/` modules | From `planning/`: `design.py`, `evidence_validity.py`, `manual_tasks.py`, `measurement_tasks.py`. From `research/`: `analysis.py`, `holdout.py`, `notes.py`, `preregistration.py`, `round_cards.py`. `guide/`, `export/`, `literature/store.py` and `vocab/`. The top-level `irrigation_run.py` and `jsonsafe.py` | The routes call the checks and these libraries directly: the guided setup's routes use `guide/`, the export routes and the console's export state use `export/`, and the evidence and catalog routes use `literature/` and `vocab/`. A person's "start watering" goes through `irrigation_run.py`, the same path as the automatic run, and `jsonsafe.py` makes answers safe to write as JSON. |
+| `sim/` ([`control.py`](../../../src/growbridge/sim/control.py), [`compute.py`](../../../src/growbridge/sim/compute.py), [`llm.py`](../../../src/growbridge/sim/llm.py), [`device.py`](../../../src/growbridge/sim/device.py)) | `snapshot_digest` from `control/snapshots.py`, the backend's job and error types from `compute/backend.py`, `ModelReply` and `ToolCall` from `agents/llm.py`; `encode` from `protocol.py` and `NoEdgeGuard` from `transport.py` | The simulators stand in for the control service, a compute backend, the model client and the BLE link. They take the real code's digest, types and GGS framing, so that what they return has the real form. |
+
+Of the packages, only `control/` and `workflow/device_test.py` import from the bridge's `service.py`, only `archive/source.py` imports its `store.py`, and only `sim/device.py` imports `protocol.py` and `transport.py`.
 
 The tool handlers also receive the real services through `Deps` in [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py), whose fields are typed `Any`. A grep on imports therefore does not show everything they use. To check a package yourself:
 
