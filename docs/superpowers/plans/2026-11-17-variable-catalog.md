@@ -21,7 +21,7 @@
 
 ## Global Constraints
 
-- **Branch and worktree.** Work on branch `feat/variable-catalog` in a new worktree, `/Users/chenghao/Downloads/spiderfarmer-growbridge-vocab`, cut from `origin/main` (d7d479a or later). The main checkout is shared with another session that switches branches, so never edit files or run tests there.
+- **Branch and worktree.** Work on branch `feat/variable-catalog` in a new worktree, `../spiderfarmer-growbridge-vocab` next to the main checkout, cut from `origin/main` (d7d479a or later). The main checkout is shared with another session that switches branches, so never edit files or run tests there.
 - **Running tests.** Run them from the worktree with `PYTHONPATH=src .venv/bin/python -m pytest -q -p no:cacheprovider`. This follows the other worktrees: `.venv` links to the main checkout's venv, whose editable install points elsewhere. Run console tests with `node --test tests/web/*.test.mjs`.
 - **No new dependencies.** Read TOML with stdlib `tomllib`. Add no YAML, RDF or UCUM library.
 - **Never use `Field(exclude_if=...)`**, because pyproject allows `pydantic>=2,<3`. To leave an empty field out of a dump, use `model_serializer(mode="wrap")`, as `ManualTask._without_unset_seconds` does (`archive/models.py:278-285`).
@@ -94,7 +94,7 @@
 - [ ] **Step 1: Create the worktree and commit the docs**
 
 ```bash
-cd /Users/chenghao/Downloads/spiderfarmer-growbridge
+cd <main checkout>
 git fetch origin main
 git worktree add -b feat/variable-catalog ../spiderfarmer-growbridge-vocab origin/main
 cp docs/superpowers/specs/2026-11-17-variable-catalog-design.md ../spiderfarmer-growbridge-vocab/docs/superpowers/specs/

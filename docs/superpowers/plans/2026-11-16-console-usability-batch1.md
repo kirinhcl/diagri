@@ -64,7 +64,7 @@
 
 ## 准备（控制台负责人在派 Task 1 之前自己做，不派子代理）
 
-`<scratchpad>` 指本会话的临时目录 `/private/tmp/claude-1618820129/-Users-chenghao-Downloads-diagri/7aef49f1-45c9-4f52-92af-a0e7405f7e16/scratchpad`；它不在仓库里，任务的子代理不需要读它。
+`<scratchpad>` 指本会话的临时目录（session scratchpad）；它不在仓库里，任务的子代理不需要读它。
 
 数据：2026-11-15 实跑的数据目录 `<scratchpad>/run/data`（模拟设备，含报告）。口令在 `<scratchpad>/run/.secret`，**只通过环境变量传，绝不打印**。
 

@@ -327,7 +327,7 @@
 
 **抽查范围：** 33 条原始 High 全部打开代码核对；另核对 11 条存疑的 Medium。共 **44 条**。
 结果：**确认 38 条，调整 6 条，丢弃 0 条。**
-核实在 `/Users/chenghao/Downloads/spiderfarmer-growbridge-auditor/src/growbridge/` 下进行；"客户端"指 `web/workbench/`。
+核实在审计用 worktree 的 `src/growbridge/` 下进行；"客户端"指 `web/workbench/`。
 
 ### 5.1 调整的 6 条
 
