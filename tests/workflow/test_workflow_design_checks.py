@@ -100,3 +100,25 @@ def test_a_failing_record_leaves_no_protocol_version(world, monkeypatch):
     with pytest.raises(RuntimeError):
         world.svc.save_protocol(make_protocol(project_id=project), world.op)
     assert world.svc.store.protocol(PROTOCOL_ID, 1) is None
+
+
+def boom(check):
+    raise RuntimeError("disk full")
+
+
+async def test_a_failing_record_leaves_no_submitted_stage(world, monkeypatch):
+    await world.design()
+    monkeypatch.setattr(world.svc.checks, "record", boom)
+    with pytest.raises(RuntimeError):
+        world.svc.submit_run_sheet(world.round_id, world.sheet(), world.op)
+    assert world.svc.store.find_stage("stage-1") is None
+    assert world.round_state() == "designing"
+
+
+async def test_a_failing_record_leaves_no_approval(world, monkeypatch):
+    await world.pending()
+    monkeypatch.setattr(world.svc.checks, "record", boom)
+    with pytest.raises(RuntimeError):
+        world.svc.approve("stage-1", world.op)
+    assert world.svc.approvals("stage-1") == ()
+    assert world.svc.stage("stage-1").state.value == "pending_review"
