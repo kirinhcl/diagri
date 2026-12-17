@@ -24,7 +24,7 @@ from test_workbench_rounds import designed, set_budget
 from test_workbench_stages import act, running
 from workbench_support import SECRET, Bench, default_compute
 
-from growbridge.archive.models import Budget, ResearchTask
+from growbridge.archive.models import Budget, Channel, ResearchTask, RightKind
 from growbridge.ports import Denied
 from growbridge.workflow import permissions
 from growbridge.workflow.states import TaskState
@@ -117,10 +117,23 @@ def no_secret_reset(bench: Bench, _state) -> bool:
     return all(event["action"] != "reset_secret" for event in bench.operators.events())
 
 
+def no_operator_right_nor_write(bench: Bench) -> bool:
+    """No HAND or MANUAL right was granted and nothing was sent to the device."""
+    control = bench.control
+    granted = control.granted(RightKind.HAND) + control.granted(RightKind.MANUAL)
+    return granted == [] and control.submitted == [] and control.irrigated == []
+
+
+def still_running(bench: Bench, _state) -> bool:
+    return bench.state() == "running" and no_operator_right_nor_write(bench)
+
+
+def panel_closed(bench: Bench, _state) -> bool:
+    return bench.hand.open_session("SIMULATED") is None and no_operator_right_nor_write(bench)
+
+
 GUARDED = {
-    "stage takeover": Guarded(
-        running, lambda b, c, _: act(b, c, "takeover"), lambda b, _: b.state() == "running"
-    ),
+    "stage takeover": Guarded(running, lambda b, c, _: act(b, c, "takeover"), still_running),
     "stage resume": Guarded(
         paused, lambda b, c, _: act(b, c, "resume"), lambda b, _: b.state() == "paused"
     ),
@@ -178,10 +191,7 @@ GUARDED = {
         multi_user=True,
     ),
     "device panel take": Guarded(
-        outlets_held,
-        lambda b, c, _: b.post(c, f"{BASE}/hand"),
-        lambda b, _: b.hand.open_session("SIMULATED") is None,
-        multi_user=True,
+        outlets_held, lambda b, c, _: b.post(c, f"{BASE}/hand"), panel_closed, multi_user=True
     ),
     "admin add operator": Guarded(
         nothing,
@@ -268,24 +278,79 @@ def test_a_guarded_route_asks_again_once_the_window_is_tightened(benches, monkey
     assert case.untouched(bench, state)
 
 
-# A request that never asks for a re-authentication, and the check that it took effect. Others
-# of this kind are tested beside their routes (stop and pause, round choices, reads).
+@dataclass(frozen=True)
+class NeverWaits:
+    """A request that never asks for a re-authentication: what must exist first (made while the
+    login still counts), the request itself, and the check that it took effect."""
+
+    arrange: Callable[[Bench, TestClient], Any]
+    send: Callable[[Bench, TestClient], Any]
+    done: Callable[[Bench], bool]
+    multi_user: bool = False
+
+
+PUMP_OFF_ID = "hand-pump-off-001"
+
+
+def panel_taken(bench: Bench, client: TestClient) -> None:
+    outlets_held(bench, client)
+    assert bench.post(client, f"{BASE}/hand").status_code == 200
+
+
+def taken_over(bench: Bench, client: TestClient) -> None:
+    running(bench, client)
+    assert act(bench, client, "takeover").status_code == 200
+
+
+def pumped_off(bench: Bench) -> bool:
+    sent = [(r.request_id, r.channel, r.level) for r in bench.control.submitted]
+    return sent == [(PUMP_OFF_ID, Channel.PUMP, 0)]
+
+
+def panel_handed_back(bench: Bench) -> bool:
+    session_ended = bench.hand.open_session("SIMULATED") is None
+    return session_ended and bench.control.live(RightKind.HAND) == []
+
+
+def stage_handed_back(bench: Bench) -> bool:
+    return bench.state() == "running" and bench.control.live(RightKind.MANUAL) == []
+
+
+# Requests that never ask for a re-authentication; stopping water and handing the devices back
+# must never wait for one. Others of this kind are tested beside their routes (stop and pause,
+# round choices, reads).
 NEVER_WAITS = {
-    "evidence card entry": (
+    "evidence card entry": NeverWaits(
+        nothing,
         lambda b, c: enter(b, c),
         lambda b: len(b.archive.evidence_entries()) == 1,
+    ),
+    "pump off": NeverWaits(
+        panel_taken,
+        lambda b, c: b.post(c, f"{BASE}/devices/pump/off", {"request_id": PUMP_OFF_ID}),
+        pumped_off,
+        multi_user=True,
+    ),
+    "device panel hand-back": NeverWaits(
+        panel_taken, lambda b, c: b.post(c, f"{BASE}/hand/back"), panel_handed_back, multi_user=True
+    ),
+    "stage handback": NeverWaits(
+        taken_over,
+        lambda b, c: act(b, c, "handback", body={"accept_as_intervention": False}),
+        stage_handed_back,
     ),
 }
 
 
-@pytest.mark.parametrize(("send", "done"), NEVER_WAITS.values(), ids=NEVER_WAITS.keys())
-def test_a_route_that_never_asks_answers_under_a_tightened_window(benches, monkeypatch, send, done):
-    bench = benches(False)
+@pytest.mark.parametrize("case", NEVER_WAITS.values(), ids=NEVER_WAITS.keys())
+def test_a_route_that_never_asks_answers_under_a_tightened_window(benches, monkeypatch, case):
+    bench = benches(case.multi_user)
     client = signed_in(bench, "alice")
+    case.arrange(bench, client)
     monkeypatch.setattr(permissions, "REAUTH_SECONDS", TIGHTENED)
     bench.clock.advance(TIGHTENED + 1)  # the login is older than the window
 
-    response = send(bench, client)
+    response = case.send(bench, client)
 
     assert response.status_code == 200, response.text
-    assert done(bench)
+    assert case.done(bench)
