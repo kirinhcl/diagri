@@ -65,7 +65,7 @@
 
 ### Task 0: 清理并提交拆分部署代码
 
-在工作树 `.claude/worktrees/split-deployment` 里做，分支 `feat/split-deployment`，从 `origin/main` 开出。源文件在 `/Users/chenghao/Downloads/diagri_project/diagri_main`（下文称 MAIN）。
+在工作树 `.claude/worktrees/split-deployment` 里做，分支 `feat/split-deployment`，从 `origin/main` 开出。源文件在主 checkout 里（下文称 MAIN）。
 
 **Files:**
 - Create（从 MAIN 复制）：`src/growbridge/remote_ble.py`、`scripts/bootstrap_split.py`、`scripts/deploy_split.py`、`tests/test_split_deployment.py`、`tests/transport/test_transport_ssh.py`、`deploy/SPLIT-DEPLOYMENT.zh-CN.md`
