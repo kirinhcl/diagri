@@ -3,7 +3,8 @@
 import pytest
 
 from growbridge.archive.models import Channel, Condition, RuleAction
-from growbridge.sim.fixtures import humidity_rule
+from growbridge.ports import StageEventKind
+from growbridge.sim.fixtures import humidity_rule, make_safety
 
 
 def humid_light(**overrides):
@@ -228,3 +229,204 @@ async def test_protected_channels_lists_active_protection(rig):
     await overheat(rig)
 
     assert rig.engine.protected_channels() == frozenset({Channel.LIGHT})
+
+
+# --- re-sending a level the device does not confirm ---------------------------------------------
+
+
+def offs(rig, since: int = 0) -> int:
+    """How many light-off writes went out after the first ``since`` writes."""
+    return rig.written()[since:].count(("light", 0))
+
+
+async def each_second(rig, seconds: int) -> list[int]:
+    """Tick once a second; the seconds, counted from now, in which the light was written off."""
+    sent = []
+    for second in range(1, seconds + 1):
+        before = len(rig.written())
+        await rig.pass_time(1)
+        await rig.tick()
+        if offs(rig, before):
+            sent.append(second)
+    return sent
+
+
+def quick_overheat():
+    """The overheat protection, acting on the first reading above 35 C."""
+    rule = make_safety().rules[0].model_copy(update={"duration_seconds": 0})
+    return make_safety(rules=(rule,))
+
+
+async def test_executor_protection_whose_readback_keeps_failing_is_resent_every_30_seconds(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.ignore_keys = {"light"}  # answered, never applied: every read-back shows 60
+    before = len(rig.written())
+    await overheat(rig)
+    assert offs(rig, before) == 1  # the first protection write is not held back
+
+    assert await each_second(rig, 95) == [30, 60, 90]
+
+
+async def test_executor_protection_with_an_unknown_result_is_resent_every_30_seconds(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.lose_replies = True  # applied, never answered: every result is unknown
+    before = len(rig.written())
+    await overheat(rig)
+    assert offs(rig, before) == 1
+
+    assert await each_second(rig, 65) == [30, 60]
+
+
+@pytest.mark.parametrize("paused", [False, True])  # paused: no stage change cuts it short
+async def test_executor_protection_correction_that_does_not_take_is_resent_every_30_seconds(
+    rig, paused
+):
+    await rig.start()
+    await rig.tick()
+    if paused:
+        await rig.svc.pause_stage("stage-1", rig.op, "test")
+    await overheat(rig)  # confirmed off
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+    rig.sim.ignore_keys = {"light"}  # and held there: the correction never takes
+
+    # the change is corrected in the next tick; the unconfirmed correction is then re-sent
+    assert await each_second(rig, 65) == [1, 31, 61]
+
+
+async def test_executor_protection_corrects_a_changed_level_at_once_after_a_confirmed_resend(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.ignore_keys = {"light"}
+    await overheat(rig)
+    rig.sim.ignore_keys = set()  # the device takes writes again
+    assert await each_second(rig, 30) == [30]  # this re-send is confirmed
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+
+    assert await each_second(rig, 1) == [1]
+    assert await light(rig) == 0
+
+
+async def test_executor_protection_first_write_of_a_new_trip_is_not_held_back(rig):
+    await rig.start(safety=quick_overheat())
+    await rig.tick()
+    rig.sim.ignore_keys = {"light"}
+    trips = []
+    for temp in (40, 25, 40):  # trips, releases, trips again within two seconds
+        rig.sim.set_sensor("temp", temp)
+        trips.append(await each_second(rig, 1))
+
+    assert trips == [[1], [], [1]]
+
+
+async def test_executor_protection_two_levels_on_one_channel_are_each_sent_every_30_seconds(rig):
+    off = quick_overheat().rules[0]
+    dimmed = RuleAction(channel=Channel.LIGHT, level=20)
+    dim = off.model_copy(update={"id": "dim", "action": dimmed})
+    await rig.start(safety=make_safety(rules=(off, dim)))
+    await rig.tick()
+    rig.sim.set_sensor("temp", 40)  # both trip; each write is confirmed, then undone by the other
+    sent = {0: [], 20: []}
+    for second in range(1, 66):
+        before = len(rig.written())
+        await rig.pass_time(1)
+        await rig.tick()
+        for _, level in rig.written()[before:]:
+            sent[level].append(second)
+
+    assert sent == {0: [1, 31, 61], 20: [1, 31, 61]}
+
+
+async def test_executor_protection_write_that_never_left_the_host_is_retried_at_once(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.set_sensor("temp", 40)
+    await rig.pass_time(1)
+    await rig.tick()
+    original, failed = rig.bridge.configuration, []
+
+    async def fails_once():
+        if not failed:
+            failed.append(True)
+            raise ConnectionError("configuration read failed")
+        return await original()
+
+    rig.bridge.configuration = fails_once
+    await rig.pass_time(31)
+    await rig.tick()  # the trip: the write is built from the configuration, so it is not sent
+    assert failed and await light(rig) == 60
+
+    assert await each_second(rig, 1) == [1]
+    assert await light(rig) == 0
+
+
+async def test_executor_protection_write_that_never_leaves_the_host_is_bounded_too(rig):
+    await rig.start()
+    await rig.tick()
+
+    async def offline():
+        raise ConnectionError("configuration read failed")
+
+    rig.bridge.configuration = offline  # no write can be built, so none is ever sent
+    rig.sim.set_sensor("temp", 40)
+    attempts = []
+    for second in range(70):
+        await rig.pass_time(1)
+        report = await rig.tick()
+        if any(":protect:" in request for request in report.writes):  # one ledger record each
+            attempts.append(second)
+
+    # the trip at 30 s, two immediate retries, then once per 30 s
+    assert attempts == [30, 31, 32, 62]
+
+
+@pytest.mark.parametrize("change", ["pause", "takeover"])
+async def test_executor_protection_corrects_a_change_at_once_after_a_stage_change(rig, change):
+    await rig.start()
+    await rig.tick()
+    await overheat(rig)  # confirmed off; the stage change below comes within 30 s of it
+    if change == "pause":
+        await rig.svc.pause_stage("stage-1", rig.op, "test")
+        rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)  # on the panel
+    else:
+        await rig.svc.takeover("stage-1", rig.op)
+        await rig.manual_write(Channel.LIGHT, 60)
+    assert await light(rig) == 60
+
+    assert await each_second(rig, 1) == [1]
+    assert await light(rig) == 0
+
+
+async def test_executor_protection_corrects_at_once_once_a_later_read_shows_the_level(rig):
+    await rig.start()
+    await rig.tick()
+    await rig.svc.pause_stage("stage-1", rig.op, "test")  # no stage events while it plays out
+    await overheat(rig)  # confirmed off
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+    rig.sim.ignore_keys = {"light"}
+    assert await each_second(rig, 1) == [1]  # corrected at once; the correction does not take
+    rig.sim.external_change("device", "light", mOnOff=0, mLevel=0)  # back off by itself
+    assert await each_second(rig, 2) == []  # a read shows the level again
+    rig.sim.ignore_keys = set()
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+
+    assert await each_second(rig, 1) == [1]
+    assert await light(rig) == 0
+
+
+async def test_executor_protection_level_read_after_a_stage_change_is_watched_for_changes(rig):
+    await rig.start(stages=("vegetative", "flowering"))
+    await rig.tick()
+    await overheat(rig)  # confirmed off
+    await rig.start_next_stage("stage-2", experiment_id="experiment-stage-1")
+    assert await each_second(rig, 1) == []  # a read shows the level: nothing to write
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+    rig.sim.ignore_keys = {"light"}  # the correction does not take
+
+    await rig.pass_time(1)
+    report = await rig.tick()
+
+    # reported at once, as when the level had been written in this stage
+    assert StageEventKind.EXTERNAL_CHANGE in report.reported
+    assert rig.state("stage-2") == "paused"
