@@ -79,7 +79,7 @@ A write counts only when the device shows it. After sending, `DeviceIO.write` in
 
 A level the controller would not hold is never sent. With `exhaust_min_level` set (the SF-GGS-PS5 needs 25), a write that sets the exhaust from 1 up to below it is refused with `scope` (reason `level_below_minimum`) before anything is sent: the AC5 would run the blower at its minimum, the read-back would fail and the stage would pause. 0 (off) is always allowed. The run-sheet check blocks such a level before approval (`level_below_minimum`), the planner and the forms are told, and startup refuses such an idle level. A device-test restore writes the controller's own block back and is not held to it. A safety set with such a rule is not approved (`safety_below_minimum`), and one approved before the minimum was stated raises the critical alert `safety_below_minimum` until a corrected set is in force. Design: [`docs/superpowers/specs/2026-12-07-exhaust-minimum-design.md`](../../superpowers/specs/2026-12-07-exhaust-minimum-design.md).
 
-The rule for `unknown` is: **check the device, never resend.**
+The rule for `unknown` is: **check the device, never resend.** The one exception is a level a protection rule holds: it is sent again, at most every 30 seconds (see **Holding a level** under [Protection rules outlive the stage right](#protection-rules-outlive-the-stage-right)).
 
 - Writes under a stage or manual right are refused with `unsettled` while an unknown action is open.
 - The executor reports `RESULT_UNKNOWN`, and a running stage is paused.
@@ -141,7 +141,14 @@ It is still bound by the other checks: enabled controls, the registered host, th
 
 **What approval checks.** `approve_safety` refuses a configuration that names a sensor the device does not report, in a protection rule or a frozen-reading threshold (`safety_unknown_sensors`), or that has a protection rule reading its sensor in another unit than the device reports it in (`safety_unit_mismatch`). Such a rule would never get a reading it can use, so it would never act. It is the run-sheet check's own test, which otherwise runs only when a run sheet is checked against the configuration. A rule that sets a channel below the controller's minimum is refused as well (`safety_below_minimum`). A configuration stored before these checks still loads and protects.
 
-**Holding a level.** While a rule's trigger holds, the executor verifies in every tick that the device shows the protective level. The first write of each trip goes out at once. If the device had shown the protective level and a later successful read shows another one, the executor writes again at once. Every other re-send waits: when a write's read-back fails or its result is unknown, or the state cannot be read, the level is not confirmed, and the executor sends it again at most once per `PROTECTION_RESEND_SECONDS` (30 seconds) per channel, counted from the last write of that level. The limit keeps a one-second tick from putting a record in the ledger and a write on the BLE link every second.
+**Holding a level.** While a rule's trigger holds, the executor verifies in every tick that the device shows the protective level. The limit `PROTECTION_RESEND_SECONDS` (30 seconds) applies per channel and level, counted from the last write of that level:
+
+- The first write of a trip goes out at once. The exception: while another active rule holds the same level on the same channel, the two share the limit, so a write of that level less than 30 seconds earlier still counts.
+- Once the device has shown the level (the write's read-back, or a later read), the executor reads it in every tick, also after a pause, takeover, resume, handback or the next stage, and writes again at once when a successful read shows another level. After such a change, a read that shows the level counts as confirmed for the new stage, as a write would.
+- A write that never left the host (`not_sent`, for example because the configuration read before it failed) is tried again at once, up to `MAX_FAILED_WRITES` (3) attempts in a row.
+- Every other re-send waits: when a write's read-back fails or its result is unknown, or the state cannot be read, the level is not confirmed, and the executor sends it again at most once per 30 seconds.
+
+The limit keeps a one-second tick from putting a record in the ledger and a write on the BLE link every second.
 
 **Limits.** After a recovery number change there is no protection until the safety configuration is approved again. Without a BLE link nothing can be written, so a risk that must be covered while offline needs the AC5's own limits or separate hardware. A protection rule on a channel that the run sheet leaves to the device is a conflict, and the stage cannot start (`safety_conflict`). The code restricts a protection right to its listed values; that those values lower the risk is what the operator confirms when approving the configuration.
 

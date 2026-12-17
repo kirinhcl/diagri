@@ -56,11 +56,14 @@ DEFAULT_MAX_GAP_SECONDS = 120.0  # continuity limit for protection when no stage
 RETRYABLE = (ActionState.FAILED, ActionState.VOID)
 MAX_FAILED_WRITES = 3  # consecutive failed readbacks per channel before the executor gives up
 # A protection level the device has not shown since it was last written (its read-back failed or
-# is unknown, or the state cannot be read) is re-sent at most this often per channel, counted
-# from that write. It is the length of the shortest protection window (validity 20 s, duration
-# 30 s): re-asserting once per window keeps the protection effective while a 1 Hz tick adds at
-# most 120 records an hour.
+# is unknown, or the state cannot be read) is re-sent at most this often per channel and level,
+# counted from that write. It is the length of the shortest protection window (validity 20 s,
+# duration 30 s): re-asserting once per window keeps the protection effective while a 1 Hz tick
+# adds at most 120 records an hour for such a level. A level the device has shown is corrected
+# at once whenever a read shows another one, and an attempt that never left the host is retried
+# at once, up to MAX_FAILED_WRITES attempts in a row.
 PROTECTION_RESEND_SECONDS = 30.0
+NOT_SENT = "not_sent"  # the error code of a write that never left the host
 SKIPPED_FOR_CARE = (StageState.RUNNING, StageState.MANUAL)
 TRANSPORT_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
 
@@ -89,6 +92,16 @@ class _Sent(NamedTuple):
 
     at: float  # monotonic time it was sent
     shown: bool  # the device has shown the level since: that write's read-back or a later read
+    unsent: int = 0  # attempts in a row, ending with this one, that never left the host
+
+
+def _sent(record: ActionRecord, level: int, last: _Sent | None, mono: float) -> _Sent:
+    """What a protection write left behind: confirmed or not, and whether it left the host."""
+    shown = record.state is ActionState.CONFIRMED and record.confirmed_level == level
+    unsent = 0
+    if record.error_code == NOT_SENT:
+        unsent = 1 + (0 if last is None else last.unsent)
+    return _Sent(at=mono, shown=shown, unsent=unsent)
 
 
 class _Tick:
@@ -317,30 +330,39 @@ class ExecutorEngine:
         decision: Decision,
         mono: float,
     ) -> None:
-        """Keep the device at the rule's level. The first write goes out at once, and so does a
-        correction when a successful read shows another level after the device had shown this
-        one. Any other re-send (read-back failed or unknown, state unreadable) waits
-        ``PROTECTION_RESEND_SECONDS`` from the last write of the level on the channel."""
+        """Keep the device at the rule's level. The first write goes out at once. Once the device
+        has shown the level, it is read in every tick, across stage changes too, and a
+        successful read showing another level is corrected at once. An attempt that never left
+        the host is retried at once, up to ``MAX_FAILED_WRITES`` in a row. Any other re-send
+        (read-back failed or unknown, state unreadable) waits ``PROTECTION_RESEND_SECONDS`` from
+        the last write of the level on the channel."""
         action = decision.action
         assert action is not None
-        key = (action.channel, action.level)
+        channel, key = action.channel, (action.channel, action.level)
         last = self._resent.get(key)
-        verified = await self._verified(action)
+        shown = last is not None and last.shown
+        known = shown or self._applied.get(channel) == action.level  # worth reading back
+        verified = await self._verified(action) if known else False
         if verified:
-            if last is not None and not last.shown:
+            if self._applied.get(channel) != action.level:  # after a stage change: confirmed
+                self._applied = {**self._applied, channel: action.level}
+            if last is not None and not shown:
                 self._resent = {**self._resent, key: last._replace(shown=True)}
             return
-        changed = verified is False and self._applied.get(action.channel) == action.level
         if last is not None and mono - last.at < PROTECTION_RESEND_SECONDS:
-            if not (changed and last.shown):
+            changed = verified is False and shown  # a successful read shows another level
+            if not changed and not 0 < last.unsent < MAX_FAILED_WRITES:
                 return
         since = decision.state.since if decision.state.since is not None else mono
         slot = str(int(since * 1000))
         cause = f"protect:{rule_id}"
         record = await self._write(tick, stage, right, "protection", action, cause, slot)
-        if record is not None:
-            shown = record.state is ActionState.CONFIRMED and record.confirmed_level == action.level
-            self._resent = {**self._resent, key: _Sent(at=mono, shown=shown)}
+        if record is None:
+            return
+        # this write moves the channel off its other protection levels: seeing one of them gone
+        # is then no outside change to correct at once
+        moved = {k: v._replace(shown=False) for k, v in self._resent.items() if k[0] is channel}
+        self._resent = {**self._resent, **moved, key: _sent(record, action.level, last, mono)}
 
     def _protecting(self) -> dict[Channel, str]:
         """Each channel an active protection rule holds, with that rule's id. Timed schedules,
@@ -361,8 +383,6 @@ class ExecutorEngine:
     async def _verified(self, action: RuleAction) -> bool | None:
         """Does the device show the level now? ``None`` when the state cannot be read: that is
         not a confirmation, so the caller re-asserts the level (rate limited)."""
-        if self._applied.get(action.channel) != action.level:
-            return False
         try:
             return not await self.control.differences({action.channel: action.level})
         except Denied:
