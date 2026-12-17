@@ -1,5 +1,6 @@
 """Command-line tests: main(argv) runs in-process against a temporary record."""
 
+import ast
 import json
 import os
 import shutil
@@ -266,13 +267,15 @@ def _clean_env() -> dict:
     return {key: value for key, value in os.environ.items() if key not in (MARKER, "GIT_DIR")}
 
 
-def _run_as_old_python(script: Path, *args: str, cwd: Path, env: dict, stdin: str = ""):
+def _run_as_old_python(
+    script: Path, *args: str, cwd: Path, env: dict, stdin: str = "", run_name: str = "__main__"
+):
     # tomllib is blocked, so reaching the message or the re-run proves both come before it
     code = (
         "import runpy, sys\n"
         "sys.modules['tomllib'] = None\n"
         "sys.version_info = (3, 10, 12, 'final', 0)\n"
-        f"runpy.run_path({str(script)!r}, run_name='__main__')\n"
+        f"runpy.run_path({str(script)!r}, run_name={run_name!r})\n"
     )
     argv = [sys.executable, "-I", "-c", code, *args]
     return subprocess.run(
@@ -326,6 +329,9 @@ def test_team_record_on_old_python_reruns_with_main_checkout_venv(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path / "main")], check=True)
     _fake_venv_python(tmp_path / "main")
     script = _copy_scripts(tmp_path / "worktree")
+    # the worktree's own venv comes second: picking it first would print "decoy" and exit 9
+    decoy = "#!/bin/sh\necho decoy\nexit 9\n"
+    _executable(tmp_path / "worktree" / ".venv" / "bin" / "python", decoy)
     cwd = tmp_path / "elsewhere"
     cwd.mkdir()
     env = {"GIT_DIR": str(tmp_path / "main" / ".git")}
@@ -359,6 +365,38 @@ def test_team_record_rerun_that_is_still_old_does_not_loop(tmp_path):
     assert (done.returncode, done.stdout, done.stderr) == (1, "", OLD_PYTHON_MESSAGE)
 
 
+def test_team_record_imported_on_old_python_never_reruns(tmp_path):
+    # a venv is there to re-run with, yet only a direct script run may replace the process
+    _fake_venv_python(tmp_path / "repo")
+    script = _copy_scripts(tmp_path / "repo")
+    env = {"GIT_DIR": str(tmp_path / "no-repo")}
+    done = _run_as_old_python(script, "board", cwd=tmp_path, env=env, run_name="team_record")
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", OLD_PYTHON_MESSAGE)
+
+
+def test_team_record_new_enough_run_drops_the_marker_for_its_commands(tmp_path):
+    # a re-run that passed the version check must not stop a later old-python run re-running
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    seen = tmp_path / "seen"
+    fake_gh = '#!/bin/sh\nprintf "%s" "marker=$TEAM_RECORD_REEXEC" > "$SEEN_FILE"\necho "[]"\n'
+    _executable(tmp_path / "bin" / "gh", fake_gh)
+    path = f"{tmp_path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    env = {**_clean_env(), MARKER: "1", "SEEN_FILE": str(seen), "PATH": path}
+    root = tmp_path / "team"
+    argv = [sys.executable, str(SCRIPTS / "team_record.py"), "--root", str(root), "inventory"]
+    argv += ["--repo", str(repo)]
+    done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert seen.read_text(encoding="utf-8") == "marker="
+
+
+def test_team_record_whole_file_parses_as_python_3_9():
+    # an old interpreter compiles every line before it can reach the version check
+    source = (SCRIPTS / "team_record.py").read_text(encoding="utf-8")
+    ast.parse(source, filename="team_record.py", feature_version=(3, 9))
+
+
 def _system_python_is_old() -> bool:
     try:
         done = subprocess.run(
@@ -373,8 +411,10 @@ def _system_python_is_old() -> bool:
     return done.returncode == 0 and done.stdout.strip() == "True"
 
 
-@pytest.mark.skipif(not _system_python_is_old(), reason="no system python older than 3.11")
 def test_team_record_runs_under_a_real_old_system_python(tmp_path):
+    # probed here, not in a skipif, so collecting the tests never starts the system python
+    if not _system_python_is_old():
+        pytest.skip("no system python older than 3.11")
     repo = tmp_path / "repo"
     script = _copy_scripts(repo)
     _executable(repo / ".venv" / "bin" / "python", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
