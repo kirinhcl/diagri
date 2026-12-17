@@ -17,6 +17,7 @@ afterEach(() => {
 const NOW = 100_000;
 const row = (fields) => ({ task_id: "water", kind: "irrigation", seconds: 5, status: "open", record: null, due_at: NOW, ...fields });
 const body = (fields = {}) => ({ now: NOW, early_seconds: 3600, stage_state: "running", occurrences: [], ...fields });
+const LAN = "lan"; // the on-site entry, the only one that may start a planned irrigation
 
 test("rows are listed newest first and at most a day ahead", () => {
   const rows = [row({ due_at: NOW - 10 }), row({ due_at: NOW + 10 }), row({ due_at: NOW + AHEAD_SECONDS + 1 })];
@@ -24,24 +25,46 @@ test("rows are listed newest first and at most a day ahead", () => {
 });
 
 test("a planned irrigation can be started only while the stage runs and it is not done", () => {
-  assert.deepEqual(rowActions(row(), body()), { record: true, irrigate: true });
-  assert.deepEqual(rowActions(row({ status: "done" }), body()), { record: true, irrigate: false });
-  assert.deepEqual(rowActions(row(), body({ stage_state: "paused" })), { record: true, irrigate: false });
-  assert.deepEqual(rowActions(row({ seconds: null }), body()), { record: true, irrigate: false });
-  assert.deepEqual(rowActions(row({ kind: "photo", seconds: null }), body()), { record: true, irrigate: false });
+  assert.deepEqual(rowActions(row(), body(), LAN), { record: true, irrigate: true });
+  assert.deepEqual(rowActions(row({ status: "done" }), body(), LAN), { record: true, irrigate: false });
+  assert.deepEqual(rowActions(row(), body({ stage_state: "paused" }), LAN), { record: true, irrigate: false });
+  assert.deepEqual(rowActions(row({ seconds: null }), body(), LAN), { record: true, irrigate: false });
+  assert.deepEqual(rowActions(row({ kind: "photo", seconds: null }), body(), LAN), { record: true, irrigate: false });
 });
 
 test("a planned irrigation is offered only while it is upcoming or open", () => {
   // the server runs the pump once per occurrence and never after its deadline ("missed")
   for (const status of ["missed", "skipped", "late"]) {
-    assert.equal(rowActions(row({ status }), body()).irrigate, false, status);
+    assert.equal(rowActions(row({ status }), body(), LAN).irrigate, false, status);
   }
-  assert.equal(rowActions(row({ status: "upcoming", due_at: NOW + 60 }), body()).irrigate, true);
+  assert.equal(rowActions(row({ status: "upcoming", due_at: NOW + 60 }), body(), LAN).irrigate, true);
+});
+
+test("a planned irrigation is offered on the on-site entry only", () => {
+  // the server refuses the planned run off-site, so the remote entry gets no button and no confirmation
+  assert.deepEqual(rowActions(row(), body(), LAN), { record: true, irrigate: true });
+  assert.deepEqual(rowActions(row(), body(), "overlay"), { record: true, irrigate: false });
+  assert.deepEqual(rowActions(row(), body(), undefined), { record: true, irrigate: false });
+  const buttons = (entry) => {
+    const base = testCtx({ lang: "zh", now: NOW });
+    const ctx = { ...base, me: { ...base.me, entry }, notify: () => {} };
+    const element = tasksView({ ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} }, body({ occurrences: [row({ seconds: 600 })] }));
+    return elements(element, "button");
+  };
+  const labels = (entry) => buttons(entry).map((b) => b.textContent);
+  assert.ok(labels(LAN).includes("立即浇水（10 分钟）"), labels(LAN).join(", "));
+  for (const entry of ["overlay", undefined]) {
+    assert.ok(!labels(entry).some((label) => label.includes("立即浇水")), labels(entry).join(", "));
+    // the row can still be recorded, and recording is now its first choice
+    const done = buttons(entry).find((b) => b.textContent === "标记完成");
+    assert.ok(done, labels(entry).join(", "));
+    assert.match(done.getAttribute("class"), /button-primary/);
+  }
 });
 
 test("a task more than an hour away cannot be recorded yet", () => {
-  assert.deepEqual(rowActions(row({ due_at: NOW + 3601 }), body()), { record: false, irrigate: false });
-  assert.deepEqual(rowActions(row({ due_at: NOW + 3600 }), body()).record, true);
+  assert.deepEqual(rowActions(row({ due_at: NOW + 3601 }), body(), LAN), { record: false, irrigate: false });
+  assert.deepEqual(rowActions(row({ due_at: NOW + 3600 }), body(), LAN).record, true);
 });
 
 test("the notice after a planned run says whether it was done, partial or not recorded", () => {
@@ -283,7 +306,7 @@ test("a record the system did not run shows 'not run' and why, and no run button
   assert.match(text, /未执行/);
   assert.doesNotMatch(text, /link_down/);
   assert.match(visibleTextIncludingDetails(element), /link_down/);
-  assert.equal(rowActions(missed, body()).irrigate, false);
+  assert.equal(rowActions(missed, body(), LAN).irrigate, false);
   assert.ok(!elements(element, "button").some((b) => b.textContent.includes("立即浇水")), text);
   assertNoLeaks(element);
 });
@@ -295,10 +318,10 @@ test("a not-run row offers the water button while its deadline allows, and not a
   const late = NOW - 3 * 3600;
   const open = row({ status: "not_run", record, make_up_allowed: true, due_at: late, deadline_at: NOW + 86400, seconds: 600 });
   const past = row({ status: "not_run", record, make_up_allowed: false, due_at: late, deadline_at: late + 7200, seconds: 600 });
-  assert.equal(rowActions(open, body()).irrigate, true);
-  assert.equal(rowActions({ ...open, deadline_at: NOW }, body()).irrigate, true);
-  assert.equal(rowActions(past, body()).irrigate, false);
-  assert.equal(rowActions(open, body({ stage_state: "paused" })).irrigate, false);
+  assert.equal(rowActions(open, body(), LAN).irrigate, true);
+  assert.equal(rowActions({ ...open, deadline_at: NOW }, body(), LAN).irrigate, true);
+  assert.equal(rowActions(past, body(), LAN).irrigate, false);
+  assert.equal(rowActions(open, body({ stage_state: "paused" }), LAN).irrigate, false);
   const ctx = { ...testCtx({ lang: "zh", now: NOW }), notify: () => {} };
   const env = { ctx, stage: { stage_id: "stage-1" }, onChanged: async () => {} };
   const buttons = (rows) => elements(tasksView(env, body({ occurrences: rows })), "button").map((b) => b.textContent);
