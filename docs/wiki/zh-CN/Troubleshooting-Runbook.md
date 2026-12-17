@@ -41,7 +41,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 
 系统把一个 `running` 的阶段暂停时，会撤销阶段写入权，并作废它名下排队的写入。阶段保留养护写入权，所以养护规则继续执行，保护规则也继续执行。因断网、读数过期或重启而暂停的阶段，在设备连续可达一个稳定窗口之后会自己恢复（见“阶段执行中 BLE 断连”）；其他暂停都等操作员。
 
-要继续，先重新认证，再发 `POST /wb/stages/STAGE_ID/resume`。下列情况下续跑会被拒绝：
+要继续，发 `POST /wb/stages/STAGE_ID/resume`。它需要重新认证，登录后整整 8 小时内都算；过了就重新登录。下列情况下续跑会被拒绝：
 
 | 拒绝码与提示 | 怎么办 |
 | --- | --- |
@@ -49,7 +49,7 @@ sqlite3 -readonly /absolute/path/to/data_dir/workflow.sqlite3 \
 | `controls_disabled` | 设备控制已关闭，而运行单要写设备。见“设备控制关闭”。 |
 | `state`，`device differs from the run sheet: ...` | 只出现在不是断网、读数过期或重启引起的暂停上（例如 `external_change`、操作员暂停）；断网、读数过期或重启之后，续跑会把通道改回去，并记录干预 `realigned`，暂停到了 `max_wait_expired` 之后也一样。先接管再交还：`POST .../takeover`，然后 `POST .../handback`。响应会列出差异，之后执行 Agent 把各通道调回运行单的设定。见[人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md)。 |
 | `interlock` | 见“关泵未确认”。 |
-| `approval_invalid` | 审批已经对不上了。如果只是设备能力变了（`capabilities_changed`，`renewable` 为真），恢复或交还这个阶段，在确认框里确认续批即可：同一份运行单会记一条新批准（需要最近输入过密码），设备变化记为干预 `approval_renewed`。续批按设备和安全配置现在的样子检查运行单；阶段开始后才被取代或撤回的证据卡不挡续批，因为过了审阅，这类发现只作提示。其他原因（运行单、目标、recovery 编号变了）时，已开始的阶段不能重新审批，切换运行单又**无路由**，能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
+| `approval_invalid` | 审批已经对不上了。如果只是设备能力变了（`capabilities_changed`，`renewable` 为真），恢复或交还这个阶段，在确认框里确认续批即可：同一份运行单会记一条新批准（需要重新认证，登录期间都算），设备变化记为干预 `approval_renewed`。续批按设备和安全配置现在的样子检查运行单；阶段开始后才被取代或撤回的证据卡不挡续批，因为过了审阅，这类发现只作提示。其他原因（运行单、目标、recovery 编号变了）时，已开始的阶段不能重新审批，切换运行单又**无路由**，能对这个阶段发的请求只剩 `stop`。之后用 `POST /wb/rounds/ROUND_ID/choice` 选 `redo` 并提交新的运行单，或者中止轮次，见[运行一轮研究](Run-a-Research-Round.md)。 |
 | `not_connected` | 读不到设备状态。等连接恢复。 |
 
 阶段暂停的时间超过运行单的 `max_wait_seconds`，会收到事件 `max_wait_expired`。运行单里 `on_expiry = "stop"` 时阶段变成 `stopped`，否则保持 `paused`。
@@ -176,7 +176,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 {"reason": "作业 123456 已在 CSC 上结束但不再被列出，产物丢失"}
 ```
 
-需要近期重新认证。尝试变成 `failed`；如果它的用量还没计账，就按全额预留计账（真实用量未知），记下你的名字和原因，服务还会尽力取消作业并删除它的目录（失败的步骤写进这次尝试的 `error`）。重复结算会被以 `state` 拒绝。之后研究 Agent 可以重试这次失败的尝试。如果作业的产物还在 CSC 上，也可以不动这次尝试，先排除原因（凭据、网络），tick 会自己恢复。
+需要重新认证，登录后整整 8 小时内都算。尝试变成 `failed`；如果它的用量还没计账，就按全额预留计账（真实用量未知），记下你的名字和原因，服务还会尽力取消作业并删除它的目录（失败的步骤写进这次尝试的 `error`）。重复结算会被以 `state` 拒绝。之后研究 Agent 可以重试这次失败的尝试。如果作业的产物还在 CSC 上，也可以不动这次尝试，先排除原因（凭据、网络），tick 会自己恢复。
 
 ## 计算产物过大
 
