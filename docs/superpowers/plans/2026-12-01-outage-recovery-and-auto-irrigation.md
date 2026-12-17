@@ -85,7 +85,7 @@
 - [ ] **Step 2：写失败测试**（`tests/test_split_deployment.py`）：
   - `test_deploy_requires_explicit_hosts`：缺 `--pi`、`--server` 或 `--admin` 时，`deploy_split` 的参数解析抛 `SystemExit`，代码 2。
   - `test_bootstrap_uses_the_given_admin`：传 `--admin alice` 时，创建的管理员是 `alice`。
-  - `test_split_files_name_no_private_hosts`：在上面 6 个文件和两个 Configuration-Reference 页面里，正则 `10\.235\.|192\.168\.|/Users/|8d1c312afa|\bchenghao\b|\blu@` 零命中。
+  - `test_split_files_name_no_private_hosts`：在上面 6 个文件和两个 Configuration-Reference 页面里，私有地址段、家目录路径、私有网络标识、所有者的用户名和 SSH 用户前缀都零命中。
 - [ ] **Step 3：** 运行 `.venv/bin/pytest -q tests/test_split_deployment.py`，三个新测试应失败。
 - [ ] **Step 4：清理。**
   - `deploy_split.py`：去掉 `--pi`、`--server` 的默认值；新增必填的 `--admin` 并传给 bootstrap；用法说明改成 `<pi-user>@<pi-host>`、`<server-user>@<server-host>`；打印口令的那行改用 admin 参数。

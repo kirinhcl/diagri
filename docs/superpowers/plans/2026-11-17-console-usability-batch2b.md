@@ -37,7 +37,7 @@
 - `S/` = `src/growbridge/`
 - `T/` = `tests/web/`
 - `F/` = `tests/web/fixtures/`
-- `<scratchpad>` = `/private/tmp/claude-1618820129/-Users-chenghao-Downloads-diagri/7aef49f1-45c9-4f52-92af-a0e7405f7e16/scratchpad`
+- `<scratchpad>` = the session scratchpad (a temporary folder outside the repository)
 
 ## 本批覆盖的清单行
 
