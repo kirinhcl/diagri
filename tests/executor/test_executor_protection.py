@@ -3,7 +3,7 @@
 import pytest
 
 from growbridge.archive.models import Channel, Condition, RuleAction
-from growbridge.sim.fixtures import humidity_rule
+from growbridge.sim.fixtures import humidity_rule, make_safety
 
 
 def humid_light(**overrides):
@@ -228,3 +228,92 @@ async def test_protected_channels_lists_active_protection(rig):
     await overheat(rig)
 
     assert rig.engine.protected_channels() == frozenset({Channel.LIGHT})
+
+
+# --- re-sending a level the device does not confirm ---------------------------------------------
+
+
+def offs(rig, since: int = 0) -> int:
+    """How many light-off writes went out after the first ``since`` writes."""
+    return rig.written()[since:].count(("light", 0))
+
+
+async def each_second(rig, seconds: int) -> list[int]:
+    """Tick once a second; the seconds, counted from now, in which the light was written off."""
+    sent = []
+    for second in range(1, seconds + 1):
+        before = len(rig.written())
+        await rig.pass_time(1)
+        await rig.tick()
+        if offs(rig, before):
+            sent.append(second)
+    return sent
+
+
+def quick_overheat():
+    """The overheat protection, acting on the first reading above 35 C."""
+    rule = make_safety().rules[0].model_copy(update={"duration_seconds": 0})
+    return make_safety(rules=(rule,))
+
+
+async def test_executor_protection_whose_readback_keeps_failing_is_resent_every_30_seconds(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.ignore_keys = {"light"}  # answered, never applied: every read-back shows 60
+    before = len(rig.written())
+    await overheat(rig)
+    assert offs(rig, before) == 1  # the first protection write is not held back
+
+    assert await each_second(rig, 95) == [30, 60, 90]
+
+
+async def test_executor_protection_with_an_unknown_result_is_resent_every_30_seconds(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.lose_replies = True  # applied, never answered: every result is unknown
+    before = len(rig.written())
+    await overheat(rig)
+    assert offs(rig, before) == 1
+    before = len(rig.written())
+
+    for _ in range(13):  # 65 s
+        await rig.pass_time(5)
+        await rig.tick()
+
+    assert offs(rig, before) == 2  # at 30 s and at 60 s, not in every tick
+
+
+async def test_executor_protection_correction_that_does_not_take_is_resent_every_30_seconds(rig):
+    await rig.start()
+    await rig.tick()
+    await overheat(rig)  # confirmed off
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+    rig.sim.ignore_keys = {"light"}  # and held there: the correction never takes
+
+    # the change is corrected in the next tick; the unconfirmed correction is then re-sent
+    assert await each_second(rig, 65) == [1, 31, 61]
+
+
+async def test_executor_protection_corrects_a_changed_level_at_once_after_a_confirmed_resend(rig):
+    await rig.start()
+    await rig.tick()
+    rig.sim.ignore_keys = {"light"}
+    await overheat(rig)
+    rig.sim.ignore_keys = set()  # the device takes writes again
+    assert await each_second(rig, 30) == [30]  # this re-send is confirmed
+    rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
+
+    assert await each_second(rig, 1) == [1]
+    assert await light(rig) == 0
+
+
+async def test_executor_protection_first_write_of_a_new_trip_is_not_held_back(rig):
+    await rig.start(safety=quick_overheat())
+    await rig.tick()
+    rig.sim.ignore_keys = {"light"}
+    trips = []
+    for temp in (40, 25, 40):  # trips, releases, trips again within two seconds
+        rig.sim.set_sensor("temp", temp)
+        trips.append(await each_second(rig, 1))
+
+    assert trips == [[1], [], [1]]

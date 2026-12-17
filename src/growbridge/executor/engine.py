@@ -15,7 +15,7 @@ import asyncio
 import logging
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 from growbridge.archive.clock import Clock
@@ -55,9 +55,11 @@ WriteKind = Literal["experiment_action", "care", "protection"]
 DEFAULT_MAX_GAP_SECONDS = 120.0  # continuity limit for protection when no stage is active
 RETRYABLE = (ActionState.FAILED, ActionState.VOID)
 MAX_FAILED_WRITES = 3  # consecutive failed readbacks per channel before the executor gives up
-# A protection level that cannot be read back is re-sent at most this often per channel. It is
-# the length of the shortest protection window (validity 20 s, duration 30 s): re-asserting once
-# per window keeps the protection effective while a 1 Hz tick adds at most 120 records an hour.
+# A protection level the device has not shown since it was last written (its read-back failed or
+# is unknown, or the state cannot be read) is re-sent at most this often per channel, counted
+# from that write. It is the length of the shortest protection window (validity 20 s, duration
+# 30 s): re-asserting once per window keeps the protection effective while a 1 Hz tick adds at
+# most 120 records an hour.
 PROTECTION_RESEND_SECONDS = 30.0
 SKIPPED_FOR_CARE = (StageState.RUNNING, StageState.MANUAL)
 TRANSPORT_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
@@ -80,6 +82,13 @@ class TickReport(Model):
     gap_seconds: float | None = None  # a link outage that ended in this tick
     refusals: tuple[WriteRefusal, ...] = ()  # structured form of the refused writes
     written: tuple[tuple[str | None, Channel], ...] = ()  # stage and channel written this tick
+
+
+class _Sent(NamedTuple):
+    """The last protection write of one level on one channel."""
+
+    at: float  # monotonic time it was sent
+    shown: bool  # the device has shown the level since: that write's read-back or a later read
 
 
 class _Tick:
@@ -148,7 +157,7 @@ class ExecutorEngine:
         self._applied: dict[Channel, int] = {}  # what this phase last confirmed on the device
         self._failed: dict[Channel, int] = {}  # consecutive failed readbacks in this phase
         self._unreadable_since: float | None = None  # monotonic start of a failing state read
-        self._resent: dict[Channel, float] = {}  # last unverifiable protection re-send
+        self._resent: dict[tuple[Channel, int], _Sent] = {}  # last protection write of a level
         self._feedback: dict[str, RuleState] = {}
         self._protection: dict[str, RuleState] = {}
         self._phase: tuple[object, ...] | None = None
@@ -291,6 +300,13 @@ class ExecutorEngine:
             self._protection = {**self._protection, rule.id: decision.state}
             if decision.action is not None:
                 await self._hold_protection(tick, stage, right, rule.id, decision, mono)
+        held = {
+            (rule.action.channel, rule.action.level)
+            for rule in safety.rules
+            if self._protection.get(rule.id, RuleState()).active
+        }
+        # a level no rule holds any more is forgotten: the first write of the next trip goes out
+        self._resent = {key: sent for key, sent in self._resent.items() if key in held}
 
     async def _hold_protection(
         self,
@@ -301,20 +317,30 @@ class ExecutorEngine:
         decision: Decision,
         mono: float,
     ) -> None:
+        """Keep the device at the rule's level. The first write goes out at once, and so does a
+        correction when a successful read shows another level after the device had shown this
+        one. Any other re-send (read-back failed or unknown, state unreadable) waits
+        ``PROTECTION_RESEND_SECONDS`` from the last write of the level on the channel."""
         action = decision.action
         assert action is not None
+        key = (action.channel, action.level)
+        last = self._resent.get(key)
         verified = await self._verified(action)
         if verified:
-            self._resent = {k: v for k, v in self._resent.items() if k is not action.channel}
+            if last is not None and not last.shown:
+                self._resent = {**self._resent, key: last._replace(shown=True)}
             return
-        last = self._resent.get(action.channel)
-        if verified is None:  # unreadable: re-assert, but at most once per interval
-            if last is not None and mono - last < PROTECTION_RESEND_SECONDS:
+        changed = verified is False and self._applied.get(action.channel) == action.level
+        if last is not None and mono - last.at < PROTECTION_RESEND_SECONDS:
+            if not (changed and last.shown):
                 return
-            self._resent = {**self._resent, action.channel: mono}
         since = decision.state.since if decision.state.since is not None else mono
         slot = str(int(since * 1000))
-        await self._write(tick, stage, right, "protection", action, f"protect:{rule_id}", slot)
+        cause = f"protect:{rule_id}"
+        record = await self._write(tick, stage, right, "protection", action, cause, slot)
+        if record is not None:
+            shown = record.state is ActionState.CONFIRMED and record.confirmed_level == action.level
+            self._resent = {**self._resent, key: _Sent(at=mono, shown=shown)}
 
     def _protecting(self) -> dict[Channel, str]:
         """Each channel an active protection rule holds, with that rule's id. Timed schedules,
