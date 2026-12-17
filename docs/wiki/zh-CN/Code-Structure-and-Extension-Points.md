@@ -51,12 +51,12 @@
 
 ## 依赖规则
 
-一个服务只导入 `ports.py` 里的协议和 `archive/models.py` 里的模型，不导入另一个服务的类。具体的类只在 `runtime.py`（连同 `runtime_agents.py` 和 `runtime_backup.py`）里出现，由它把协作对象交给每个服务。正因为这样，测试才能给工作流服务一个 `FakeControl`，或者给执行 Agent 一个 `FakeClock`，而不用启动其他任何东西。为什么要这样拆分，见[设计决策记录](Design-Decisions.md)。
+规则是：一个服务只导入 `ports.py` 里的协议和 `archive/models.py` 里的模型，不导入另一个服务的类。各个服务在 `runtime.py` 以及从它拆出去的 `runtime_*.py` 模块（例如 `runtime_agents.py`、`runtime_backup.py` 和 `runtime_access.py`）里创建，也由这些模块把协作对象交给每个服务。正因为这样，测试才能给工作流服务一个 `FakeControl`，或者给执行 Agent 一个 `FakeClock`，而不用启动其他任何东西。为什么要这样拆分，见[设计决策记录](Design-Decisions.md)。代码在不少地方偏离了这条规则，上面列出的包里的例外下面全部列出。
 
 ```mermaid
 flowchart TD
     cli["cli.py<br/>growbridge 命令"]
-    runtime["runtime.py<br/>装配与每秒循环"]
+    runtime["runtime.py 与 runtime_*.py<br/>装配与每秒循环"]
     subgraph services["DiAGRI 的各个服务"]
         workflow["workflow/"]
         control["control/"]
@@ -67,7 +67,7 @@ flowchart TD
         archive["archive/"]
         compute["compute/"]
     end
-    libs["planning/ 与 research/<br/>纯函数检查与分析"]
+    libs["planning/ 与 research/<br/>检查与分析"]
     contracts["ports.py 与 archive/models.py<br/>协议与共享模型"]
     bridge["service.py 与 store.py<br/>桥接层"]
     cli --> runtime
@@ -75,28 +75,68 @@ flowchart TD
     runtime --> libs
     services --> contracts
     libs --> contracts
-    workbench -.-> workflow
-    agents -.-> workflow
-    agents -.-> libs
+    workflow -.-> control
+    workflow -.-> observer
+    workflow -.-> libs
+    workflow -.-> bridge
+    observer -.-> control
+    observer -.-> archive
+    observer -.-> workflow
+    observer -.-> libs
+    executor -.-> observer
     control -.-> bridge
     control -.-> libs
     archive -.-> bridge
+    archive -.-> agents
+    libs -.-> archive
+    libs -.-> agents
+    agents -.-> workflow
+    agents -.-> observer
+    agents -.-> archive
+    agents -.-> compute
+    agents -.-> libs
+    workbench -.-> workflow
+    workbench -.-> observer
+    workbench -.-> archive
+    workbench -.-> compute
+    workbench -.-> control
+    workbench -.-> agents
+    workbench -.-> libs
 ```
 
-实线是规则允许的导入，虚线是下面列出的例外。
+实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/`；没有画下表提到、但上面的包列表没有列出的 `vocab/`、`literature/`、`guide/` 和 `export/`；也没有画 `workbench/` 导入的顶层模块 `irrigation_run.py` 和 `jsonsafe.py`。`research/stats.py` 导入 `planning/treatment.py` 没有单独的虚线，因为这两个包在同一个框里。
 
-除了这两个契约模块，每个包还可以导入公共的基础设施：`archive/clock.py`、`archive/db.py`、`archive/ids.py`、`workflow/states.py`（它不导入包里的任何其他模块）和 `config.py`。
+除了这两个契约模块，每个包还可以导入公共的基础设施：`archive/clock.py`、`archive/db.py`、`archive/ids.py`、`workflow/states.py`（它不导入包里的任何其他模块）、`config.py`、`outlets.py`（从原始样本读出插座的通断和灯是否通电；它不从 `growbridge` 导入任何东西），以及 `codes.py` 和 `denial_codes.py`（消息代码：`ports.py` 导入 `codes.py`，`codes.py` 又导入 `denial_codes.py`）。
 
-用 grep 在当前工作区核对的结果是：`executor/`、`observer/`、`compute/`、`planning/`、`research/` 和 `workflow/` 完全符合规则。其余的包在下面这些地方有例外：
+用 grep 在当前工作区核对的结果是：在上面"DiAGRI 的其余部分"列出的包里，只有 `compute/` 完全符合规则。那份列表没有列出的 `vocab/` 也符合规则：它只导入 `ports.py` 以及项目档案的 `models.py`、`ids.py`、`clock.py` 和 `db.py`。列出的其余包在下面这些地方有例外。那份列表也没有列出 `literature/`、`guide/`、`export/` 和 `dataset/`，这里不列它们的例外。
 
 | 位置 | 导入了什么 | 为什么 |
 | --- | --- | --- |
-| [`workbench/api.py`](../../../src/growbridge/workbench/api.py)、[`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py)、[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) | `WorkflowService`、`TaskBoard`、`Archive`、`AlertBook`、`ComputeService`（在 `reads.py` 里），以及 `workflow/permissions.py` 里的 `require_operator` | 工作台拿到的是真实的服务对象，类型标注里直接写了它们的类。`rounds.py` 用自己定义的协议给调用预算标类型，所以 `workbench/` 不从 `agents/` 导入任何东西。 |
-| [`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | `TaskBoard` | 调度器的任务看板参数用这个类做类型标注。 |
-| [`control/service.py`](../../../src/growbridge/control/service.py)、[`control/device.py`](../../../src/growbridge/control/device.py)、[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py) | `service.py` 里的 `Bridge`、`BridgeError`（`pump_guard.py` 只导入 `Bridge`） | 控制服务包在桥接层外面；水泵守护通过它给边缘端布置关泵指令。DiAGRI 的其他包都不导入它。 |
+| [`workflow/service.py`](../../../src/growbridge/workflow/service.py) | `planning/` 里的检查（`evidence_validity.py`、`measurement_tasks.py`、`treatment.py`、`validate.py`、`writes.py`），以及 `vocab/` 里的变量目录和 `check_protocol`、`taxon_problems`、`CatalogDesk`、`CatalogProposals` | 运行单提交、批准和启动时，工作流服务都要跑这些规划检查；新方案的变量和作物要对照变量目录核对；这些检查读的目录（连同已确认的提议）也由工作流服务构造。 |
+| [`workflow/device_test.py`](../../../src/growbridge/workflow/device_test.py) | `service.py` 里的 `BridgeError`；`control/refusals.py` 里的 `refusals` 和 `control/device.py` 里的 `changed_nothing` | 设备测试给通道拍快照时如果连接断了，桥接层的错误会变成控制包的 `no_live_link` 拒绝，什么也不写。`changed_nothing` 判断测试写入是否肯定没有改动设备。 |
+| [`workflow/hand_control.py`](../../../src/growbridge/workflow/hand_control.py) | `control/outlet_roles.py` 里的 `switchable`，`control/rights.py` 里的 `not_switchable` | 手动开关时，哪些插座可以开关由控制包回答，其余的用控制包的拒绝。 |
+| [`workflow/access.py`](../../../src/growbridge/workflow/access.py)、[`workflow/naming.py`](../../../src/growbridge/workflow/naming.py) | `observer/alerts.py` 里的 `Alert`；`research/notes.py` 里的 `TEXT_LANGUAGE` | 访问规则决定操作员能看到哪些告警。名称在缺少所需语言时退回纯文本字段所用的语言。 |
+| [`observer/service.py`](../../../src/growbridge/observer/service.py) | `control/service.py` 里的 `ControlService`，`archive/store.py` 里的 `Archive` | `build_observer` 接收真实的控制服务和项目档案，把控制服务的读数交给观察者，把它的安全配置、灯所在的插座和项目档案交给观察者的各个监视器。 |
+| [`observer/frozen_watch.py`](../../../src/growbridge/observer/frozen_watch.py)、[`observer/light_watch.py`](../../../src/growbridge/observer/light_watch.py)、[`observer/stage_checks.py`](../../../src/growbridge/observer/stage_checks.py) | `archive/store.py` 里的 `Archive`；`stage_checks.py` 还导入 `archive/snapshot.py` 里的 `outside_window`，以及 `planning/` 里的 `manual_tasks` 和 `window.py` | 这些监视器直接操作项目档案：冻结时段和传感器历史、灯光历史、任务记录和测量。阶段检查复用规划包的任务时间表和数据时间窗。 |
+| [`observer/episodes.py`](../../../src/growbridge/observer/episodes.py) | `workflow/store.py` 里的 `FINISHED_STATES` | 已结束阶段的片段在阶段结束时结束。 |
+| [`executor/watchdog.py`](../../../src/growbridge/executor/watchdog.py) | `observer/alerts.py` 里的 `AlertHook` 和 `Severity` | 意外开泵的看门狗通过运行时设置的钩子发出告警，钩子和严重程度用观察者的类型标注。 |
+| [`planning/evidence_validity.py`](../../../src/growbridge/planning/evidence_validity.py) | `archive/store.py` 里的 `Archive`，以及 `archive/evidence_book.py`、`evidence_ledger.py` 和 `evidence_status.py` | 这个模块除了纯函数检查，还有几个包装函数，从项目档案里读出被引用的证据卡片、它们的状态和来源。 |
+| `planning/`（`evidence_validity.py`、`measurement_tasks.py`、`requirements.py`、`treatment.py`、`validate.py`） | `vocab/` 里的 `Catalog`，以及 `packaged_catalog` 和 `Variable` | 这些检查要在变量目录里查变量。 |
+| [`research/round_cards.py`](../../../src/growbridge/research/round_cards.py) | `agents/memory_rounds.py` 里的 `load_report` 和 `report_snapshots`，`agents/memory_sources.py` 里的 `MemorySources`，`archive/evidence_ledger.py` 里的 `EvidenceOrigin`，以及 `vocab/` 里的 `Catalog` 和 `checked_card` | 把已交付轮次的报告转成证据卡片时，通过 Agent 的轮次记忆函数读出报告和它依据的快照，再对照变量目录检查这张卡片。 |
+| [`research/stats.py`](../../../src/growbridge/research/stats.py)、[`research/holdout.py`](../../../src/growbridge/research/holdout.py) | `planning/treatment.py` 里的 `unit_of`（在 `stats.py` 里）；`vocab/` 里的 `Catalog` 和 `packaged_catalog` | 统计用规划包的函数找出一个测量位置属于哪个分配。两个模块都要在变量目录里查变量。 |
+| [`control/service.py`](../../../src/growbridge/control/service.py)、[`control/device.py`](../../../src/growbridge/control/device.py)、[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py) | `service.py` 里的 `Bridge`、`BridgeError`（`pump_guard.py` 只导入 `Bridge`） | 控制服务包在桥接层外面；水泵守护通过它给边缘端布置关泵指令。 |
 | [`control/refusals.py`](../../../src/growbridge/control/refusals.py) | [`planning/validate.py`](../../../src/growbridge/planning/validate.py) 里的 `protection_sensor_findings` | 批准安全配置时，直接复用运行单检查里核对每条保护规则传感器和单位的那一项，不另外保留一份副本。 |
 | [`archive/source.py`](../../../src/growbridge/archive/source.py) | `store.py` 里的 `Store` | 这是把桥接层的样本历史读进项目档案的适配器。 |
-| `agents/handlers_*.py` | `planning/` 和 `research/` 里的函数与结果类型，以及 `archive/snapshot.py` 模块 | 工具处理函数直接调用这些纯函数检查和分析库。 |
+| [`archive/datacopy.py`](../../../src/growbridge/archive/datacopy.py) | `agents/trace.py` 里的 `TRACE_DIR`，`literature/store.py` 里的 `SOURCES_DIR` | 复制数据目录时不复制模型运行记录（trace）和共用的文献来源库，这两个目录名取自各自所属的包。 |
+| [`archive/snapshot.py`](../../../src/growbridge/archive/snapshot.py) | `vocab/` 里的 `Catalog` 和 `packaged_catalog` | 冻结的快照会记下其中各变量在目录里的条目。 |
+| `agents/handlers_*.py` | `planning/` 和 `research/` 里的函数与结果类型；`archive/snapshot.py` 和 `archive/evidence_relations.py`；`compute/refusals.py`；`observer/stage_checks.py` 里的两种告警类型，以及 `observer/episodes.py`；`literature/` 和 `vocab/` | 工具处理函数直接调用这些检查、分析库、文献检索和变量目录。监察 Agent 的发现用的是阶段检查的告警类型。 |
+| [`agents/context.py`](../../../src/growbridge/agents/context.py)、`agents/memory*.py`、[`agents/evidence_query.py`](../../../src/growbridge/agents/evidence_query.py)、`agents/literature_*.py` | `workflow/` 里的 `TaskBoard`、`listing.py`、`naming.py` 和 `denials.py`；`planning/` 里的 `allocated` 和 `protocol_variables`；`observer/` 里的 `episodes.py`；`archive/` 里的 `Archive` 和各个证据模块；`research/notes.py` 里的 `TEXT_LANGUAGE`；`literature/quotes.py`、`literature/store.py` 和 `vocab/` | 角色的上下文和记忆由任务看板、项目列表、观察者的片段和已结束的轮次拼成。证据查询从项目档案里读出卡片及其状态。文献 Agent 的卡片要对照存档的来源原文和变量目录检查，文献任务结束时的摘要从项目档案生成。 |
+| [`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py) | `workflow/tasks.py` 里的 `TaskBoard`，`archive/store.py` 里的 `Archive`，`archive/datacopy.py` 里的 `copy_data_dir`，`research/notes.py` 里的 `TEXT_LANGUAGE` | 调度器的任务看板参数和项目档案参数用这两个类做类型标注。运行记录的设置要求时，它在模型运行前把数据目录复制到这次运行的记录旁边。 |
+| [`workbench/api.py`](../../../src/growbridge/workbench/api.py)、[`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py)、[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) 和 `workbench/` 里的大多数其他模块 | `workflow/` 里的 `service.py`（`WorkflowService`）、`tasks.py`（`TaskBoard`）、`store.py`、`access.py`、`locks.py`、`device_test.py`、`hand_control.py`、`permissions.py`（`require_operator`）、`listing.py`、`naming.py` 和各个拒绝模块。`archive/` 里的 `store.py`（`Archive`）、`readings.py` 和各个证据模块。`observer/` 里的 `alerts.py`（`AlertBook`）和 `device_notes.py`；`compute/` 里的 `service.py`（`ComputeService`）；`agents/` 里的 `conversation.py` 和 `budget.py`；`control/` 里的 `outlet_roles.py` | 工作台拿到的是真实的服务对象，类型标注里直接写了它们的类。`rounds.py` 用自己定义的协议给调用预算标类型，但导入了这个协议返回的 `BudgetUsage`。 |
+| 同样这些 `workbench/` 模块 | `planning/` 里的 `design.py`、`evidence_validity.py`、`manual_tasks.py`、`measurement_tasks.py`。`research/` 里的 `analysis.py`、`holdout.py`、`notes.py`、`preregistration.py`、`round_cards.py`。`guide/`、`export/`、`literature/store.py` 和 `vocab/`。顶层的 `irrigation_run.py` 和 `jsonsafe.py` | 路由直接调用这些检查和库：引导设置的路由用 `guide/`，导出路由和控制台的导出状态用 `export/`，证据和变量目录的路由用 `literature/` 和 `vocab/`。人点"开始浇水"走 `irrigation_run.py`，和自动浇水是同一条路径；`jsonsafe.py` 让回答可以安全地写成 JSON。 |
+| `sim/`（[`control.py`](../../../src/growbridge/sim/control.py)、[`compute.py`](../../../src/growbridge/sim/compute.py)、[`llm.py`](../../../src/growbridge/sim/llm.py)、[`device.py`](../../../src/growbridge/sim/device.py)） | `control/snapshots.py` 里的 `snapshot_digest`，`compute/backend.py` 里后端的作业类型和错误类型，`agents/llm.py` 里的 `ModelReply` 和 `ToolCall`；`protocol.py` 里的 `encode` 和 `transport.py` 里的 `NoEdgeGuard` | 这些模拟器分别替代控制服务、计算后端、模型客户端和 BLE 连接。它们沿用真实代码的摘要、类型和 GGS 帧格式，所以返回的东西和真实代码的形式一样。 |
+
+在各个包里，只有 `control/` 和 `workflow/device_test.py` 从桥接层的 `service.py` 导入，只有 `archive/source.py` 导入它的 `store.py`，只有 `sim/device.py` 导入 `protocol.py` 和 `transport.py`。
 
 另外，工具处理函数是通过 [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的 `Deps` 拿到真实服务的，而 `Deps` 的字段类型都是 `Any`。所以只看导入语句，看不全它们用到了什么。想自己核对某个包，可以这样查：
 
