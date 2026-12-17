@@ -115,7 +115,7 @@ export default {
   "msg.denial.model_no_controls": "{role}角色没有阶段和批准的操作权限。",
   "msg.denial.not_operator": "只有已登录的操作员才能这样做。",
   "msg.denial.not_operator.action": "请用操作员身份登录后再试。",
-  "msg.denial.reauth_required": "这一步需要刚刚登录过，而你上次登录太久了。",
+  "msg.denial.reauth_required": "登录后 8 小时内都可以做这一步，而你这次登录已超过 8 小时。",
   "msg.denial.reauth_required.action": "请在弹出密码框时输入密码，再重复这个操作。",
   "msg.denial.compute_task_unknown": "计算账目里没有这个任务。",
   "msg.denial.compute_task_unknown.action": "请在“计算”页选择任务，再重试。",
