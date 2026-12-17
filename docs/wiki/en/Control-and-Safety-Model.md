@@ -51,7 +51,7 @@ Each request passes `_authorize` when it is queued and again inside the gate. In
 3. The right exists, is not revoked, and belongs to the current recovery number.
 4. The request is inside the right's scope.
 5. The request does not switch the pump on.
-6. The control service has finished starting, the pump interlock is off, and the old write path is confirmed stopped. For stage and manual rights, no earlier action is unsettled.
+6. The control service has finished starting, the pump interlock is off, and the old write path is confirmed stopped. For stage and manual rights, no earlier action is unsettled; for a care right, no action on its own channel is unsettled.
 7. The BLE link is up. For stage and manual rights, the telemetry is fresh.
 
 A failure is `Denied(code)`. The codes are listed in [Denial codes and stage events](Denial-Codes-and-Events.md). A protection right skips check 6; the reason is in "Protection rules outlive the stage right" below.
@@ -82,7 +82,7 @@ A level the controller would not hold is never sent. With `exhaust_min_level` se
 The rule for `unknown` is: **check the device, never resend.** The one exception is a level a protection rule holds: it is sent again, at most every 30 seconds (see **Holding a level** under [Protection rules outlive the stage right](#protection-rules-outlive-the-stage-right)).
 
 - Writes under a stage or manual right are refused with `unsettled` while an unknown action is open.
-- A care write (a care rule of a paused or ended stage, or an idle level) is refused with `unsettled` while an action on its own channel is unknown, so a lost reply is not followed by the same write on every tick. Care on the other channels keeps running. The channel is written again once the action is settled (read-back on resume, takeover, stage start or recovery check, or an on-site check).
+- A care write (a care rule of a paused or ended stage, or an idle level) is refused with `unsettled` while an action on its own channel is unknown, so a lost reply is not followed by the same write on every tick. Care on the other channels keeps running. While the channel is held, the critical alert `write_refused` (reason `unsettled`) names it, also with no stage. The channel is written again, and the alert closes, once the action is settled (read-back on resume, takeover, stage start or recovery check, or an on-site check).
 - The executor reports `RESULT_UNKNOWN`, and a running stage is paused.
 - `reconcile_unsettled` reads the device and writes "applied" or "not applied" onto the action. It runs when the operator resumes or takes over, and when a stage tries to leave `recovery_check`. It never settles a pump action.
 - An operator's on-site check settles every unknown action (`onsite_check`).
@@ -116,7 +116,7 @@ If the link drops while the pump is running, the program cannot be sure to switc
 - writes under a stage or manual right are refused with `interlock`, and a stage cannot be started or resumed;
 - the executor calls `pump_off` first in every tick. This path can only write "pump off" and read it back;
 - if pump-off is still unconfirmed, the executor reports `PUMP_OFF_UNCONFIRMED` and a live stage goes to `recovery_check`;
-- protection writes still pass. The gate also lets a care write on a channel other than the pump through, once the old write path is confirmed stopped.
+- protection writes still pass. The gate also lets a care write on a channel other than the pump through, once the old write path is confirmed stopped and no action on its channel is unknown.
 
 The interlock clears when pump-off is confirmed and the old write path is confirmed stopped, or when an operator records an on-site check. A restart with an unsettled pump action sets it again. The operator's side of this is on [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md).
 

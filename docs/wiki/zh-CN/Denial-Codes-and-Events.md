@@ -43,7 +43,7 @@
 | `batches` | 登记留出数据时，开发批次少于 2 个，没有留出批次，同一个批次同时在两边，或者批次名为空或重复（路由 `POST /wb/holdouts`）。 | [`research/holdout.py`](../../../src/growbridge/research/holdout.py) | 登记时至少提供 2 个开发批次和 1 个留出批次。 |
 | `model_unregistered` | 评估之前，模型没有在这份留出数据上登记，或者给出的模型哈希不是登记过的那个。 | `research/holdout.py` | 先登记模型、特征和预处理方式。 |
 | `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明后端为什么被拒绝。 |
-| `unsettled` | 控制服务还没有启动完；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续。 |
+| `unsettled` | 控制服务还没有启动完；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续；养护和空闲写入只在结果未知的动作所在的通道上被挡住。 |
 | `cooldown` | 有一次灌溉正在进行，或者距上一次开始还不到 `pump_cooldown_seconds`。 | 控制服务 | 等一等，再重新发送灌溉请求。 |
 | `unavailable` | 某个可选后端没有配置：搜索、计算服务、沙箱或留出数据登记。 | [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) | 调用方无法解决；守护进程构建时就没有这个后端。 |
 | `locked` | 15 分钟内登录失败次数过多：同一名字从同一地址失败 5 次，或者同一名字从所有地址累计失败 25 次。 | `workbench/auth.py` | 等到这些失败记录超过 15 分钟。 |
@@ -107,7 +107,7 @@
 
 | 告警 | 级别 | 什么时候 |
 | --- | --- | --- |
-| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）；设备控制打开后的下一次启动时关闭，它打开期间，执行器对单个通道的 `controls_disabled` 拒绝不再另开告警。读不到阶段的告警保持打开。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
+| `write_refused` | 严重 | 执行 Agent 的写入因持续性原因（`controls_disabled`、`storage_guard`、`readback_failing`、`right_invalid`、`scope`、`host_unregistered`）一再被拒绝：每个阶段、通道和原因一条；该通道写入成功或阶段离开 `running` 时关闭，但不会在被拒绝的那一拍关闭。连接断开、联锁和读数过期不产生告警。启动时，原状态是 `running`、`paused` 或 `manual`、需要写设备、处于 `recovery_check` 的阶段，在设备控制关闭时立刻产生它（键 `STAGE_ID:startup:controls_disabled`）；设备控制打开后的下一次启动时关闭，它打开期间，执行器对单个通道的 `controls_disabled` 拒绝不再另开告警。读不到阶段的告警保持打开。养护或空闲写入因为自己通道上有结果未知的动作而被挡住（`unsettled`）时，也会产生它，没有阶段时也一样（键 `idle:CHANNEL:unsettled`，没有范围，`stage_id` 为 null）；这条告警只在该通道上不再有结果未知的动作时关闭，与阶段状态无关。参数为 `stage_id`、`channel`、`refusal`（原因）、`cause`；控制台在正文里写出原因，启动时的告警写作所有通道（`channel` 为 `*`）。 |
 | `safety_below_minimum` | 严重 | 正在生效的安全设置里有规则把通道设在控制器最低档位（`exhaust_min_level`）以下，它们的保护写入会被拒绝，而且没有 stage 可以为此发出 `write_refused`。这只会发生在设置下限之前批准的安全设置上，新的审批会拒绝这样的规则。每个 tick 检查一次；只有一条告警（键 `safety`），改正后的安全设置生效时关闭。参数 `names`（规则 id）、`channel`、`min`。 |
 | `auto_resume_pending` | 信息 | 一次可能自动结束的暂停开始了；暂停结束时关闭。它代替 `stage_waiting`：这样的暂停在到达最长等待时间之前不产生 `stage_waiting`。运行单需要的本机开关（设备控制、自动浇水）关着时，它的消息码是 `auto_resume_blocked`：写明是哪个开关，而不是承诺会自动恢复，因为开关只有重启才会变。 |
 | `auto_resumed` | 信息 | 系统恢复了阶段（历史事件 `auto_resume`）；产生后立即关闭，通知已经发出：记录是那条历史事件。 |
@@ -134,7 +134,7 @@
 | `pending` | 动作已记入账本，还什么都没有发送。 | 控制服务受理请求时。 |
 | `maybe_sent` | 写入正在发往设备。 | 写入发出之前的那一刻。 |
 | `confirmed` | 回读显示设备处于计划的档位，并且是手动模式。此时会记下 `confirmed_at` 和 `confirmed_level`。 | 写入之后的回读对上了。 |
-| `unknown` | 结果未知：无法确定这次写入有没有生效。在它被确定下来（`settled_at`）之前，普通写入会以 `unsettled` 被拒绝。 | 没有收到回执，发送时连接断开，无法回读，进程在动作处于 `maybe_sent` 时停止，或者灌溉后的关泵没有得到确认。 |
+| `unknown` | 结果未知：无法确定这次写入有没有生效。在它被确定下来（`settled_at`）之前，普通写入会以 `unsettled` 被拒绝，它所在通道上的养护和空闲写入也一样。 | 没有收到回执，发送时连接断开，无法回读，进程在动作处于 `maybe_sent` 时停止，或者灌溉后的关泵没有得到确认。 |
 | `failed` | 写入没有生效。 | 写入发不出去，设备拒绝，回读的档位不一致，或者回读的模式不是手动。 |
 | `void` | 动作排了队，但从未发送。 | 启动时，它的写入权被交接时，恢复编号变化时，同一通道上的保护写入作废了它，或者发送前的复核拒绝了它。 |
 

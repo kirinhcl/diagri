@@ -7,6 +7,11 @@ down or an interlock passes by itself. The alert closes when that channel is wri
 the stage is no longer running; one quiet tick does not close it, because during an outage nothing
 is attempted at all, and a stage that cannot be read is not known to have stopped.
 
+A care or idle write held because an action on its channel has an unknown result (``unsettled``)
+raises the same alert, also with no stage (key ``idle:<channel>:unsettled``, no scope). Nothing
+settles such an action by itself, so that alert closes only once no action on its channel is
+unknown any more, whatever the stage does.
+
 After a restart with device control off, ``check_on_start`` opens one alert for the stage (channel
 ``*``); while it is open, a ``controls_disabled`` refusal raises no alert of its own.
 """
@@ -33,6 +38,8 @@ PERSISTENT_CODES = frozenset(
         "host_unregistered",
     }
 )
+UNSETTLED = "unsettled"  # a care or idle channel held until its unknown action is settled
+IDLE = "idle"  # stands for the stage in the key of an idle write's alert
 ALERT_KIND = "write_refused"
 STARTUP_CHANNEL = "*"  # every channel: the console words it as such
 STARTUP_SUFFIX = ":startup:controls_disabled"
@@ -83,13 +90,15 @@ def refusal_alerts(runtime: Any, report: TickReport) -> None:
     raised = set()
     open_keys = {alert.key for alert in runtime.book.open() if alert.kind == ALERT_KIND}
     for refusal in report.refusals:
-        if refusal.code not in PERSISTENT_CODES or refusal.stage_id is None:
+        held = refusal.code == UNSETTLED
+        if not held and (refusal.code not in PERSISTENT_CODES or refusal.stage_id is None):
             continue
         startup = refusal.code == CONTROLS_DISABLED and _startup_key(refusal.stage_id) in open_keys
         if not startup:
             _raise(runtime, refusal)
             raised.add(_key(refusal))
     _close(runtime, report, raised)
+    _close_settled(runtime, raised)
 
 
 def _startup_key(stage_id: str) -> str:
@@ -97,20 +106,20 @@ def _startup_key(stage_id: str) -> str:
 
 
 def _key(refusal: WriteRefusal) -> str:
-    return f"{refusal.stage_id}:{refusal.channel.value}:{refusal.code}"
+    return f"{refusal.stage_id or IDLE}:{refusal.channel.value}:{refusal.code}"
 
 
 def _raise(runtime: Any, refusal: WriteRefusal) -> None:
-    key, scope = _key(refusal), ("stage", refusal.stage_id)
-    channel = refusal.channel.value
+    key, channel = _key(refusal), refusal.channel.value
+    scope = None if refusal.stage_id is None else ("stage", refusal.stage_id)
     first = not any(
         alert.kind == ALERT_KIND and alert.key == key and alert.scope == scope
         for alert in runtime.book.open()
     )
-    message = (
-        f"Stage {refusal.stage_id}: writes to {channel} are refused ({refusal.code}); "
-        f"cause {refusal.cause}"
-    )
+    owner = "Idle levels" if refusal.stage_id is None else f"Stage {refusal.stage_id}"
+    message = f"{owner}: writes to {channel} are refused ({refusal.code}); cause {refusal.cause}"
+    if refusal.code == UNSETTLED:
+        message += "; an earlier write there has an unknown result: check the device"
     params = {
         "stage_id": refusal.stage_id,
         "channel": channel,
@@ -143,10 +152,26 @@ def _close(runtime: Any, report: TickReport, raised: set[str]) -> None:
     for alert in runtime.book.open():
         if alert.kind != ALERT_KIND or alert.scope is None or alert.key in raised:
             continue
-        stage_id, channel, _code = alert.key.rsplit(":", 2)
-        if channel not in _CHANNELS:  # the startup alert belongs to check_on_start alone
+        stage_id, channel, code = alert.key.rsplit(":", 2)
+        if channel not in _CHANNELS or code == UNSETTLED:  # closed elsewhere
             continue
         if (stage_id, channel) in written or _stopped(runtime, stage_id, known):
+            runtime.resolve_alert(ALERT_KIND, alert.key, alert.scope)
+
+
+def _close_settled(runtime: Any, raised: set[str]) -> None:
+    """Close a held-channel alert once no action on its channel has an unknown result."""
+    held = [
+        alert
+        for alert in runtime.book.open()
+        if alert.kind == ALERT_KIND and alert.key.endswith(f":{UNSETTLED}")
+        if alert.key not in raised
+    ]
+    if not held:
+        return
+    unknown = {record.channel.value for record in runtime.control.unsettled_actions()}
+    for alert in held:
+        if alert.key.rsplit(":", 2)[1] not in unknown:
             runtime.resolve_alert(ALERT_KIND, alert.key, alert.scope)
 
 

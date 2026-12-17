@@ -32,7 +32,12 @@ class FakeRuntime:
         self.report = TickReport(at=0.0)
         self.executor = SimpleNamespace(tick=self._tick)
         no_minimum = SimpleNamespace(min_running_levels={})
-        self.control = SimpleNamespace(safety=lambda: None, capabilities=lambda: no_minimum)
+        self.unknown: list[Channel] = []  # channels with an action whose result is unknown
+        self.control = SimpleNamespace(
+            safety=lambda: None,
+            capabilities=lambda: no_minimum,
+            unsettled_actions=lambda: tuple(SimpleNamespace(channel=c) for c in self.unknown),
+        )
 
     async def _tick(self):
         return self.report
@@ -173,6 +178,40 @@ def test_an_alert_stays_open_while_its_stage_cannot_be_read(runtime, caplog):
 
     assert len(runtime.open()) == 1  # not known to have stopped: the refusal may still go on
     assert "database is locked" in caplog.text
+
+
+def held(stage_id=None, channel=Channel.LIGHT):
+    """A care (stage) or idle (no stage) write held because its channel has an unknown result."""
+    refusal = WriteRefusal(stage_id=stage_id, channel=channel, code="unsettled", cause="idle")
+    return TickReport(at=0.0, refusals=(refusal,))
+
+
+def test_an_idle_channel_held_on_an_unknown_result_raises_one_critical_alert(runtime):
+    runtime.unknown = [Channel.LIGHT]
+
+    for _ in range(5):
+        refusal_alerts(runtime, held())
+
+    (alert,) = runtime.open()
+    assert alert.key == "idle:light:unsettled" and alert.scope is None
+    assert alert.severity == "critical" and alert.code == "write_refused"
+    assert alert.params["channel"] == "light" and alert.params["refusal"] == "unsettled"
+    assert alert.count == 5 and runtime.notified == 1
+
+
+@pytest.mark.parametrize("stage_id", [None, STAGE])
+def test_a_held_channel_alert_stays_open_until_the_unknown_action_is_settled(runtime, stage_id):
+    runtime.state = StageState.PAUSED  # care runs while the stage is paused
+    runtime.unknown = [Channel.LIGHT, Channel.EXHAUST]
+    refusal_alerts(runtime, held(stage_id))
+
+    refusal_alerts(runtime, TickReport(at=0.0))  # nothing tried: the hold goes on
+    runtime.unknown = [Channel.EXHAUST]  # another channel's unknown action does not keep it open
+    assert len(runtime.open()) == 1
+
+    refusal_alerts(runtime, TickReport(at=0.0))
+
+    assert runtime.open() == []
 
 
 def test_every_lasting_refusal_has_console_text():
