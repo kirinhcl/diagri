@@ -20,6 +20,8 @@ from pydantic import BaseModel, ConfigDict
 
 from growbridge.archive.models import ResearchProtocol, ResearchTask, RunSheet, Snapshot
 from growbridge.planning.measurement_tasks import check_measurement_tasks
+from growbridge.planning.rule_links import with_rules
+from growbridge.planning.rulebook import Rulebook, packaged_rulebook
 from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, Finding
@@ -84,11 +86,12 @@ async def resolve(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
-def findings_json(findings: Iterable[Finding]) -> list[dict]:
-    """Findings as plain dicts, without repeats (the workflow runs the same checks)."""
+def findings_json(findings: Iterable[Finding], book: Rulebook | None = None) -> list[dict]:
+    """Findings as plain dicts tagged with their rule ids, without repeats (the workflow runs
+    the same checks)."""
     seen: set[tuple[str, str]] = set()
     out: list[dict] = []
-    for finding in findings:
+    for finding in with_rules(findings, book or packaged_rulebook()):
         key = (finding.code, finding.message)
         if key not in seen:
             seen.add(key)
@@ -127,10 +130,11 @@ def submit_draft(deps: Deps, role: str, data: DraftInput) -> dict:
     require_project(deps, sheet.project_id)  # before any lookup of what the sheet names
     require_round_project(deps, data.round_id)  # a draft goes only into the run's own project
     own = check_sheet(deps, sheet, data.round_id)
+    book = deps.workflow.rulebook
     if any(finding.blocking for finding in own):
-        return {"saved": False, "stage_id": sheet.stage_id, "findings": findings_json(own)}
+        return {"saved": False, "stage_id": sheet.stage_id, "findings": findings_json(own, book)}
     returned = deps.workflow.submit_run_sheet(data.round_id, sheet, actor_for(role))
-    findings = findings_json([*own, *returned])
+    findings = findings_json([*own, *returned], book)
     if any(finding["blocking"] for finding in findings):
         return {"saved": False, "stage_id": sheet.stage_id, "findings": findings}
     state = deps.workflow.stage(sheet.stage_id).state.value

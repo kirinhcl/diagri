@@ -351,3 +351,47 @@ test("a project with nothing frozen shows a disabled project button and says why
   assert.equal(button.disabled, true);
   assert.match(head.textContent, /这个项目还没有任何一轮/);
 });
+
+// --- design checks on the protocols ------------------------------------------------------------
+
+const CHECKED = PROJECT.protocols[0];
+const BOOK = FIXTURES["rulebook.json"];
+const ruleOf = (id) => BOOK.rules.find((rule) => rule.id === id);
+
+test("a protocol row shows its design check", async () => {
+  for (const lang of ["zh", "en"]) {
+    const { element } = await renderPage("project", PARAMS, { lang });
+    const t = (key, params) => (lang === "zh" ? zh : en)[key].replace(/\{(\w+)\}/g, (_, k) => params[k]);
+    const shown = visibleText(sectionTitled(element, (lang === "zh" ? zh : en)["project.protocols.title"]));
+    assert.ok(shown.includes(t("project.protocols.checkSummary", { n: 1 })));
+    const all = visibleTextIncludingDetails(element);
+    assert.ok(all.includes(t("project.protocols.checkVersion", { version: CHECKED.check.rulebook_version })));
+    assert.ok(all.includes("R-001") && all.includes(lang === "zh" ? ruleOf("R-001").text_zh : ruleOf("R-001").text_en));
+    assert.ok(!visibleText(element).includes("missing_control"));
+  }
+});
+
+test("a protocol saved before checks existed says it was not checked", async () => {
+  for (const lang of ["zh", "en"]) {
+    const unchecked = { ...PROJECT, protocols: [{ ...CHECKED, check: null }] };
+    const { element } = await renderPage("project", PARAMS, { lang, fixtures: { "project.json": unchecked } });
+    const text = visibleText(sectionTitled(element, (lang === "zh" ? zh : en)["project.protocols.title"]));
+    assert.ok(text.includes((lang === "zh" ? zh : en)["project.protocols.noCheck"]));
+  }
+});
+
+test("protocol review rules are listed beside the editor", async () => {
+  for (const lang of ["zh", "en"]) {
+    const { element } = await renderPage("project", PARAMS, { lang });
+    const text = visibleText(sectionTitled(element, (lang === "zh" ? zh : en)["project.protocols.title"]));
+    assert.ok(text.includes("R-005") && text.includes(lang === "zh" ? ruleOf("R-005").text_zh : ruleOf("R-005").text_en));
+    assert.ok(!text.includes("R-004"));
+  }
+});
+
+test("the project page renders without a rulebook", async () => {
+  const { element } = await renderPage("project", PARAMS, { lang: "en", fixtures: { "rulebook.json": null } });
+  const text = visibleText(element);
+  assert.ok(!text.includes("R-005") && !text.includes("null"));
+  assert.ok(text.includes(en["project.protocols.checkSummary"].replace("{n}", "1")));
+});

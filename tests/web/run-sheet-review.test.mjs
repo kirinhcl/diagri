@@ -210,3 +210,50 @@ test("the run-sheet form and its JSON fold have different submit buttons, in bot
     assert.equal(jsonButton, ctx.t("stage.draft.submitJson"));
   }
 });
+
+const withRules = (rules) => {
+  const review = FIXTURES["run-sheet.json"];
+  return { ...review, findings: review.findings.map((f, i) => (i === 0 ? { ...f, rules } : f)) };
+};
+
+test("a finding's rules show with their text", () => {
+  const book = FIXTURES["rulebook.json"];
+  const rule = book.rules.find((r) => r.id === "R-001");
+  for (const lang of ["zh", "en"]) {
+    const text = visibleText(reviewView(testCtx({ lang }), withRules(["R-001"]), book));
+    assert.ok(text.includes("R-001"));
+    assert.ok(text.includes(lang === "zh" ? rule.text_zh : rule.text_en));
+  }
+});
+
+test("a finding without a rules key renders as before", () => {
+  const review = FIXTURES["run-sheet.json"];
+  for (const lang of ["zh", "en"]) {
+    const ctx = testCtx({ lang });
+    const plain = visibleText(findingsList(ctx, review.findings));
+    assert.equal(visibleText(findingsList(ctx, review.findings, FIXTURES["rulebook.json"])), plain);
+    assert.equal(visibleText(findingsList(ctx, review.findings, null)), plain);
+  }
+});
+
+test("the review checklist lists run-sheet review rules only", () => {
+  const text = visibleText(reviewView(testCtx({ lang: "en" }), FIXTURES["run-sheet.json"], FIXTURES["rulebook.json"]));
+  assert.ok(text.includes("R-002"));
+  for (const id of ["R-001", "R-004", "R-005"]) assert.ok(!text.includes(id));
+});
+
+test("no rulebook means no checklist and no error", () => {
+  for (const lang of ["zh", "en"]) {
+    const text = visibleText(reviewView(testCtx({ lang }), FIXTURES["run-sheet.json"], null));
+    assert.ok(!text.includes("R-002"));
+  }
+});
+
+test("findings that carry rules render as before when there is no rulebook", () => {
+  const review = FIXTURES["run-sheet.json"];
+  for (const lang of ["zh", "en"]) {
+    const ctx = testCtx({ lang });
+    const plain = visibleText(findingsList(ctx, review.findings));
+    assert.equal(visibleText(findingsList(ctx, withRules(["R-001"]).findings, null)), plain);
+  }
+});

@@ -10,6 +10,7 @@ import { clear, h } from "../ui/dom.js";
 import { errorDetail, errorLines } from "../ui/forms.js";
 import { deviceName, displayName, nameDetails, protocolName } from "../ui/names.js";
 import { errorParts, keyValues, replaceParts, section, techDetails, timeText } from "../ui/section.js";
+import { reviewChecklist } from "../ui/rules.js";
 import { statePill, statePillKeeper } from "../ui/status.js";
 import { loadCapabilities } from "../capabilities.js";
 import { actionsView, activityLog, findingsList } from "./stage-actions.js";
@@ -78,10 +79,12 @@ async function loadAll(ctx, stageId, kept = null) {
   const readingsPath = kept ? null : `${base}/readings?points=${READING_POINTS}`;
   const paths = [base, `${base}/run-sheet`, readingsPath, `${base}/measurements`, `${base}/history`, `${base}/manual-tasks`];
   const ask = (path) => (path ? ctx.api.get(path) : Promise.resolve(null));
+  const bookAsk = ctx.api.get("/rulebook").catch(() => null);
   const results = (await Promise.allSettled(paths.map(ask))).map(settle);
   const [stage, review, readings, measurements, history, tasks] = results;
   if (stage.error) throw stage.error;
-  return { stage: stage.value, review, readings: kept || readings, measurements, history, tasks };
+  const book = await bookAsk;
+  return { stage: stage.value, review, readings: kept || readings, measurements, history, tasks, book };
 }
 
 // The variables the stage's experiment declares, read with the page's first data: the measurement
@@ -156,7 +159,7 @@ export function statusView(ctx, stage) {
   return h("div", { class: "status-view" }, keyValues(rows.filter(Boolean)), banner, details);
 }
 
-export function reviewView(ctx, review) {
+export function reviewView(ctx, review, book = null) {
   const sheet = review.run_sheet || {};
   const device = deviceName(ctx.t, sheet.device_id);
   const protocol = sheet.protocol_id ? protocolName(ctx.t, sheet.protocol_id, sheet.protocol_version) : null;
@@ -172,7 +175,7 @@ export function reviewView(ctx, review) {
   const findingsTitle = h("h3", { class: "action-title", text: ctx.t("stage.review.findings") });
   const sheetFold = techDetails(ctx.t, [[ctx.t("stage.review.json"), JSON.stringify(review.run_sheet, null, 2)]], { summary: ctx.t("stage.review.json") });
   const tech = techDetails(ctx.t, [[ctx.t("stage.review.digest"), review.run_sheet_digest], ...nameDetails({ protocol_id: sheet.protocol_id }, ctx.t)]);
-  return h("div", { class: "review" }, facts, sheetFold, blocking, findingsTitle, findingsList(ctx, review.findings), tech);
+  return h("div", { class: "review" }, facts, sheetFold, blocking, findingsTitle, findingsList(ctx, review.findings, book), reviewChecklist(ctx, book, "run_sheet"), tech);
 }
 
 // Cheap enough to compare every 15 s; a running stage's window end moves, so it redraws then.
@@ -204,7 +207,7 @@ function draw(page, data) {
   const sampleSeconds = review && review.run_sheet && review.run_sheet.sampling ? review.run_sheet.sampling.interval_seconds : null;
   const chart = (readings) => readingsChart(ctx.t, readings, { timeZone: zoneOf(ctx), lang: ctx.lang, sampleSeconds, now: ctx.now });
   showResult(parts.readings, ctx, data.readings, (readings) => `${readingsKey(readings)}|${sampleSeconds}`, chart);
-  showResult(parts.review, ctx, data.review, (r) => JSON.stringify([r.run_sheet_digest, r.findings]), (r) => reviewView(ctx, r));
+  showResult(parts.review, ctx, data.review, (r) => JSON.stringify([r.run_sheet_digest, r.findings, data.book && data.book.version]), (r) => reviewView(ctx, r, data.book));
   const tasksKey = (r) => JSON.stringify([r.stage_state, r.occurrences, Math.floor((r.now || 0) / 60)]);
   const tasksEnv = { ...page.env, stage }; // ctx, the activity log (planned irrigation receipts), onChanged
   showResult(parts.tasks, ctx, data.tasks, tasksKey, (r) => tasksView(tasksEnv, r));

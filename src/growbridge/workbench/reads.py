@@ -27,6 +27,7 @@ from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.device_notes import add_device_note_routes
 from growbridge.workbench.environment import add_environment_routes, powered_readings
 from growbridge.workbench.rounds import PathId, ProjectBudget
+from growbridge.workbench.rulebook import add_rulebook_routes
 from growbridge.workbench.scope import project_read, stage_read, visible_task
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
@@ -334,6 +335,7 @@ def add_read_routes(
     environment = (router, operator, workflow, archive, control, clock, alerts, access)
     add_environment_routes(*environment, max_pump_seconds=max_pump_seconds, device_id=device_id)
     add_device_note_routes(router, operator, notes, access, device_id)
+    add_rulebook_routes(router, operator, workflow)
 
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
 
@@ -405,7 +407,7 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None, arch
     async def project(project_id: PathId, actor: Operator):
         unknown = denials.unknown("project", project_id)
         project_read(access, actor, project_id, lambda: unknown)
-        detail = project_detail(workflow.store, project_id)
+        detail = project_detail(workflow.store, project_id, workflow.checks)
         if detail is None:
             raise Denied(
                 "state",

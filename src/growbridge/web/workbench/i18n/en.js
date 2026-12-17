@@ -1,5 +1,6 @@
 import codes from "./codes.en.js";
 import denials from "./denials.en.js";
+import design from "./design.en.js";
 import devices from "./devices.en.js";
 import evidence from "./evidence.en.js";
 import forms from "./forms.en.js";
@@ -16,6 +17,7 @@ export default {
   ...evidence,
   ...devices,
   ...vocab,
+  ...design,
   "app.title": "DiAGRI Workbench",
   "app.subtitle": "Workbench",
   "common.hello": "Hello, {name}",
@@ -166,11 +168,6 @@ export default {
   "project.protocol": "Protocol",
   "project.startRound": "Start a round",
   "project.roundStarted": "A new round was started.",
-  "project.protocols.title": "Protocols",
-  "project.protocols.empty": "No protocol has been saved yet.",
-  "project.protocols.json": "Protocol (JSON)",
-  "project.protocols.save": "Save protocol",
-  "project.protocols.saved": "{protocol} was saved.",
   "project.budget.title": "Model call budget",
   "project.budget.none": "No budget has been set, so models cannot be called for this project.",
   "project.budget.callsUsed": "Calls used / total",

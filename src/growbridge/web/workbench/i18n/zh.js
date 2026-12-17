@@ -1,5 +1,6 @@
 import codes from "./codes.zh.js";
 import denials from "./denials.zh.js";
+import design from "./design.zh.js";
 import devices from "./devices.zh.js";
 import evidence from "./evidence.zh.js";
 import forms from "./forms.zh.js";
@@ -16,6 +17,7 @@ export default {
   ...evidence,
   ...devices,
   ...vocab,
+  ...design,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",
@@ -166,11 +168,6 @@ export default {
   "project.protocol": "协议",
   "project.startRound": "发起轮次",
   "project.roundStarted": "已发起新一轮。",
-  "project.protocols.title": "研究协议",
-  "project.protocols.empty": "还没有保存过协议。",
-  "project.protocols.json": "协议（JSON）",
-  "project.protocols.save": "保存协议",
-  "project.protocols.saved": "已保存{protocol}。",
   "project.budget.title": "模型调用预算",
   "project.budget.none": "还没有设置预算，这个项目暂时不能调用模型。",
   "project.budget.callsUsed": "已用调用次数 / 总数",

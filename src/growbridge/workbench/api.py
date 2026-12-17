@@ -28,6 +28,7 @@ from growbridge.jsonsafe import json_safe
 from growbridge.literature.store import SOURCES_DIR, SourceStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
+from growbridge.planning.rule_links import tagged_json
 from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry
@@ -552,7 +553,7 @@ class Workbench:
             findings = workflow.submit_run_sheet(body.round_id, body.run_sheet, actor)
             return {
                 "stage_id": body.run_sheet.stage_id,
-                "findings": [item.model_dump(mode="json") for item in findings],
+                "findings": tagged_json(findings, workflow.rulebook),
             }
 
     # --- device writes by the operator ---------------------------------------------------------
