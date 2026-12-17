@@ -145,6 +145,8 @@ It is still bound by the other checks: enabled controls, the registered host, th
 
 - The first write of a trip goes out at once. The exception: while another active rule holds the same level on the same channel, the two share the limit, so a write of that level less than 30 seconds earlier still counts.
 - Once the device has shown the level (the write's read-back, or a later read), the executor reads it in every tick, also after a pause, takeover, resume, handback or the next stage, and writes again at once when a successful read shows another level. After such a change, a read that shows the level counts as confirmed for the new stage, as a write would.
+- The later read happens only while the level is also what the executor last confirmed on that channel since the stage last changed (a new stage, state or stage write right), for example after a correction that did not take. Otherwise the executor does not read for the level and sends it again as in the last item.
+- A protection write of another level on the same channel, from another active rule, clears this level's shown mark: the channel has been asked to leave it, so seeing it gone is no outside change. From then on this level is sent again at most once per 30 seconds, as if it had never been shown, so two rules that hold different levels on one channel each write once every 30 seconds.
 - A write that never left the host (`not_sent`, for example because the configuration read before it failed) is tried again at once, up to `MAX_FAILED_WRITES` (3) attempts in a row.
 - Every other re-send waits: when a write's read-back fails or its result is unknown, or the state cannot be read, the level is not confirmed, and the executor sends it again at most once per 30 seconds.
 

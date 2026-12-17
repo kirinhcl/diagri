@@ -82,7 +82,7 @@ A stage paused longer than the run sheet's `max_wait_seconds` gets the event `ma
 
 **You see.** An action record with `"state": "unknown"`. A `running` stage is `paused` with the event `result_unknown`. Manual writes are refused with `unsettled`.
 
-**The system has.** Sent the write and received no receipt, lost the link while sending, or could not read back. It does not send the write again. On resume, on takeover and during a recovery check it reads the device and settles each unknown action as applied or not applied. That needs a live link, fresh readings and a confirmed stop of the old write path. Pump actions are never settled this way.
+**The system has.** Sent the write and received no receipt, lost the link while sending, or could not read back. It does not send the write again. The one exception is a level a protection rule holds: while the rule's trigger holds, that level is sent again at most once per 30 seconds (see **Holding a level** in the [Control and safety model](Control-and-Safety-Model.md#protection-rules-outlive-the-stage-right)). On resume, on takeover and during a recovery check it reads the device and settles each unknown action as applied or not applied. That needs a live link, fresh readings and a confirmed stop of the old write path. Pump actions are never settled this way.
 
 **You do.** Wait for fresh readings and resume. If resume is still refused, or the stage is `manual`, look at the device and record what you saw:
 
