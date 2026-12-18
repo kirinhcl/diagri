@@ -163,13 +163,30 @@ function idDetails(params) {
   return Object.entries(params).filter(([name]) => ID_NAME.test(name)).map(([name, value]) => [name, value]);
 }
 
+// Codes whose wording depends on one param: when the param has a listed value, the text and next
+// step are msg.<family>.<code>.<value> (and .action) instead of the code's own. A write_refused
+// alert for a care or idle channel held after an unknown result may have no stage, and it closes
+// once that result is settled, not when the channel is written again.
+export const VARIANTS = Object.freeze({
+  alert: Object.freeze({ write_refused: Object.freeze({ param: "refusal", values: Object.freeze(["unsettled"]) }) }),
+});
+
+// The catalog key path of a message: [msg, family, code] or [msg, family, code, value].
+function messageKey(family, code, params) {
+  const base = ["msg", family, code];
+  const rules = Object.hasOwn(VARIANTS, family) ? VARIANTS[family] : null;
+  const rule = rules && Object.hasOwn(rules, code) ? rules[code] : null;
+  const value = rule ? params[rule.param] : undefined;
+  return rule && rule.values.includes(value) ? [...base, value] : base;
+}
+
 // The text and next step of a message, and the entries for its technical details.
 export function messageParts(ctx, family, code, params = {}) {
   const t = ctx.t;
   const safe = params && typeof params === "object" && !Array.isArray(params) ? params : {};
-  const prefix = ["msg", family];
-  const template = textOr(t, prefix, code);
-  const actionTemplate = template === null ? null : textOr(t, [...prefix, code], "action");
+  const key = typeof code === "string" && code !== "" ? messageKey(family, code, safe) : null;
+  const template = key === null ? null : textOr(t, key.slice(0, -1), key[key.length - 1]);
+  const actionTemplate = template === null ? null : textOr(t, key, "action");
   const details = [[t("tech.code"), code], ...idDetails(safe), [t("tech.params"), safe]];
   return {
     known: template !== null,

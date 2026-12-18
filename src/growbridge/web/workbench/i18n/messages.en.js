@@ -81,6 +81,9 @@ export default {
   "msg.alert.write_refused": "A stage's writes are refused: {refusal}. Channel: {channel}.",
   "msg.alert.write_refused.action":
     "Remove that reason (for example, switch device control on and restart the service); the alert closes once that channel is written again. The alert raised at startup for every channel closes at the next start with device control on.",
+  "msg.alert.write_refused.unsettled": "Care and idle writes to one channel are held: {refusal}. Channel: {channel}.",
+  "msg.alert.write_refused.unsettled.action":
+    "Check the device on that channel. The unknown result is settled by a read-back (when a stage resumes, starts or is taken over, or at a recovery check) or by an on-site check; once no write on that channel has an unknown result, the held writes go on and the alert closes.",
   "msg.alert.safety_below_minimum": "Approved safety rules set a level the controller does not hold: {names}. {channel}: it runs only from {min}, so these protection writes would be refused.",
   "msg.alert.safety_below_minimum.action":
     "Approve a safety set whose rules use 0 (off) or {min} or more; the alert closes once it is in force.",
