@@ -1,0 +1,27 @@
+// 项目页的协议表、设计规则手册页（pages/rulebook.js）和结论背后的规则（ui/rules.js）的文字。
+// 占位符：{protocol}、{n}、{version}。
+export default {
+  "project.protocols.title": "研究协议",
+  "project.protocols.empty": "还没有保存过协议。",
+  "project.protocols.json": "协议（JSON）",
+  "project.protocols.save": "保存协议",
+  "project.protocols.saved": "已保存{protocol}。",
+  "project.protocols.checkSummary": "{n} 条结论",
+  "project.protocols.checkClean": "没有问题",
+  "project.protocols.noCheck": "未检查",
+  "project.protocols.checkVersion": "按手册第 {version} 版检查",
+  "col.checks": "设计检查",
+  "nav.rulebook": "设计规则手册",
+  "stage.review.rules": "依据的规则",
+  "rulebook.lead": "每份设计都要对照的规则，每条都注明出处。",
+  "rulebook.version": "第 {version} 版",
+  "rulebook.empty": "手册里还没有规则。",
+  "rulebook.unavailable": "手册暂时读不到。",
+  "rulebook.layer.protocol": "协议",
+  "rulebook.layer.run_sheet": "运行单",
+  "rulebook.enforcement.code": "代码检查",
+  "rulebook.enforcement.review": "审阅时核对",
+  "rulebook.enforcement.guidance": "只作指引",
+  "rulebook.replaced": "已被替代的规则",
+  "rulebook.checklist": "审阅时请逐条核对",
+};

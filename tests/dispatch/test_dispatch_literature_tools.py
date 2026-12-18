@@ -292,7 +292,7 @@ async def test_a_host_a_redirect_chose_never_reaches_the_model(env, tmp_path, dn
 
 
 async def test_the_host_the_model_asked_for_is_named_on_the_first_hop(env, tmp_path):
-    fetcher = real_fetcher(typed("text/html"), {"ext.example.edu": ["10.235.86.91"]})
+    fetcher = real_fetcher(typed("text/html"), {"ext.example.edu": ["10.0.0.5"]})
     run = Run(env, literature_deps(env, tmp_path, fetcher=fetcher))
 
     denied = await run.refusal("fetch_source", url=URL)

@@ -28,7 +28,7 @@
 **技术栈：**
 - 控制台：原生 ES 模块，无构建、无依赖；测试用 `node --test tests/web/*.test.mjs`，每个文件都要过 `node --check`。
 - 服务器：Python 3.12 加 FastAPI，用 `pytest`、`ruff`。
-- 在 worktree 里跑 Python 要加 `PYTHONPATH=src`，用共用 venv `/Users/chenghao/Downloads/spiderfarmer-growbridge/.venv/bin/`。
+- 在 worktree 里跑 Python 要加 `PYTHONPATH=src`，用主 checkout 里共用的 `.venv/bin/`。
 - **`pytest` 一律用裸命令（和 CI 一样），不用 `python -m pytest`。** 测试之间按模块名导入（`from test_x import`），不写 `from tests.…`。
 
 **设计：** `docs/superpowers/specs/2026-11-16-console-usability-design.md`，看"第三批"一节和"实现前已定的事项"第 6、7、8 条（用户已批准："设计通过"）。

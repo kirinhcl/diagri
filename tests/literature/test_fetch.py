@@ -104,7 +104,7 @@ async def test_only_http_and_https_are_allowed(url):
     "address",
     [
         "127.0.0.1",
-        "10.235.86.91",
+        "10.0.0.5",
         "192.168.1.5",
         "100.64.1.1",
         "169.254.169.254",
@@ -123,7 +123,7 @@ async def test_non_public_addresses_are_refused(address):
 
 async def test_a_literal_private_ip_in_the_url_is_refused():
     fetcher, seen = make({}, html())
-    err = await refused(fetcher, "http://10.235.86.91:8770/")
+    err = await refused(fetcher, "http://10.0.0.5:8080/")
     assert err.reason == "address_not_public" and not seen
 
 
@@ -142,7 +142,7 @@ async def test_a_host_with_one_private_address_among_public_ones_is_refused():
 
 
 async def test_a_redirect_into_the_lan_is_refused():
-    fetcher, seen = make({"example.org": [PUBLIC]}, redirect("http://10.235.86.91:8770/"))
+    fetcher, seen = make({"example.org": [PUBLIC]}, redirect("http://10.0.0.5:8080/"))
     err = await refused(fetcher, "https://example.org/a")
     assert err.reason == "address_not_public" and len(seen) == 1
 
@@ -537,7 +537,7 @@ async def test_a_redirect_back_to_the_host_asked_for_still_names_it():
             "address_not_public",
             "lan.example",
         ),
-        ("http://10.235.86.91:8770/", {}, "address_not_public", "10.235.86.91"),
+        ("http://10.0.0.5:8080/", {}, "address_not_public", "10.0.0.5"),
         ("https://[fe80::1]/", {}, "address_not_public", "fe80::1"),
         ("https://Bücher.example/", {}, "host_not_resolved", "xn--bcher-kva.example"),
     ],

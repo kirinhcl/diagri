@@ -248,7 +248,7 @@ async def test_a_public_page_is_fetched_from_the_checked_address():
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "ftp://example.org/x", "gopher://x"])
 async def test_only_http_and_https_are_allowed(url): ...  # reason "scheme_not_allowed"，没发请求
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "10.235.86.91", "192.168.1.5", "100.64.1.1",
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.5", "192.168.1.5", "100.64.1.1",
                                      "169.254.169.254", "224.0.0.1", "0.0.0.0", "::1", "fe80::1"])
 async def test_non_public_addresses_are_refused(address): ...  # reason "address_not_public"，没发请求
 
@@ -259,7 +259,7 @@ async def test_ipv6_forms_of_private_ipv4_are_refused():
 
 async def test_a_host_with_one_private_address_among_public_ones_is_refused(): ...
 async def test_a_redirect_into_the_lan_is_refused(): ...
-    # 第一跳 302 Location: http://10.235.86.91:8770/ -> address_not_public，第二次没发请求
+    # 第一跳 302 Location: http://10.0.0.5:8080/ -> address_not_public，第二次没发请求
 async def test_a_relative_redirect_is_followed(): ...  # Location: /b -> final_url https://example.org/b
 async def test_six_redirects_are_too_many(): ...  # reason "too_many_redirects"
 async def test_an_error_status_is_refused(): ...  # 404 -> reason "http_status", params {"status": 404}
@@ -571,7 +571,7 @@ async def test_paper_records_and_their_abstracts_are_archived(): ...
 async def test_a_fetched_page_is_archived_and_its_first_page_returned(): ...
     # page_chars=10 时 pages == ceil(len/10)；artifact.parameters 含 url/final_url/status/content_type/accessed_at/text_sha256/truncated
 async def test_a_refused_fetch_archives_nothing_and_names_its_reason(): ...
-    # FetchRefused("address_not_public", {"host": "10.235.86.91"}) -> outcome is_error，内容含 "address_not_public"；sources 目录为空
+    # FetchRefused("address_not_public", {"host": "10.0.0.5"}) -> outcome is_error，内容含 "address_not_public"；sources 目录为空
 async def test_a_page_with_only_scripts_is_refused_and_not_archived(): ...  # no_readable_text，sources 为空
 async def test_the_same_bytes_from_two_urls_are_stored_once(): ...
     # 两个网址给出同样的字节：两个结果 source_id 相同、目录里一个原文文件、两条 Artifact

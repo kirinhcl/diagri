@@ -18,6 +18,9 @@ log = logging.getLogger(__name__)
 
 RETRY_SECONDS = 300.0  # real seconds to wait after a failed attempt
 LIMIT_FACTOR = 2.0  # the probe fails when the last backup is older than this many intervals
+# At a stop, a cancelled backup gets this long to end. Kept short: the listener drains, the shutdown
+# hook and the background close already use most of the service stop timeout.
+CLOSE_SECONDS = 2.0
 
 Notify = Callable[..., None]  # (kind, key, message, severity=..., *, code=None, params=None)
 
@@ -75,8 +78,21 @@ class Backups:
         self.resolve("backup", "databases")
 
     async def close(self) -> None:
+        """Cancel a running backup and wait up to ``CLOSE_SECONDS`` for it to end. A backup still
+        running then (it ignored the cancel) is named in a warning and left behind, so the runtime
+        stop goes on to the bridge."""
         task = self.task
-        if task is not None and not task.done():
+        if task is None:
+            return
+        if not task.done():
             task.cancel()
-        if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+        _, pending = await asyncio.wait([task], timeout=CLOSE_SECONDS)
+        if pending:
+            log.warning(
+                "backup job %s still running %g s after the cancel, left behind",
+                task.get_name(),
+                CLOSE_SECONDS,
+            )
+            return
+        if not task.cancelled():
+            task.exception()  # retrieved, so asyncio does not log it as never retrieved

@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "sources": [
+    { "id": "S04", "citation": "Example citation S04", "url": "https://example.org/s04", "role": "primary" },
+    { "id": "S06", "citation": "Example citation S06", "url": "https://example.org/s06", "role": "secondary" }
+  ],
+  "rules": [
+    { "id": "R-001", "layer": "protocol", "enforcement": "code", "text_en": "Every protocol names a control group.", "text_zh": "每份协议都要设对照组。", "sources": [{ "source": "S04", "locator": "p. 3" }], "checked_by": ["missing_control"], "replaced_by": null },
+    { "id": "R-002", "layer": "run_sheet", "enforcement": "review", "text_en": "Check that the lamp schedule matches the protocol.", "text_zh": "核对灯光时间表与协议一致。", "sources": [{ "source": "S06", "locator": "table 2" }], "checked_by": [], "replaced_by": null },
+    { "id": "R-003", "layer": "run_sheet", "enforcement": "guidance", "text_en": "Prefer morning measurements.", "text_zh": "测量尽量安排在上午。", "sources": [{ "source": "S04", "locator": "p. 9" }], "checked_by": [], "replaced_by": null },
+    { "id": "R-004", "layer": "protocol", "enforcement": "review", "text_en": "An older wording about control groups.", "text_zh": "关于对照组的旧表述。", "sources": [{ "source": "S06", "locator": "p. 1" }], "checked_by": [], "replaced_by": "R-001" },
+    { "id": "R-005", "layer": "protocol", "enforcement": "review", "text_en": "Check that the replicate count is justified.", "text_zh": "核对重复数有依据。", "sources": [{ "source": "S04", "locator": "p. 5" }], "checked_by": [], "replaced_by": null }
+  ]
+}

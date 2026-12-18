@@ -52,6 +52,7 @@ const ROUTES = [
   [/^\/alerts$/, () => "alerts.json"],
   [/^\/evidence$/, () => "evidence.json"],
   [/^\/evidence\/relations$/, () => "evidence-relations.json"],
+  [/^\/rulebook$/, () => "rulebook.json"],
   [/^\/compute$/, () => "compute.json"],
   [/^\/catalog$/, () => "catalog-page.json"],
   [/^\/greenhouses$/, () => "greenhouses.json"],

@@ -8,9 +8,11 @@ import { displayName, nameDetails, protocolName, roleLabel } from "../ui/names.j
 import { errorParts, foldedText, keyValues, note, pageHead, section, techDetails, timeText } from "../ui/section.js";
 import { statePill } from "../ui/status.js";
 import { table } from "../ui/table.js";
+import { reviewChecklist } from "../ui/rules.js";
 import { conversationSection } from "./conversation.js";
 import { guideButton } from "./guide-entry.js";
 import { budgetForm, holdoutEditor, protocolEditor, startRoundForm } from "./project-forms.js";
+import { findingsList } from "./stage-actions.js";
 
 const array = (value) => (Array.isArray(value) ? value : []);
 const POLL_SECONDS = 4;
@@ -37,12 +39,23 @@ function roundsTable(ctx, project) {
   return table(columns, rounds, { label: ctx.t("project.rounds.title") });
 }
 
-function protocolsTable(ctx, project) {
+// The latest design check of a protocol: how many findings, with the findings and the rulebook version folded.
+function checkCell(ctx, check, book) {
+  if (!check) return ctx.t("project.protocols.noCheck");
+  const findings = array(check.findings);
+  if (!findings.length) return ctx.t("project.protocols.checkClean");
+  const summary = h("summary", { text: ctx.t("project.protocols.checkSummary", { n: findings.length }) });
+  const version = note(ctx.t("project.protocols.checkVersion", { version: check.rulebook_version }));
+  return h("details", { class: "protocol-check" }, summary, version, findingsList(ctx, findings, book));
+}
+
+function protocolsTable(ctx, project, book) {
   const protocols = array(project.protocols);
   if (!protocols.length) return note(ctx.t("project.protocols.empty"));
   const columns = [
     { label: ctx.t("col.protocol"), cell: (row) => h("span", { class: "cell-stack" }, protocolName(ctx.t, row.protocol_id), techDetails(ctx.t, nameDetails(row, ctx.t))) },
     { label: ctx.t("col.version"), cell: (row) => String(row.version) },
+    { label: ctx.t("col.checks"), cell: (row) => checkCell(ctx, row.check, book) },
     { label: ctx.t("col.created"), cell: (row) => timeText(ctx, row.created_at) },
   ];
   return table(columns, protocols, { label: ctx.t("project.protocols.title") });
@@ -140,9 +153,10 @@ function projectExport(ctx, project) {
 // The conversation and the rounds come first; the editors wait closed in their sections.
 export async function render(ctx, params) {
   const projectId = params.projectId;
-  const [project, read] = await Promise.all([
+  const [project, read, book] = await Promise.all([
     ctx.api.get(`/projects/${encodeURIComponent(projectId)}`),
     readHoldouts(ctx, projectId),
+    ctx.api.get("/rulebook").catch(() => null),
   ]);
   const name = displayName(ctx, "project", project);
   ctx.setBreadcrumbs([{ label: ctx.t("nav.projects"), href: hrefFor("projects") }, { label: name }]);
@@ -157,7 +171,13 @@ export async function render(ctx, params) {
     section(ctx.t("chat.title"), chat.element),
     section(ctx.t("project.rounds.title"), roundsTable(ctx, project), startRoundForm(ctx, project)),
     section(ctx.t("project.goals.title"), tasksTable(ctx, project)),
-    section(ctx.t("project.protocols.title"), protocolsTable(ctx, project), guideButton(ctx, project), protocolEditor(ctx, project)),
+    section(
+      ctx.t("project.protocols.title"),
+      protocolsTable(ctx, project, book),
+      reviewChecklist(ctx, book, "protocol"),
+      guideButton(ctx, project),
+      protocolEditor(ctx, project),
+    ),
     section(ctx.t("project.budget.title"), budgetView(ctx, project), budgetForm(ctx, project)),
     holdoutsBlock(ctx, project, read),
   );

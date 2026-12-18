@@ -9,6 +9,7 @@ stops the runtime.
 """
 
 import asyncio
+import signal
 from types import SimpleNamespace
 
 import pytest
@@ -33,8 +34,11 @@ class Irrigation:
             self.order.append("automatic run ended")
 
 
-def served(monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvicorn_stop):
-    """``serve`` over a fake runtime; ``uvicorn_stop(app)`` stands for the listeners' stop."""
+def served(
+    monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvicorn_stop, signals=()
+):
+    """``serve`` over a fake runtime; ``uvicorn_stop(app)`` stands for the listeners' stop, and
+    ``signals`` for the stop signals the listeners held back meanwhile."""
 
     async def start():
         order.append("started")
@@ -63,11 +67,12 @@ def served(monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvic
 
     def create_app(settings, bridge=None, workbench=None, on_shutdown=None):
         assert bridge == "the runtime's bridge"
-        return SimpleNamespace(on_shutdown=on_shutdown)
+        return SimpleNamespace(on_shutdown=on_shutdown, order=order)
 
     async def listeners(app, settings, stop_signals=None):
         while "tick" not in order:  # serving
             await asyncio.sleep(0)
+        stop_signals.extend(signals)
         await uvicorn_stop(app)
 
     monkeypatch.setattr("growbridge.runtime.build_runtime", lambda *a, **k: runtime)
@@ -97,7 +102,9 @@ async def test_the_lifespan_shutdown_ends_the_run_before_the_bridge_stops(monkey
     ]
 
 
-async def test_a_failing_stop_of_the_automatic_run_still_stops_the_runtime(monkeypatch, tmp_path):
+async def test_a_failing_stop_of_the_automatic_run_still_stops_the_runtime(
+    monkeypatch, tmp_path, caplog
+):
     order: list[str] = []
 
     async def forced_exit(app):  # a second SIGINT: uvicorn skips the lifespan shutdown
@@ -106,7 +113,54 @@ async def test_a_failing_stop_of_the_automatic_run_still_stops_the_runtime(monke
     irrigation = Irrigation(order, fails=True)
     settings = served(monkeypatch, tmp_path, order, irrigation, forced_exit)
 
-    with pytest.raises(RuntimeError, match="could not be ended"):
-        await cli._serve_auto_research(settings)
+    with caplog.at_level("ERROR", logger=cli.log.name), pytest.raises(SystemExit) as ended:
+        await cli._serve_auto_research(settings)  # no RuntimeError comes out
 
+    assert ended.value.code == 1  # no signal's status to keep: the failure shows in the status
+    assert hook_failures(caplog) == ["the automatic run could not be ended"]
     assert order[-1] == "runtime stopped"
+
+
+async def lifespan_shutdown_failing(app):
+    await app.on_shutdown()  # the hook fails here; the lifespan still stops the bridge
+    app.order.append("bridge stopped")
+
+
+async def test_a_failing_hook_without_a_stop_signal_is_logged_once_and_exits_1(
+    monkeypatch, tmp_path, caplog
+):
+    order: list[str] = []
+    settings = served(
+        monkeypatch, tmp_path, order, Irrigation(order, fails=True), lifespan_shutdown_failing
+    )
+
+    with caplog.at_level("ERROR", logger=cli.log.name), pytest.raises(SystemExit) as ended:
+        await cli._serve_auto_research(settings)  # the lifespan and the finally both call it
+
+    assert ended.value.code == 1
+    assert hook_failures(caplog) == ["the automatic run could not be ended"]
+    assert order[-2:] == ["bridge stopped", "runtime stopped"]
+
+
+async def test_a_failing_hook_with_a_stop_signal_keeps_that_signal(monkeypatch, tmp_path, caplog):
+    order: list[str] = []
+    irrigation = Irrigation(order, fails=True)
+    settings = served(
+        monkeypatch,
+        tmp_path,
+        order,
+        irrigation,
+        lifespan_shutdown_failing,
+        signals=[signal.SIGTERM],
+    )
+
+    with caplog.at_level("ERROR", logger=cli.log.name):
+        held = await cli._serve_auto_research(settings)
+
+    assert held == [signal.SIGTERM]  # raised again by the caller: the signal's exit status
+    assert hook_failures(caplog) == ["the automatic run could not be ended"]
+    assert order[-2:] == ["bridge stopped", "runtime stopped"]
+
+
+def hook_failures(caplog) -> list[str]:
+    return [str(record.exc_info[1]) for record in caplog.records if record.exc_info]

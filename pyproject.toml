@@ -29,6 +29,7 @@ growbridge = [
     "web/workbench/*.js", "web/workbench/*.css", "web/workbench/i18n/*.js",
     "web/workbench/ui/*.js", "web/workbench/pages/*.js",
     "vocab/*.toml",
+    "planning/*.toml",
 ]
 
 [tool.pytest.ini_options]

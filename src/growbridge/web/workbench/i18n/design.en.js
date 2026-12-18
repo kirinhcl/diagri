@@ -1,0 +1,27 @@
+// Texts of the protocols table on the project page, the design rulebook page (pages/rulebook.js)
+// and the rules shown behind findings (ui/rules.js). Placeholders: {protocol}, {n}, {version}.
+export default {
+  "project.protocols.title": "Protocols",
+  "project.protocols.empty": "No protocol has been saved yet.",
+  "project.protocols.json": "Protocol (JSON)",
+  "project.protocols.save": "Save protocol",
+  "project.protocols.saved": "{protocol} was saved.",
+  "project.protocols.checkSummary": "{n} findings",
+  "project.protocols.checkClean": "No findings",
+  "project.protocols.noCheck": "Not checked",
+  "project.protocols.checkVersion": "Rulebook version {version}",
+  "col.checks": "Design check",
+  "nav.rulebook": "Design rulebook",
+  "stage.review.rules": "Rules behind this",
+  "rulebook.lead": "The rules every design is checked against, each with its source.",
+  "rulebook.version": "Version {version}",
+  "rulebook.empty": "The rulebook has no rules yet.",
+  "rulebook.unavailable": "The rulebook could not be loaded.",
+  "rulebook.layer.protocol": "Protocol",
+  "rulebook.layer.run_sheet": "Run sheet",
+  "rulebook.enforcement.code": "Checked by code",
+  "rulebook.enforcement.review": "Checked at review",
+  "rulebook.enforcement.guidance": "Guidance",
+  "rulebook.replaced": "Replaced rules",
+  "rulebook.checklist": "Check these when you review",
+};

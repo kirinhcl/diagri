@@ -29,6 +29,7 @@ from growbridge.archive.store import Archive
 from growbridge.export.readiness import export_state
 from growbridge.planning.evidence_validity import evidence_review, past_review
 from growbridge.planning.measurement_tasks import check_measurement_tasks
+from growbridge.planning.rule_links import with_rules
 from growbridge.ports import Actor, Denied, Finding, StageRuntime
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.research.round_cards import round_card_sources, round_card_state
@@ -36,6 +37,7 @@ from growbridge.workbench.common import REQUEST_ID, Body, rejected
 from growbridge.workbench.scope import project_read, project_write, stage_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
+from growbridge.workflow.design_checks import check_json
 from growbridge.workflow.naming import round_names, round_phases, stage_place
 from growbridge.workflow.service import Choice, WorkflowService
 from growbridge.workflow.states import StageState
@@ -233,7 +235,9 @@ def review_json(workflow: WorkflowService, stage_id: str, archive: Archive | Non
         "run_sheet_version": sheet.version,
         "run_sheet_digest": sheet.digest(),
         "run_sheet": sheet.model_dump(mode="json"),
-        "findings": [item.model_dump(mode="json") for item in findings],
+        "findings": [
+            item.model_dump(mode="json") for item in with_rules(findings, workflow.rulebook)
+        ],
         "blocking": any(item.blocking for item in findings),
     }
 
@@ -338,7 +342,13 @@ def _design_routes(router: APIRouter, operator: Dependency, workflow: WorkflowSe
     @router.post("/protocols")
     async def save_protocol(body: ProtocolIn, actor: Operator):
         saved = workflow.save_protocol(checked_protocol(body.protocol), actor)
-        return {"protocol_id": saved.id, "version": saved.version, "digest": saved.digest()}
+        check = workflow.checks.latest("protocol_saved", saved.id, saved.version)
+        return {
+            "protocol_id": saved.id,
+            "version": saved.version,
+            "digest": saved.digest(),
+            "check": check_json(check),
+        }
 
     @router.post("/rounds")
     async def create_round(body: RoundIn, actor: Operator):

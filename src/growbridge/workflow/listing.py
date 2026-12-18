@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from growbridge.workflow.design_checks import DesignCheckStore, check_json
 from growbridge.workflow.store import WorkflowStore
 
 
@@ -73,7 +74,20 @@ def _text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def project_detail(store: WorkflowStore, project_id: str) -> dict[str, Any] | None:
+def _protocol_row(row, checks: DesignCheckStore | None) -> dict[str, Any]:
+    check = None if checks is None else checks.latest("protocol_saved", row["id"], row["version"])
+    return {
+        "protocol_id": row["id"],
+        "version": row["version"],
+        "created_at": row["created_at"],
+        **_analysis_summary(row["body"]),
+        "check": check_json(check),
+    }
+
+
+def project_detail(
+    store: WorkflowStore, project_id: str, checks: DesignCheckStore | None = None
+) -> dict[str, Any] | None:
     """One project with its rounds (newest first, each with its ``round_number``) and latest
     protocol versions."""
     project = store.db.one(
@@ -109,15 +123,7 @@ def project_detail(store: WorkflowStore, project_id: str) -> dict[str, Any] | No
             }
             for row in rounds
         ],
-        "protocols": [
-            {
-                "protocol_id": row["id"],
-                "version": row["version"],
-                "created_at": row["created_at"],
-                **_analysis_summary(row["body"]),
-            }
-            for row in protocols
-        ],
+        "protocols": [_protocol_row(row, checks) for row in protocols],
     }
 
 

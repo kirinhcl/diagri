@@ -78,6 +78,7 @@ against the server's enums and literals.
 | alerts.json | `/alerts` |
 | evidence.json | `/evidence` |
 | evidence-relations.json | `/evidence/relations` (synthetic, no relations) |
+| rulebook.json | `/rulebook` (synthetic: version 2, sources S04 and S06, rules R-001 to R-005 with invented texts; R-004 is replaced by R-001) |
 | compute.json | `/compute` (synthetic) |
 | variables.json, variables-pending.json | `/experiments/{experiment_id}/variables` of the ended stage's and of `stage-dev`'s experiment (synthetic) |
 
@@ -110,6 +111,11 @@ All three are additive server fields, added to the fixtures by hand (not capture
 - project.json: each `protocols[]` row gained `primary_endpoint: "canopy_area_growth"` and
   `method: "paired_block"`, the values of the protocol body the dev project was frozen with (the same
   endpoint report.json names). Both are `null` on the server when the stored body has none.
+  Each row also has `check`: `null` for a protocol saved before design checks existed, else
+  `{event, rulebook_version, findings, at}` (the latest check; each finding carries `rules: [ids]`).
+  The row has a `missing_control` finding citing R-001; project-page.test.mjs gives the `check: null`
+  case inline (a second row here would change the next protocol id and the protocol choices other
+  tests count).
 
 ## variables.json and variables-pending.json (variable catalog, task 5)
 
