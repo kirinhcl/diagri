@@ -1,9 +1,10 @@
-"""Operator credentials, sessions and the server-side entry decision (no HTTP)."""
+"""Operator credentials, sessions and the server-side entry decision (HTTP only where a route
+maps a refusal of the store)."""
 
 import hashlib
 
 import pytest
-from workbench_support import FAST_SCRYPT, LAN_HOST, OVERLAY_HOST, SECRET
+from workbench_support import FAST_SCRYPT, LAN_HOST, OVERLAY_HOST, SECRET, Bench
 
 from growbridge.archive.db import Database
 from growbridge.archive.models import Entry
@@ -14,6 +15,7 @@ from growbridge.workbench.auth import (
     MAX_FAILURES,
     MAX_GLOBAL_FAILURES,
     SESSION_SECONDS,
+    AccountRefused,
     Operators,
     entry_for,
 )
@@ -81,6 +83,52 @@ def test_add_rejects_duplicates_empty_names_and_short_secrets(operators):
         operators.add("  ", SECRET)
     with pytest.raises(ValueError):
         operators.add("carol", "short")
+
+
+@pytest.mark.parametrize("name", ["lab:eve", "eve:retry:1", ":", " a:b "])
+def test_add_refuses_a_name_with_a_colon(operators, name):
+    with pytest.raises(AccountRefused) as refused:
+        operators.add(name, SECRET)
+
+    assert refused.value.case == "name_characters"
+    assert operators.role(name.strip()) is None
+
+
+async def test_add_async_refuses_a_name_with_a_colon(operators):
+    with pytest.raises(AccountRefused) as refused:
+        await operators.add_async("lab:eve", SECRET)
+
+    assert refused.value.case == "name_characters"
+
+
+def test_a_stored_name_with_a_colon_still_logs_in_and_works(operators):
+    # An account made before colons were refused: written as the store wrote it then.
+    operators._insert("lab:old", *operators._hashed(SECRET), "user", None)
+
+    token = operators.login("lab:old", SECRET, Entry.LAN, recovery_number=2)
+    actor = operators.actor(token, 2)
+
+    assert (actor.kind, actor.id) == ("operator", "lab:old")
+    assert operators.active("lab:old")
+    operators.reset_secret("lab:old", SECRET + "-new")
+    assert operators.login("lab:old", SECRET + "-new", Entry.LAN, recovery_number=2)
+
+
+def test_the_admin_route_refuses_a_name_with_a_colon(tmp_path):
+    bench = Bench(tmp_path, multi_user=True)
+    root = bench.user("root", "admin")
+
+    response = bench.post(root, "/wb/admin/operators", {"name": "lab:eve", "secret": SECRET})
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["reason"], detail["params"]) == (
+        "param",
+        "operator_name_characters",
+        {},
+    )
+    names = {row["name"] for row in root.get("/wb/admin/operators").json()["operators"]}
+    assert "lab:eve" not in names
 
 
 def test_token_is_stored_only_as_sha256(operators, db):

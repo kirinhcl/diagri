@@ -133,6 +133,10 @@ class Operators:
         name = name.strip()
         if not name or len(name) > NAME_LIMIT:
             raise AccountRefused("name_length", f"an operator name is 1..{NAME_LIMIT} characters")
+        if ":" in name:
+            # The name goes into system triggers whose parts ":" separates; accounts stored
+            # before this check keep working, only new names are refused.
+            raise AccountRefused("name_characters", "an operator name cannot contain ':'")
         if role not in ROLES:
             raise AccountRefused("role", f"a role is one of {', '.join(ROLES)}")
         return name

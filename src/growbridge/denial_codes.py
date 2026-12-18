@@ -461,6 +461,7 @@ _register(
 _register(
     "param",
     ("operator_name_length", ("max_length",)),
+    ("operator_name_characters", ()),
     ("operator_exists", ("name",)),
     ("operator_unknown", ("name",)),
     ("secret_length", ("min_length", "max_length")),
