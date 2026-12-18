@@ -176,6 +176,7 @@ async def test_refused_write_is_reported_with_channel_and_code(rig):
         channel=Channel.LIGHT,
         code="controls_disabled",
         cause=report.refusals[0].cause,
+        reason="controls_disabled",
     )
     assert report.written == ()
     assert report.writes == ()
