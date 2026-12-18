@@ -26,6 +26,7 @@ from growbridge.agents.tools import Tool
 from growbridge.archive.ids import file_digest, new_id
 from growbridge.archive.models import Budget, ResearchTask
 from growbridge.ports import Denied
+from growbridge.workflow.tasks import RETRY_MARK
 
 ROLE = "orchestrator"
 HISTORY_TAIL = 10
@@ -48,6 +49,10 @@ AGENTS_NOTE = (
     "writes reports"
 )
 LITERATURE_NOTE = "; the literature agent searches papers and handbooks and proposes evidence cards"
+NEW_TRIGGER_NOTE = (
+    "trigger_event_id must be a new id for this task, never the id of your own task, and must not "
+    f"contain {RETRY_MARK!r}. "
+)
 
 
 class ProjectStateInput(ToolInput):
@@ -162,10 +167,23 @@ def _require_literature(deps: Deps, role: str) -> None:
         )
 
 
+def _require_model_trigger(trigger_event_id: str) -> None:
+    """A person's retry makes its copy under ``<first trigger>:retry:<old id>``; a model naming
+    a trigger of that shape could take it first, and the retry would then be refused."""
+    if RETRY_MARK in trigger_event_id:
+        raise Denied(
+            "state",
+            f"trigger_event_id must not contain {RETRY_MARK!r}: that form is kept for a person's "
+            "retry of a task; nothing was created. Use a new trigger_event_id.",
+            reason="trigger_id_in_use",
+        )
+
+
 def _stored(deps: Deps, task: ResearchTask) -> dict:
     """One task per trigger event: a repeat of the same request returns the first task. A trigger
     that already belongs to a different task is refused, so a model that copied an id (its own
     task's, say) learns that nothing was created instead of being handed someone else's task."""
+    _require_model_trigger(task.trigger_event_id)
     stored = deps.tasks.create(task)
     reused = stored.id != task.id
     if reused and stored.id in task.depends_on:
@@ -310,8 +328,7 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         Tool(
             "create_research_task",
             "Create a top-level task, not tied to yours: you are not told when it ends, so "
-            "prefer delegate_task. " + roles_note + ". trigger_event_id must be "
-            "a new id for this task, never the id of your own task. " + depends_note,
+            "prefer delegate_task. " + roles_note + ". " + NEW_TRIGGER_NOTE + depends_note,
             CreateTaskInput,
             create_task,
             writes=True,
@@ -319,8 +336,10 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         Tool(
             "delegate_task",
             "Delegate a task under your own (parent_task_id, your task's id if given) with a "
-            "full handoff; when it ends you get a follow-up task. " + roles_note + ". "
-            "trigger_event_id must be a new id for this task, never the id of your own task. "
+            "full handoff; when it ends you get a follow-up task. "
+            + roles_note
+            + ". "
+            + NEW_TRIGGER_NOTE
             + depends_note,
             DelegateInput,
             delegate,
