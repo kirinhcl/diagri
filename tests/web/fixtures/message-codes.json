@@ -325,6 +325,15 @@
       "params": [],
       "action": true
     },
+    "irrigation_too_long": {
+      "params": [
+        "task_id",
+        "at_local",
+        "seconds",
+        "max_seconds"
+      ],
+      "action": true
+    },
     "unknown_sensor": {
       "params": [
         "rule",

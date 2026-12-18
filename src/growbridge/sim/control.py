@@ -38,6 +38,7 @@ class FakeControl:
         self.outlet_states: dict[int, bool] = {}  # O<n> on/off read_state shows
         self.capability_version = "caps-1"
         self.min_running_levels: dict[Channel, int] = {}  # the controller's minimums, if any
+        self.max_pump_seconds: float | None = None  # the pump limit; None: not stated, not checked
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
         self._last_pump_off: str | None = None
@@ -95,6 +96,7 @@ class FakeControl:
             level_ranges=dict(LEVEL_RANGES),
             outlets={},
             min_running_levels=dict(self.min_running_levels),
+            max_pump_seconds=self.max_pump_seconds,
         )
 
     def connected(self) -> bool:

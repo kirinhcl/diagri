@@ -113,6 +113,27 @@ def _check_pump_ownership(sheet: RunSheet) -> list[Finding]:
     ]
 
 
+def _check_irrigation_limit(sheet: RunSheet, caps: Capabilities) -> list[Finding]:
+    """A planned pump run longer than the device allows would be refused when due; at the limit
+    is allowed, as the control service allows it. No stated limit: nothing to check."""
+    limit = caps.max_pump_seconds
+    if limit is None:
+        return []
+    return [
+        _block(
+            "irrigation_too_long",
+            f"irrigation {task.id} at {task.at}: a {task.seconds:g} s pump run is longer than "
+            f"this device allows ({limit:g} s); it would be refused when due",
+            task_id=task.id,
+            at_local=task.at,
+            seconds=task.seconds,
+            max_seconds=limit,
+        )
+        for task in sheet.manual_tasks
+        if task.seconds is not None and task.seconds > limit
+    ]
+
+
 def _sensor_rules(sheet: RunSheet | None, safety: SafetyConfig | None):
     for rule in sheet.feedback_rules if sheet is not None else ():
         yield rule.id, rule.sensor, rule.unit
@@ -408,6 +429,7 @@ def validate_run_sheet(
     return (
         *_check_actions(run_sheet, capabilities, safety),
         *_check_pump_ownership(run_sheet),
+        *_check_irrigation_limit(run_sheet, capabilities),
         *_check_sensors(run_sheet, capabilities, safety),
         *_check_humidity(run_sheet, catalog),
         *_check_rule_conflicts(run_sheet),

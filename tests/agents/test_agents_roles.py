@@ -91,6 +91,13 @@ def test_the_planner_plans_a_minimum_channel_off_or_at_its_minimum():
     assert "plan 0 (off) or a level at or above it" in lines
 
 
+def test_the_planner_keeps_a_pump_run_within_the_device_limit():
+    lines = " ".join(PLANNER.system.split())
+
+    assert "max_pump_seconds" in lines
+    assert "irrigation_too_long" in lines
+
+
 @pytest.mark.parametrize("role", [ORCHESTRATOR, PLANNER, RESEARCHER, AUDITOR, LITERATURE])
 def test_every_role_carries_the_writing_rules(role):
     for phrase in ("language", "epoch seconds", "what the operator should do", "in your own words"):
