@@ -25,7 +25,7 @@ async def _publish_refusal(env, task_id, rounds, deps=None, fields=None, **extra
 
 
 async def test_request_id_reused_for_other_goal_carries_the_owner_and_the_trigger(env):
-    parent = env.task("orchestrator", "goal:p:dev:g-1", question="does light help?")
+    parent = env.task("orchestrator", "ev-goal-1", question="does light help?")
     fields = {k: v for k, v in HANDOFF.items() if k not in {"to_role", "goal"}}
     fields.update(to_role="planner", goal="design it", trigger_event_id=parent.trigger_event_id)
 

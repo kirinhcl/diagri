@@ -49,9 +49,17 @@ AGENTS_NOTE = (
     "writes reports"
 )
 LITERATURE_NOTE = "; the literature agent searches papers and handbooks and proposes evidence cards"
+# Task triggers the system makes itself. A model naming one first would take it, and the system's
+# own task would then be silently lost (TaskBoard.create hands back the model's task).
+RESERVED_TRIGGER_PREFIXES = (
+    "followup:",  # agents/dispatch.py follow_up: the orchestrator's next step after a handoff ends
+    "audit:",  # runtime_agents.py _audit_trigger: a stage's daily and end audits
+    "goal:",  # workbench/rounds.py: a person's goal for the orchestrator
+)
 NEW_TRIGGER_NOTE = (
-    "trigger_event_id must be a new id for this task, never the id of your own task, and must not "
-    f"contain {RETRY_MARK!r}. "
+    "trigger_event_id must be a new id for this task, never the id of your own task. It must not "
+    f"start with {', '.join(repr(p) for p in RESERVED_TRIGGER_PREFIXES)} or contain "
+    f"{RETRY_MARK!r}: those forms are reserved for the system. "
 )
 
 
@@ -168,13 +176,15 @@ def _require_literature(deps: Deps, role: str) -> None:
 
 
 def _require_model_trigger(trigger_event_id: str) -> None:
-    """A person's retry makes its copy under ``<first trigger>:retry:<old id>``; a model naming
-    a trigger of that shape could take it first, and the retry would then be refused."""
-    if RETRY_MARK in trigger_event_id:
+    """The system makes some triggers itself: a follow-up, a stage audit, a person's goal
+    (``RESERVED_TRIGGER_PREFIXES``) and a person's retry (``<first trigger>:retry:<old id>``). A
+    model naming one first would take it, and the system's task would then be lost or refused."""
+    if trigger_event_id.startswith(RESERVED_TRIGGER_PREFIXES) or RETRY_MARK in trigger_event_id:
         raise Denied(
             "state",
-            f"trigger_event_id must not contain {RETRY_MARK!r}: that form is kept for a person's "
-            "retry of a task; nothing was created. Use a new trigger_event_id.",
+            f"trigger_event_id {trigger_event_id!r} is reserved for the system: it must not start "
+            f"with {', '.join(repr(p) for p in RESERVED_TRIGGER_PREFIXES)} or contain "
+            f"{RETRY_MARK!r}; nothing was created. Use a new trigger_event_id.",
             reason="trigger_id_in_use",
         )
 
