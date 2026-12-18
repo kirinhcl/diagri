@@ -82,6 +82,8 @@ The first command installs the test tools. The second runs the whole suite on th
 
 Checks on real hardware are recorded in [VALIDATION.md](../../../VALIDATION.md). A row moves to the first table once its check is recorded there.
 
+What changed from one deploy to the next, and what has been merged but is not yet running in the greenhouse, is listed in [CHANGELOG.md](../../../CHANGELOG.md).
+
 ## See also
 
 - [Overview](Overview.md)
