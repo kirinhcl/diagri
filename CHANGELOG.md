@@ -40,7 +40,7 @@ Merged after the 2026-12-08 deploy, not yet running in the greenhouse. Pull requ
 - An exhaust slider level queued below the minimum is dropped when the operator lets go. ([#70](https://github.com/kirinhcl/diagri/pull/70))
 - Approving a safety configuration checks each protection rule's sensor and unit. ([#76](https://github.com/kirinhcl/diagri/pull/76))
 - Protection writes are re-sent only a bounded number of times when the read-back fails. ([#79](https://github.com/kirinhcl/diagri/pull/79))
-- Care and idle writes wait on a channel whose last write has an unknown result. ([#85](https://github.com/kirinhcl/diagri/pull/85))
+- Care and idle writes are held back on a channel whose last write has an unknown result. ([#85](https://github.com/kirinhcl/diagri/pull/85))
 - Stopping the server waits only a bounded time for the background jobs and the backup job to close. ([#93](https://github.com/kirinhcl/diagri/pull/93), [#96](https://github.com/kirinhcl/diagri/pull/96))
 - When the shutdown step fails, the server keeps the signal's exit status and warns that the pump may still be on. ([#94](https://github.com/kirinhcl/diagri/pull/94), [#97](https://github.com/kirinhcl/diagri/pull/97))
 - The console has text for an unsettled `write_refused` alert. ([#98](https://github.com/kirinhcl/diagri/pull/98))

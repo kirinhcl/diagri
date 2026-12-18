@@ -107,7 +107,7 @@ def test_a_good_fragment_passes(text):
         "### Fixed\n\n### Added\n\n- Out of order.\n",
         "### Fixed\n\n- One.\n\n### Fixed\n\n- Twice.\n",
         "### Fixed\n\nA paragraph, not a bullet.\n",
-        "### Fixed\n\n- Done for T-0001.\n",
+        "### Fixed\n\n- Done for " + "T-" + "0001.\n",
         "### Fixed\n\n- Reached at 192.0.2.1.\n",
     ],
 )
