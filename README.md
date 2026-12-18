@@ -214,6 +214,8 @@ See [Installation and quick start](docs/wiki/en/Installation-and-Quick-Start.md)
 
 The [DiAGRI wiki](docs/wiki/README.md) ([English](docs/wiki/en/Home.md), [简体中文](docs/wiki/zh-CN/Home.md)) covers the whole platform: its architecture, the control and safety model, the research methods, reference pages, and what has and has not been verified. The same pages are published as a website with search at <https://kirinhcl.github.io/diagri/>, which is rebuilt when wiki changes reach `main`.
 
+What changed at each deploy, and what has been merged but is not yet running in the greenhouse, is in [CHANGELOG.md](CHANGELOG.md).
+
 To contribute, start with [CONTRIBUTING.md](CONTRIBUTING.md). To report a vulnerability, follow [SECURITY.md](SECURITY.md) and do not open a public issue. To cite DiAGRI, use [CITATION.cff](CITATION.cff) ("Cite this repository" on GitHub).
 
 ## Development and validation
