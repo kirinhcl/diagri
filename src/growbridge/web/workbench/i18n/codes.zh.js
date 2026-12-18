@@ -119,6 +119,7 @@ export default {
   "finding.level_range": "档位超出范围",
   "finding.level_below_minimum": "低于控制器最低档位",
   "finding.pump_device_owned": "水泵未由主机控制",
+  "finding.irrigation_too_long": "浇水超过水泵单次上限",
   "finding.unknown_sensor": "未知传感器",
   "finding.unit_mismatch": "单位不符",
   "finding.humidity_exhaust_only": "湿度规则只能调排风",

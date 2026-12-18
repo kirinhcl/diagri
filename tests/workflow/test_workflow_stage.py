@@ -7,6 +7,7 @@ from growbridge.archive.models import (
     ActionState,
     Channel,
     Condition,
+    ManualTask,
     RightKind,
     RuleAction,
     TimedAction,
@@ -595,6 +596,61 @@ async def test_a_sheet_below_a_newly_stated_controller_minimum_is_not_renewed(wo
     world.control.min_running_levels = {Channel.EXHAUST: 35}
     blocking = [f.code for f in world.svc.validate(world.sheet("stage-1", **fields)) if f.blocking]
     assert set(blocking) == {"level_below_minimum"}  # nothing else blocks the renewal
+
+    with pytest.raises(Denied) as caught:
+        await world.svc.resume_stage("stage-1", world.op, renew_approval=True)
+
+    assert (caught.value.reason, caught.value.params.get("renewable")) == (
+        "capabilities_changed",
+        False,
+    )
+    assert world.state() == "paused" and renewed(world) == []
+
+
+# --- the device's pump limit (design 2026-12-18-run-sheet-pump-limit-finding) -------------------
+
+
+def long_watering() -> dict:
+    task = ManualTask(id="water", kind="irrigation", at="09:00", seconds=10)
+    return {"manual_tasks": (task,)}
+
+
+def checked_against_the_device(world) -> None:
+    world.svc.validate = lambda sheet: validate_run_sheet(sheet, world.control.capabilities())
+
+
+async def test_a_sheet_watering_longer_than_the_pump_limit_is_held_at_submission(world):
+    await world.design()
+    checked_against_the_device(world)
+    world.control.max_pump_seconds = 5
+
+    findings = world.svc.submit_run_sheet(world.round_id, world.sheet(**long_watering()), world.op)
+
+    assert [f.code for f in findings if f.blocking] == ["irrigation_too_long"]
+    assert world.round_state() == "designing"
+
+
+async def test_a_sheet_watering_longer_than_the_pump_limit_is_not_approved(world):
+    await world.pending(**long_watering())
+    checked_against_the_device(world)
+    world.control.max_pump_seconds = 5
+
+    with pytest.raises(Denied) as caught:
+        world.svc.approve("stage-1", world.op)
+
+    assert caught.value.reason == "approval_blocking_findings"
+    assert world.state() == "pending_review"
+
+
+async def test_a_sheet_over_a_newly_lowered_pump_limit_is_not_renewed(world):
+    await world.running(**long_watering())
+    await world.svc.pause_stage("stage-1", world.op, "check")
+    checked_against_the_device(world)
+    world.control.capability_version = "caps-2"
+    world.control.max_pump_seconds = 5
+    sheet = world.sheet("stage-1", **long_watering())
+    assert {f.code for f in world.svc.validate(sheet) if f.blocking} == {"irrigation_too_long"}
+    assert world.svc.renewable_approval("stage-1") is None
 
     with pytest.raises(Denied) as caught:
         await world.svc.resume_stage("stage-1", world.op, renew_approval=True)

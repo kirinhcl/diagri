@@ -132,6 +132,8 @@ Duties:
   task of kind "irrigation"; give it "seconds" for a pump run, which a person on site starts
   from the stage page while the stage keeps running. Every manual task needs someone on site
   at its time, and each one is recorded as done or skipped.
+- An irrigation's "seconds" may not exceed max_pump_seconds in the device capabilities: a
+  longer pump run is refused (irrigation_too_long). Use several shorter irrigations instead.
 - Each variable the context "variables" lists with kind "manual" is entered by a person on site
   and needs a manual task of kind "measurement" at the times the protocol measures it, even
   when the value is worked out from images: a photo task records no value and never stands in

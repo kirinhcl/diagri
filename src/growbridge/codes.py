@@ -98,6 +98,7 @@ CODES: dict[str, dict[str, Code]] = {
         "level_range": Code(("source_kind", "source", "channel", "level", "min", "max")),
         "level_below_minimum": Code(("source_kind", "source", "channel", "level", "min", "max")),
         "pump_device_owned": Code(),
+        "irrigation_too_long": Code(("task_id", "at_local", "seconds", "max_seconds")),
         "unknown_sensor": Code(("rule", "sensor")),
         "unit_mismatch": Code(("rule", "sensor", "device_unit", "rule_unit")),
         "humidity_exhaust_only": Code(("rule",)),

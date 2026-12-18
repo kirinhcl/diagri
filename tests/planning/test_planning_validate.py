@@ -431,6 +431,51 @@ def test_without_a_minimum_a_low_exhaust_is_not_flagged():
     assert "level_below_minimum" not in codes(findings)
 
 
+# --- the device's pump limit (design 2026-12-18-run-sheet-pump-limit-finding) -------------------
+
+PUMP_5 = CAPS.model_copy(update={"max_pump_seconds": 5.0})
+
+
+def with_irrigation(**task):
+    return make_run_sheet(
+        manual_tasks=(ManualTask(id="water", kind="irrigation", at="09:00", **task),)
+    )
+
+
+def test_an_irrigation_longer_than_the_pump_limit_blocks():
+    findings = validate_run_sheet(with_irrigation(seconds=10), PUMP_5)
+
+    found = [f for f in findings if f.code == "irrigation_too_long"]
+    assert len(found) == 1
+    assert found[0].blocking is True
+    assert found[0].params == {
+        "task_id": "water",
+        "at_local": "09:00",
+        "seconds": 10,
+        "max_seconds": 5,
+    }
+
+
+def test_an_automatic_irrigation_longer_than_the_pump_limit_blocks():
+    findings = validate_run_sheet(with_irrigation(seconds=10, automatic=True), PUMP_5)
+
+    assert codes(findings, blocking=True).count("irrigation_too_long") == 1
+
+
+@pytest.mark.parametrize(
+    ("task", "caps"),
+    [
+        ({"seconds": 5}, PUMP_5),  # at the limit: the control service allows it
+        ({}, PUMP_5),  # watering by hand runs no pump
+        ({"seconds": 10}, CAPS),  # no limit stated (test doubles only)
+    ],
+)
+def test_an_irrigation_within_or_without_a_limit_is_not_flagged(task, caps):
+    findings = validate_run_sheet(with_irrigation(**task), caps)
+
+    assert "irrigation_too_long" not in codes(findings)
+
+
 def test_validation_does_not_mutate_inputs():
     sheet = make_run_sheet(feedback_rules=(humidity_rule(),))
     before = sheet.digest()

@@ -119,6 +119,10 @@ export default {
     "运行单把水泵留给设备的定时器，或者没写水泵，但水泵必须由主机控制。",
   "msg.finding.pump_device_owned.action":
     "在运行单里把水泵规划为主机控制。",
+  "msg.finding.irrigation_too_long":
+    "{at_local}的浇水计划让水泵运行{seconds}，但这台设备一次最多运行{max_seconds}，到时会被拒绝。",
+  "msg.finding.irrigation_too_long.action":
+    "改成不超过{max_seconds}，或分成不同时间的几次浇水任务。",
   "msg.finding.unknown_sensor":
     "规则{rule}用了{sensor}，设备不报告这个传感器。",
   "msg.finding.unknown_sensor.action":

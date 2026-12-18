@@ -29,7 +29,7 @@
 | `controls_enabled` | 布尔 | `false` | `true`、`false` | 是否允许写设备。为 `false` 时，桥接 API 返回 409，控制服务以 `controls_disabled` 拒绝。运行单要写设备时，`start_stage`、`resume_stage` 和 `handback` 也以 `controls_disabled` 拒绝（交还会让阶段留在 `manual`），被拒绝的阶段会持续产生严重告警 `write_refused`，本来会自动结束的暂停也保持暂停。 | 否 |
 | `auto_irrigation` | 布尔 | `false` | `true`、`false` | 与 `controls_enabled` 一起，允许运行单里标为 `automatic` 的浇水任务到点自动启动水泵。为 `false` 时，带这种任务的运行单在 `start_stage`、`resume_stage` 和 `handback` 时以 `auto_irrigation_disabled` 拒绝。 | 否 |
 | `stale_seconds` | 数值 | `20` | 5 到 120 | 最新样本超过多少秒算过期（`health.stale`）。普通写入要求数据新鲜。 | 否 |
-| `max_pump_seconds` | 数值 | `5` | 大于 0，不超过 60 | 水泵单次运行的最长秒数。仅桥接模式下约束 `POST /pump`，DiAGRI 模式下约束 `POST /wb/irrigation`。 | 否 |
+| `max_pump_seconds` | 数值 | `5` | 大于 0，不超过 60 | 水泵单次运行的最长秒数。仅桥接模式下约束 `POST /pump`，DiAGRI 模式下约束 `POST /wb/irrigation`。它也约束计划内浇水：运行单检查把比它长的浇水列为阻断问题（`irrigation_too_long`）。改动它会改变设备能力：之前批准的 stage 要由操作员确认续批才能继续（`capabilities_changed`、`renewable`），而运行单仍计划更长的浇水时续批会被拒绝。 | 否 |
 | `pump_cooldown_seconds` | 数值 | `60` | 不小于 0 | 两次开泵之间的最短间隔，单位秒。 | 否 |
 | `pump_outlet` | 整数 | `4` | 1 到 5 | 水泵接在哪个插座。 | 否 |
 | `light_outlet` | 整数 | `1` | 1 到 5 | 灯接在哪个插座。 | 否 |

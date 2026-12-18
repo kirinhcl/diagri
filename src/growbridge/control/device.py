@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
 from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel
+from growbridge.config import Settings
 from growbridge.control.outlet_roles import OUTLET_COUNT
 from growbridge.outlets import light_powered, outlet_on, outlet_state
 from growbridge.ports import Capabilities, DeviceState, Reading
@@ -34,6 +35,8 @@ SENSORS = {
     "tempSoil": "C",
 }
 PROTOCOL_VERSION = 1
+# a pump limit left at its default keeps the capability version it had before the limit was listed
+DEFAULT_MAX_PUMP_SECONDS = Settings.model_fields["max_pump_seconds"].default
 READBACK_POLLS = 3
 REJECTED = "Device rejected"
 NOT_SENT = "not sent"  # an outcome error that starts so: the write never left the host
@@ -107,6 +110,7 @@ class DeviceIO:
         outlets = self.outlets()
         power = self.light_power_outlet()
         minimums = self.min_running_levels()
+        pump_limit = self.bridge.settings.max_pump_seconds
         described: dict[str, Any] = {
             "outlets": {channel.value: number for channel, number in outlets.items()},
             "ranges": {channel.value: list(span) for channel, span in LEVEL_RANGES.items()},
@@ -117,6 +121,8 @@ class DeviceIO:
             described["light_power"] = power
         if minimums:  # so does one whose controller has no minimum
             described["min_running"] = {channel.value: level for channel, level in minimums.items()}
+        if pump_limit != DEFAULT_MAX_PUMP_SECONDS:  # and one with the default pump limit
+            described["max_pump"] = pump_limit
         return Capabilities(
             version=content_digest(described)[:16],
             sensors=dict(SENSORS),
@@ -124,6 +130,7 @@ class DeviceIO:
             outlets=outlets,
             light_power_outlet=power,
             min_running_levels=minimums,
+            max_pump_seconds=pump_limit,
         )
 
     def readings(self) -> tuple[Reading, ...]:
