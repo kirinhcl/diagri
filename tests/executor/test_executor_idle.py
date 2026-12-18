@@ -95,6 +95,12 @@ async def test_idle_channel_held_on_an_unknown_result_raises_an_alert_until_sett
     report = await execute_step(runtime)
 
     assert report.writes == ()
+    (refusal,) = report.refusals
+    assert (refusal.code, refusal.reason, refusal.cause) == (
+        "unsettled",
+        "unknown_result",
+        "idle:light",
+    )
     assert runtime.held() == {"idle:light:unsettled": "critical"}
     assert await rig.control.reconcile_unsettled() == ()  # the read-back settles it
     await rig.pass_time(5)

@@ -96,6 +96,8 @@ async def test_executor_care_write_with_an_unknown_result_is_not_sent_again(rig)
         report = await rig.tick()
         assert report.writes == ()
         assert any(item.endswith(": unsettled") for item in report.denied)
+        (refusal,) = report.refusals
+        assert refusal.cause.startswith("care:") and refusal.reason == "unknown_result"
 
     assert len(rig.writes()) == sent  # check the device, never resend
 

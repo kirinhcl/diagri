@@ -180,10 +180,43 @@ def test_an_alert_stays_open_while_its_stage_cannot_be_read(runtime, caplog):
     assert "database is locked" in caplog.text
 
 
-def held(stage_id=None, channel=Channel.LIGHT):
+def held(stage_id=None, channel=Channel.LIGHT, cause=None, reason="unknown_result"):
     """A care (stage) or idle (no stage) write held because its channel has an unknown result."""
-    refusal = WriteRefusal(stage_id=stage_id, channel=channel, code="unsettled", cause="idle")
+    if cause is None:
+        cause = f"idle:{channel.value}" if stage_id is None else "care:step-1"
+    refusal = WriteRefusal(
+        stage_id=stage_id, channel=channel, code="unsettled", cause=cause, reason=reason
+    )
     return TickReport(at=0.0, refusals=(refusal,))
+
+
+@pytest.mark.parametrize("cause", ["experiment_action:a1", "rule:r1", "end:light"])
+@pytest.mark.parametrize("unknown", [[Channel.EXHAUST], [Channel.LIGHT]])
+def test_an_ordinary_write_held_on_an_unknown_result_raises_no_alert(runtime, cause, unknown):
+    runtime.unknown = unknown  # on another channel, or on its own: still no held-channel alert
+
+    refusal_alerts(runtime, held(STAGE, cause=cause))
+
+    assert runtime.open() == []
+
+
+@pytest.mark.parametrize("reason", ["still_starting", "old_path_running"])
+@pytest.mark.parametrize("stage_id", [None, STAGE])
+def test_an_unsettled_refusal_for_another_reason_raises_no_alert(runtime, reason, stage_id):
+    runtime.unknown = [Channel.LIGHT]
+
+    refusal_alerts(runtime, held(stage_id, reason=reason))
+
+    assert runtime.open() == []
+
+
+@pytest.mark.parametrize("stage_id", [None, STAGE])
+def test_a_care_write_held_by_no_unknown_action_on_its_channel_raises_no_alert(runtime, stage_id):
+    runtime.unknown = [Channel.EXHAUST]  # never names the light: the alert would be wrong
+
+    refusal_alerts(runtime, held(stage_id))
+
+    assert runtime.open() == []
 
 
 def test_an_idle_channel_held_on_an_unknown_result_raises_one_critical_alert(runtime):

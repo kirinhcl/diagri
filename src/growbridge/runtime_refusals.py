@@ -7,10 +7,12 @@ down or an interlock passes by itself. The alert closes when that channel is wri
 the stage is no longer running; one quiet tick does not close it, because during an outage nothing
 is attempted at all, and a stage that cannot be read is not known to have stopped.
 
-A care or idle write held because an action on its channel has an unknown result (``unsettled``)
-raises the same alert, also with no stage (key ``idle:<channel>:unsettled``, no scope). Nothing
-settles such an action by itself, so that alert closes only once no action on its channel is
-unknown any more, whatever the stage does.
+A care or idle write held because an action on its own channel has an unknown result
+(``unsettled``, reason ``unknown_result``) raises the same alert, also with no stage (key
+``idle:<channel>:unsettled``, no scope). Other ``unsettled`` refusals raise none: an ordinary write
+held because some channel's action is unknown, and ``still_starting`` or ``old_path_running``.
+Nothing settles an unknown action by itself, so that alert closes only once no action on its
+channel is unknown any more, whatever the stage does.
 
 After a restart with device control off, ``check_on_start`` opens one alert for the stage (channel
 ``*``); while it is open, a ``controls_disabled`` refusal raises no alert of its own.
@@ -39,6 +41,8 @@ PERSISTENT_CODES = frozenset(
     }
 )
 UNSETTLED = "unsettled"  # a care or idle channel held until its unknown action is settled
+UNKNOWN_RESULT = "unknown_result"  # the reason of an ``unsettled`` refusal that holds a channel
+HELD_CAUSES = ("care:", "idle:")  # the causes of care and idle writes
 IDLE = "idle"  # stands for the stage in the key of an idle write's alert
 ALERT_KIND = "write_refused"
 STARTUP_CHANNEL = "*"  # every channel: the console words it as such
@@ -89,9 +93,14 @@ def refusal_alerts(runtime: Any, report: TickReport) -> None:
     alert (``check_on_start``) is open: that one already says it for every channel."""
     raised = set()
     open_keys = {alert.key for alert in runtime.book.open() if alert.kind == ALERT_KIND}
+    unknown: set[str] | None = None  # channels with an unknown action, read once if needed
     for refusal in report.refusals:
-        held = refusal.code == UNSETTLED
-        if not held and (refusal.code not in PERSISTENT_CODES or refusal.stage_id is None):
+        if refusal.code == UNSETTLED:
+            if unknown is None:
+                unknown = _unknown_channels(runtime)
+            if not _held_here(refusal, unknown):
+                continue
+        elif refusal.code not in PERSISTENT_CODES or refusal.stage_id is None:
             continue
         startup = refusal.code == CONTROLS_DISABLED and _startup_key(refusal.stage_id) in open_keys
         if not startup:
@@ -99,6 +108,23 @@ def refusal_alerts(runtime: Any, report: TickReport) -> None:
             raised.add(_key(refusal))
     _close(runtime, report, raised)
     _close_settled(runtime, raised)
+
+
+def _unknown_channels(runtime: Any) -> set[str]:
+    return {record.channel.value for record in runtime.control.unsettled_actions()}
+
+
+def _held_here(refusal: WriteRefusal, unknown: set[str]) -> bool:
+    """A care or idle write held because an action on its own channel has an unknown result.
+
+    Not an ordinary write held because some channel's action is unknown, and not a write refused
+    ``unsettled`` while the service starts or the old write path runs: none of those holds the
+    channel named in the alert, so the alert would point at the wrong place."""
+    return (
+        refusal.reason == UNKNOWN_RESULT
+        and refusal.cause.startswith(HELD_CAUSES)
+        and refusal.channel.value in unknown
+    )
 
 
 def _startup_key(stage_id: str) -> str:
@@ -169,7 +195,7 @@ def _close_settled(runtime: Any, raised: set[str]) -> None:
     ]
     if not held:
         return
-    unknown = {record.channel.value for record in runtime.control.unsettled_actions()}
+    unknown = _unknown_channels(runtime)
     for alert in held:
         if alert.key.rsplit(":", 2)[1] not in unknown:
             runtime.resolve_alert(ALERT_KIND, alert.key, alert.scope)
