@@ -172,7 +172,10 @@ class _once:
             await self._hook()
         except Exception:  # the traceback names the error
             self.failed = True
-            log.exception("the shutdown hook failed; the bridge and the runtime stop anyway")
+            log.exception(
+                "the shutdown hook failed; the bridge and the runtime stop anyway: an automatic "
+                "irrigation in flight, its pump may still be on"
+            )
 
     async def __call__(self) -> None:
         if self._run is None or self._run.cancelled():
