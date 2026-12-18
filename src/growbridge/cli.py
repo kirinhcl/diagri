@@ -154,20 +154,30 @@ def _raise_again(stop_signals: list[int]) -> None:
         signal.raise_signal(signum)
 
 
-def _once(hook: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
-    """``hook`` run at most once to its end: a later call waits for the first call's run (and
-    gets its outcome) instead of starting another; a run that was cancelled before its end is
-    started again. Cancelling a caller cancels the run it waits for, so a further stop signal
-    still ends the process."""
-    run: asyncio.Future[None] | None = None
+class _once:
+    """``hook`` run at most once to its end: a later call waits for the first call's run instead
+    of starting another, and returns normally when that run has ended; a run that was cancelled
+    before its end is started again. Cancelling a caller cancels the run it waits for, so a
+    further stop signal still ends the process. A run that fails is logged once and raised to no
+    caller, so what follows each call (the bridge stop, the runtime stop) still happens; ``failed``
+    then tells the caller, which decides the exit status."""
 
-    async def call() -> None:
-        nonlocal run
-        if run is None or run.cancelled():
-            run = asyncio.ensure_future(hook())
-        await run
+    def __init__(self, hook: Callable[[], Awaitable[None]]):
+        self._hook = hook
+        self._run: asyncio.Future[None] | None = None
+        self.failed = False
 
-    return call
+    async def _logged(self) -> None:
+        try:
+            await self._hook()
+        except Exception:  # the traceback names the error
+            self.failed = True
+            log.exception("the shutdown hook failed; the bridge and the runtime stop anyway")
+
+    async def __call__(self) -> None:
+        if self._run is None or self._run.cancelled():
+            self._run = asyncio.ensure_future(self._logged())
+        await self._run
 
 
 async def _serve_listeners(app, settings, stop_signals: list[int] | None = None) -> None:
@@ -271,6 +281,8 @@ async def _serve_auto_research(settings) -> list[int]:
             await stopping()  # done by then unless the lifespan shutdown was skipped
         finally:
             await runtime.stop()
+    if stopping.failed and not stop_signals:  # no signal's status to keep: show the failure
+        raise SystemExit(1)
     return stop_signals
 
 

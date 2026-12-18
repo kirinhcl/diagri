@@ -43,12 +43,16 @@ def listening(port: int) -> bool:
         return False
 
 
-def stopped_by(tmp_path: Path, signum: int, on_site: bool) -> tuple[int, list[str], str]:
+def stopped_by(
+    tmp_path: Path, signum: int, on_site: bool, hook_fails: bool = False
+) -> tuple[int, list[str], str]:
     """Run ``serve`` in a child, send ``signum`` once it listens: exit status, marks, stderr."""
     marks, port = tmp_path / "marks.txt", free_port()
     ports = [port, free_port()] if on_site else [port]
     env = {name: value for name, value in os.environ.items() if not name.startswith("GROWBRIDGE_")}
-    command = [sys.executable, str(CHILD), str(marks), str(tmp_path / "data"), *map(str, ports)]
+    flags = ["--hook-fails"] if hook_fails else []
+    command = [sys.executable, str(CHILD), *flags, str(marks), str(tmp_path / "data")]
+    command += map(str, ports)
     child = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + LIMIT
@@ -86,6 +90,34 @@ async def test_the_stopping_hook_runs_once_when_both_the_lifespan_and_serve_call
     await stopping()  # serve's finally: quick and harmless
 
     assert runs == ["hook"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+def test_a_failed_hook_is_logged_once_and_serve_still_stops_with_the_signal(tmp_path, signum):
+    status, lines, stderr = stopped_by(tmp_path, signum, False, hook_fails=True)
+
+    assert lines == ["started", "shutdown hook ran", "bridge stopped", "runtime stopped"], stderr
+    assert status == -signum, stderr  # not 1 with a traceback
+    assert stderr.count("shutdown hook failed") == 1, stderr  # logged once, not per caller
+    assert stderr.count("RuntimeError: stand-in hook failure") == 1, stderr
+
+
+async def test_a_failed_run_of_the_stopping_hook_is_logged_once_and_raised_to_no_caller(caplog):
+    runs: list[str] = []
+
+    async def hook() -> None:
+        runs.append("hook")
+        raise RuntimeError("hook broke")
+
+    stopping = cli._once(hook)
+    with caplog.at_level("ERROR", logger=cli.log.name):
+        await stopping()  # the lifespan shutdown: the bridge stop after it still runs
+        await stopping()  # serve's finally: the runtime stop after it still runs
+
+    assert runs == ["hook"]
+    failures = [record for record in caplog.records if record.exc_info]
+    assert len(failures) == 1
+    assert "hook broke" in str(failures[0].exc_info[1])
 
 
 async def test_a_cancelled_run_of_the_stopping_hook_runs_again_on_the_next_call():
