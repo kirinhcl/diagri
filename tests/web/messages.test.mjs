@@ -284,6 +284,24 @@ test("a refused write names its reason in the text, without blaming the device",
   assert.ok(!/device keeps|running stage/i.test(en.text), en.text);
 });
 
+test("a care or idle write held after an unknown result names that reason, not unknown", () => {
+  const known = JSON.parse(readFileSync(new URL("./fixtures/known-codes.json", import.meta.url), "utf8"));
+  const params = { stage_id: null, channel: "pump", refusal: "unsettled", cause: "idle:pump" };
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const reason = ctx.t("writeRefused.reason.unsettled");
+    assert.ok(reason && !reason.includes("writeRefused"), `${lang}: ${reason}`);
+    const parts = messageParts(ctx, "alert", "write_refused", params);
+    assert.equal(parts.known, true, lang);
+    assert.ok(parts.text.includes(reason), `${lang}: ${parts.text}`);
+    assert.ok(parts.text.includes(ctx.t("channel.pump")), `${lang}: ${parts.text}`);
+    assert.ok(!parts.text.includes("unsettled") && !parts.text.includes(ctx.t("common.unknown")), parts.text);
+    for (const other of known["writeRefused.reason"]) {
+      assert.notEqual(reason, ctx.t(`writeRefused.reason.${other}`), `${lang}: ${other}`);
+    }
+  }
+});
+
 test("the startup write_refused alert names every channel, not a star", () => {
   const params = { stage_id: "stage-1", channel: "*", refusal: "controls_disabled", cause: "startup" };
   for (const lang of ["en", "zh"]) {

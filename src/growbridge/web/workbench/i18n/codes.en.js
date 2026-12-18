@@ -321,6 +321,7 @@ export default {
   "writeRefused.reason.right_invalid": "the stage's write right is no longer valid on this host",
   "writeRefused.reason.scope": "the write lies outside what the stage's write right covers",
   "writeRefused.reason.host_unregistered": "this host is not the registered write host for the device",
+  "writeRefused.reason.unsettled": "an earlier write on this channel has an unknown result, so routine care and idle writes to it are held until the result is settled by a read-back or an on-site check of the device",
   "writeRefused.allChannels": "all channels (checked at startup)",
   "findingSource.timed_action": "Timed action",
   "findingSource.feedback_rule": "Feedback rule",
