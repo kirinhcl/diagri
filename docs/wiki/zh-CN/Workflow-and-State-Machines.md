@@ -95,10 +95,10 @@ stateDiagram-v2
 | `pending_review` → `running` | `start_stage`：审批有效，没有安全配置冲突，关泵联锁未生效，这台设备上没有其他进行中的阶段 | 操作员或工作流身份 |
 | `running` → `paused` | `pause_stage` | 操作员或观察身份 |
 | `running` → `paused` | `DISCONNECT_AFFECTS`、`READINGS_STALE`、`EXTERNAL_CHANGE`、`CLOCK_ANOMALY`、`RESULT_UNKNOWN`、`RULE_PAUSE`、`ALERT_PAUSE` | 执行 Agent 的事件；`ALERT_PAUSE` 来自观察与通知 Agent |
-| `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未定的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要重新认证，登录期间都算）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
+| `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未知的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要重新认证，登录期间都算）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
 | `paused` → `running` | `auto_resume`：暂停由断网、读数过期、重启引起，或来自一次读回和边缘设备都确认已关泵的 `pump_off_unconfirmed` 恢复，条件连续满足一个稳定窗口 | 运行时（`runtime_auto.py`），无操作员 |
 | `running`、`paused` → `manual` | `takeover` | 操作员 |
-| `manual` → `running` | `handback`：先做 `resume_stage` 的检查（审批有效，或像恢复一样确认了续批；运行单要写设备时设备控制已开；联锁未生效；没有结果未定的动作）；被拒绝时（例如 `controls_disabled`）阶段仍是 `manual`；列出与运行单的差异，可以记为人工干预 | 操作员 |
+| `manual` → `running` | `handback`：先做 `resume_stage` 的检查（审批有效，或像恢复一样确认了续批；运行单要写设备时设备控制已开；联锁未生效；没有结果未知的动作）；被拒绝时（例如 `controls_disabled`）阶段仍是 `manual`；列出与运行单的差异，可以记为人工干预 | 操作员 |
 | `running`、`paused`、`manual` → `recovery_check` | `TRANSPORT_UNCONFIRMED`、`PUMP_OFF_UNCONFIRMED`；从 `running` 出发还包括结束动作未确认的 `END_ACTIONS` | 执行 Agent 的事件 |
 | 任一非终态 → `recovery_check` | 进程启动、恢复编号变化 | 运行时 |
 | `recovery_check` → `paused`、`manual` 或 `pending_review` | 解除条件成立 | 运行时，每次 tick 对每个处于 `recovery_check` 的阶段尝试；操作员用 `record_onsite_check` |
@@ -196,9 +196,9 @@ stateDiagram-v2
 
 只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_event_arrivals.recorded_at` 计），同样会阻止自动恢复。
 
-由 `pump_off_unconfirmed` 引起的恢复，只有两样证据都成立时才算，原因记为 `pump_off_cleared`（`ControlPort.pump_off_clearance`，从控制账本读出）：阶段进入恢复之后，联锁路径读回水泵已关，且联锁现在未生效；边缘设备报告它发出了设下这次联锁的那次浇水的关泵命令（`sent` 恰为真、不是 `after_confirmed_off`、服务器收到的时间在这次联锁之后；从不使用边缘设备自己的时钟）。这次联锁是阶段进入恢复之前最近设下的那一次，而且在那之前不能已被解除：它之后第一条能解除联锁的事件必须就是那次读回。`recovery_exit` 记录证据：`clearance`（`edge_confirmed` 或 `readback_only`）以及 `pump_off_request_id`、`pump_off_at`、`run_request_id`、`edge_received_at`、`edge_off_at`。运行时在恢复核对之后才收下边缘设备的报告，所以链路恢复的那个 tick 里，设备一致的阶段通常只凭读回离开（`readback_only`）。这样的暂停每次考虑自动恢复时都重新看一次证据：运行时每 30 秒问一次，直到边缘设备的报告算数（此时算作 `pump_off_cleared`，`auto_resume` 这一行记下恢复时依据的证据）、暂停结束或到了最长等待。报告缺失、读不出、没发出或属于别的浇水，暂停就留给人处理；没有边缘设备关泵守护的部署也是如此。对这样的暂停，在最近一次 `recovery_exit` 之前被丢弃的 `result_unknown` 不阻止自动恢复：执行器报出关泵未确认的同一个 tick，还会按阶段当时的样子报出这次浇水结果未知，而那次退出已经确认没有结果未定的动作。其他被丢弃的暂停信号照旧阻止。
+由 `pump_off_unconfirmed` 引起的恢复，只有两样证据都成立时才算，原因记为 `pump_off_cleared`（`ControlPort.pump_off_clearance`，从控制账本读出）：阶段进入恢复之后，联锁路径读回水泵已关，且联锁现在未生效；边缘设备报告它发出了设下这次联锁的那次浇水的关泵命令（`sent` 恰为真、不是 `after_confirmed_off`、服务器收到的时间在这次联锁之后；从不使用边缘设备自己的时钟）。这次联锁是阶段进入恢复之前最近设下的那一次，而且在那之前不能已被解除：它之后第一条能解除联锁的事件必须就是那次读回。`recovery_exit` 记录证据：`clearance`（`edge_confirmed` 或 `readback_only`）以及 `pump_off_request_id`、`pump_off_at`、`run_request_id`、`edge_received_at`、`edge_off_at`。运行时在恢复核对之后才收下边缘设备的报告，所以链路恢复的那个 tick 里，设备一致的阶段通常只凭读回离开（`readback_only`）。这样的暂停每次考虑自动恢复时都重新看一次证据：运行时每 30 秒问一次，直到边缘设备的报告算数（此时算作 `pump_off_cleared`，`auto_resume` 这一行记下恢复时依据的证据）、暂停结束或到了最长等待。报告缺失、读不出、没发出或属于别的浇水，暂停就留给人处理；没有边缘设备关泵守护的部署也是如此。对这样的暂停，在最近一次 `recovery_exit` 之前被丢弃的 `result_unknown` 不阻止自动恢复：执行器报出关泵未确认的同一个 tick，还会按阶段当时的样子报出这次浇水结果未知，而那次退出已经确认没有结果未知的动作。其他被丢弃的暂停信号照旧阻止。
 
-对这样的暂停，运行时（[`runtime_auto.py`](../../../src/growbridge/runtime_auto.py) 的 `auto_step`，每次 tick 在恢复核对之后运行）监视下面这些条件：连接有效、读数新鲜、设备状态读得到、没有结果未定的动作、没有联锁、运行单要写设备时设备控制已开、时钟可信，并且暂停还没超过 `max_wait_seconds`。它们必须不间断地满足一个稳定窗口，长度是运行单的 `sampling.interval_seconds`；任何一条不满足，窗口就重新开始。便宜的条件每次 tick 都看，读设备最多每 30 秒一次（`AUTO_CHECK_SECONDS`）。窗口满了之后，`auto_resume_stage` 把续跑的各项检查再做一遍，把与运行单不一致的通道改回去，记录一条没有操作员的 `outage_realign` 干预，并让阶段回到 `running`，历史事件为 `auto_resume`。这一步被拒绝，就算一次条件失败。告警有 `auto_resume_pending`、`auto_resumed` 和 `auto_resume_expired`，见[拒绝码与事件类型](Denial-Codes-and-Events.md#拒绝与自动恢复产生的告警)。
+对这样的暂停，运行时（[`runtime_auto.py`](../../../src/growbridge/runtime_auto.py) 的 `auto_step`，每次 tick 在恢复核对之后运行）监视下面这些条件：连接有效、读数新鲜、设备状态读得到、没有结果未知的动作、没有联锁、运行单要写设备时设备控制已开、时钟可信，并且暂停还没超过 `max_wait_seconds`。它们必须不间断地满足一个稳定窗口，长度是运行单的 `sampling.interval_seconds`；任何一条不满足，窗口就重新开始。便宜的条件每次 tick 都看，读设备最多每 30 秒一次（`AUTO_CHECK_SECONDS`）。窗口满了之后，`auto_resume_stage` 把续跑的各项检查再做一遍，把与运行单不一致的通道改回去，记录一条没有操作员的 `outage_realign` 干预，并让阶段回到 `running`，历史事件为 `auto_resume`。这一步被拒绝，就算一次条件失败。告警有 `auto_resume_pending`、`auto_resumed` 和 `auto_resume_expired`，见[拒绝码与事件类型](Denial-Codes-and-Events.md#拒绝与自动恢复产生的告警)。
 
 操作员手动续跑这样的暂停，行为相同（只凭读回离开的暂停，在边缘设备的报告算数之后才算）：差异被改回，并以操作员的名字记为干预 `realigned`。暂停到了 `max_wait_expired` 之后也是这样：到期结束的是自动恢复，不改变暂停的起因是断网（`WorkflowService.pause_cause_for` 跳过到期那一行；重启后的恢复待核对同样这样读取起因，有差异也照样退出）。其他任何暂停遇到差异仍然拒绝续跑。要让阶段不自己恢复，就接管它。
 
@@ -216,7 +216,7 @@ stateDiagram-v2
 
 满足下面任意一条，阶段就可以退出（`_may_exit`）：
 
-- 旧传输已确认停止，联锁未生效，回读之后没有结果未定的动作；原状态是 `running` 或 `paused` 时，还要求设备状态读得到，并且设备与运行单一致，或者这次恢复是由重启引起的，或由 `pump_off_unconfirmed` 引起且读回与边缘设备报告都已在手（`edge_confirmed`；连续多次重启也算；原状态是 `paused` 时，那次暂停还必须属于会自动结束的一类）。其他由 `pump_off_unconfirmed` 引起的恢复，以及由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复，沿用较严的规则：设备必须一致；
+- 旧传输已确认停止，联锁未生效，回读之后没有结果未知的动作；原状态是 `running` 或 `paused` 时，还要求设备状态读得到，并且设备与运行单一致，或者这次恢复是由重启引起的，或由 `pump_off_unconfirmed` 引起且读回与边缘设备报告都已在手（`edge_confirmed`；连续多次重启也算；原状态是 `paused` 时，那次暂停还必须属于会自动结束的一类）。其他由 `pump_off_unconfirmed` 引起的恢复，以及由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复，沿用较严的规则：设备必须一致；
 - 操作员登记了现场核对。
 
 运行时每次 tick 都会对每个处于 `recovery_check` 的阶段做这个尝试（[`runtime.py`](../../../src/growbridge/runtime.py) 的 `_follow_up`）。进程重启时还在待审的阶段也在其中，尽管它从未启动过、不算当前阶段。
