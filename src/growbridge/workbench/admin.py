@@ -103,6 +103,8 @@ def _account_refused(error: ValueError, name: str) -> HTTPException:
     message, case = str(error), getattr(error, "case", None)
     if case == "name_length":
         return rejected(message, reason="operator_name_length", params={"max_length": NAME_LIMIT})
+    if case == "name_characters":
+        return rejected(message, reason="operator_name_characters")
     if case == "secret_length":
         bounds = {"min_length": MIN_SECRET_LENGTH, "max_length": MAX_SECRET_LENGTH}
         return rejected(message, reason="secret_length", params=bounds)
