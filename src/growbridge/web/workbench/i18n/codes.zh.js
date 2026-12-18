@@ -321,6 +321,7 @@ export default {
   "writeRefused.reason.right_invalid": "阶段的写入权限在本机已经失效",
   "writeRefused.reason.scope": "这次写入超出了阶段写入权限的范围",
   "writeRefused.reason.host_unregistered": "本机不是这台设备登记的写入主机",
+  "writeRefused.reason.unsettled": "这个通道上之前的一次写入结果未知，还没有确定下来",
   "writeRefused.allChannels": "所有通道（启动时检查）",
   "findingSource.timed_action": "定时动作",
   "findingSource.feedback_rule": "反馈规则",
