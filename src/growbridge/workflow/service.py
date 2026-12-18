@@ -9,20 +9,20 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 import logging
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple  # noqa: F401  # Literal: kept importable from here
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
-from growbridge.archive.ids import new_id
+from growbridge.archive.ids import new_id  # noqa: F401  # kept importable; users moved out
 from growbridge.archive.models import (
     Approval,
-    ResearchProtocol,
+    ResearchProtocol,  # noqa: F401  # kept importable from here; its users moved to service_design
     RightKind,
     RunSheet,
 )
-from growbridge.planning.evidence_validity import past_review
-from growbridge.planning.measurement_tasks import check_measurement_tasks
-from growbridge.planning.treatment import check_treatment
+from growbridge.planning.evidence_validity import past_review  # noqa: F401  # kept importable
+from growbridge.planning.measurement_tasks import check_measurement_tasks  # noqa: F401  # kept
+from growbridge.planning.treatment import check_treatment  # noqa: F401  # kept importable
 from growbridge.planning.validate import safety_contradictions
 from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
 from growbridge.ports import (
@@ -37,12 +37,18 @@ from growbridge.ports import (
     StageRuntime,
 )
 from growbridge.vocab import Catalog, merged_catalog, packaged_catalog
-from growbridge.vocab.checks import check_protocol
-from growbridge.vocab.curie import taxon_problems
+from growbridge.vocab.checks import check_protocol  # noqa: F401  # kept importable from here
+from growbridge.vocab.curie import taxon_problems  # noqa: F401  # kept importable from here
 from growbridge.vocab.desk import CatalogDesk
 from growbridge.vocab.proposals import CatalogProposals
 from growbridge.workflow import denials, device_test_denials
-from growbridge.workflow.access import Access, guard_project, guard_round, guard_sheet, guard_stage
+from growbridge.workflow.access import (  # noqa: F401  # guard_project/round/sheet: kept
+    Access,
+    guard_project,
+    guard_round,
+    guard_sheet,
+    guard_stage,
+)
 from growbridge.workflow.auto_resume import (
     PUMP_OFF_CLEARED,
     Cleared,
@@ -54,13 +60,26 @@ from growbridge.workflow.design_checks import DesignCheckRecorder, DesignCheckSt
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
-from growbridge.workflow.states import ROUND_TERMINAL, STAGE_TERMINAL, RoundState, StageState
+from growbridge.workflow.service_approval import ApprovalSteps
+from growbridge.workflow.service_design import (  # noqa: F401  # re-exported from here
+    DESIGNERS,
+    DRAFTERS,
+    MODEL_DRAFTER,
+    DesignSteps,
+)
+from growbridge.workflow.service_rounds import Choice, RoundSteps  # noqa: F401  # Choice re-exported
+from growbridge.workflow.states import (  # noqa: F401  # ROUND_TERMINAL: kept importable
+    ROUND_TERMINAL,
+    STAGE_TERMINAL,
+    RoundState,
+    StageState,
+)
 from growbridge.workflow.store import (
     DuplicateEvent,
     Grant,
     Hook,
     Plan,
-    RoundRow,
+    RoundRow,  # noqa: F401  # kept importable from here; its users moved to service_design
     StageRow,
     WorkflowStore,
     care_if_missing,
@@ -105,9 +124,6 @@ def _chain(*hooks: Hook | None) -> Hook | None:
     return run
 
 
-DESIGNERS = ("operator", "workflow")
-DRAFTERS = ("operator", "workflow", "model")
-MODEL_DRAFTER = "planner"  # the one model role that files run sheets (``agents/roles.py``)
 PAUSE_KINDS = frozenset(
     {
         K.DISCONNECT_AFFECTS,
@@ -122,11 +138,12 @@ PAUSE_KINDS = frozenset(
 UNCONFIRMED_KINDS = frozenset({K.PUMP_OFF_UNCONFIRMED, K.TRANSPORT_UNCONFIRMED})
 AUTO_RESUME_ID = "auto-resume"  # the `by` of a resume the system made itself
 log = logging.getLogger(__name__)
-Choice = Literal["redo", "next", "verify", "abort"]
 
 
-class WorkflowService(StageRecovery, DesignCheckRecorder):
-    """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``."""
+class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalSteps, RoundSteps):
+    """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``; the
+    design, approval and round steps are in ``workflow/service_design.py``,
+    ``workflow/service_approval.py`` and ``workflow/service_rounds.py``."""
 
     def __init__(
         self,
@@ -179,297 +196,6 @@ class WorkflowService(StageRecovery, DesignCheckRecorder):
         self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built
         self.hand_control: Any = None  # HandControl (multi-user), set at assembly when built
         self._unsent: list[dict] = []  # saved in a transaction, not yet handed on
-
-    # --- design --------------------------------------------------------------------------------
-
-    def create_project(self, name: str, actor: Actor) -> str:
-        require_kind(actor, DESIGNERS)
-        if not name.strip():
-            raise denials.project_name_required()
-        project_id = new_id("project")
-        owner = actor.id if actor.kind == "operator" else None
-        self.store.add_project(project_id, name, self.clock.now(), owner)
-        return project_id
-
-    def save_protocol(self, protocol: ResearchProtocol, actor: Actor) -> ResearchProtocol:
-        require_kind(actor, DESIGNERS)
-        if not self.store.has_project(protocol.project_id):
-            message = f"unknown project {protocol.project_id}"
-            raise denials.record_not_found("project", protocol.project_id, message)
-        # a project the caller may not see answers exactly as one that does not exist
-        unknown = denials.record_not_found(
-            "project", protocol.project_id, f"unknown project {protocol.project_id}"
-        )
-        guard_project(self.access, actor, protocol.project_id, lambda: unknown)
-        saved = self.store.protocol(protocol.id, protocol.version)
-        if saved is None:
-            before = self.store.protocol_variables_before(protocol.id, protocol.version)
-            problems = check_protocol(protocol, self.catalog, before)
-            if problems:
-                raise denials.protocol_variables_invalid(protocol.id, protocol.version, problems)
-            if problems := taxon_problems(protocol.crop_taxon, protocol.cultivar):
-                raise denials.protocol_crop_taxon_invalid(protocol.id, protocol.version, problems)
-            self._put_protocol_checked(protocol)
-            return protocol
-        if saved.digest() != protocol.digest():
-            raise denials.protocol_version_exists(protocol.id, protocol.version)
-        return saved
-
-    def create_round(self, project_id: str, protocol_id: str, actor: Actor) -> str:
-        require_kind(actor, DESIGNERS)
-        guard_project(
-            self.access, actor, project_id, lambda: denials.unknown("project", project_id)
-        )
-        protocol = self.store.latest_protocol(protocol_id, project_id)
-        if protocol is None:
-            raise denials.protocol_not_found(protocol_id, project_id)
-        round_id = new_id("round")
-        row = RoundRow(
-            id=round_id,
-            project_id=project_id,
-            protocol_id=protocol.id,
-            protocol_version=protocol.version,
-            state=RoundState.DESIGNING,
-        )
-        self.store.add_round(row, self.clock.now())
-        return round_id
-
-    def submit_run_sheet(
-        self, round_id: str, run_sheet: RunSheet, actor: Actor
-    ) -> tuple[Finding, ...]:
-        require_kind(actor, DRAFTERS)
-        if actor.kind == "model" and actor.id != MODEL_DRAFTER:
-            raise denials.drafter_only(MODEL_DRAFTER)
-        rnd = self.store.round(round_id)
-        guard_round(self.access, actor, self.store, round_id)
-        if rnd.state not in (RoundState.DESIGNING, RoundState.STAGE_REVIEW) or rnd.awaiting_choice:
-            raise denials.round_not_accepting_run_sheets(rnd)
-        owner = (run_sheet.project_id, run_sheet.protocol_id, run_sheet.protocol_version)
-        if owner != (rnd.project_id, rnd.protocol_id, rnd.protocol_version):
-            kind = "project" if run_sheet.project_id != rnd.project_id else "protocol"
-            message = "run sheet does not belong to this round's project and protocol"
-            raise denials.run_sheet_mismatch(run_sheet.id, kind, message)
-        self._check_experiment_owner(run_sheet)
-        findings = self._findings(run_sheet, round_id)
-        if any(finding.blocking for finding in findings):
-            return findings
-        stage = self.store.find_stage(run_sheet.stage_id)
-        with self.db.transaction():  # the lock check and the stage insert are one step
-            guard_sheet(self.access, run_sheet.project_id, run_sheet.device_id)
-            if stage is None:
-                self._add_stage(rnd, run_sheet)
-            else:
-                self._replace_run_sheet(rnd, stage, run_sheet)
-            if rnd.state is RoundState.DESIGNING:
-                self.store.update_round(round_id, state=RoundState.STAGE_REVIEW)
-            self._record_check("run_sheet_submitted", run_sheet, findings)
-        return findings
-
-    def _check_experiment_owner(self, sheet: RunSheet) -> None:
-        """An experiment id belongs to one project; its data is scoped by that ownership."""
-        for stage in self.store.stages_in(S):
-            if stage.experiment_id == sheet.experiment_id and stage.project_id != sheet.project_id:
-                raise denials.not_this_project(sheet.project_id, sheet.experiment_id)
-
-    def _findings(self, run_sheet: RunSheet, round_id: str) -> tuple[Finding, ...]:
-        """The program checks, whether the sheet applies the treatment of ``round_id``, and
-        whether it has a measurement task for the protocol's hand-measured variables (a hint)."""
-        own = tuple(self.validate(run_sheet)) if self.validate else ()
-        if not self.check_treatments:
-            return own
-        rnd = self.store.round(round_id)  # the round's protocol, whatever the sheet names
-        protocol = self.store.protocol(rnd.protocol_id, rnd.protocol_version)
-        if protocol is None:  # a round is only created for a saved protocol
-            message = f"protocol {rnd.protocol_id} is not saved"
-            raise denials.record_not_found("protocol", rnd.protocol_id, message)
-        number = self.store.round_number(round_id)
-        measured = check_measurement_tasks(run_sheet, protocol, self.catalog)
-        return (*own, *check_treatment(run_sheet, protocol, number, self.catalog), *measured)
-
-    def _add_stage(self, rnd: RoundRow, sheet: RunSheet) -> None:
-        if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:
-            raise denials.run_sheet_version_in_use(sheet.id, sheet.version)
-        now = self.clock.now()
-        self.store.put_run_sheet(sheet, rnd.id, now)
-        self.store.add_stage(
-            StageRow(
-                stage_id=sheet.stage_id,
-                round_id=rnd.id,
-                project_id=sheet.project_id,
-                experiment_id=sheet.experiment_id,
-                device_id=sheet.device_id,
-                run_sheet_id=sheet.id,
-                run_sheet_version=sheet.version,
-                state=S.PENDING_REVIEW,
-                state_at=now,
-                recovery_number=self.control.recovery_number(),
-            )
-        )
-
-    def _replace_run_sheet(self, rnd: RoundRow, stage: StageRow, sheet: RunSheet) -> None:
-        """A new version while waiting for review voids the approval of the old one (App. B)."""
-        if stage.round_id != rnd.id:  # another round's stage: say nothing about it
-            raise denials.stage_id_in_use(stage.stage_id)
-        if stage.state is not S.PENDING_REVIEW:
-            raise denials.run_sheet_needs_switch(stage)
-        bound = (stage.project_id, stage.experiment_id, stage.device_id)
-        if (sheet.project_id, sheet.experiment_id, sheet.device_id) != bound:
-            # rights follow the sheet's device while checks read the stage row: keep them equal
-            raise denials.run_sheet_rebinds_stage(stage.stage_id)
-        current = self._sheet(stage)
-        if sheet.version == current.version:
-            if sheet.digest() != current.digest():
-                raise denials.run_sheet_version_conflict(sheet.id, sheet.version)
-            return
-        if sheet.version < current.version:
-            message = f"run sheet v{sheet.version} is older than v{current.version}"
-            raise denials.run_sheet_too_old(sheet.id, sheet.version, current.version, message)
-        if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:
-            raise denials.run_sheet_version_in_use(sheet.id, sheet.version)
-        now = self.clock.now()
-        self.store.put_run_sheet(sheet, rnd.id, now)
-        self.store.void_approvals(stage.stage_id, now)
-        self.store.update_stage(stage, run_sheet_id=sheet.id, run_sheet_version=sheet.version)
-
-    def revalidate(self, stage_id: str) -> tuple[Finding, ...]:
-        """Re-check a stage waiting for review; an approval that no longer fits is voided."""
-        stage = self.store.stage(stage_id)
-        if stage.state is not S.PENDING_REVIEW:
-            message = f"stage {stage_id} is {stage.state.value}"
-            raise denials.stage_not_awaiting_approval(stage, message)
-        sheet = self._sheet(stage)
-        findings = self._findings(sheet, stage.round_id)
-        approval = self.store.valid_approval(stage_id)
-        broken = any(finding.blocking for finding in findings)
-        if approval is not None and (broken or self._approval_problem(approval, stage, sheet)):
-            self.store.void_approvals(stage_id, self.clock.now())
-        return findings
-
-    # --- approval ------------------------------------------------------------------------------
-
-    def approve(self, stage_id: str, actor: Actor, expected_digest: str | None = None) -> Approval:
-        """Approve the stage's run sheet; when the caller names the digest it reviewed, only that
-        sheet is approved."""
-        now = self.clock.now()
-        require_operator(actor, now, recent=True)
-        stage = self.store.stage(stage_id)
-        guard_stage(self.access, actor, stage)
-        if stage.state is not S.PENDING_REVIEW:
-            message = f"stage {stage_id} is {stage.state.value}; nothing to approve"
-            raise denials.stage_not_awaiting_approval(stage, message)
-        sheet = self._sheet(stage)
-        if expected_digest is not None and expected_digest != sheet.digest():
-            raise denials.run_sheet_changed_since_review(stage_id, expected_digest, sheet.digest())
-        found = self._approval_findings(sheet, stage_id, stage.round_id)  # blocking: refused
-        approval = self._approval_for(sheet, actor, now)
-        with self.db.transaction():
-            self.store.void_approvals(stage_id, now)
-            self._add_approval_checked(approval, sheet, found)
-            self.store.update_stage(stage, recovery_number=approval.recovery_number)
-        return approval
-
-    def _approval_for(self, sheet: RunSheet, actor: Actor, now: float) -> Approval:
-        return Approval(
-            id=new_id("approval"),
-            run_sheet_id=sheet.id,
-            run_sheet_version=sheet.version,
-            run_sheet_digest=sheet.digest(),
-            project_id=sheet.project_id,
-            experiment_id=sheet.experiment_id,
-            stage_id=sheet.stage_id,
-            device_id=sheet.device_id,
-            capability_version=self.control.capabilities().version,
-            recovery_number=self.control.recovery_number(),
-            operator=actor.id,
-            approved_at=now,
-        )
-
-    def revoke_approval(self, stage_id: str, actor: Actor) -> None:
-        """Revoking stops a stage that has not started. A running stage goes through stop_stage,
-        which has to hand over its write rights first."""
-        require_operator(actor, self.clock.now())
-        stage = self.store.stage(stage_id)
-        guard_stage(self.access, actor, stage)
-        if stage.state is not S.PENDING_REVIEW:
-            message = f"stage {stage_id} is {stage.state.value}; stop it instead"
-            raise denials.stage_not_awaiting_approval(stage, message)
-        plan = Plan(
-            S.STOPPED, "revoke_approval", round_effect="stopped", extra=self._voider(stage_id)
-        )
-        self._commit(stage, plan, None, {})
-
-    def _voider(self, stage_id: str) -> Hook:
-        return lambda _row: self.store.void_approvals(stage_id, self.clock.now())
-
-    def _approval_problem(
-        self, approval: Approval, stage: StageRow, sheet: RunSheet
-    ) -> Denied | None:
-        """Why the approval no longer fits this stage; None when it still does."""
-        capability = self.control.capabilities().version
-        changed, other = denials.approval_run_sheet_changed, denials.approval_other_target
-        checks = (
-            (approval.run_sheet_digest != sheet.digest(), changed, "run sheet content changed"),
-            (approval.run_sheet_version != sheet.version, changed, "run sheet version changed"),
-            (approval.stage_id != stage.stage_id, other, "approved for another stage"),
-            (
-                approval.experiment_id != stage.experiment_id,
-                other,
-                "approved for another experiment",
-            ),
-            (approval.device_id != sheet.device_id, other, "approved for another device"),
-            (
-                approval.capability_version != capability,
-                denials.capabilities_changed,
-                "device capabilities changed",
-            ),
-            (
-                approval.recovery_number != self.control.recovery_number(),
-                denials.approval_recovery_changed,
-                "recovery number changed",
-            ),
-        )
-        return next(
-            (make(stage.stage_id, message) for broken, make, message in checks if broken), None
-        )
-
-    def current_approval(self, stage_id: str) -> Approval | None:
-        """The stage's valid approval when ``start`` would still accept it (same check, no writes);
-        None when there is none or it no longer fits the stage, run sheet or device."""
-        stage = self.store.stage(stage_id)
-        approval = self.store.valid_approval(stage_id)
-        if approval is None or self._approval_problem(approval, stage, self._sheet(stage)):
-            return None
-        return approval
-
-    def renewable_approval(self, stage_id: str) -> Approval | None:
-        """The stage's last approval when only the device capabilities changed since it was given:
-        a started stage (paused or manual) may then go on with the same run sheet once an operator
-        confirms a new approval of it (design 2026-12-01-renew-approval). None otherwise."""
-        stage = self.store.stage(stage_id)
-        approvals = self.store.approvals(stage_id)
-        if stage.state not in (S.PAUSED, S.MANUAL) or not approvals:
-            return None
-        last, sheet = approvals[-1], self._sheet(stage)
-        same_sheet = (
-            (last.run_sheet_digest, last.run_sheet_version) == (sheet.digest(), sheet.version)
-            and (last.stage_id, last.experiment_id) == (stage.stage_id, stage.experiment_id)
-            and last.device_id == sheet.device_id
-            and last.recovery_number == self.control.recovery_number()
-        )
-        if not same_sheet or last.capability_version == self.control.capabilities().version:
-            return None
-        found = past_review(self._findings(sheet, stage.round_id))  # as its review counts them
-        return None if any(finding.blocking for finding in found) else last
-
-    def _check_approval(self, stage: StageRow, sheet: RunSheet) -> None:
-        approval = self.store.valid_approval(stage.stage_id)
-        if approval is None:
-            raise denials.approval_none_valid(stage.stage_id)
-        problem = self._approval_problem(approval, stage, sheet)
-        if problem:
-            with self.db.transaction():
-                self.store.void_approvals(stage.stage_id, self.clock.now())
-            raise problem
 
     # --- stage control -------------------------------------------------------------------------
 
@@ -911,78 +637,6 @@ class WorkflowService(StageRecovery, DesignCheckRecorder):
         if kind is K.MAX_WAIT_EXPIRED and state is S.PAUSED:
             return expiry_plan(S.STOPPED if self._sheet(stage).on_expiry == "stop" else S.PAUSED)
         return None
-
-    # --- rounds --------------------------------------------------------------------------------
-
-    async def choose_after_stop(self, round_id: str, choice: Choice, actor: Actor) -> RoundState:
-        require_operator(actor, self.clock.now())
-        guard_round(self.access, actor, self.store, round_id)
-        rnd = self.store.round(round_id)
-        if rnd.awaiting_choice is None or rnd.state in ROUND_TERMINAL:
-            raise denials.no_choice_pending(round_id)
-        if choice == "abort":
-            return await self.abort_round(round_id, actor)
-        changes: dict[str, Any] = {"awaiting_choice": None, "state": RoundState.STAGE_REVIEW}
-        if choice == "verify":
-            changes["state"] = RoundState.DATA_VERIFICATION
-        elif choice == "next":
-            if rnd.stages_done + 1 >= self.store.stage_total(rnd):
-                raise denials.no_next_stage(round_id)
-            changes["stages_done"] = rnd.stages_done + 1
-        elif choice != "redo":
-            raise denials.unknown_choice(choice)
-        with self.db.transaction():
-            now = self.clock.now()
-            self.store.add_choice(round_id, rnd.awaiting_choice, choice, actor.id, now)
-            return self.store.update_round(round_id, **changes).state
-
-    async def abort_round(self, round_id: str, actor: Actor) -> RoundState:
-        require_operator(actor, self.clock.now())
-        guard_round(self.access, actor, self.store, round_id)
-        rnd = self.store.round(round_id)
-        if rnd.state in ROUND_TERMINAL:
-            raise denials.round_already_ended(round_id, rnd.state.value)
-        cared: list[tuple[str, int]] = []  # finished stages whose care was handed back
-        aborted = False
-        try:
-            for stage in self.store.stages_of_round(round_id):
-                for number in held(stage.right_number, stage.manual_right, stage.care_right):
-                    await self.control.handover(number, "round aborted")
-                if stage.state in STAGE_TERMINAL and stage.care_right is not None:
-                    cared.append((stage.stage_id, stage.care_right))
-            with self.db.transaction():
-                guard_round(self.access, actor, self.store, round_id)  # transferred meanwhile?
-                fresh = self.store.round(round_id)
-                if fresh.state in ROUND_TERMINAL:
-                    raise denials.round_already_ended(round_id, fresh.state.value)
-                now = self.clock.now()
-                self.store.add_choice(round_id, fresh.awaiting_choice, "abort", actor.id, now)
-                for stage in self.store.stages_of_round(round_id):
-                    self.store.abort_stage(stage, now)
-                changes = {"state": RoundState.ABORTED, "awaiting_choice": None}
-                state = self.store.update_round(round_id, **changes).state
-            aborted = True
-            return state
-        finally:
-            if not aborted:
-                # refused or failed after hand-backs. The refusals that reach the transaction are
-                # an ownership transfer (it needs every stage of the project finished) and an abort
-                # that won the race (it ends the stages itself), so only a finished stage's care
-                # can be left naming a dead right; it comes back on the next restore_care
-                for stage_id, number in cared:
-                    self.store.drop_care(stage_id, number)
-
-    def mark_snapshot_frozen(self, round_id: str, snapshot_id: str, event_id: str) -> RoundState:
-        changes = {"snapshot_id": snapshot_id}
-        args = (RoundState.DATA_VERIFICATION, RoundState.ANALYSIS)
-        now = self.clock.now()
-        return self.store.mark_round(round_id, event_id, "snapshot_frozen", args, changes, now)
-
-    def mark_report_published(self, round_id: str, artifact_id: str, event_id: str) -> RoundState:
-        changes = {"report_artifact_id": artifact_id}
-        args = (RoundState.ANALYSIS, RoundState.DELIVERED)
-        now = self.clock.now()
-        return self.store.mark_round(round_id, event_id, "report_published", args, changes, now)
 
     # --- queries -------------------------------------------------------------------------------
 
