@@ -412,6 +412,18 @@ def test_an_empty_or_oversized_goal_is_rejected(bench, operator, goal):
     assert refused.status_code == 422 and bench.tasks.list(project_id) == ()
 
 
+def test_a_goal_request_id_with_a_retry_mark_is_refused(bench, operator):
+    # The goal trigger embeds the request id; a retry mark in it would cut a retry chain short.
+    project_id, _round = funded(bench, operator)
+    body = {"project_id": project_id, "goal": GOAL, "request_id": "goal-0001:retry:task_x"}
+
+    refused = bench.post(operator, "/wb/goals", body)
+
+    assert refused.status_code == 422 and bench.tasks.list(project_id) == ()
+    read = bench.lan.get(f"/wb/projects/{project_id}/conversation", headers=bench.ui(operator))
+    assert read.status_code == 200 and read.json()["entries"] == []
+
+
 def test_repeating_a_goal_with_the_same_request_id_creates_one_task(bench, operator):
     project_id, _round = funded(bench, operator)
     body = {"project_id": project_id, "goal": GOAL, "request_id": "goal-0001"}
