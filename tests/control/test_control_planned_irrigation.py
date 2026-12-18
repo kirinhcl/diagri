@@ -137,20 +137,20 @@ async def test_a_hold_delayed_by_a_stalled_loop_records_the_longer_time(rig):
 async def test_an_early_end_after_a_stalled_loop_records_the_longer_time(rig):
     stage = rig.stage_right(channels=HOSTED)
     loop = asyncio.get_running_loop()
-    write = rig.service.device.write
+    hold = rig.service._hold
 
     def stall_then_end():
         time.sleep(STALL_SECONDS)  # longer than the whole hold
-        # the cycle ends before the timeout runs, so the hold leaves as an early end
         rig.service._end_cycle("ended after a stall")
 
-    async def stalling_write(channel, level):
-        outcome = await write(channel, level)
-        if channel is Channel.PUMP and level == 1:
-            loop.call_later(PUMP_SECONDS / 2, stall_then_end)
-        return outcome
+    async def stalling_hold(cycle, seconds):
+        # Runs once the hold waits on the cycle, so the loop order is fixed however late the
+        # loop wakes: the cycle ends in this callback, the hold's wake-up is queued next, and
+        # its timeout, due by then, is collected after it and cancelled when the hold leaves.
+        loop.call_soon(stall_then_end)
+        return await hold(cycle, seconds)
 
-    rig.service.device.write = stalling_write
+    rig.service._hold = stalling_hold
     record = await rig.service.irrigate(planned(rig, stage), PUMP_SECONDS, planned=True)
 
     assert record.ended_early == "ended after a stall"
