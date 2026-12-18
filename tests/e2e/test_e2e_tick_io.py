@@ -5,6 +5,7 @@ import asyncio
 
 import httpx
 
+from growbridge import runtime_background
 from growbridge.runtime_background import JOB_LIMITS, Background
 from growbridge.runtime_heartbeat import HOST_ENV, RUN_ENV, heartbeats_from_env
 
@@ -171,6 +172,37 @@ async def test_stop_cancels_a_stuck_job_and_the_notification_stays_queued(world)
 
     restarted = await world.boot(channels={})
     assert restarted.outbox.status("e1", "telegram") == "pending"
+
+
+async def test_a_job_that_ignores_cancellation_does_not_hold_up_the_bridge_stop(world, monkeypatch):
+    monkeypatch.setattr(runtime_background, "CLOSE_SECONDS", 0.05)
+    runtime = await world.boot(channels={})
+    released = asyncio.Event()
+
+    async def stuck() -> None:
+        while not released.is_set():
+            try:
+                await released.wait()
+            except asyncio.CancelledError:
+                pass  # a job that ignores cancellation
+
+    stops: list[str] = []
+    original = runtime.bridge.stop
+
+    async def counted_stop() -> None:
+        stops.append("bridge")
+        await original()
+
+    runtime.bridge.stop = counted_stop
+    runtime.background.start("compute", stuck)
+    await asyncio.sleep(0)
+
+    await asyncio.wait_for(runtime.stop(), TICK_LIMIT)
+
+    assert stops == ["bridge"]
+    assert runtime.background.running("compute")  # left behind, not waited for
+    released.set()
+    await asyncio.wait_for(runtime.settle(), TICK_LIMIT)
 
 
 async def test_no_heartbeat_goes_out_while_the_health_check_itself_fails(world, monkeypatch):

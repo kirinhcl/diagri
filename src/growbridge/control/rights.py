@@ -213,6 +213,21 @@ def intent(
     )
 
 
+def holding_back(
+    kind: RightKind, channel: Channel, unsettled: list[ActionRecord]
+) -> list[ActionRecord]:
+    """The unknown actions that hold back a write of this kind: check the device, never resend.
+
+    Every one holds an ordinary write. A care write (also an idle one) is held only by those on
+    its own channel, so care on the other channels keeps the plants going; a protection write
+    is never held (it has its own re-send limit)."""
+    if kind in ORDINARY_KINDS:
+        return list(unsettled)
+    if kind is RightKind.CARE:
+        return [record for record in unsettled if record.channel is channel]
+    return []
+
+
 def may_irrigate(right: WriteRight, request: ActionRequest, planned: bool) -> bool:
     """A manual or test right may irrigate; the stage right only for a planned irrigation of its
     stage."""

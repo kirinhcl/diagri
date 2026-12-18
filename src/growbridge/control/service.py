@@ -557,13 +557,12 @@ class ControlService:
             return
         if not self.ready:
             raise refusals.still_starting()
-        if self.interlocked():
-            if kind is RightKind.CARE and channel is not Channel.PUMP and self.transport_stopped():
-                return
+        care = kind is RightKind.CARE and channel is not Channel.PUMP  # runs on in an interlock
+        if self.interlocked() and not (care and self.transport_stopped()):
             raise refusals.pump_unconfirmed(self.device_id)
         if not self.transport_stopped():
             raise refusals.old_path_running()
-        unsettled = self.ledger.unsettled() if kind in rights.ORDINARY_KINDS else []
+        unsettled = rights.holding_back(kind, channel, self.ledger.unsettled())
         if unsettled:
             raise refusals.unknown_result(len(unsettled))
 

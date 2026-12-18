@@ -32,7 +32,12 @@ class FakeRuntime:
         self.report = TickReport(at=0.0)
         self.executor = SimpleNamespace(tick=self._tick)
         no_minimum = SimpleNamespace(min_running_levels={})
-        self.control = SimpleNamespace(safety=lambda: None, capabilities=lambda: no_minimum)
+        self.unknown: list[Channel] = []  # channels with an action whose result is unknown
+        self.control = SimpleNamespace(
+            safety=lambda: None,
+            capabilities=lambda: no_minimum,
+            unsettled_actions=lambda: tuple(SimpleNamespace(channel=c) for c in self.unknown),
+        )
 
     async def _tick(self):
         return self.report
@@ -173,6 +178,73 @@ def test_an_alert_stays_open_while_its_stage_cannot_be_read(runtime, caplog):
 
     assert len(runtime.open()) == 1  # not known to have stopped: the refusal may still go on
     assert "database is locked" in caplog.text
+
+
+def held(stage_id=None, channel=Channel.LIGHT, cause=None, reason="unknown_result"):
+    """A care (stage) or idle (no stage) write held because its channel has an unknown result."""
+    if cause is None:
+        cause = f"idle:{channel.value}" if stage_id is None else "care:step-1"
+    refusal = WriteRefusal(
+        stage_id=stage_id, channel=channel, code="unsettled", cause=cause, reason=reason
+    )
+    return TickReport(at=0.0, refusals=(refusal,))
+
+
+@pytest.mark.parametrize("cause", ["experiment_action:a1", "rule:r1", "end:light"])
+@pytest.mark.parametrize("unknown", [[Channel.EXHAUST], [Channel.LIGHT]])
+def test_an_ordinary_write_held_on_an_unknown_result_raises_no_alert(runtime, cause, unknown):
+    runtime.unknown = unknown  # on another channel, or on its own: still no held-channel alert
+
+    refusal_alerts(runtime, held(STAGE, cause=cause))
+
+    assert runtime.open() == []
+
+
+@pytest.mark.parametrize("reason", ["still_starting", "old_path_running"])
+@pytest.mark.parametrize("stage_id", [None, STAGE])
+def test_an_unsettled_refusal_for_another_reason_raises_no_alert(runtime, reason, stage_id):
+    runtime.unknown = [Channel.LIGHT]
+
+    refusal_alerts(runtime, held(stage_id, reason=reason))
+
+    assert runtime.open() == []
+
+
+@pytest.mark.parametrize("stage_id", [None, STAGE])
+def test_a_care_write_held_by_no_unknown_action_on_its_channel_raises_no_alert(runtime, stage_id):
+    runtime.unknown = [Channel.EXHAUST]  # never names the light: the alert would be wrong
+
+    refusal_alerts(runtime, held(stage_id))
+
+    assert runtime.open() == []
+
+
+def test_an_idle_channel_held_on_an_unknown_result_raises_one_critical_alert(runtime):
+    runtime.unknown = [Channel.LIGHT]
+
+    for _ in range(5):
+        refusal_alerts(runtime, held())
+
+    (alert,) = runtime.open()
+    assert alert.key == "idle:light:unsettled" and alert.scope is None
+    assert alert.severity == "critical" and alert.code == "write_refused"
+    assert alert.params["channel"] == "light" and alert.params["refusal"] == "unsettled"
+    assert alert.count == 5 and runtime.notified == 1
+
+
+@pytest.mark.parametrize("stage_id", [None, STAGE])
+def test_a_held_channel_alert_stays_open_until_the_unknown_action_is_settled(runtime, stage_id):
+    runtime.state = StageState.PAUSED  # care runs while the stage is paused
+    runtime.unknown = [Channel.LIGHT, Channel.EXHAUST]
+    refusal_alerts(runtime, held(stage_id))
+
+    refusal_alerts(runtime, TickReport(at=0.0))  # nothing tried: the hold goes on
+    runtime.unknown = [Channel.EXHAUST]  # another channel's unknown action does not keep it open
+    assert len(runtime.open()) == 1
+
+    refusal_alerts(runtime, TickReport(at=0.0))
+
+    assert runtime.open() == []
 
 
 def test_every_lasting_refusal_has_console_text():

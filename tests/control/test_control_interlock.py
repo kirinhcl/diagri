@@ -124,6 +124,26 @@ async def test_control_interlock_blocks_ordinary_writes_but_not_protection_or_ca
     assert error.value.code == "interlock"
 
 
+async def test_control_interlock_still_holds_care_on_a_channel_with_an_unknown_result(rig):
+    levels = (
+        RuleAction(channel=Channel.EXHAUST, level=30),
+        RuleAction(channel=Channel.LIGHT, level=10),
+    )
+    scope = RightScope(device_id=DEVICE, channels=(Channel.EXHAUST, Channel.LIGHT), levels=levels)
+    care = rig.service.grant(RightKind.CARE, scope)
+    await interlock(rig)
+    rig.sim.lose_replies = True
+    lost = await rig.service.submit(rig.request(care, Channel.EXHAUST, 30, "care-lost"))
+    rig.sim.lose_replies = False
+    assert lost.state is ActionState.UNKNOWN
+
+    with pytest.raises(Denied) as error:
+        await rig.service.submit(rig.request(care, Channel.EXHAUST, 30, "care-again"))
+    assert error.value.code == "unsettled"
+    light = await rig.service.submit(rig.request(care, Channel.LIGHT, 10, "care-light"))
+    assert light.state is ActionState.CONFIRMED
+
+
 async def test_control_care_is_blocked_during_interlock_when_transport_not_stopped(rig):
     care = rig.service.grant(RightKind.CARE, care_scope(Channel.EXHAUST, 30))
     await interlock(rig)

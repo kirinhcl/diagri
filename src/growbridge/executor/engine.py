@@ -75,6 +75,7 @@ class WriteRefusal(Model):
     channel: Channel
     code: str
     cause: str
+    reason: str | None = None  # the denial's finer reason, e.g. ``unknown_result``
 
 
 class TickReport(Model):
@@ -688,7 +689,7 @@ class ExecutorEngine:
             record = await self.control.submit(request)
         except Denied as error:
             tick.denied.append(f"{request_id}: {error.code}")
-            self._refused(tick, stage, action, error.code, cause)
+            self._refused(tick, stage, action, error.code, cause, error.reason)
             return None
         tick.writes.append(request_id)  # the id was unused, so this call created the receipt
         await self._note_outcome(tick, stage, action, record)
@@ -698,12 +699,18 @@ class ExecutorEngine:
 
     @staticmethod
     def _refused(
-        tick: _Tick, stage: StageRuntime | None, action: RuleAction, code: str, cause: str
+        tick: _Tick,
+        stage: StageRuntime | None,
+        action: RuleAction,
+        code: str,
+        cause: str,
+        reason: str | None = None,
     ) -> None:
         stage_id = None if stage is None else stage.stage_id
-        tick.refusals.append(
-            WriteRefusal(stage_id=stage_id, channel=action.channel, code=code, cause=cause)
+        refusal = WriteRefusal(
+            stage_id=stage_id, channel=action.channel, code=code, cause=cause, reason=reason
         )
+        tick.refusals.append(refusal)
 
     async def _note_outcome(
         self, tick: _Tick, stage: StageRuntime | None, action: RuleAction, record: ActionRecord
