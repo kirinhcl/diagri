@@ -173,3 +173,55 @@ async def test_an_early_end_after_a_stalled_loop_records_the_longer_time(rig, la
     assert record.ran_seconds >= STALL_SECONDS  # measured, not capped at the requested seconds
     assert [c["params"]["O4"]["mOnOff"] for c in rig.writes()] == [1, 0]
     assert rig.service.interlocked() is False
+
+
+DEADLINE_MARGIN = 0.005  # puts the end's timer strictly after the hold's own deadline
+
+
+@pytest.mark.parametrize("late_poll", [0.0, LATE_POLL_SECONDS])
+@pytest.mark.parametrize("end_first", [True, False], ids=["end-first", "timeout-first"])
+async def test_an_end_handled_at_the_holds_deadline_records_a_full_run(rig, end_first, late_poll):
+    stage = rig.stage_right(channels=HOSTED)
+    loop = asyncio.get_running_loop()
+    hold = rig.service._hold
+    select = loop._selector.select
+    reason = "ended at the deadline"
+
+    def late_select(timeout=None):
+        time.sleep(late_poll)  # every loop iteration starts late
+        return select(timeout)
+
+    def end():
+        rig.service._end_cycle(reason)
+
+    async def deadline_hold(cycle, seconds):
+        wait = cycle.wait
+
+        async def wait_at_the_deadline():
+            # The hold's timeout is set. Queue the end so that the next loop pass handles it
+            # together with the expired timeout: either as ready work ahead of the timers
+            # (end first) or as a timer due just after the hold's deadline (timeout first).
+            # Then block past both, so neither runs before the task suspends.
+            if end_first:
+                loop.call_soon(end)
+            else:
+                loop.call_at(loop.time() + seconds + DEADLINE_MARGIN, end)
+            time.sleep(seconds + 2 * DEADLINE_MARGIN + STALL_SECONDS)
+            return await wait()
+
+        cycle.wait = wait_at_the_deadline
+        return await hold(cycle, seconds)
+
+    rig.service._hold = deadline_hold
+    loop._selector.select = late_select
+    try:
+        record = await rig.service.irrigate(planned(rig, stage), PUMP_SECONDS, planned=True)
+    finally:
+        loop._selector.select = select
+
+    assert rig.service._cycle_ended is not None and rig.service._cycle_ended[0] == reason
+    assert record.state is ActionState.CONFIRMED
+    assert record.ended_early is None  # the timeout won: the pump ran the full time
+    assert record.ran_seconds >= PUMP_SECONDS + STALL_SECONDS
+    assert [c["params"]["O4"]["mOnOff"] for c in rig.writes()] == [1, 0]
+    assert rig.service.interlocked() is False and rig.service.irrigating() is False
