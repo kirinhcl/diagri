@@ -290,7 +290,7 @@
 | `POST /wb/greenhouses/{greenhouse_id}/devices/pump` | 锁定它的操作员，现场入口 | `seconds`（大于 0，最多 60，且不超过 `max_pump_seconds`）、`request_id`、`note` | 运行结束后的动作，带 `ran_seconds` | 同上，另有 `entry`（`onsite_only`） |
 | `POST /wb/greenhouses/{greenhouse_id}/devices/pump/off` | 锁定它的操作员 | `request_id` | 这次动作 | `not_lock_holder`、`state`（`hand_not_taken`、`hand_taken`）、写入类拒绝码；不会因安全规则被拒绝 |
 | `GET /wb/admin/operators` | 管理员 | | `operators`：`name`、`role`、`created_at`、`disabled_at`、`unfinished_stages`；`events`（最近 200 条，新的在前）：`name`、`action`（`add`、`disable`、`reset_secret`）、`actor`（`null` 表示命令行）、`detail`（添加账号时的角色）、`at` | `admin_only` |
-| `POST /wb/admin/operators` | 管理员，需重新认证 | `name`、`secret`、`role` | `name`、`role` | `admin_only`、`param` |
+| `POST /wb/admin/operators` | 管理员，需重新认证 | `name`（1 到 64 个字符，不能含 `:`；早先已存的含 `:` 的账号照常可用）、`secret`、`role` | `name`、`role` | `admin_only`、`param`（`operator_name_length`、`operator_name_characters`、`operator_exists`、`secret_length`、`param_not_in_choices`） |
 | `POST /wb/admin/operators/disable` | 管理员，需重新认证 | `name` | `disabled` | `admin_only`、`param` |
 | `POST /wb/admin/operators/secret` | 管理员，需重新认证 | `name`、`secret` | `reset` | `admin_only`、`param` |
 | `GET /wb/admin/locks` | 管理员 | | `locks`、`events` | `admin_only` |

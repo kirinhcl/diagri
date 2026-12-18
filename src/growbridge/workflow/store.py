@@ -8,24 +8,28 @@ Column names in dynamic SQL come from model field names, never from caller input
 
 import json
 import sqlite3
-from collections.abc import Callable, Collection, Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable
 from enum import Enum
-from typing import Any, Literal
+from typing import Any
 
 from growbridge.archive.db import Database
-from growbridge.archive.models import (
-    STORED,
-    Approval,
-    Channel,
-    Model,
-    ResearchProtocol,
-    RightKind,
-    RuleAction,
-    RunSheet,
-)
-from growbridge.ports import Denied, Difference, RightScope, StageEvent, StageEventKind
+from growbridge.archive.models import STORED, Approval, ResearchProtocol, RunSheet
+from growbridge.ports import Denied
 from growbridge.workflow.states import ROUND_TERMINAL, STAGE_TERMINAL, RoundState, StageState
+from growbridge.workflow.store_plans import (  # noqa: F401 (re-exported for callers)
+    Grant,
+    Hook,
+    Plan,
+    care_if_missing,
+    describe,
+    end_actions_plan,
+    expiry_plan,
+    held,
+    pause_plan,
+    recovery_plan,
+    right_scope,
+)
+from growbridge.workflow.store_rows import DuplicateEvent, RoundRow, StageRow
 
 S = StageState
 
@@ -83,46 +87,6 @@ STEPS = (
     "CREATE TABLE wf_event_arrivals(event_id TEXT PRIMARY KEY, recorded_at REAL NOT NULL)",
 )
 FINISHED_STATES = (StageState.ENDED, StageState.STOPPED)
-
-
-class DuplicateEvent(Exception):
-    """The event id was already recorded; the transaction that tried again rolls back."""
-
-
-class StageRow(Model):
-    stage_id: str
-    round_id: str
-    project_id: str
-    experiment_id: str
-    device_id: str
-    run_sheet_id: str
-    run_sheet_version: int
-    state: StageState
-    prior_state: StageState | None = None
-    right_number: int | None = None
-    care_right: int | None = None
-    manual_right: int | None = None
-    manual_operator: str | None = None
-    started_at: float | None = None
-    paused_at: float | None = None
-    state_at: float
-    end_pending: bool = False
-    onsite_checked: bool = False
-    recovery_number: int
-    rev: int = 0
-    care_released: bool = False  # a greenhouse release took this stage's care away for good
-
-
-class RoundRow(Model):
-    id: str
-    project_id: str
-    protocol_id: str
-    protocol_version: int
-    state: RoundState
-    stages_done: int = 0
-    awaiting_choice: str | None = None
-    snapshot_id: str | None = None
-    report_artifact_id: str | None = None
 
 
 def _db_value(value: Any) -> Any:
@@ -780,102 +744,3 @@ class WorkflowStore:
         except DuplicateEvent:
             pass
         return self.round(round_id).state
-
-
-# --- stage plans: what a change of stage state consists of ----------------------------------------
-
-
-@dataclass(frozen=True)
-class Grant:
-    kind: RightKind
-    column: str  # the StageRow column that receives the new right number
-    operator: str | None = None
-
-
-Hook = Callable[[StageRow], None]
-
-
-@dataclass(frozen=True)
-class Plan:
-    """Enter ``state``: hand over ``handover`` rights first, then grant ``grants``, then save."""
-
-    state: StageState
-    event: str
-    updates: dict[str, Any] = field(default_factory=dict)
-    handover: tuple[int, ...] = ()
-    grants: tuple[Grant, ...] = ()
-    reason: str = ""
-    detail: dict[str, Any] = field(default_factory=dict)
-    round_effect: Literal["started", "ended", "stopped", "to_review"] | None = None
-    sheet: RunSheet | None = None  # governs the new rights when the run sheet changes
-    extra: Hook | None = None  # more records, written inside the same transaction
-
-
-def held(*numbers: int | None) -> tuple[int, ...]:
-    return tuple(number for number in numbers if number is not None)
-
-
-def care_if_missing(stage: StageRow) -> tuple[Grant, ...]:
-    return () if stage.care_right is not None else (Grant(RightKind.CARE, "care_right"),)
-
-
-def describe(diffs: Sequence[Difference]) -> str:
-    return ", ".join(f"{d.channel.value}.{d.field} {d.expected} != {d.actual}" for d in diffs)
-
-
-def right_scope(stage: StageRow, sheet: RunSheet, kind: RightKind) -> RightScope | None:
-    hosted: tuple[Channel, ...] = sheet.host_channels()
-    base = {"device_id": sheet.device_id, "experiment_id": stage.experiment_id}
-    base["stage_id"] = stage.stage_id
-    if kind is RightKind.MANUAL:
-        return RightScope(**base, channels=hosted)
-    if kind is RightKind.STAGE:
-        return RightScope(**base, run_sheet_digest=sheet.digest(), channels=hosted)
-    steps = [step for rule in sheet.care_rules for step in rule.schedule if step.channel in hosted]
-    if not steps:
-        return None  # a run sheet without care rules gets no care right
-    levels = tuple(dict.fromkeys(RuleAction(channel=s.channel, level=s.level) for s in steps))
-    channels = tuple(dict.fromkeys(step.channel for step in steps))
-    return RightScope(**base, run_sheet_digest=sheet.digest(), channels=channels, levels=levels)
-
-
-def pause_plan(stage: StageRow, event: str, now: float) -> Plan:
-    updates = {"right_number": None, "paused_at": now}
-    return Plan(S.PAUSED, event, updates, handover=held(stage.right_number), reason=event)
-
-
-def recovery_plan(stage: StageRow, event: str) -> Plan:
-    """Old writes or the pump cannot be confirmed: nothing may write until it is checked."""
-    cleared = {"right_number": None, "manual_right": None, "care_right": None}
-    return Plan(
-        S.RECOVERY_CHECK,
-        event,
-        updates={**cleared, "prior_state": stage.state, "onsite_checked": False},
-        handover=held(stage.right_number, stage.manual_right, stage.care_right),
-        reason=event,
-    )
-
-
-def end_actions_plan(stage: StageRow, event: StageEvent) -> Plan | None:
-    if stage.state is not S.RUNNING or not stage.end_pending:
-        return None
-    if not event.detail.get("confirmed", False):
-        return recovery_plan(stage, event.kind.value)
-    return Plan(
-        S.ENDED,
-        event.kind.value,
-        updates={"right_number": None, "end_pending": False},
-        handover=held(stage.right_number),
-        reason="stage ended",
-        detail={"confirmed": True},
-        round_effect="ended",
-    )
-
-
-def expiry_plan(outcome: StageState) -> Plan:
-    """The longest wait is over: the run sheet says whether the stage stays paused or stops."""
-    event = StageEventKind.MAX_WAIT_EXPIRED.value
-    if outcome is S.STOPPED:
-        updates = {"prior_state": None}
-        return Plan(S.STOPPED, event, updates, detail={"on_expiry": "stop"}, round_effect="stopped")
-    return Plan(S.PAUSED, event, detail={"on_expiry": "stay_paused"})

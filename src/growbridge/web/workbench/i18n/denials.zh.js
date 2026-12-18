@@ -525,6 +525,8 @@ export default {
   "msg.denial.operator_not_active.action": "选择一个没有停用的账号。",
   "msg.denial.operator_name_length": "用户名需要 1 到 {max_length} 个字符。",
   "msg.denial.operator_name_length.action": "改一个长度合适的用户名。",
+  "msg.denial.operator_name_characters": "用户名不能含冒号（:）。",
+  "msg.denial.operator_name_characters.action": "换一个不含冒号的用户名。",
   "msg.denial.operator_exists": "账号 {name} 已经存在。",
   "msg.denial.operator_exists.action": "换一个用户名。",
   "msg.denial.operator_unknown": "没有名为 {name} 的账号。",

@@ -2897,6 +2897,11 @@
       "action": true,
       "of": "param"
     },
+    "operator_name_characters": {
+      "params": [],
+      "action": true,
+      "of": "param"
+    },
     "operator_exists": {
       "params": [
         "name"

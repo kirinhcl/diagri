@@ -4,16 +4,11 @@ budget, goal, run sheet review, the choice after a stopped stage, and abort. Ope
 import json
 
 import pytest
-from fastapi.testclient import TestClient
-from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS
 
 from growbridge.agents.handlers_orchestrator import DEFAULT_TASK_BUDGET
 from growbridge.agents.handlers_orchestrator import ROLE as ORCHESTRATOR
-from growbridge.api import create_app
-from growbridge.archive.models import Budget
 from growbridge.ports import Finding
 from growbridge.sim.fixtures import make_protocol
-from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import SESSION_SECONDS
 from growbridge.workflow import permissions
 from growbridge.workflow.states import RoundState, TaskState
@@ -678,88 +673,7 @@ def test_choice_and_abort_never_wait_for_a_reauthentication(bench, operator, mon
     assert bench.post(operator, f"/wb/rounds/{bench.round_id}/abort").status_code == 200
 
 
-# --- who may call ------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("name", ROUTES)
-def test_model_token_cannot_call_any_round_endpoint(bench, name):
-    bench.pending()
-    before = footprint(bench)
-
-    response = send(bench, bench.lan, name, headers=bench.model())
-
-    assert response.status_code == 403 and detail(response)["code"] == "model_role"
-    assert footprint(bench) == before
-
-
-def test_identity_fields_in_a_goal_body_do_not_promote_a_model(bench):
-    bench.pending()
-    bench.budget.set(bench.project_id, Budget(max_calls=5, max_cost=1.0))
-    body = {
-        "project_id": bench.project_id,
-        "goal": GOAL,
-        "operator": "alice",
-        "actor": {"kind": "operator", "id": "alice"},
-    }
-
-    response = bench.post(bench.lan, "/wb/goals", body, headers=bench.model("analyst"))
-
-    assert response.status_code == 403 and detail(response)["code"] == "model_role"
-    assert bench.tasks.list(bench.project_id) == ()
-
-
-@pytest.mark.parametrize("name", ROUTES)
-def test_round_endpoints_need_a_session(bench, name):
-    bench.pending()
-    before = footprint(bench)
-
-    response = send(bench, bench.lan, name)
-
-    assert response.status_code == 401 and detail(response)["code"] == "session"
-    assert footprint(bench) == before
-
-
-@pytest.mark.parametrize("name", WRITES)
-def test_round_writes_need_the_workbench_origin_and_header(bench, operator, name):
-    bench.pending()
-    before = footprint(bench)
-
-    no_header = send(bench, operator, name, ui=False)
-    foreign = send(bench, operator, name, headers={"Origin": "http://evil.test"})
-
-    for response in (no_header, foreign):
-        assert response.status_code == 403 and detail(response)["code"] == "entry"
-    assert footprint(bench) == before
-
-
-@pytest.mark.parametrize("name", ROUTES)
-def test_a_session_of_the_other_entry_is_refused(bench, operator, name):
-    bench.pending()
-    before = footprint(bench)
-    bench.overlay.cookies.set(COOKIE, operator.cookies.get(COOKIE))
-
-    response = send(bench, bench.overlay, name)
-
-    assert response.status_code == 403 and detail(response)["code"] == "entry"
-    assert footprint(bench) == before
-
-
-def test_goal_and_budget_routes_are_absent_without_a_task_board_and_a_budget(bench):
-    args = (bench.workflow, bench.control, bench.archive, bench.operators, bench.settings)
-    app = create_app(
-        bench.settings, bridge=object(), workbench=create_workbench(*args, ROLE_TOKENS)
-    )
-    bare = TestClient(app, base_url=f"http://{LAN_HOST}:{LAN_PORT}")
-    assert bench.login(bare).status_code == 200
-    project_id = bench.post(bare, "/wb/projects", {"name": "series"}).json()["project_id"]
-
-    assert (
-        bench.post(bare, "/wb/goals", {"project_id": project_id, "goal": GOAL}).status_code == 404
-    )
-    assert set_budget(bench, bare, project_id).status_code == 404
-
-
-# --- the round's report --------------------------------------------------------------------------
+# --- the round's report (its reads are in test_workbench_rounds_report.py) ----------------------
 
 
 def _published(bench, body: dict, kind: str = "research_report"):
@@ -783,48 +697,7 @@ def _published(bench, body: dict, kind: str = "research_report"):
     return round_id, path
 
 
-def test_the_report_of_a_round_is_read_from_its_verified_file(bench, operator):
-    report = {"label": "descriptive", "conclusion": "uncertain", "limitations": ["one round"]}
-    round_id, _ = _published(bench, report)
-
-    body = operator.get(f"/wb/rounds/{round_id}/report").json()
-
-    assert body["artifact_id"] == "artifact-1" and body["label"] == "descriptive"
-    assert body["report"] == report
-
-
-def test_a_report_file_changed_after_publishing_is_refused(bench, operator):
-    round_id, path = _published(bench, {"conclusion": "uncertain"})
-    path.write_text(json.dumps({"conclusion": "supported"}), encoding="utf-8")
-
-    response = operator.get(f"/wb/rounds/{round_id}/report")
-
-    assert response.status_code == 409 and "digest" in response.text
-
-
-def test_a_round_without_a_report_has_none_to_read(bench, operator):
-    round_id = bench.seed_round()
-
-    response = operator.get(f"/wb/rounds/{round_id}/report")
-
-    assert response.status_code == 409 and "no published report" in response.text
-
-
-def test_the_report_read_names_the_primary_endpoint(bench, operator):
-    round_id, _ = _published(bench, {"label": "descriptive"})
-
-    body = operator.get(f"/wb/rounds/{round_id}/report").json()
-
-    assert body["primary_endpoint"] == "canopy_area_growth"
-
-
-def test_a_report_whose_protocol_is_gone_has_no_primary_endpoint(bench, operator):
-    round_id, _ = _published(bench, {"label": "descriptive"})
-    bench.workflow.store.db.execute("DELETE FROM wf_protocols")  # test database only
-
-    body = operator.get(f"/wb/rounds/{round_id}/report").json()
-
-    assert body["primary_endpoint"] is None
+# --- protocol fields ---------------------------------------------------------------------------
 
 
 def test_protocol_without_variables_is_refused_by_name(bench, operator):

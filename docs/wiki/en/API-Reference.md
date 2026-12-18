@@ -290,7 +290,7 @@ Mounted when `multi_user` is on ([`workbench/greenhouses.py`](../../../src/growb
 | `POST /wb/greenhouses/{greenhouse_id}/devices/pump` | operator holding it, on-site entry | `seconds` (above 0, at most 60 and at most `max_pump_seconds`), `request_id`, `note` | the action once the run ended, with `ran_seconds` | as above, and `entry` (`onsite_only`) |
 | `POST /wb/greenhouses/{greenhouse_id}/devices/pump/off` | operator holding it | `request_id` | the action | `not_lock_holder`, `state` (`hand_not_taken`, `hand_taken`), write codes; never refused for a safety rule |
 | `GET /wb/admin/operators` | administrator | | `operators`: `name`, `role`, `created_at`, `disabled_at`, `unfinished_stages`; `events` (the latest 200, newest first): `name`, `action` (`add`, `disable`, `reset_secret`), `actor` (`null`: the command line), `detail` (the role an account was added with), `at` | `admin_only` |
-| `POST /wb/admin/operators` | administrator, re-auth | `name`, `secret`, `role` | `name`, `role` | `admin_only`, `param` |
+| `POST /wb/admin/operators` | administrator, re-auth | `name` (1 to 64 characters, no `:`; an account stored earlier with a `:` keeps working), `secret`, `role` | `name`, `role` | `admin_only`, `param` (`operator_name_length`, `operator_name_characters`, `operator_exists`, `secret_length`, `param_not_in_choices`) |
 | `POST /wb/admin/operators/disable` | administrator, re-auth | `name` | `disabled` | `admin_only`, `param` |
 | `POST /wb/admin/operators/secret` | administrator, re-auth | `name`, `secret` | `reset` | `admin_only`, `param` |
 | `GET /wb/admin/locks` | administrator | | `locks`, `events` | `admin_only` |

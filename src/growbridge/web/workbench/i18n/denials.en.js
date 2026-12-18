@@ -525,6 +525,8 @@ export default {
   "msg.denial.operator_not_active.action": "Pick an account that is not disabled.",
   "msg.denial.operator_name_length": "A user name has 1 to {max_length} characters.",
   "msg.denial.operator_name_length.action": "Choose a name of that length.",
+  "msg.denial.operator_name_characters": "A user name cannot contain a colon (:).",
+  "msg.denial.operator_name_characters.action": "Choose a name without a colon.",
   "msg.denial.operator_exists": "Account {name} already exists.",
   "msg.denial.operator_exists.action": "Choose another name.",
   "msg.denial.operator_unknown": "There is no account {name}.",
