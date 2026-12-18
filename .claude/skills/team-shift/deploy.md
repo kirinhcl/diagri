@@ -135,3 +135,11 @@ printf '%s\n' '<YYYY-MM-DD HH:MM> server <sha> pi <sha | unchanged <pi-previous>
 ```
 
 Then, for each task: `python3 scripts/team_record.py set-state <T> deployed --note "deployed <short> on <server, Pi>" --shift <shift id>`. Leave `~/diagri-releases/`, `~/diagri-rollback/<stamp>/` and `~/diagri-predeploy-<stamp>` in place and name them in the report. Tell the owner in plain Chinese that it is done and what to look at.
+
+## 8. Fold the changelog
+
+After a successful deploy (not after a rollback), on the Mac, in a worktree on a new branch `docs/changelog-<YYYY-MM-DD>` from `origin/main`:
+
+1. The fragments that shipped: `git -C <main> ls-tree --name-only <sha> changelog.d/`, without `changelog.d/README.md`. The PR of each: `git -C <main> log --first-parent --diff-filter=A --format=%s <sha> -- <fragment>` prints `Merge pull request #<N> from ...`.
+2. In `CHANGELOG.md`, add `## <YYYY-MM-DD>` (the deploy date) right under **Unreleased**, with a line naming `<short>`. Move into it the **Unreleased** bullets whose PR is an ancestor of `<sha>`, and each shipped fragment's bullets under the same group (`### Added`, `### Changed`, `### Fixed`), each ending with ` ([#<N>](https://github.com/kirinhcl/diagri/pull/<N>))`. A PR from the §1 list that changes behaviour but has no fragment gets a bullet written the same way.
+3. `git rm` the shipped fragments in the same commit; fragments merged after `<sha>` stay. Run the checks (`tests/docs/test_changelog.py` among them), commit `docs: changelog for the <YYYY-MM-DD> deploy`, and open the PR. It is reviewed and merged like any other; it changes nothing that runs.
