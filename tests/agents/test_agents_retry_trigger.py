@@ -95,7 +95,7 @@ def test_the_persons_retry_still_gets_its_trigger_after_the_refusal(board, tools
 
 def test_the_tool_descriptions_tell_the_model_the_retry_form_is_not_its_to_use(tools):
     for name in ("create_research_task", "delegate_task"):
-        assert f"must not contain {RETRY_MARK!r}" in tools[name].description
+        assert f"contain {RETRY_MARK!r}: those forms are reserved" in tools[name].description
 
 
 def test_an_ordinary_model_trigger_still_creates_the_task(board, tools):
