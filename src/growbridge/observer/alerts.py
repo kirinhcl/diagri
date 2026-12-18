@@ -245,9 +245,18 @@ class AlertBook:
             stored = checked("alert", code, params or {})
         # a value that is not JSON is stored as its text: the params never stop an alert
         params_json = json.dumps(stored, sort_keys=True, default=str)
+        written = {
+            "severity": severity,
+            "message": message,
+            "last_at": now,
+            "code": code,
+            "params": json.loads(params_json),
+        }
+        # the alert handed back is built from what this transaction wrote, not read again after
+        # the commit: a read that fails there must not lose the notification for a stored alert
         with self.db.transaction():
             row = self.db.one(
-                "SELECT event_id, read_severity FROM observer_alerts WHERE kind = ? AND key = ?"
+                "SELECT * FROM observer_alerts WHERE kind = ? AND key = ?"
                 " AND scope_kind IS ? AND scope_id IS ? AND resolved_at IS NULL",
                 (kind, key, *owner),
             )
@@ -268,18 +277,30 @@ class AlertBook:
                     " VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
                     (event_id, kind, key, severity, message, now, now, code, params_json, *owner),
                 )
-            else:
-                event_id = row["event_id"]
-                read_severity = row["read_severity"]
-                if read_severity is not None and _rank(severity) < _rank(read_severity):
-                    read_severity = severity  # re-arm: a later rise waits for a reader again
-                self.db.execute(
-                    "UPDATE observer_alerts SET count = count + 1, last_at = ?, "
-                    "message = ?, severity = ?, read_severity = ?, code = ?, params = ? "
-                    "WHERE event_id = ?",
-                    (now, message, severity, read_severity, code, params_json, event_id),
+                return Alert(
+                    event_id=event_id,
+                    kind=kind,
+                    key=key,
+                    count=1,
+                    first_at=now,
+                    scope_kind=owner[0],
+                    scope_id=owner[1],
+                    **written,
                 )
-        return self.get(event_id)
+            event_id = row["event_id"]
+            read_severity = row["read_severity"]
+            if read_severity is not None and _rank(severity) < _rank(read_severity):
+                read_severity = severity  # re-arm: a later rise waits for a reader again
+            self.db.execute(
+                "UPDATE observer_alerts SET count = count + 1, last_at = ?, "
+                "message = ?, severity = ?, read_severity = ?, code = ?, params = ? "
+                "WHERE event_id = ?",
+                (now, message, severity, read_severity, code, params_json, event_id),
+            )
+            previous = _from_row(row)
+            return previous.model_copy(
+                update={"count": previous.count + 1, "read_severity": read_severity, **written}
+            )
 
     def get(self, event_id: str) -> Alert:
         row = self.db.one("SELECT * FROM observer_alerts WHERE event_id = ?", (event_id,))
