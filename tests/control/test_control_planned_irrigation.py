@@ -134,24 +134,40 @@ async def test_a_hold_delayed_by_a_stalled_loop_records_the_longer_time(rig):
     assert rig.service.interlocked() is False
 
 
-async def test_an_early_end_after_a_stalled_loop_records_the_longer_time(rig):
+LATE_POLL_SECONDS = 0.025  # longer than the hold: a runner slow between loop iterations
+
+
+@pytest.mark.parametrize("late_poll", [0.0, LATE_POLL_SECONDS])
+async def test_an_early_end_after_a_stalled_loop_records_the_longer_time(rig, late_poll):
     stage = rig.stage_right(channels=HOSTED)
     loop = asyncio.get_running_loop()
-    write = rig.service.device.write
+    hold = rig.service._hold
+    select = loop._selector.select
 
-    def stall_then_end():
-        time.sleep(STALL_SECONDS)  # longer than the whole hold
-        # the cycle ends before the timeout runs, so the hold leaves as an early end
-        rig.service._end_cycle("ended after a stall")
+    def late_select(timeout=None):
+        time.sleep(late_poll)  # every loop iteration starts late
+        return select(timeout)
 
-    async def stalling_write(channel, level):
-        outcome = await write(channel, level)
-        if channel is Channel.PUMP and level == 1:
-            loop.call_later(PUMP_SECONDS / 2, stall_then_end)
-        return outcome
+    async def stalling_hold(cycle, seconds):
+        wait = cycle.wait
 
-    rig.service.device.write = stalling_write
-    record = await rig.service.irrigate(planned(rig, stage), PUMP_SECONDS, planned=True)
+        async def stalled_wait():
+            # The hold's timeout is set and has not run: in this same task step the loop
+            # stalls past it and the cycle ends, so the wait returns without suspending and
+            # the hold leaves as an early end, cancelling its timer, however slow the loop.
+            time.sleep(STALL_SECONDS)  # longer than the whole hold
+            rig.service._end_cycle("ended after a stall")
+            return await wait()
+
+        cycle.wait = stalled_wait
+        return await hold(cycle, seconds)
+
+    rig.service._hold = stalling_hold
+    loop._selector.select = late_select
+    try:
+        record = await rig.service.irrigate(planned(rig, stage), PUMP_SECONDS, planned=True)
+    finally:
+        loop._selector.select = select
 
     assert record.ended_early == "ended after a stall"
     assert record.ran_seconds >= STALL_SECONDS  # measured, not capped at the requested seconds
