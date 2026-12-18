@@ -8,12 +8,18 @@ reported like a failing step. Backups already run this way (``runtime_backup``).
 """
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 # The longest each job may run before it is cancelled (seconds). Each remote call inside a job has
 # its own, shorter limit, so a call that never answers is recorded and the work behind it goes on.
 JOB_LIMITS: dict[str, float] = {"outbox": 300.0, "compute": 300.0, "heartbeat": 60.0}
+# At a stop, how long ``close`` waits for the cancelled jobs to end (seconds). The listeners'
+# drains (2 x cli.GRACEFUL_SHUTDOWN_SECONDS) and runtime_auto.SHUTDOWN_HOOK_SECONDS come first;
+# this bound keeps the backup, bridge and database closes inside the service stop timeout (30 s).
+CLOSE_SECONDS = 3.0
+log = logging.getLogger(__name__)
 
 
 async def within(limit: float, work: Awaitable[Any]) -> None:
@@ -55,9 +61,20 @@ class Background:
         await asyncio.gather(*self._running(), return_exceptions=True)
 
     async def close(self) -> None:
-        """Start no further job, cancel the running ones and wait until they have ended."""
+        """Start no further job, cancel the running ones and wait up to ``CLOSE_SECONDS`` for them
+        to end. A job still running then (it ignored the cancel) is named in a warning and left
+        behind, so the runtime stop goes on to the bridge."""
         self._closed = True
         running = self._running()
+        if not running:
+            return
         for task in running:
             task.cancel()
-        await asyncio.gather(*running, return_exceptions=True)
+        _, pending = await asyncio.wait(running, timeout=CLOSE_SECONDS)
+        if pending:
+            names = ", ".join(sorted(task.get_name() for task in pending))
+            log.warning(
+                "background jobs still running %g s after the cancel, left behind: %s",
+                CLOSE_SECONDS,
+                names,
+            )
