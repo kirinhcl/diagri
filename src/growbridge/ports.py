@@ -144,6 +144,9 @@ class Capabilities(Model):
     # the lowest level each listed channel runs at; 1 up to it is never planned or sent, 0 (off)
     # always is (design 2026-12-07-exhaust-minimum). Empty: no channel has a minimum.
     min_running_levels: dict[Channel, int] = Field(default_factory=dict)
+    # the longest pump run the device allows (``max_pump_seconds``); a planned irrigation over it
+    # is a blocking finding. None: not stated (test doubles only), so it is not checked.
+    max_pump_seconds: float | None = None
 
 
 class RightScope(Model):

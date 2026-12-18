@@ -119,6 +119,7 @@ export default {
   "finding.level_range": "Level out of range",
   "finding.level_below_minimum": "Below the controller's minimum",
   "finding.pump_device_owned": "Pump not host-controlled",
+  "finding.irrigation_too_long": "Irrigation longer than the pump limit",
   "finding.unknown_sensor": "Unknown sensor",
   "finding.unit_mismatch": "Unit mismatch",
   "finding.humidity_exhaust_only": "Humidity may only move exhaust",

@@ -161,6 +161,10 @@ export default {
     "The run sheet leaves the pump to the device timer or leaves it out, but the pump must be host-controlled.",
   "msg.finding.pump_device_owned.action":
     "Plan the pump as host-controlled in the run sheet.",
+  "msg.finding.irrigation_too_long":
+    "The irrigation at {at_local} plans a {seconds} pump run, but this device runs the pump for at most {max_seconds} at a time, so it would be refused when due.",
+  "msg.finding.irrigation_too_long.action":
+    "Shorten it to at most {max_seconds}, or split the watering into several tasks at different times.",
   "msg.finding.unknown_sensor":
     "Rule {rule} uses a sensor the device does not report: {sensor}.",
   "msg.finding.unknown_sensor.action":

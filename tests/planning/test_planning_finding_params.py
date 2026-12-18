@@ -252,6 +252,24 @@ def test_a_non_positive_wait() -> None:
     assert found.params == {"max_wait_seconds": 0}
 
 
+def test_an_irrigation_over_the_pump_limit_carries_both_seconds() -> None:
+    task = ManualTask(id="water", kind="irrigation", at="09:00", seconds=10)
+    caps = CAPS.model_copy(update={"max_pump_seconds": 5.0})
+    found = one(
+        validate_run_sheet(make_run_sheet(manual_tasks=(task,)), caps), "irrigation_too_long"
+    )
+    assert found.blocking
+    assert found.params == {
+        "task_id": "water",
+        "at_local": "09:00",
+        "seconds": 10,
+        "max_seconds": 5,
+    }
+    assert set(found.params) == declared(found)
+    assert "10 s pump run" in found.message and "(5 s)" in found.message
+    assert not CHINESE.search(found.message)
+
+
 def test_a_missing_tolerance_names_the_channel() -> None:
     findings = validated(make_run_sheet())
     channels = {f.params["channel"] for f in findings if f.code == "missing_tolerance"}
