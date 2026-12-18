@@ -12,6 +12,7 @@ from growbridge.ports import Capabilities
 from growbridge.runtime_refusals import (
     ALERT_KIND,
     PERSISTENT_CODES,
+    UNSETTLED,
     execute_step,
     refusal_alerts,
     safety_minimum_step,
@@ -253,7 +254,7 @@ def test_every_lasting_refusal_has_console_text():
 
     known = Path(__file__).resolve().parent / "web" / "fixtures" / "known-codes.json"
     reasons = set(json.loads(known.read_text(encoding="utf-8"))["writeRefused.reason"])
-    assert reasons == PERSISTENT_CODES
+    assert reasons == PERSISTENT_CODES | {UNSETTLED}
 
 
 # --- an approved safety rule below the controller's minimum (design 2026-12-07-exhaust-minimum) ---

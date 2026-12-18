@@ -81,7 +81,7 @@
     "link_down", "readings_stale", "interlocked", "controls_disabled", "auto_irrigation_disabled", "clock", "device_unreadable", "unsettled", "refused", "window"
   ],
   "writeRefused.reason": [
-    "controls_disabled", "storage_guard", "readback_failing", "right_invalid", "scope", "host_unregistered"
+    "controls_disabled", "storage_guard", "readback_failing", "right_invalid", "scope", "host_unregistered", "unsettled"
   ],
   "probe": [
     "growbridge_response", "executor_evaluation", "capture", "archive_write", "oldest_undelivered_alert",
@@ -119,7 +119,7 @@
     "probe": "observer/health.py PROBE_NAMES: the probe names that RunHealth.failures lists (the failures param of a run_health alert).",
     "heartbeat": "runtime_heartbeat.py monitor_alerts: the keys of the signals dict (host, run), the signal param of an external_monitor alert.",
     "autoResume.condition": "runtime_auto.py CONDITIONS: the condition param of an auto_resume_expired alert (the auto-resume condition that failed last).",
-    "writeRefused.reason": "runtime_refusals.py PERSISTENT_CODES: the refusal param of a write_refused alert (the lasting reason a write is refused; tests/test_runtime_refusals.py checks the list).",
+    "writeRefused.reason": "runtime_refusals.py PERSISTENT_CODES plus UNSETTLED: the refusal param of a write_refused alert (the lasting reason a write is refused, or 'unsettled' for a care or idle channel held until an earlier write on it with an unknown result is settled; tests/test_runtime_refusals.py checks the list).",
     "findingSource": "planning/findings.py SOURCE_ENGLISH: the source kinds of a run sheet finding (validate.py _actions and _evidence_refs yield them); the finding's source param is the entry's own name, shown quoted.",
     "findingProblem": "planning/treatment.py _problem(kind, ...): why a sheet does not apply a treatment (not_host, no_action, other_levels, daily_hours); the console words each item of a treatment_not_applied finding's problems param with findingProblem.<kind>.",
     "inbox.kind": "workbench/reads.py: STAGE_KINDS values, and _item(\"alert\" / \"compute_stuck\" / \"round_choice\" / \"task\" / \"catalog_proposal\", ...) (grep -n '_item(' workbench/reads.py)."

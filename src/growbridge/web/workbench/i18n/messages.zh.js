@@ -61,6 +61,8 @@ export default {
   "msg.alert.stage_waiting.action": "请打开阶段页，按显示的原因处理，然后继续运行这个阶段。",
   "msg.alert.write_refused": "阶段的写入被拒绝：{refusal}。通道：{channel}。",
   "msg.alert.write_refused.action": "请排除这个原因（例如打开设备控制并重启服务）；该通道再次写入成功后告警会自动关闭。启动时针对所有通道产生的那条告警，在设备控制打开后的下一次启动时关闭。",
+  "msg.alert.write_refused.unsettled": "一个通道的养护和空闲写入被暂停：{refusal}。通道：{channel}。",
+  "msg.alert.write_refused.unsettled.action": "请核对这个通道上的设备。结果未知的写入要通过回读（阶段继续、启动、被接管或恢复检查时）或现场核对确定下来；该通道上不再有结果未知的写入后，暂停的写入继续，告警随之关闭。",
   "msg.alert.safety_below_minimum": "已批准的安全规则把档位设在控制器不保持的范围：{names}。{channel}只从{min}起运行，所以这些保护写入会被拒绝。",
   "msg.alert.safety_below_minimum.action": "批准一套规则档位为 0（关）或不低于{min}的安全设置；它生效后告警会自动关闭。",
   "msg.alert.auto_resume_pending": "阶段因断网、读数过期或重启而暂停；设备连续可达 {window_seconds} 后会自动恢复。",

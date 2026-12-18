@@ -159,6 +159,7 @@ async def test_a_failing_hook_with_a_stop_signal_keeps_that_signal(monkeypatch, 
 
     assert held == [signal.SIGTERM]  # raised again by the caller: the signal's exit status
     assert hook_failures(caplog) == ["the automatic run could not be ended"]
+    assert "its pump may still be on" in caplog.text  # the only record of the failure
     assert order[-2:] == ["bridge stopped", "runtime stopped"]
 
 

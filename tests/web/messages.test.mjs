@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import en from "../../src/growbridge/web/workbench/i18n/en.js";
 import zh from "../../src/growbridge/web/workbench/i18n/zh.js";
 import { makeT } from "../../src/growbridge/web/workbench/i18n.js";
-import { formatterFor, messageParts, messageView } from "../../src/growbridge/web/workbench/messages.js";
+import { VARIANTS, formatterFor, messageParts, messageView } from "../../src/growbridge/web/workbench/messages.js";
 import { testCtx } from "./support/render-page.mjs";
 
 const CODES = JSON.parse(readFileSync(new URL("./fixtures/message-codes.json", import.meta.url), "utf8"));
@@ -64,7 +64,9 @@ test("every message text in the catalogs belongs to a registered code", () => {
       }
       const family = Object.keys(CODES).find((f) => base.startsWith(`msg.${f}.`));
       assert.ok(family, key);
-      assert.ok(base.slice(`msg.${family}.`.length) in CODES[family], key);
+      const name = base.slice(`msg.${family}.`.length);
+      const variant = Object.entries(VARIANTS[family] || {}).some(([code, rule]) => rule.values.some((v) => name === `${code}.${v}`));
+      assert.ok(name in CODES[family] || variant, key);
     }
   }
 });
@@ -282,6 +284,65 @@ test("a refused write names its reason in the text, without blaming the device",
   }
   const en = messageParts(testCtx({ lang: "en" }), "alert", "write_refused", { stage_id: "s", channel: "fan", refusal: "scope", cause: "x" });
   assert.ok(!/device keeps|running stage/i.test(en.text), en.text);
+});
+
+test("every message variant has its own text and next step in both languages, naming only declared params", () => {
+  for (const [family, codes] of Object.entries(VARIANTS)) {
+    for (const [code, rule] of Object.entries(codes)) {
+      const spec = CODES[family][code];
+      assert.ok(spec, `${family}.${code} is a registered code`);
+      assert.ok(spec.params.includes(rule.param), `${family}.${code} declares ${rule.param}`);
+      for (const value of rule.values) {
+        for (const [lang, table] of [["en", en], ["zh", zh]]) {
+          const key = `msg.${family}.${code}.${value}`;
+          assert.equal(typeof table[key], "string", `${lang} ${key}`);
+          assert.equal(`${key}.action` in table, spec.action, `${lang} ${key}.action`);
+          for (const name of [table[key], table[`${key}.action`]].filter(Boolean).flatMap(names)) {
+            assert.ok(spec.params.includes(name), `${key} {${name}} not declared`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("a care or idle write held after an unknown result has its own wording, with or without a stage", () => {
+  const idle = { stage_id: null, channel: "pump", refusal: "unsettled", cause: "idle:pump" };
+  const care = { stage_id: "stage-1", channel: "light", refusal: "unsettled", cause: "care:stage-1" };
+  for (const lang of ["en", "zh"]) {
+    const ctx = testCtx({ lang });
+    const general = messageParts(ctx, "alert", "write_refused", { ...idle, refusal: "scope" });
+    for (const params of [idle, care]) {
+      const parts = messageParts(ctx, "alert", "write_refused", params);
+      assert.equal(parts.known, true, lang);
+      assert.ok(parts.text.includes(ctx.t("writeRefused.reason.unsettled")), `${lang}: ${parts.text}`);
+      assert.ok(parts.text.includes(ctx.t(`channel.${params.channel}`)), `${lang}: ${parts.text}`);
+      assert.ok(!parts.text.includes("unsettled") && !parts.text.includes(ctx.t("common.unknown")), parts.text);
+      assert.notEqual(parts.action, general.action, lang);
+      assert.deepEqual(parts.details[0], [ctx.t("tech.code"), "write_refused"], lang);
+    }
+  }
+  const en = messageParts(testCtx({ lang: "en" }), "alert", "write_refused", idle);
+  assert.ok(!/stage/i.test(en.text), en.text);
+  assert.ok(!/device control|restart|written again/i.test(en.action), en.action);
+  assert.match(en.action, /settled/);
+  assert.match(en.action, /read-back/);
+  assert.match(en.action, /on-site check/);
+  const zhParts = messageParts(testCtx({ lang: "zh" }), "alert", "write_refused", idle);
+  assert.ok(!/阶段/.test(zhParts.text), zhParts.text);
+  assert.ok(!/设备控制|重启|再次写入/.test(zhParts.action), zhParts.action);
+  assert.match(zhParts.action, /结果未知/);
+  assert.match(zhParts.action, /回读/);
+  assert.match(zhParts.action, /现场核对/);
+});
+
+test("a code with variants keeps its own text for every other value of the param", () => {
+  const ctx = testCtx({ lang: "en" });
+  for (const refusal of ["scope", "", undefined, "constructor", "toString"]) {
+    const parts = messageParts(ctx, "alert", "write_refused", { stage_id: "s", channel: "fan", refusal, cause: "x" });
+    assert.ok(parts.text.startsWith("A stage's writes are refused"), parts.text);
+  }
+  assert.equal(messageParts(ctx, "alert", "constructor", {}).known, false);
 });
 
 test("the startup write_refused alert names every channel, not a star", () => {
