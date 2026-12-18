@@ -99,6 +99,7 @@ def test_a_failed_hook_is_logged_once_and_serve_still_stops_with_the_signal(tmp_
     assert lines == ["started", "shutdown hook ran", "bridge stopped", "runtime stopped"], stderr
     assert status == -signum, stderr  # not 1 with a traceback
     assert stderr.count("shutdown hook failed") == 1, stderr  # logged once, not per caller
+    assert stderr.count("its pump may still be on") == 1, stderr  # the only record of the risk
     assert stderr.count("RuntimeError: stand-in hook failure") == 1, stderr
 
 
@@ -118,6 +119,8 @@ async def test_a_failed_run_of_the_stopping_hook_is_logged_once_and_raised_to_no
     failures = [record for record in caplog.records if record.exc_info]
     assert len(failures) == 1
     assert "hook broke" in str(failures[0].exc_info[1])
+    # like the timeout log: the pump-off wait may not have ended
+    assert "automatic irrigation in flight, its pump may still be on" in failures[0].getMessage()
 
 
 async def test_a_cancelled_run_of_the_stopping_hook_runs_again_on_the_next_call():

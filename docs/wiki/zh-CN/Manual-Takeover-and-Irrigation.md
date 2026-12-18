@@ -114,7 +114,7 @@ POST /wb/stages/STAGE_ID/handback
 
 系统做的事（[`workflow/service.py`](../../../src/growbridge/workflow/service.py) 的 `handback`）：
 
-1. 先做恢复时的检查：审批有效，运行单要写设备时设备控制已开，水泵联锁未生效，没有结果未定的动作。被拒绝时阶段仍是 `manual`，你仍然可以停止它。如果审批只因设备能力变了而失效（拒绝码 `approval_invalid`，原因 `capabilities_changed`，`renewable` 为真），交还时带上 `"renew_approval": true`，这需要第 1 步的重新认证（登录期间都算，不会要密码）。在控制台里，交还的确认框会写明这次续批，请你确认；确认后就带着续批交还。这样同一份运行单会记一条新批准，设备变化记为干预 `approval_renewed`，两者都随交还一起保存。
+1. 先做恢复时的检查：审批有效，运行单要写设备时设备控制已开，水泵联锁未生效，没有结果未知的动作。被拒绝时阶段仍是 `manual`，你仍然可以停止它。如果审批只因设备能力变了而失效（拒绝码 `approval_invalid`，原因 `capabilities_changed`，`renewable` 为真），交还时带上 `"renew_approval": true`，这需要第 1 步的重新认证（登录期间都算，不会要密码）。在控制台里，交还的确认框会写明这次续批，请你确认；确认后就带着续批交还。这样同一份运行单会记一条新批准，设备变化记为干预 `approval_renewed`，两者都随交还一起保存。
 2. 读设备。读不到时请求被拒绝，拒绝码 `not_connected`，阶段保留人工写入权。
 3. 撤销人工写入权，授予新的阶段写入权和养护写入权。
 4. `accept_as_intervention` 为 `true` 并且至少有一条差异时，把这些差异记成一条 `accepted` 人工干预。为 `false` 时不再多记什么。
