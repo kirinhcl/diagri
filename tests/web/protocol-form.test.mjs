@@ -60,7 +60,7 @@ function fill(form, { question = "Does more light speed up growth?" } = {}) {
   change(named(first, "factors")[0], "light=40");
   change(named(second, "id")[0], "high");
   change(named(second, "name")[0], "light 70 %");
-  change(named(second, "factors")[0], "light=70\nmode=steady");
+  change(named(second, "factors")[0], "light=70");
   change(named(form, "control_treatment_id")[0], "control");
   for (const [round, treatment] of [["1", "high"], ["2", "control"]]) {
     addRow(allocations);
@@ -94,7 +94,7 @@ test("the protocol form builds a protocol the server accepts, with version 1 for
       batch: "batch-1",
       treatments: [
         { id: "control", name: "light 40 %", description: "", factors: { light: 40 } },
-        { id: "high", name: "light 70 %", description: "", factors: { light: 70, mode: "steady" } },
+        { id: "high", name: "light 70 %", description: "", factors: { light: 70 } },
       ],
       control_treatment_id: "control",
       allocations: [
@@ -208,9 +208,27 @@ test("a factor line without = is refused beside the field, and numbers become nu
   await submit(form);
   assert.equal(sent.length, 0);
   assert.equal(errorsIn(rowsOf(treatments)[0]).length, 1);
-  change(factors, "light=40\nspectrum=blue 1e");
+  change(factors, "light=40");
   await submit(form);
-  assert.deepEqual(sent[0].protocol.treatments[0].factors, { light: 40, spectrum: "blue 1e" });
+  assert.deepEqual(sent[0].protocol.treatments[0].factors, { light: 40 });
+  change(factors, "light=blue 1e");
+  await submit(form);
+  assert.deepEqual(sent[1].protocol.treatments[0].factors, { light: "blue 1e" });
+});
+
+test("a factor named on two lines is refused beside the field; blank lines, spaces and CRLF are read through", async () => {
+  const { form, sent } = await open();
+  fill(form);
+  const [treatments] = groups(form);
+  const factors = named(rowsOf(treatments)[0], "factors")[0];
+  change(factors, "light=40\nlight=70");
+  await submit(form);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(errorsIn(rowsOf(treatments)[0]), [en["protocol.form.factorTwice"]]);
+  change(factors, "\n  light=70  \r\n\r\n");
+  await submit(form);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].protocol.treatments[0].factors, { light: 70 });
 });
 
 test("endpoint and method suggest what saved protocols used", async () => {
@@ -453,18 +471,28 @@ test("only plain decimals in a factor value become numbers; 0x10, 1e3 and 007 st
   const { form, sent } = await open();
   fill(form);
   const [treatments] = groups(form);
-  change(named(rowsOf(treatments)[0], "factors")[0], "a=40\nb=-1.5\nc=0x10\nd=1e3\ne=007\nf=0.5\ng=0");
-  await submit(form);
-  assert.deepEqual(sent[0].protocol.treatments[0].factors, { a: 40, b: -1.5, c: "0x10", d: "1e3", e: "007", f: 0.5, g: 0 });
+  const factors = named(rowsOf(treatments)[0], "factors")[0];
+  const cases = [["40", 40], ["-1.5", -1.5], ["0x10", "0x10"], ["1e3", "1e3"], ["007", "007"], ["0.5", 0.5], ["0", 0]];
+  for (const [typed, expected] of cases) {
+    change(factors, `light=${typed}`);
+    await submit(form);
+    assert.deepEqual(sent.at(-1).protocol.treatments[0].factors, { light: expected }, `light=${typed}`);
+  }
+  assert.equal(sent.length, cases.length);
 });
 
 test("a factor value a number cannot hold as typed stays text: no lost digits, no dropped zeros", async () => {
   const { form, sent } = await open();
   fill(form);
   const [treatments] = groups(form);
-  change(named(rowsOf(treatments)[0], "factors")[0], "a=1.50\nb=12345678901234567890\nc=9007199254740993\nd=-0\ne=2.0\nf=1.25");
-  await submit(form);
-  assert.deepEqual(sent[0].protocol.treatments[0].factors, { a: "1.50", b: "12345678901234567890", c: "9007199254740993", d: "-0", e: "2.0", f: 1.25 });
+  const factors = named(rowsOf(treatments)[0], "factors")[0];
+  const cases = [["1.50", "1.50"], ["12345678901234567890", "12345678901234567890"], ["9007199254740993", "9007199254740993"], ["-0", "-0"], ["2.0", "2.0"], ["1.25", 1.25]];
+  for (const [typed, expected] of cases) {
+    change(factors, `light=${typed}`);
+    await submit(form);
+    assert.deepEqual(sent.at(-1).protocol.treatments[0].factors, { light: expected }, `light=${typed}`);
+  }
+  assert.equal(sent.length, cases.length);
   for (const table of [en, zh]) assert.match(table["protocol.form.tfactorsHint"], /1\.50/, "the hint says which values stay text");
 });
 
