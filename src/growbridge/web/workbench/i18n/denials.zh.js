@@ -451,6 +451,8 @@ export default {
   "msg.denial.round_card_no_conclusion.action": "这一轮的结果留在它的历史记录里；已交付的报告不会再改，所以这一轮不能做卡。做卡需要一个报告里写了结论的已交付轮次。",
   "msg.denial.origin_not_allowed": "这个请求来自服务器不信任的网址。",
   "msg.denial.origin_not_allowed.action": "请从服务器打印出的地址打开看板，再重试。",
+  "msg.denial.body_too_large": "请求内容超过了 {limit_bytes} 的上限。",
+  "msg.denial.body_too_large.action": "请一次发送更少的内容，或者请管理服务器的人调高请求大小上限。",
   "msg.denial.use_workbench": "这个入口已关闭设备操作，设备操作要通过工作台进行。",
   "msg.denial.use_workbench.action": "请改在工作台里操作。",
   "msg.denial.dashboard_not_connected": "这个浏览器还没有连上看板。",

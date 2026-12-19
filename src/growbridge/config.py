@@ -116,6 +116,8 @@ class Settings(BaseModel):
     # result export: one run's output files at most, and one zip at most
     export_max_run_output_bytes: int = Field(default=200_000_000, gt=0)
     export_max_bytes: int = Field(default=1_000_000_000, gt=0)
+    # the largest HTTP request body any route accepts; a larger one is refused with 413 unread
+    max_request_body_bytes: int = Field(default=1_048_576, ge=65_536, le=16_777_216)
     fan_outlet: int = Field(default=3, ge=1, le=5)
     retention_days: int = Field(default=30, ge=1, le=365)
     # Optional Linux edge radio. SSH keys and known_hosts are provisioned separately.
