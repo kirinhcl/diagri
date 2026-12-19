@@ -104,14 +104,17 @@ function runForm(ctx, round, analysis) {
   return simpleForm({ fields: [field], submitLabel, onSubmit, draftKey: `run:${round.round_id}`, ctx });
 }
 
-// One run's answer: its status in words; its id, exit code and output in the details.
+// One run's answer: its status in words, and the limit that stopped it if one did; its id, exit
+// code and output in the details.
 export function runView(ctx, run) {
+  const stopped = run.stopped_by ? [[ctx.t("analysis.stoppedBy"), labelOr(ctx.t, "analysis.stoppedBy", run.stopped_by)]] : [];
   return h(
     "div",
     { class: "run-result" },
     keyValues([
       [ctx.t("analysis.runStatus"), labelOr(ctx.t, "analysis.runState", run.status)],
       [ctx.t("analysis.timedOut"), ctx.t(run.timed_out ? "common.yes" : "common.no")],
+      ...stopped,
     ]),
     techDetails(ctx.t, [
       [ctx.t("analysis.runId"), run.run_id],
