@@ -124,9 +124,9 @@ class Operators:
     async def add_async(
         self, name: str, secret: str, role: str = "user", *, by: str | None = None
     ) -> None:
-        """``add`` with the key derived off the event loop."""
+        """``add`` with the key derived off the event loop; ``by`` is checked again after it."""
         name = self._new_name(name, role)
-        self._insert(name, *await self._hashed_async(secret), role, by)
+        self._insert(name, *await self._hashed_async(secret), role, by, recheck=True)
 
     @staticmethod
     def _new_name(name: str, role: str) -> str:
@@ -141,8 +141,12 @@ class Operators:
             raise AccountRefused("role", f"a role is one of {', '.join(ROLES)}")
         return name
 
-    def _insert(self, name: str, salt: bytes, key: bytes, role: str, by: str | None) -> None:
+    def _insert(
+        self, name: str, salt: bytes, key: bytes, role: str, by: str | None, recheck: bool = False
+    ) -> None:
         with self.db.transaction():
+            if recheck:
+                self._require_acting_admin(by)
             if self.db.one("SELECT 1 FROM operators WHERE name = ?", (name,)) is not None:
                 raise AccountRefused("name_taken", f"operator {name!r} already exists")
             self.db.execute(
@@ -207,11 +211,16 @@ class Operators:
         self._replace_secret(name, *self._hashed(secret), by)
 
     async def reset_secret_async(self, name: str, secret: str, *, by: str | None = None) -> None:
-        """``reset_secret`` with the key derived off the event loop."""
-        self._replace_secret(name, *await self._hashed_async(secret), by)
+        """``reset_secret`` with the key derived off the event loop; ``by`` is checked again after
+        it."""
+        self._replace_secret(name, *await self._hashed_async(secret), by, recheck=True)
 
-    def _replace_secret(self, name: str, salt: bytes, key: bytes, by: str | None) -> None:
+    def _replace_secret(
+        self, name: str, salt: bytes, key: bytes, by: str | None, recheck: bool = False
+    ) -> None:
         with self.db.transaction():
+            if recheck:
+                self._require_acting_admin(by)
             self._require_known(name)
             self.db.execute(
                 "UPDATE operators SET salt = ?, hash = ?, n = ? WHERE name = ?",
@@ -242,6 +251,21 @@ class Operators:
             "SELECT name, role, created_at, disabled_at FROM operators ORDER BY created_at, name"
         )
         return [dict(row) for row in rows]
+
+    def _require_acting_admin(self, by: str | None) -> None:
+        """Deny an account change whose administrator, while its key was derived, was disabled,
+        lost the admin role or has no unexpired session left (signed out, expired, or ended by a
+        disable or a secret reset). ``None`` is the command line: there is no one to check."""
+        if by is None:
+            return
+        live = self.db.one(
+            "SELECT 1 FROM operator_sessions WHERE name = ? AND expires_at > ?",
+            (by, self.clock.now()),
+        )
+        if live is None or not self.active(by):
+            raise Denied("session", "the session is no longer valid", reason="session_expired")
+        if self.role(by) != "admin":
+            raise Denied("admin_only", "only an administrator can do this", reason="admin_only")
 
     def _require_known(self, name: str) -> None:
         if self.db.one("SELECT 1 FROM operators WHERE name = ?", (name,)) is None:
