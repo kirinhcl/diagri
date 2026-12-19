@@ -453,7 +453,7 @@ export default {
   "msg.denial.origin_not_allowed.action": "请从服务器打印出的地址打开看板，再重试。",
   "msg.denial.body_too_large": "请求内容超过了 {limit_bytes} 的上限。",
   "msg.denial.body_too_large.action": "请一次发送更少的内容，或者请管理服务器的人调高请求大小上限。",
-  "msg.denial.use_workbench":"这个入口已关闭设备操作，设备操作要通过工作台进行。",
+  "msg.denial.use_workbench": "这个入口已关闭设备操作，设备操作要通过工作台进行。",
   "msg.denial.use_workbench.action": "请改在工作台里操作。",
   "msg.denial.dashboard_not_connected": "这个浏览器还没有连上看板。",
   "msg.denial.dashboard_not_connected.action": "请再运行一次看板命令，拿到新链接后打开它。",

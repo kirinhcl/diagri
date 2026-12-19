@@ -453,7 +453,7 @@ export default {
   "msg.denial.origin_not_allowed.action": "Open the dashboard from the address the server printed, then try again.",
   "msg.denial.body_too_large": "The request is larger than the limit of {limit_bytes}.",
   "msg.denial.body_too_large.action": "Send less in one request, or ask whoever runs the server to raise the request size limit.",
-  "msg.denial.use_workbench":"Device changes are closed on this entry; they go through the workbench.",
+  "msg.denial.use_workbench": "Device changes are closed on this entry; they go through the workbench.",
   "msg.denial.use_workbench.action": "Make the change in the workbench instead.",
   "msg.denial.dashboard_not_connected": "This browser is not connected to the dashboard.",
   "msg.denial.dashboard_not_connected.action": "Run the dashboard command to get a fresh link, then open it.",

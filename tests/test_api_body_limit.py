@@ -239,3 +239,23 @@ def test_pump_off_and_hand_back_work_at_the_lowest_limit(tmp_path):
 
     assert [r.status_code for r in (taken, off, back)] == [200, 200, 200], off.text
     assert bench.control.receipt("hand-off-0001") is not None
+
+
+def test_stage_hand_back_works_at_the_lowest_limit(tmp_path):
+    bench = Bench(tmp_path)
+    bench.settings = bench.settings.model_copy(update={"max_request_body_bytes": LOWEST})
+    bench.app = create_app(bench.settings, bridge=object(), workbench=bench.router)
+    alice = bench.user("alice")
+    bench.pending()
+    digest = alice.get("/wb/stages/stage-1/run-sheet").json()["run_sheet_digest"]
+
+    steps = [
+        bench.post(alice, "/wb/stages/stage-1/approve", {"expected_digest": digest}),
+        bench.post(alice, "/wb/stages/stage-1/start"),
+        bench.post(alice, "/wb/stages/stage-1/takeover"),
+    ]
+    back = bench.post(alice, "/wb/stages/stage-1/handback", {"accept_as_intervention": False})
+
+    assert [r.status_code for r in steps] == [200, 200, 200], [r.text for r in steps]
+    assert back.status_code == 200, back.text
+    assert back.json()["stage"]["state"] == "running"
