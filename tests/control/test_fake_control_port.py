@@ -16,6 +16,27 @@ async def test_fake_control_answers_the_pump_watchdog_methods():
     assert await control.pump_off() is True
 
 
+async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():
+    import pytest
+
+    from growbridge.archive.models import Channel, RightKind
+    from growbridge.ports import ActionRequest, Denied, RightScope
+    from growbridge.sim.control import WritingFakeControl
+
+    control = WritingFakeControl()
+    number = control.grant(RightKind.MANUAL, RightScope(device_id="SIMULATED"), operator="a")
+    control.close_for_stop()
+    await control.irrigation_ended()
+
+    assert ("close_for_stop",) in control.log and ("irrigation_ended",) in control.log
+    request = ActionRequest(
+        request_id="p", right_number=number, channel=Channel.PUMP, level=1, trigger="t"
+    )
+    with pytest.raises(Denied) as refused:
+        await control.irrigate(request, 1.0)
+    assert refused.value.reason == "serve_stopping"
+
+
 async def test_writing_fake_control_writes_snapshots_and_restores():
     from growbridge.archive.models import ActionState, Channel, RightKind
     from growbridge.ports import ActionRequest, RightScope

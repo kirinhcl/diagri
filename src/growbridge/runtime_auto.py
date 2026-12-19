@@ -93,7 +93,6 @@ _IRRIGATION = "_auto_irrigation"  # and its AutoIrrigation
 # the shutdown hook's budget: with both listeners' drains (cli.GRACEFUL_SHUTDOWN_SECONDS) it
 # leaves time for the bridge and runtime stops before systemd's TimeoutStopSec (30 s at least)
 SHUTDOWN_HOOK_SECONDS = 12.0
-SETTLE_POLL_SECONDS = 0.05  # how often the hook looks whether a cancelled run has ended
 
 Signature = tuple[str, StageState, float | None] | None
 
@@ -388,22 +387,23 @@ def before_bridge_closes(
     runtime: "Runtime", *tasks: "asyncio.Task[Any] | None"
 ) -> Callable[[], Awaitable[None]]:
     """``serve``'s shutdown hook for the app's lifespan, which runs it before it stops the bridge
-    (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): cancel ``tasks`` (the ticker, so
-    no tick starts another automatic run), then ``stop_auto``, then wait until no pump run is in
-    flight (a person's run the listeners' drain cancelled ends with its pump-off). It gets
+    (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): end every pump run through the
+    control service (``close_for_stop``: also a stop without a signal), cancel ``tasks`` (the
+    ticker, so no tick starts another automatic run), then ``stop_auto``, then wait until every
+    pump run has ended with its pump-off (in the control service's own tasks). It gets
     ``SHUTDOWN_HOOK_SECONDS``: a device that does not answer must not hold the stop until systemd
     kills the service, so it then gives way to the bridge stop and says so."""
 
     async def close() -> None:
+        runtime.control.close_for_stop()  # no pump run starts from now on; each one ends now
         running = [task for task in tasks if task is not None]
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
         await stop_auto(runtime)
-        # uvicorn cancels the requests still open after its drain and does not wait for them: a
-        # person's irrigation it cancelled is switching the pump off now, over this open bridge
-        while runtime.control.irrigating():
-            await asyncio.sleep(SETTLE_POLL_SECONDS)
+        # a person's run switches its pump off in the control service's own task, which no
+        # request cancel reaches: wait for it here, over this open bridge
+        await runtime.control.irrigation_ended()
 
     async def hook() -> None:
         try:

@@ -705,6 +705,12 @@
       ],
       "action": true
     },
+    "void_cycle_ended": {
+      "params": [
+        "end_code"
+      ],
+      "action": true
+    },
     "void_denied": {
       "params": [
         "denied_code"
@@ -788,6 +794,14 @@
       "params": [
         "action_state"
       ],
+      "action": true
+    },
+    "serve_stopping": {
+      "params": [],
+      "action": true
+    },
+    "request_cancelled": {
+      "params": [],
       "action": true
     },
     "other": {
@@ -1593,6 +1607,11 @@
       "of": "request_id_reused"
     },
     "still_starting": {
+      "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "serve_stopping": {
       "params": [],
       "action": true,
       "of": "unsettled"

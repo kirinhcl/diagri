@@ -173,16 +173,85 @@ def test_a_hook_that_does_not_finish_in_its_budget_gives_way_to_the_bridge_stop(
 
 
 class Control:
-    def __init__(self, irrigating: bool):
+    """The control service's stop: ``close_for_stop`` ends the run, ``irrigation_ended`` waits
+    for its pump-off."""
+
+    def __init__(self, irrigating: bool, order: list[str] | None = None):
         self.running = irrigating
+        self.order = [] if order is None else order
 
     def irrigating(self) -> bool:
         return self.running
 
+    def close_for_stop(self) -> None:
+        self.order.append("close_for_stop")
+
+    async def irrigation_ended(self) -> None:
+        self.order.append("waiting for the pump-off")
+        while self.running:
+            await asyncio.sleep(0.01)
+
+
+def test_the_hook_ends_the_runs_first_and_waits_for_their_pump_off_last():
+    order: list[str] = []
+
+    class Irrigation:
+        async def stop(self) -> None:
+            order.append("automatic run ended")
+
+    async def ticker() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            order.append("ticker cancelled")
+            raise
+
+    async def stopping() -> None:
+        control = Control(irrigating=False, order=order)
+        runtime = SimpleNamespace(_auto_irrigation=Irrigation(), control=control)
+        task = asyncio.create_task(ticker())
+        await asyncio.sleep(0)
+        await runtime_auto.before_bridge_closes(runtime, task)()
+
+    asyncio.run(stopping())
+
+    assert order == [
+        "close_for_stop",
+        "ticker cancelled",
+        "automatic run ended",
+        "waiting for the pump-off",
+    ]
+
+
+def test_each_stop_signal_schedules_on_stop_on_the_loop_and_still_stops_uvicorn():
+    import uvicorn
+
+    held: list[int] = []
+    calls: list[str] = []
+
+    async def serving() -> tuple[list[str], bool]:
+        server = cli._server_class(held, lambda: calls.append("on_stop"))(
+            uvicorn.Config(lambda scope, receive, send: None)
+        )
+        with server.capture_signals():
+            server.handle_exit(signal.SIGTERM, None)
+            server.handle_exit(signal.SIGINT, None)
+            seen_in_handler = list(calls)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+        return seen_in_handler, server.should_exit
+
+    seen_in_handler, should_exit = asyncio.run(serving())
+
+    assert seen_in_handler == []  # never called inside the signal handler
+    assert calls == ["on_stop", "on_stop"] and held == [signal.SIGTERM, signal.SIGINT]
+    assert should_exit is True  # uvicorn's own handling still runs
+
 
 def test_the_hook_lets_a_cancelled_run_switch_the_pump_off_before_the_bridge_stops():
     """uvicorn cancels the requests still open after its drain and does not wait for them: a
-    person's irrigation request is then switching the pump off, over the bridge still open."""
+    person's irrigation goes on switching the pump off in the control service's own task, over
+    the bridge still open."""
     order: list[str] = []
     control = Control(irrigating=True)
     hook = runtime_auto.before_bridge_closes(SimpleNamespace(control=control))

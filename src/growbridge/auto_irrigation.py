@@ -160,11 +160,11 @@ class AutoIrrigation:
 
     async def stop(self) -> None:
         """Start no run from now on, and end the one in flight while the bridge is still open:
-        cancelled, its pump cycle still switches the pump off (the control service's ``finally``).
-        A cancellation that cut that pump-off short leaves the interlock set: the pump-off is
-        sent once more through the dedicated path. Calling it again does nothing. A pump that may
-        have been left on leaves a log line: a run that failed before its result was taken, and
-        a pump-off at the stop that was not confirmed."""
+        cancelled, its pump run ends and switches the pump off in the control service's own
+        task, which this waits for. A pump-off not confirmed leaves the interlock set: it is
+        then sent once more through the dedicated path. Calling it again does nothing. A pump
+        that may have been left on leaves a log line: a run that failed before its result was
+        taken, and a pump-off at the stop that was not confirmed."""
         self._stopped = True
         if self._run is None:
             return
@@ -181,6 +181,8 @@ class AutoIrrigation:
             log.error(message, *key, outcome, exc_info=outcome)
         else:
             log.info("automatic irrigation %s due %s: stopped with the runtime", *key)
+        # the cancel ended the pump run; its pump-off goes on in the control service's own task
+        await self._control.irrigation_ended()
         if self._control.interlocked():
             await self._pump_off_at_stop(key)
 

@@ -43,8 +43,13 @@ def quick_pump(runtime, monkeypatch, release: asyncio.Event | None = None) -> No
     hold = runtime.control._hold
 
     async def quick(cycle, seconds):
-        if release is not None:
-            await release.wait()
+        if release is not None:  # held until released, or until the run is ended (a stop)
+            waits = [asyncio.ensure_future(release.wait()), asyncio.ensure_future(cycle.wait())]
+            try:
+                await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for wait in waits:
+                    wait.cancel()
         held = await hold(cycle, seconds / 1000)
         return {**held, "ran_seconds": seconds} if held["ended_early"] is None else held
 

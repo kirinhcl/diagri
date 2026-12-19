@@ -34,6 +34,19 @@ class Irrigation:
             self.order.append("automatic run ended")
 
 
+class Control:
+    """The control service as the stop hook uses it, with no pump run in flight."""
+
+    def irrigating(self) -> bool:
+        return False
+
+    def close_for_stop(self) -> None:
+        pass
+
+    async def irrigation_ended(self) -> None:
+        pass
+
+
 def served(
     monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvicorn_stop, signals=()
 ):
@@ -62,14 +75,14 @@ def served(
         stop=stop,
         workbench=lambda role_tokens=None, client=None: object(),
         _auto_irrigation=irrigation,
-        control=SimpleNamespace(irrigating=lambda: False),  # no person's run in flight
+        control=Control(),  # no person's run in flight
     )
 
     def create_app(settings, bridge=None, workbench=None, on_shutdown=None):
         assert bridge == "the runtime's bridge"
         return SimpleNamespace(on_shutdown=on_shutdown, order=order)
 
-    async def listeners(app, settings, stop_signals=None):
+    async def listeners(app, settings, stop_signals=None, on_stop=None):
         while "tick" not in order:  # serving
             await asyncio.sleep(0)
         stop_signals.extend(signals)

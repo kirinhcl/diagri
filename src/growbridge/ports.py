@@ -346,6 +346,15 @@ class ControlPort(Protocol):
 
     def irrigating(self) -> bool: ...
 
+    def close_for_stop(self) -> None:
+        """The service is stopping: refuse new pump runs and end every accepted one now (its
+        pump goes off in its own task). Synchronous, cancels and awaits nothing; repeatable."""
+        ...
+
+    async def irrigation_ended(self) -> None:
+        """Return once no accepted pump run is left; cancelling the waiter leaves them alone."""
+        ...
+
     def pump_reading(self) -> PumpReading: ...
 
     def last_cycle_end(self) -> float | None:

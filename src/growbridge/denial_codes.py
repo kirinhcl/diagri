@@ -148,6 +148,7 @@ _register("request_id_reused", ("request_id_reused", ("request_id",)))
 _register(
     "unsettled",
     ("still_starting", ()),
+    ("serve_stopping", ()),
     ("old_path_running", ()),
     ("unknown_result", ("count",)),
 )

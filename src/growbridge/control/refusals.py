@@ -234,6 +234,14 @@ def still_starting() -> Denied:
     )
 
 
+def serve_stopping() -> Denied:
+    return Denied(
+        "unsettled",
+        "the service is stopping; no pump run starts any more",
+        reason="serve_stopping",
+    )
+
+
 def pump_unconfirmed(device_id: str) -> Denied:
     return Denied(
         "interlock",

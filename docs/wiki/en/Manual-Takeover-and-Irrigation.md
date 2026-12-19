@@ -92,7 +92,7 @@ Limits, from [`workbench/api.py`](../../../src/growbridge/workbench/api.py) and 
 | Time since the last irrigation started | at least `pump_cooldown_seconds` (default 60) | `cooldown` |
 | Irrigations at the same time | one | `cooldown` |
 
-The control service switches the pump on, waits `seconds`, switches it off and reads the off state back, trying twice. The request answers only after that, so it takes about as long as `seconds`. A handback, a stop or a protection write during the wait ends the wait early and the pump is switched off.
+The control service switches the pump on, waits `seconds`, switches it off and reads the off state back, trying twice. The request answers only after that, so it takes about as long as `seconds`. A handback, a stop or a protection write during the wait ends the wait early and the pump is switched off. The pump run goes on in the control service's own task, so a request that is cancelled (the browser closed, the server stopping) ends the run early with `request_cancelled` but never cuts its pump-off short. When the server stops (SIGTERM, SIGINT, also a forced second signal), the control service ends the run at once with `serve_stopping` and its pump-off is confirmed before the bridge closes; no irrigation starts after that (refusal `unsettled`, reason `serve_stopping`) until the server has started again. A run ended before its pump-on was written is `void` (receipt code `void_cycle_ended`) and the pump never ran.
 
 | `state` in the answer | Meaning |
 | --- | --- |
