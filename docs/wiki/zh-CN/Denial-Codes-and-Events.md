@@ -42,7 +42,7 @@
 | `already_run` | 这个快照上已经跑过确认性分析，或者正在跑（路由 `POST /wb/analysis/runs`）。 | `research/analysis.py` | 不要再跑；确认性分析只运行一次。 |
 | `batches` | 登记留出数据时，开发批次少于 2 个，没有留出批次，同一个批次同时在两边，或者批次名为空或重复（路由 `POST /wb/holdouts`）。 | [`research/holdout.py`](../../../src/growbridge/research/holdout.py) | 登记时至少提供 2 个开发批次和 1 个留出批次。 |
 | `model_unregistered` | 评估之前，模型没有在这份留出数据上登记，或者给出的模型哈希不是登记过的那个。 | `research/holdout.py` | 先登记模型、特征和预处理方式。 |
-| `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明后端为什么被拒绝。 |
+| `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明后端为什么被拒绝。在 macOS 上，DiAGRI 启动时会检查它所用的 Python 能否在 `sandbox-exec` 下启动，并向输出目录写入一个探测文件。检查不通过时，日志会写 “Python does not start in Seatbelt”，括号里是原因（探测的退出码和错误输出，或者探测为什么没能启动）：先解决这个原因指出的问题，再重启 DiAGRI，因为这个检查只在启动时进行。没有 `/usr/bin/sandbox-exec` 的 Mac 也会拒绝运行分析，但日志里没有这一行。 |
 | `unsettled` | 控制服务还没有启动完；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续；养护和空闲写入只在结果未知的动作所在的通道上被挡住。 |
 | `cooldown` | 有一次灌溉正在进行，或者距上一次开始还不到 `pump_cooldown_seconds`。 | 控制服务 | 等一等，再重新发送灌溉请求。 |
 | `unavailable` | 某个可选后端没有配置：搜索、计算服务、沙箱或留出数据登记。 | [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) | 调用方无法解决；守护进程构建时就没有这个后端。 |
