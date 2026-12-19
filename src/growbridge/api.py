@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .body_limit import BodyLimit
 from .dashboard import COOKIE, SESSION_SECONDS, BrowserSessions
 from .httperror import CodedHTTPError
 from .jsonsafe import json_safe
@@ -127,6 +128,8 @@ def create_app(
     app.state.bridge = bridge
     app.state.browser_sessions = sessions
     api = APIRouter(dependencies=[Depends(authorize)])
+    # Added first, so innermost: the host check answers first and the security headers wrap a 413.
+    app.add_middleware(BodyLimit, limit=settings.max_request_body_bytes)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
     async def writes_closed():

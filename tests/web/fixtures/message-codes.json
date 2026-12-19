@@ -2695,6 +2695,13 @@
       "action": true,
       "of": "entry"
     },
+    "body_too_large": {
+      "params": [
+        "limit_bytes"
+      ],
+      "action": true,
+      "of": "param"
+    },
     "dashboard_not_connected": {
       "params": [],
       "action": true,

@@ -420,6 +420,7 @@ _register(
 
 # --- root app (/api) and its browser sessions (api.py, dashboard.py) ----------------------------
 _register("entry", ("origin_not_allowed", ()), ("use_workbench", ()))
+_register("param", ("body_too_large", ("limit_bytes",)))  # body_limit.py, answered with 413
 _register("session", ("dashboard_not_connected", ()), ("link_used", ()))
 _register("locked", ("too_many_pending_connections", ()), ("too_many_sessions", ()), action=True)
 

@@ -22,6 +22,7 @@
 | [`store.py`](../../../src/growbridge/store.py) | `Store`：最初的 SQLite 历史库，存样本和操作记录。 |
 | [`api.py`](../../../src/growbridge/api.py) | `create_app`：本机回环 HTTP API 和控制台。DiAGRI 模式下，工作台的路由也挂在这里。 |
 | [`httperror.py`](../../../src/growbridge/httperror.py) | `CodedHTTPError`：根应用的拒绝，在原来的纯文本 `detail` 旁边带上代码、原因和参数。 |
+| [`body_limit.py`](../../../src/growbridge/body_limit.py) | `BodyLimit`：请求体超过 `max_request_body_bytes` 时，在任何路由运行之前以 413 拒绝。 |
 | [`dashboard.py`](../../../src/growbridge/dashboard.py)、[`web/`](../../../src/growbridge/web) | 控制台的浏览器会话，以及它的页面、脚本和样式表。`web/tokens.css` 是两个页面共用的设计变量。 |
 | [`web/workbench.html`](../../../src/growbridge/web/workbench.html)、[`web/workbench/`](../../../src/growbridge/web/workbench) | DiAGRI 模式下 `/workbench` 提供的操作员控制台：纯 ES 模块，没有构建步骤，也没有 npm 包。`main.js` 负责启动，`router.js` 把 URL 的 hash 对应到页面，`api.js` 调用 `/wb`，`pages/` 里每个页面一个模块，`ui/` 是共用的控件，`i18n/` 放中英文文案，`denials.js` 给每个拒绝码配提示。脚本只从同源加载，写入文字只用 `textContent`。 |
 | [`mcp_server.py`](../../../src/growbridge/mcp_server.py)、[`client.py`](../../../src/growbridge/client.py) | 走标准输入输出的 MCP 服务器，以及它访问守护进程所用的 HTTP 客户端。 |
