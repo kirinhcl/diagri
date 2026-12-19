@@ -261,7 +261,7 @@ async def test_a_cut_off_watering_resumes_by_itself_once_the_edge_reported_its_p
     about_the_stage = {"stage_waiting", "auto_resume_pending", "auto_resumed"}
     assert [entry for entry in opened(runtime, since) if entry[0] in about_the_stage] == [
         ("stage_waiting", "critical"),  # in recovery_check
-        ("stage_waiting", "warning"),  # the tick that left it: the report is taken after that
+        # none on the tick that left it: the report, taken after that, may still come
         ("auto_resume_pending", "info"),
         ("auto_resumed", "info"),
     ]
