@@ -5,6 +5,10 @@ Usage: python serve_signal_child.py [--pump-stays-on] [--hook-fails] <marks> <da
        [<on-site port>]
 
 ``GET /hold`` marks "request running" and then never answers, so a stop has a request to drain.
+``GET /irrigate`` stands for a person's irrigation held longer than the shutdown hook waits: it
+marks "irrigation running", keeps the pump on (the hook sees it irrigating) and, when it ends or
+is cancelled, switches the pump off, marking "pump off" or, once the bridge has stopped, "pump off
+on a closed bridge".
 With ``--pump-stays-on`` the stand-in's irrigation never reports its pump off, so the shutdown
 hook keeps waiting until its time is up (or the process is ended). With ``--hook-fails`` the
 shutdown hook raises an error when it asks whether the pump is still running.
@@ -20,6 +24,9 @@ from fastapi import APIRouter
 import growbridge.runtime
 from growbridge import cli
 from growbridge.config import Settings
+from growbridge.runtime_auto import SHUTDOWN_HOOK_SECONDS
+
+IRRIGATION_SECONDS = 2.5 * SHUTDOWN_HOOK_SECONDS  # a run the hook cannot wait out
 
 
 class Marks:
@@ -56,6 +63,7 @@ class StandInRuntime:
         self.pump_stays_on = pump_stays_on
         self.hook_fails = hook_fails
         self.asked = False
+        self.pump_on = False
         self.bridge = StandInBridge(mark)
         self.control = SimpleNamespace(irrigating=self.irrigating)
 
@@ -65,7 +73,7 @@ class StandInRuntime:
             self.mark("shutdown hook ran")
         if self.hook_fails:
             raise RuntimeError("stand-in hook failure")
-        return self.pump_stays_on
+        return self.pump_stays_on or self.pump_on
 
     def workbench(self, role_tokens=None, client=None) -> APIRouter:
         router = APIRouter()
@@ -74,6 +82,16 @@ class StandInRuntime:
         async def hold() -> None:
             self.mark("request running")
             await asyncio.Event().wait()
+
+        @router.get("/irrigate")
+        async def irrigate() -> None:
+            self.pump_on = True
+            self.mark("irrigation running")
+            try:
+                await asyncio.sleep(IRRIGATION_SECONDS)
+            finally:  # like the control service: the pump-off always runs, cancelled or not
+                self.mark("pump off on a closed bridge" if self.bridge.stopped else "pump off")
+                self.pump_on = False
 
         return router
 

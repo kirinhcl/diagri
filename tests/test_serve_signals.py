@@ -157,11 +157,12 @@ def wait_until(condition, child: subprocess.Popen, what: str) -> None:
 
 
 def forced_while_draining(
-    tmp_path: Path, pump_stays_on: bool, third_signal: bool
+    tmp_path: Path, pump_stays_on: bool, third_signal: bool, path: str = "/hold"
 ) -> tuple[int, list[str], str, float]:
     """Run ``serve`` in a child with a request it cannot finish; SIGINT once it runs, SIGINT
     again while the listener drains it (uvicorn then skips its lifespan shutdown), and, with
     ``third_signal``, SIGINT a third time once the shutdown hook is waiting for the pump.
+    ``path`` is the request held: ``/hold`` never answers, ``/irrigate`` is a long irrigation.
     Returns the exit status, the marks, stderr and the seconds from the last signal to the exit."""
     marks, port = tmp_path / "marks.txt", free_port()
     env = {name: value for name, value in os.environ.items() if not name.startswith("GROWBRIDGE_")}
@@ -172,8 +173,9 @@ def forced_while_draining(
         wait_until(lambda: listening(port), child, "listening")
         held = socket.create_connection(("127.0.0.1", port), timeout=LIMIT)
         with held:
-            held.sendall(b"GET /hold HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-            wait_until(lambda: "request running" in marks_in(marks), child, "the request")
+            held.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+            running = {"/hold": "request running", "/irrigate": "irrigation running"}[path]
+            wait_until(lambda: running in marks_in(marks), child, "the request")
             child.send_signal(signal.SIGINT)
             # the listening socket closes as the drain begins; the held request keeps it waiting
             wait_until(lambda: not listening(port), child, "the drain")
@@ -208,3 +210,23 @@ def test_a_third_sigint_ends_serve_while_the_hook_waits_for_the_pump(tmp_path):
     assert lines[-1] == "runtime stopped", stderr  # the runtime still stops on the way out
     assert status == -signal.SIGINT, stderr
     assert took < SHUTDOWN_HOOK_SECONDS / 2, stderr  # it did not wait out the hook's time
+
+
+def test_a_forced_exit_cancels_a_long_irrigation_so_its_pump_off_comes_before_the_bridge_stops(
+    tmp_path,
+):
+    """A second SIGINT while draining forces the exit: uvicorn then stops waiting for requests
+    (on Python 3.11 at once), and the person's irrigation still running must be cancelled there,
+    so its own pump-off goes out over the open bridge instead of after the bridge stopped."""
+    from growbridge.cli import GRACEFUL_SHUTDOWN_SECONDS
+
+    status, lines, stderr, took = forced_while_draining(
+        tmp_path, False, third_signal=False, path="/irrigate"
+    )
+
+    assert "pump off on a closed bridge" not in lines, stderr
+    assert lines[:2] == ["started", "irrigation running"], stderr
+    assert sorted(lines[2:4]) == ["pump off", "shutdown hook ran"], stderr
+    assert lines[4:] == ["bridge stopped", "runtime stopped"], stderr
+    assert status == -signal.SIGINT, stderr
+    assert took < GRACEFUL_SHUTDOWN_SECONDS, stderr  # forced: nothing waited out

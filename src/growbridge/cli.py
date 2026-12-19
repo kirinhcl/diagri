@@ -23,6 +23,8 @@ AGENT_SECONDS = 30.0
 # at a stop each listener's requests get this long to finish, then they are cancelled: with
 # runtime_auto.SHUTDOWN_HOOK_SECONDS it stays below the services' TimeoutStopSec
 GRACEFUL_SHUTDOWN_SECONDS = 5
+# how often a stop looks whether a further signal forced the exit (uvicorn looks as often)
+FORCED_EXIT_POLL_SECONDS = 0.1
 log = logging.getLogger(__name__)
 
 
@@ -144,6 +146,29 @@ def _server_class(stop_signals: list[int] | None):
         def handle_exit(self, sig, frame) -> None:
             stop_signals.append(sig)
             super().handle_exit(sig, frame)
+
+        async def shutdown(self, sockets=None) -> None:
+            # a forced exit ends uvicorn's wait for open requests without cancelling them (on
+            # Python 3.11 at once): cancel them here, so a person's irrigation still running
+            # switches its pump off now, over the open bridge, while the shutdown hook waits for
+            # that pump-off, instead of after the bridge stopped. Not awaited: a further signal
+            # must still end the process.
+            watch = asyncio.ensure_future(self._cancel_requests_once_forced())
+            try:
+                await super().shutdown(sockets)
+            finally:
+                watch.cancel()
+                self._cancel_requests_if_forced()
+
+        async def _cancel_requests_once_forced(self) -> None:
+            while not self.force_exit:
+                await asyncio.sleep(FORCED_EXIT_POLL_SECONDS)
+            self._cancel_requests_if_forced()
+
+        def _cancel_requests_if_forced(self) -> None:
+            if self.force_exit:
+                for task in list(self.server_state.tasks):
+                    task.cancel(msg="forced exit: the request is cancelled")
 
     return HoldsStopSignals
 
