@@ -22,6 +22,9 @@ from typing import Literal
 
 # The limit that stopped a run; the workbench names each one (tests/web/fixtures/known-codes.json).
 StopLimit = Literal["timeout", "memory", "cpu"]
+# The names the parent's watchers stop a running child with; each is a StopLimit or is mapped
+# to one in STOPPED_BY (tests/research/test_sandbox_stop_names.py).
+WatchStop = Literal["timeout", "memory", "memory_unread"]
 MIB = 1024**2
 # The server keeps at most this much of each stream, its start and its end; a script that prints
 # without end must not fill the server's memory, which also runs the irrigation control.
@@ -39,7 +42,7 @@ STOP_NOTES = {
     "cpu": "\n[sandbox] stopped: the run used up its CPU time\n",
 }
 # The limit a stop is reported as, where it differs from the stop's own name.
-STOPPED_BY: dict[str, StopLimit] = {"memory_unread": "memory"}
+STOPPED_BY: dict[WatchStop, StopLimit] = {"memory_unread": "memory"}
 RUSAGE_INFO_V0 = 0  # <libproc.h> flavour; v0 already carries the physical footprint
 
 # Runs as ``python -I -c BOOT <cpu> <fsize> <nofile> <script> <args...>``, each limit given as
@@ -167,10 +170,10 @@ class _Capped:
         return (bytes(self.head) + gap + bytes(self.tail)).decode(errors="replace")
 
 
-Watch = Callable[[], str | None]  # the limit a running child has passed, if any
+Watch = Callable[[], WatchStop | None]  # the limit a running child has passed, if any
 
 
-def _drain(streams: dict, deadline: float, watch: Watch) -> str | None:
+def _drain(streams: dict, deadline: float, watch: Watch) -> WatchStop | None:
     """Read every pipe until it closes; None then, otherwise the limit that came first."""
     with selectors.DefaultSelector() as selector:
         for stream in streams:
@@ -191,7 +194,7 @@ def _drain(streams: dict, deadline: float, watch: Watch) -> str | None:
     return None
 
 
-def _wait(process: subprocess.Popen, deadline: float, watch: Watch) -> str | None:
+def _wait(process: subprocess.Popen, deadline: float, watch: Watch) -> WatchStop | None:
     """Wait for a child whose pipes have closed; None once it exited, else the limit passed."""
     while process.poll() is None:
         remaining = deadline - time.monotonic()
@@ -215,7 +218,7 @@ def _memory_watch(process: subprocess.Popen, limit: int | None) -> Watch:
     if limit is None:
         return lambda: None
 
-    def watch() -> str | None:
+    def watch() -> WatchStop | None:
         if process.returncode is not None:  # reaped: its id may already be another process's
             return None
         used = footprint(process.pid)
