@@ -216,6 +216,21 @@ test("a factor line without = is refused beside the field, and numbers become nu
   assert.deepEqual(sent[1].protocol.treatments[0].factors, { light: "blue 1e" });
 });
 
+test("a factor named on two lines is refused beside the field; blank lines, spaces and CRLF are read through", async () => {
+  const { form, sent } = await open();
+  fill(form);
+  const [treatments] = groups(form);
+  const factors = named(rowsOf(treatments)[0], "factors")[0];
+  change(factors, "light=40\nlight=70");
+  await submit(form);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(errorsIn(rowsOf(treatments)[0]), [en["protocol.form.factorTwice"]]);
+  change(factors, "\n  light=70  \r\n\r\n");
+  await submit(form);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].protocol.treatments[0].factors, { light: 70 });
+});
+
 test("endpoint and method suggest what saved protocols used", async () => {
   const { form } = await open();
   const suggestions = (name) => byTag(named(form, name)[0].parentNode, "option").map((option) => option.getAttribute("value"));
