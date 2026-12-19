@@ -18,7 +18,9 @@ for (const limit of ["timeout", "memory", "cpu"]) {
     assert.ok(zhText.includes(zh["analysis.stoppedBy"]) && zhText.includes(zh[key]), zhText);
     const enText = visibleText(runView(testCtx({ lang: "en" }), run));
     assert.ok(enText.includes(en["analysis.stoppedBy"]) && enText.includes(en[key]), enText);
-    for (const text of [zhText, enText]) assert.ok(!text.includes(limit), text);
+    for (const text of [zhText, enText]) {
+      for (const raw of [key, `"${limit}"`]) assert.ok(!text.includes(raw), raw);
+    }
   });
 }
 
@@ -31,7 +33,11 @@ test("a run no limit stopped shows no stop line", () => {
   }
 });
 
-test("a limit the page does not know shows as unknown, never the raw code", () => {
-  const text = visibleText(runView(testCtx({ lang: "en" }), { ...RUN, stopped_by: "disk_quota" }));
-  assert.ok(text.includes(en["analysis.stoppedBy"]) && !text.includes("disk_quota"), text);
+test("a limit the page does not know shows as unknown, never the raw code or its key", () => {
+  const code = "disk_quota";
+  for (const [lang, table] of [["zh", zh], ["en", en]]) {
+    const text = visibleText(runView(testCtx({ lang }), { ...RUN, stopped_by: code }));
+    assert.ok(text.includes(table["analysis.stoppedBy"]) && text.includes(table["common.unknown"]), text);
+    for (const raw of [code, `analysis.stoppedBy.${code}`]) assert.ok(!text.includes(raw), raw);
+  }
 });
