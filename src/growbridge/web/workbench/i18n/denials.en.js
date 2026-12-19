@@ -193,6 +193,8 @@ export default {
   "msg.denial.safety_unit_mismatch.action": "Change the rule's unit to {device_unit}, then approve again.",
   "msg.denial.safety_below_minimum": "The safety rules set a level the controller does not hold: {names}. {channel}: it runs only from {min}, so their protection would be refused.",
   "msg.denial.safety_below_minimum.action": "Change those rules to 0 (off) or a level of {min} or more, then approve again.",
+  "msg.denial.safety_rules_conflict": "These protection rules set one channel to different levels: {names}. {channel}: if they acted at the same time, the device would keep switching between those levels.",
+  "msg.denial.safety_rules_conflict.action": "Give these rules the same level for that channel, or keep only one of them, then approve again.",
   "msg.denial.safety_version_not_above": "Version {version} of the safety limits is not above version {current_version}, the highest approved so far.",
   "msg.denial.safety_version_not_above.action": "Approve again with a version above {current_version}; the form numbers it for you.",
   "msg.denial.not_signed_in": "You are not signed in.",

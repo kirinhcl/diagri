@@ -1655,6 +1655,14 @@
       "action": true,
       "of": "approval_invalid"
     },
+    "safety_rules_conflict": {
+      "params": [
+        "channel",
+        "names"
+      ],
+      "action": true,
+      "of": "approval_invalid"
+    },
     "safety_version_not_above": {
       "params": [
         "version",
