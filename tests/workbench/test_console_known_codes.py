@@ -6,7 +6,7 @@ import ast
 import json
 from collections.abc import Iterable
 from pathlib import Path
-from typing import get_args
+from typing import get_args, get_type_hints
 
 import growbridge
 import growbridge.planning.treatment as treatment_module
@@ -22,6 +22,7 @@ from growbridge.planning.findings import SOURCE_ENGLISH
 from growbridge.planning.manual_tasks import Status
 from growbridge.ports import Difference, StageEventKind
 from growbridge.research.analysis import AnalysisRun, Conclusion, RunStatus
+from growbridge.research.sandbox_limits import STOPPED_BY, SandboxResult, StopLimit
 from growbridge.workbench.reads import STAGE_KINDS
 from growbridge.workflow.states import RoundState, StageState, TaskState
 
@@ -90,6 +91,14 @@ def test_console_lists_every_code_of_a_fixed_type():
     assert literal(RunStatus) <= codes["analysis.runState"]
     assert literal(AnalysisRun.model_fields["status"].annotation) <= codes["analysis.runState"]
     assert set(STAGE_KINDS.values()) <= codes["inbox.kind"]
+
+
+def test_console_lists_every_sandbox_limit_that_stops_a_run():
+    assert literal(StopLimit) == known()["analysis.stoppedBy"]
+    assert set(STOPPED_BY.values()) <= literal(StopLimit)
+    run_field = AnalysisRun.model_fields["stopped_by"].annotation
+    for annotation in (get_type_hints(SandboxResult)["stopped_by"], run_field):
+        assert set(get_args(annotation)) == {StopLimit, type(None)}  # both use the one alias
 
 
 def test_console_lists_every_history_event_the_workflow_names():
