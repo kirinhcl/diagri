@@ -119,9 +119,11 @@ async def _agents_forever(runtime, client) -> None:
         await asyncio.sleep(AGENT_SECONDS)
 
 
-def _server_class(stop_signals: list[int] | None):
+def _server_class(stop_signals: list[int] | None, on_stop: Callable[[], None] | None = None):
     """uvicorn's server, or, given a list, one that records the stop signals it receives there
-    instead of raising them again when it returns, so the caller can finish its own stop first."""
+    instead of raising them again when it returns, so the caller can finish its own stop first.
+    ``on_stop`` is scheduled on the event loop once per signal (never called inside the signal
+    handler); uvicorn's own handling still follows, so a second signal still forces the exit."""
     import uvicorn
     from uvicorn.server import HANDLED_SIGNALS
 
@@ -129,11 +131,14 @@ def _server_class(stop_signals: list[int] | None):
         return uvicorn.Server
 
     class HoldsStopSignals(uvicorn.Server):
+        stop_loop: asyncio.AbstractEventLoop | None = None
+
         @contextlib.contextmanager
         def capture_signals(self):
             if threading.current_thread() is not threading.main_thread():
                 yield
                 return
+            self.stop_loop = asyncio.get_running_loop()
             original = {sig: signal.signal(sig, self.handle_exit) for sig in HANDLED_SIGNALS}
             try:
                 yield
@@ -143,6 +148,8 @@ def _server_class(stop_signals: list[int] | None):
 
         def handle_exit(self, sig, frame) -> None:
             stop_signals.append(sig)
+            if on_stop is not None and self.stop_loop is not None:
+                self.stop_loop.call_soon_threadsafe(on_stop)
             super().handle_exit(sig, frame)
 
     return HoldsStopSignals
@@ -183,7 +190,12 @@ class _once:
         await self._run
 
 
-async def _serve_listeners(app, settings, stop_signals: list[int] | None = None) -> None:
+async def _serve_listeners(
+    app,
+    settings,
+    stop_signals: list[int] | None = None,
+    on_stop: Callable[[], None] | None = None,
+) -> None:
     """The loopback listener (behind the overlay proxy), plus the on-site listener when both
     ``lan_bind`` and ``lan_port`` are set. The entry of a request follows the listener that
     accepted it, so both serve the same app in this one event loop.
@@ -194,10 +206,11 @@ async def _serve_listeners(app, settings, stop_signals: list[int] | None = None)
     stop the bridge, so no request still runs on a stopped bridge. Without ``stop_signals``
     uvicorn raises the signal again when the loopback listener returns, so nothing after it runs
     on a signalled stop; with it, the signals are appended there and this returns normally, and
-    the caller raises them again (``_raise_again``) once its own stop is done."""
+    the caller raises them again (``_raise_again``) once its own stop is done. ``on_stop`` runs
+    on the loop as each stop signal arrives (``_server_class``)."""
     import uvicorn
 
-    server = _server_class(stop_signals)
+    server = _server_class(stop_signals, on_stop)
 
     def config(host: str, port: int, **extra) -> "uvicorn.Config":
         return uvicorn.Config(
@@ -274,7 +287,8 @@ async def _serve_auto_research(settings) -> list[int]:
     app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stopping)
     stop_signals: list[int] = []
     try:
-        await _serve_listeners(app, settings, stop_signals)
+        # each stop signal ends a pump run in flight at once, through the control service
+        await _serve_listeners(app, settings, stop_signals, runtime.control.close_for_stop)
     finally:
         background = [t for t in (ticker, agents) if t is not None]
         for background_task in background:

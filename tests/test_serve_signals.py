@@ -199,6 +199,66 @@ def test_a_second_sigint_while_draining_still_runs_the_hook_before_the_bridge_st
     assert status == -signal.SIGINT, stderr
 
 
+def irrigation_stopped_by(
+    tmp_path: Path, route: str, forced: bool, signum: int = signal.SIGINT
+) -> tuple[int, list[str], str]:
+    """Run ``serve`` in a child with a real control service; start a 60 s irrigation on
+    ``route``, then send ``signum`` once the pump is on, and with ``forced`` SIGINT again while
+    the listener drains. Returns the exit status, the marks and stderr."""
+    marks, port = tmp_path / "marks.txt", free_port()
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GROWBRIDGE_")}
+    command = [sys.executable, str(CHILD), "--irrigation", str(marks), str(tmp_path / "data")]
+    command.append(str(port))
+    child = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        wait_until(lambda: listening(port), child, "listening")
+        held = socket.create_connection(("127.0.0.1", port), timeout=LIMIT)
+        with held:
+            held.sendall(f"GET {route} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode())
+            wait_until(lambda: "irrigation running" in marks_in(marks), child, "the pump on")
+            child.send_signal(signum)
+            if forced:
+                wait_until(lambda: not listening(port), child, "the drain")
+                child.send_signal(signal.SIGINT)
+            _, stderr = child.communicate(timeout=LIMIT)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate()
+    return child.returncode, marks_in(marks), stderr.decode()
+
+
+def assert_pump_off_before_the_bridge_stops(lines: list[str], stderr: str) -> None:
+    assert lines[:2] == ["started", "irrigation running"], stderr
+    assert lines.count("pump off confirmed") == 1, stderr  # no retry: the first write held
+    assert lines.index("pump off confirmed") < lines.index("bridge stopped"), stderr
+    assert "record serve_stopping" in lines and lines[-1] == "runtime stopped", stderr
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+def test_a_stop_ends_a_running_irrigation_and_its_pump_off_precedes_the_bridge_stop(
+    tmp_path, signum
+):
+    status, lines, stderr = irrigation_stopped_by(tmp_path, "/irrigate", False, signum)
+
+    assert_pump_off_before_the_bridge_stops(lines, stderr)
+    assert status == -signum, stderr
+
+
+def test_a_forced_stop_still_lets_the_irrigations_pump_off_precede_the_bridge_stop(tmp_path):
+    status, lines, stderr = irrigation_stopped_by(tmp_path, "/irrigate", True)
+
+    assert_pump_off_before_the_bridge_stops(lines, stderr)
+    assert status == -signal.SIGINT, stderr
+
+
+def test_a_stop_ends_a_shielded_irrigation_before_the_bridge_stops(tmp_path):
+    status, lines, stderr = irrigation_stopped_by(tmp_path, "/irrigate-shielded", False)
+
+    assert_pump_off_before_the_bridge_stops(lines, stderr)
+    assert status == -signal.SIGINT, stderr
+
+
 def test_a_third_sigint_ends_serve_while_the_hook_waits_for_the_pump(tmp_path):
     from growbridge.runtime_auto import SHUTDOWN_HOOK_SECONDS
 

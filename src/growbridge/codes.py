@@ -165,6 +165,8 @@ CODES: dict[str, dict[str, Code]] = {
         "void_handover": Code(),
         "void_restart": Code(),
         "void_superseded": Code(("channel",)),
+        # end_code (the task_end code of the end) is for the technical details, not a placeholder
+        "void_cycle_ended": Code(("end_code",)),
         # denied_code is a name for the technical details, not a placeholder
         "void_denied": Code(("denied_code",)),
         "internal_error": Code(),
@@ -184,6 +186,8 @@ CODES: dict[str, dict[str, Code]] = {
         "edge_pump_off": Code(("off_at",)),  # the edge's pump-off when its session ended
         "pump_off_unconfirmed": Code(),  # the pump may still be on; the interlock holds it
         "not_confirmed": Code(("action_state",)),
+        "serve_stopping": Code(),  # the service stopped: the run ended, its pump went off
+        "request_cancelled": Code(),  # the request that started the run was cancelled
         "other": Code(),
     },
     "compute_error": {

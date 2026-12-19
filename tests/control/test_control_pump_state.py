@@ -108,7 +108,7 @@ async def test_pump_off_records_its_trigger(rig):
     assert rig.service.receipt(rig.service.last_pump_off_id()).trigger == "interlock"
 
 
-async def test_cancelled_irrigation_does_not_latch_irrigating(rig):
+async def test_a_cancelled_irrigation_stays_irrigating_until_its_pump_off_is_done(rig):
     number = rig.manual_right((Channel.PUMP, Channel.LIGHT))
     release = asyncio.Event()
     original = rig.sim.send
@@ -134,10 +134,15 @@ async def test_cancelled_irrigation_does_not_latch_irrigating(rig):
     irrigation.cancel()
     with pytest.raises(asyncio.CancelledError):
         await irrigation
-    assert rig.service.irrigating() is False
-    assert rig.service.interlocked() is True
+    # the caller is gone at once; the run's own task still waits to switch the pump off
+    assert rig.service.irrigating() is True
+    assert rig.service.interlocked() is False
     release.set()
     await asyncio.gather(blocker, return_exceptions=True)
+    await rig.service.irrigation_ended()
+    assert rig.service.irrigating() is False
+    assert rig.service.interlocked() is False
+    assert rig.service.receipt("pump").state is ActionState.CONFIRMED
 
 
 @pytest.mark.parametrize(
