@@ -177,6 +177,8 @@ export default {
   "msg.denial.request_id_reused.action": "Send the command again as a new request.",
   "msg.denial.still_starting": "The control service is still starting up.",
   "msg.denial.still_starting.action": "Wait a moment and try again.",
+  "msg.denial.serve_stopping": "The server is stopping, so no irrigation starts now.",
+  "msg.denial.serve_stopping.action": "Start the irrigation again once the server runs again.",
   "msg.denial.old_path_running": "The previous control path is not confirmed stopped yet.",
   "msg.denial.old_path_running.action": "Wait for the service to finish switching over, then try again.",
   "msg.denial.unknown_result": "Earlier commands with an unknown result: {count}.",

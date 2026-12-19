@@ -13,6 +13,7 @@ import asyncio
 import logging
 import math  # noqa: F401  # kept importable from here; its users moved to service_checks
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from growbridge.archive.clock import Clock
@@ -64,6 +65,18 @@ log = logging.getLogger(__name__)
 PUMP_OFF_TRIES = 2
 
 
+@dataclass(eq=False)
+class PumpRun:
+    """One accepted pump run, run in its own task so no caller's cancel reaches its pump-off.
+    ``ended`` is its end marker; ``why`` says why it was ended (text, task_end code, params)."""
+
+    request_id: str
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    why: tuple[str, str, dict[str, Any]] | None = None
+    task: "asyncio.Task[ActionRecord] | None" = None
+    caller_left: bool = False  # the caller was cancelled: nobody takes the run's result
+
+
 class ControlService(RequestChecks):
     def __init__(
         self,
@@ -87,6 +100,8 @@ class ControlService(RequestChecks):
         self._cycle_ended: tuple[str, str, dict[str, Any]] | None = None
         self._last_cycle_end: float | None = None
         self._last_pump_off_id: str | None = None
+        self._runs: dict[str, PumpRun] = {}  # accepted pump runs not yet over, held strongly
+        self._stopping = False  # set by ``close_for_stop``: no pump run starts any more
         self.ready = False  # False until ``startup`` has finished: ordinary writes are blocked
 
     @property
@@ -282,6 +297,7 @@ class ControlService(RequestChecks):
 
     async def startup(self) -> None:
         self.ready = False  # ordinary writes stay blocked until everything below is done
+        self._stopping = False  # a new start: pump runs may start again once it is done
         now = self.clock.now()
         with self.db.transaction():
             self.ledger.revoke_all(now)
@@ -481,15 +497,58 @@ class ControlService(RequestChecks):
         known = self._known(request.request_id, fingerprint)
         if known is not None:
             return known
+        if self._stopping:
+            raise refusals.serve_stopping()
         right = self._authorize(request, starts_pump=True, planned=planned)
         self._check_cooldown()
         await self.guard.arm(request.request_id, self.device_id)  # refused: no intent, no write
         try:
+            if self._stopping:  # the stop came while the edge was armed
+                raise refusals.serve_stopping()
             record = self._save(rights.intent(request, right, 1, self.clock.now()), fingerprint)
         except BaseException:
             await self.guard.end(request.request_id, keep=False)
             raise
-        return await self._run_cycle(record, request, seconds, planned)
+        # the run goes on in its own task: a cancel of this caller never reaches its pump-off
+        run = self._runs[request.request_id] = PumpRun(request.request_id)
+        run.task = asyncio.create_task(
+            self._run_cycle(record, request, seconds, planned, run),
+            name=f"pump run {request.request_id}",
+        )
+        run.task.add_done_callback(lambda task: self._run_done(run, task))
+        try:
+            return await asyncio.shield(run.task)
+        except asyncio.CancelledError:
+            if not run.task.done():  # nothing awaited here: a cancel sent again cannot land
+                run.caller_left = True
+                self._end_cycle("request cancelled", code="request_cancelled", run=run)
+            raise
+
+    def _run_done(self, run: PumpRun, task: "asyncio.Task[ActionRecord]") -> None:
+        if self._runs.get(run.request_id) is run:
+            del self._runs[run.request_id]
+        if task.cancelled():
+            return
+        error = task.exception()  # taken here, so it is never reported as not retrieved
+        if error is not None and run.caller_left:
+            log.error("pump run %s failed after its caller left", run.request_id, exc_info=error)
+
+    def close_for_stop(self) -> None:
+        """``serve`` is stopping: no pump run starts any more, and every accepted one ends now
+        (voided before its pump-on, else its pump goes off). Cancels nothing, awaits nothing;
+        calling it again does nothing more."""
+        self._stopping = True
+        for run in list(self._runs.values()):
+            self._end_cycle("serve stopping", code="serve_stopping", run=run)
+
+    async def irrigation_ended(self) -> None:
+        """Return once no accepted pump run is left (its pump-off done, its edge guard settled).
+        Cancelling the waiter leaves the runs alone."""
+        while True:
+            tasks = [run.task for run in self._runs.values() if run.task and not run.task.done()]
+            if not tasks:
+                return
+            await asyncio.wait(tasks)
 
     async def _send(self, record: ActionRecord) -> ActionRecord:
         update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
@@ -515,13 +574,23 @@ class ControlService(RequestChecks):
     # --- pump (7.6, 7.8) ----------------------------------------------------------------------
 
     def _end_cycle(
-        self, reason: str, code: str = "other", params: dict[str, Any] | None = None
+        self,
+        reason: str,
+        code: str = "other",
+        params: dict[str, Any] | None = None,
+        run: PumpRun | None = None,
     ) -> None:
-        """End the running cycle early; ``reason`` is the English text, ``code`` and ``params``
-        the task_end message for it."""
-        if self._cycle is not None and not self._cycle.is_set():
-            self._cycle_ended = (reason, code, dict(params or {}))
-            self._cycle.set()
+        """End the running cycle early, or ``run`` (also one not switched on yet: it is then
+        voided); ``reason`` is the English text, ``code`` and ``params`` the task_end message."""
+        cycle = self._cycle if run is None else run.ended
+        if cycle is None or cycle.is_set():
+            return
+        why = (reason, code, dict(params or {}))
+        if cycle is self._cycle:
+            self._cycle_ended = why
+        if run is not None:
+            run.why = why
+        cycle.set()
 
     async def _hold(self, cycle: asyncio.Event, seconds: float) -> dict[str, Any]:
         """Keep the pump on for ``seconds`` or until the cycle is ended. The length is measured
@@ -549,18 +618,39 @@ class ControlService(RequestChecks):
             "ended_early_params": params,
         }
 
+    def _void_ended(self, record: ActionRecord, run: PumpRun) -> ActionRecord:
+        """``run`` was ended before its pump-on was written: it never switches the pump on."""
+        reason, code, _ = run.why or ("ended", "other", {})
+        update = {
+            "state": ActionState.VOID,
+            "error": f"ended before the pump was switched on: {reason}",
+            "error_code": "void_cycle_ended",
+            "error_params": {"end_code": code},
+        }
+        return self._save(record.model_copy(update=update))
+
     async def _run_cycle(
-        self, record: ActionRecord, request: ActionRequest, seconds: float, planned: bool = False
+        self,
+        record: ActionRecord,
+        request: ActionRequest,
+        seconds: float,
+        planned: bool,
+        run: PumpRun,
     ) -> ActionRecord:
         """ON under the gate, wait outside it, OFF under the gate; OFF always runs (7.6, 7.8).
-        The edge's pump-off goes once OFF is confirmed (or ON never ran) and stays otherwise."""
+        The edge's pump-off goes once OFF is confirmed (or ON never ran) and stays otherwise.
+        A run ended before its ON is voided."""
         cycle = None
         try:
+            if run.ended.is_set():
+                return self._void_ended(record, run)
             async with self.gate.acquire(NORMAL):
+                if run.ended.is_set():
+                    return self._void_ended(record, run)
                 self._recheck(record, request, starts_pump=True, planned=planned)
                 now = self.clock.now()
                 self.ledger.set_meta(META_LAST_IRRIGATION, str(now))
-                cycle = self._cycle = asyncio.Event()
+                cycle = self._cycle = run.ended
                 self._cycle_ended = None
                 update = {"state": ActionState.MAYBE_SENT, "sent_at": now}
                 sent = self._save(record.model_copy(update=update))

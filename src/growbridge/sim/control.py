@@ -42,6 +42,7 @@ class FakeControl:
         self.max_pump_seconds: float | None = None  # the pump limit; None: not stated, not checked
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
+        self.stopping = False  # close_for_stop() was called
         self._last_pump_off: str | None = None
         self.unsettled: tuple[ActionRecord, ...] = ()
         self.diffs: tuple[Difference, ...] = ()
@@ -163,6 +164,13 @@ class FakeControl:
     def irrigating(self) -> bool:
         return False
 
+    def close_for_stop(self) -> None:
+        self.stopping = True
+        self.log.append(("close_for_stop",))
+
+    async def irrigation_ended(self) -> None:
+        self.log.append(("irrigation_ended",))  # no pump run is ever in flight here
+
     def pump_reading(self) -> PumpReading:
         return PumpReading(on=None, at=0.0, mono=0.0)  # no status ever received
 
@@ -282,6 +290,8 @@ class WritingFakeControl(FakeControl):
         self, request: ActionRequest, seconds: float, planned: bool = False
     ) -> ActionRecord:
         self._maybe_refuse("irrigate")
+        if self.stopping:  # as the control service: no pump run once the stop has begun
+            raise refusals.serve_stopping()
         self.levels[Channel.PUMP] = 0  # switched on, then off and confirmed
         self.log.append(("irrigate", seconds, request.request_id))
         return self._receipt(request, ActionState.CONFIRMED)

@@ -363,6 +363,9 @@ export default {
   "msg.receipt.void_superseded":
     "{channel}: a safety write took its place, so the command did not run.",
   "msg.receipt.void_superseded.action": "{channel}: check that the safety write left it as you need it; submit again if needed.",
+  "msg.receipt.void_cycle_ended":
+    "The irrigation was ended before the pump was switched on, so the pump did not run.",
+  "msg.receipt.void_cycle_ended.action": "Start it again if the plants still need water.",
   "msg.receipt.void_denied": "The command was refused, so it did not run.",
   "msg.receipt.void_denied.action": "The reason is in the technical details.",
   "msg.receipt.internal_error":
@@ -402,6 +405,11 @@ export default {
   "msg.task_end.not_confirmed":
     "The irrigation was not confirmed complete (result: {action_state}).",
   "msg.task_end.not_confirmed.action": "Check on site that the watering happened.",
+  "msg.task_end.serve_stopping": "The server was stopping, so the irrigation ended early and the pump was switched off.",
+  "msg.task_end.serve_stopping.action": "Once the server runs again, water again if the plants need it.",
+  "msg.task_end.request_cancelled":
+    "The request that started the irrigation was cancelled, so the irrigation ended early and the pump was switched off.",
+  "msg.task_end.request_cancelled.action": "Start it again if the plants still need water.",
   "msg.task_end.other": "The irrigation ended early.",
   "msg.task_end.other.action": "Check on site if it matters.",
   "msg.compute_stuck.reconcile_wait":
