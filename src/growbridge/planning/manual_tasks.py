@@ -62,9 +62,13 @@ def key(task_id: str, due_at: float) -> tuple[str, int]:
 
 
 def latest(records: Iterable[TaskRecord]) -> dict[tuple[str, int], TaskRecord]:
-    """The record that counts for each occurrence: the one recorded last."""
+    """The record that counts for each occurrence: the one appended last.
+
+    Callers pass ``records`` in store order (``ArchiveStore.task_records``, by sequence number),
+    and that order decides: ``recorded_at`` comes from the host clock, which can step back.
+    """
     found: dict[tuple[str, int], TaskRecord] = {}
-    for record in sorted(records, key=lambda r: r.recorded_at):
+    for record in records:
         found[key(record.task_id, record.due_at)] = record
     return found
 

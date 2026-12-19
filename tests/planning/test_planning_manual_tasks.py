@@ -93,7 +93,18 @@ def test_the_latest_record_of_an_occurrence_counts():
     skipped = record(water, "skipped", recorded_at=water.due_at + 10)
     corrected = record(water, recorded_at=water.due_at + 20)
 
-    assert mt.latest([corrected, skipped])[mt.key("water", water.due_at)] == corrected
+    assert mt.latest([skipped, corrected])[mt.key("water", water.due_at)] == corrected
+
+
+def test_the_record_appended_last_counts_even_when_its_clock_time_is_earlier():
+    # the host clock stepped back between two entries: store order (seq) decides, not recorded_at
+    (water, _) = mt.occurrences(sheet(), START, START + DAY)
+    first = record(water, "skipped", recorded_at=water.due_at + 600)
+    appended_last = record(water, recorded_at=water.due_at + 60)
+
+    assert mt.latest([first, appended_last])[mt.key("water", water.due_at)] == appended_last
+    now = water.due_at + 900
+    assert mt.statuses([water], [first, appended_last], now, START + DAY)[0][2] == "done"
 
 
 def test_missed_counts_everything_not_done_in_time_and_the_limit():
