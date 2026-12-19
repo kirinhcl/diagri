@@ -71,6 +71,7 @@
   "report.labels": ["confirmatory", "exploratory", "descriptive"],
   "report.conclusions": ["supported", "not_supported", "uncertain"],
   "analysis.runState": ["none", "running", "succeeded", "failed"],
+  "analysis.stoppedBy": ["timeout", "memory", "cpu"],
   "inbox.kind": [
     "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task", "catalog_proposal"
   ],
@@ -115,6 +116,7 @@
     "report.labels": "archive/models.py Label literal.",
     "report.conclusions": "research/analysis.py Conclusion literal.",
     "analysis.runState": "research/analysis.py RunStatus literal (snapshots[].run_status of GET /protocols/{id}/analysis, workbench/analysis.py state) and AnalysisRun.status (status of POST /analysis/runs, workbench/analysis.py start).",
+    "analysis.stoppedBy": "research/sandbox_limits.py SandboxResult.stopped_by: the limit that stopped a sandboxed script, kept as AnalysisRun.stopped_by (stopped_by of POST /analysis/runs, workbench/analysis.py start; null when no limit stopped it).",
     "tickStep": "runtime.py Runtime.tick: the first element of each (name, step) tuple; each step runs through _guarded (those in runtime_background.py JOB_LIMITS as background jobs), so it is the step name in a tick_step alert's params.",
     "probe": "observer/health.py PROBE_NAMES: the probe names that RunHealth.failures lists (the failures param of a run_health alert).",
     "heartbeat": "runtime_heartbeat.py monitor_alerts: the keys of the signals dict (host, run), the signal param of an external_monitor alert.",

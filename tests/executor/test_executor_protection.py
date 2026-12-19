@@ -324,7 +324,8 @@ async def test_executor_protection_two_levels_on_one_channel_are_each_sent_every
     off = quick_overheat().rules[0]
     dimmed = RuleAction(channel=Channel.LIGHT, level=20)
     dim = off.model_copy(update={"id": "dim", "action": dimmed})
-    await rig.start(safety=make_safety(rules=(off, dim)))
+    # approval now refuses such a set; one stored before that check still loads and acts
+    await rig.start(safety=make_safety(rules=(off, dim)), stored=True)
     await rig.tick()
     rig.sim.set_sensor("temp", 40)  # both trip; each write is confirmed, then undone by the other
     sent = {0: [], 20: []}

@@ -13,6 +13,7 @@ from growbridge.archive.models import (
     SafetyConfig,
     WriteRight,
 )
+from growbridge.control import refusals
 from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
     ActionRequest,
@@ -230,7 +231,10 @@ class FakeControl:
         return self.highest_version
 
     def approve_safety(self, config: SafetyConfig, operator: str) -> int:
-        """Stores whatever it is given: the version rule is ``ControlService``'s."""
+        """Refuses rules that set one channel to different levels, as ``ControlService`` does;
+        stores anything else: the version rule is ``ControlService``'s."""
+        if refused := refusals.safety_rule_levels(config):
+            raise refused
         self.safety_config = config.model_copy(update={"approved_by": operator})
         self.highest_version = max(self.highest_version or 0, config.version)
         return self.grant(RightKind.PROTECTION, RightScope(device_id=DEVICE), operator)

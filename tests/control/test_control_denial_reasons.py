@@ -179,6 +179,18 @@ async def test_safety_unknown_sensors_carries_the_names(rig):
     check(exc, "approval_invalid", "safety_unknown_sensors", {"sensors": ["nope"]})
 
 
+async def test_safety_rules_conflict_carries_the_channel_and_the_rules(rig):
+    from growbridge.sim.fixtures import make_safety
+
+    off = make_safety().rules[0]
+    dim = off.model_copy(
+        update={"id": "dim", "action": RuleAction(channel=Channel.LIGHT, level=40)}
+    )
+    exc = refusal(lambda: rig.service.approve_safety(make_safety(rules=(off, dim)), "alice"))
+    params = {"channel": "light", "names": ["overheat-light-off", "dim"]}
+    check(exc, "approval_invalid", "safety_rules_conflict", params)
+
+
 def _config(frozen=None):
     from growbridge.archive.models import FrozenCheck, SafetyConfig
 

@@ -6,12 +6,14 @@ from zoneinfo import ZoneInfo
 
 from growbridge.archive.db import Database
 from growbridge.archive.models import (
+    STORED,
     ActionRecord,
     CareRule,
     Channel,
     RightKind,
     RuleAction,
     RunSheet,
+    SafetyConfig,
     SampleRecord,
     TimedAction,
 )
@@ -108,9 +110,19 @@ class Rig:
         }
         return make_run_sheet(**{**defaults, **fields})
 
-    async def start(self, safety=None, stages=None, **fields) -> str:
-        """Design, approve and start the stage; the safety config is approved first."""
-        self.control.approve_safety(safety or make_safety(), "op-1")
+    async def start(self, safety=None, stages=None, stored=False, **fields) -> str:
+        """Design, approve and start the stage; the safety config is approved first. With
+        ``stored`` it is instead kept as a set stored before today's approval checks: saved as
+        it is and loaded by a control restart, which issues its protection right."""
+        config = safety or make_safety()
+        if stored:
+            loaded = SafetyConfig.model_validate(config.model_dump(mode="json"), context=STORED)
+            self.control.ledger.save_safety(
+                loaded, self.control.recovery_number(), "op-1", self.clock.now()
+            )
+            await self.control.startup()
+        else:
+            self.control.approve_safety(config, "op-1")
         self.project_id = self.svc.create_project("lettuce light series", self.op)
         extra = {} if stages is None else {"stages": stages}
         protocol = make_protocol(project_id=self.project_id, **extra)

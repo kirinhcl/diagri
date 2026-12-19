@@ -193,6 +193,8 @@ export default {
   "msg.denial.safety_unit_mismatch.action": "请把这条规则的单位改成{device_unit}，再批准。",
   "msg.denial.safety_below_minimum": "这些安全规则把档位设在控制器不保持的范围：{names}。{channel}只从{min}起运行，所以它们的保护写入会被拒绝。",
   "msg.denial.safety_below_minimum.action": "把这些规则改成 0（关）或不低于{min}的档位，再批准。",
+  "msg.denial.safety_rules_conflict": "这些保护规则把{channel}设成了不同的档位：{names}。它们同时起作用时，设备会在这些档位之间来回切换。",
+  "msg.denial.safety_rules_conflict.action": "请让这些规则给{channel}设同一个档位，或者只留一条，再批准。",
   "msg.denial.safety_version_not_above": "安全限值的版本 {version} 不高于已批准过的最高版本 {current_version}。",
   "msg.denial.safety_version_not_above.action": "请用高于 {current_version} 的版本再批准；表单会自动编号。",
   "msg.denial.not_signed_in": "你还没有登录。",
