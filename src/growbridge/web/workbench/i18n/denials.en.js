@@ -371,8 +371,9 @@ export default {
   "msg.denial.holdout_rows": "This snapshot holds outcome data of a held-out batch and cannot be used for analysis.",
   "msg.denial.holdout_rows.action": "Freeze a new snapshot with the development filter applied.",
   "msg.denial.model_unregistered": "This model is not registered for the holdout.",
-  "msg.denial.sandbox_unavailable": "This server has no isolation backend, so analysis scripts cannot run.",
-  "msg.denial.sandbox_unavailable.action": "Ask an administrator to run it on a machine that supports isolation.",
+  "msg.denial.sandbox_unavailable": "The server could not start its isolation, so analysis scripts cannot run.",
+  "msg.denial.sandbox_unavailable.action":
+    "Fix the cause named in the server log, then restart DiAGRI; it checks isolation only when it starts.",
   "msg.denial.clock_unsynced": "The server clock is not synchronised, so data cannot be frozen.",
   "msg.denial.clock_unsynced.action": "Wait until the clock is synchronised, then freeze again.",
   "msg.denial.budget_not_set": "This project has no model-call budget, so no model can be called for it.",
