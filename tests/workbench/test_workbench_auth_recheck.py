@@ -195,14 +195,26 @@ async def test_a_change_is_refused_when_its_own_session_was_outdated_by_a_recove
     assert all(event["actor"] is None for event in book.events())
 
 
-async def test_a_change_is_refused_when_the_session_is_another_operators(book):
+@pytest.mark.parametrize("change", [add_carol, reset_alice])
+async def test_a_change_is_refused_when_the_session_is_another_operators(book, change):
     alice = book.login("alice", SECRET, Entry.LAN, recovery_number=1)
 
     with pytest.raises(Denied) as denied:
-        await add_carol(book, alice, Recovery())()
+        await change(book, alice, Recovery())()
 
     assert denied.value.reason == "session_expired"
     assert book.role("carol") is None
+    book.login("alice", SECRET, Entry.LAN)  # her old secret still works
+    assert all(event["actor"] is None for event in book.events())
+
+
+@pytest.mark.parametrize("change", [add_carol, reset_alice])
+async def test_a_change_on_a_session_not_yet_bound_to_a_recovery_goes_through(book, change):
+    acting = book.login("root", SECRET, Entry.LAN)  # no recovery number bound yet
+
+    await change(book, acting, Recovery(2))()
+
+    assert any(event["actor"] == "root" for event in book.events())
 
 
 @pytest.mark.parametrize("change", [add_carol, reset_alice])
