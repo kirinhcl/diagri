@@ -10,7 +10,7 @@ write right is bound to the old owner. Every write needs a recent re-authenticat
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
 from growbridge.ports import Actor, Denied
@@ -122,7 +122,14 @@ def _account_refused(error: ValueError, name: str) -> HTTPException:
     return rejected(message, reason="account_change_refused", params={"detail": message})
 
 
-def _accounts_routes(router, fresh, operators, store, admin) -> None:
+def _session_token(request: Request) -> str:
+    """The token of the session the request came in on (the dependencies already checked it)."""
+    from growbridge.workbench.api import COOKIE  # api imports this module
+
+    return request.cookies.get(COOKIE, "")
+
+
+def _accounts_routes(router, fresh, operators, store, admin, recovery) -> None:
     Admin = Annotated[Actor, Depends(admin)]  # noqa: N806
     Fresh = Annotated[Actor, Depends(fresh)]  # noqa: N806
 
@@ -131,9 +138,11 @@ def _accounts_routes(router, fresh, operators, store, admin) -> None:
         return {"operators": _accounts(operators, store), "events": operators.events()}
 
     @router.post("/admin/operators")
-    async def add(body: OperatorIn, actor: Fresh, _admin: Admin):
+    async def add(request: Request, body: OperatorIn, actor: Fresh, _admin: Admin):
+        # The session the request came in on is checked again after the key derivation.
+        acting = {"by": actor.id, "session": _session_token(request), "recovery": recovery}
         try:
-            await operators.add_async(body.name, body.secret, body.role, by=actor.id)
+            await operators.add_async(body.name, body.secret, body.role, **acting)
         except ValueError as error:
             raise _account_refused(error, body.name.strip()) from error
         return {"name": body.name.strip(), "role": body.role}
@@ -147,9 +156,10 @@ def _accounts_routes(router, fresh, operators, store, admin) -> None:
         return {"disabled": body.name}
 
     @router.post("/admin/operators/secret")
-    async def secret(body: SecretIn, actor: Fresh, _admin: Admin):
+    async def secret(request: Request, body: SecretIn, actor: Fresh, _admin: Admin):
+        acting = {"by": actor.id, "session": _session_token(request), "recovery": recovery}
         try:
-            await operators.reset_secret_async(body.name, body.secret, by=actor.id)
+            await operators.reset_secret_async(body.name, body.secret, **acting)
         except ValueError as error:
             raise _account_refused(error, body.name) from error
         return {"reset": body.name}
@@ -189,5 +199,6 @@ def add_admin_routes(
         access.require_admin(actor)
         return actor
 
-    _accounts_routes(router, fresh, operators, store, admin)
+    # The locks hold the control service the sessions are bound to (its recovery number).
+    _accounts_routes(router, fresh, operators, store, admin, locks.control.recovery_number)
     _lock_routes(router, fresh, operators, locks, store, access, admin)

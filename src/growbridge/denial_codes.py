@@ -162,6 +162,7 @@ _register(
     ("safety_unknown_sensors", ("sensors",)),
     ("safety_unit_mismatch", ("rule", "sensor", "device_unit", "rule_unit")),
     ("safety_below_minimum", ("names", "channel", "min")),
+    ("safety_rules_conflict", ("channel", "names")),
 )
 _register("state", ("safety_version_not_above", ("version", "current_version")))
 
