@@ -22,6 +22,7 @@ from growbridge.archive.models import Label, Model, ResearchProtocol, Snapshot
 from growbridge.ports import Denied
 from growbridge.research.notes import Note, note
 from growbridge.research.sandbox import Sandbox, SandboxResult
+from growbridge.research.sandbox_limits import StopLimit
 from growbridge.research.stats import BlockEstimate
 
 Conclusion = Literal["supported", "not_supported", "uncertain"]
@@ -86,7 +87,7 @@ class AnalysisRun(Model):
     out_dir: str
     stdout: str = ""
     stderr: str = ""
-    stopped_by: str | None = None  # the sandbox limit that stopped the script, if one did
+    stopped_by: StopLimit | None = None  # the sandbox limit that stopped the script, if one did
 
 
 def classify(protocol: ResearchProtocol, facts: AnalysisFacts) -> AnalysisDecision:

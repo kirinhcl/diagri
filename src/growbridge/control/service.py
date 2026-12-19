@@ -227,6 +227,8 @@ class ControlService(RequestChecks):
             raise refusals.safety_needs_approver()
         if refused := refusals.safety_sensors(config, SENSORS):  # a misspelt name or another
             raise refused  # unit would silently switch that frozen check or protection rule off
+        if refused := refusals.safety_rule_levels(config):  # the device would switch between
+            raise refused  # the levels of rules that set one channel differently
         minimums = self.device.min_running_levels()
         if low := rights.rules_below_minimum(config, minimums):  # their writes would be refused
             channel = low[0].action.channel

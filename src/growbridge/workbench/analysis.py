@@ -224,6 +224,7 @@ class AnalysisRoutes:
             "status": run.status,
             "exit_code": run.exit_code,
             "timed_out": run.timed_out,
+            "stopped_by": run.stopped_by,
             "stdout": clipped(run.stdout),
             "stderr": clipped(run.stderr),
         }

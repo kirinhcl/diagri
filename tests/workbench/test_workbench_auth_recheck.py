@@ -1,6 +1,8 @@
 """An administrator's account change derives the new key off the event loop, which takes a
 moment. The acting administrator is checked again after the derivation, in the same transaction
-as the write: one demoted, disabled or signed out meanwhile has the change refused."""
+as the write: one demoted, disabled or signed out meanwhile has the change refused. Given the
+session the request came in on, that very session must survive: signing out of it, or a recovery
+that outdates it, refuses the change even while another session of the same admin stays valid."""
 
 import asyncio
 import threading
@@ -132,6 +134,85 @@ async def test_an_admin_in_good_standing_still_adds_and_resets(book, monkeypatch
 
     assert book.role("carol") == "user"
     book.login("alice", NEW_SECRET, Entry.LAN)
+
+
+class Recovery:
+    """The control service's recovery number, changeable while a key is derived."""
+
+    def __init__(self, number: int = 1):
+        self.number = number
+
+    def __call__(self) -> int:
+        return self.number
+
+
+def add_carol(book, token, recovery):
+    return lambda: book.add_async(
+        "carol", SECRET, "admin", by="root", session=token, recovery=recovery
+    )
+
+
+def reset_alice(book, token, recovery):
+    return lambda: book.reset_secret_async(
+        "alice", NEW_SECRET, by="root", session=token, recovery=recovery
+    )
+
+
+@pytest.mark.parametrize("change", [add_carol, reset_alice])
+async def test_a_change_is_refused_when_its_own_session_signed_out(book, monkeypatch, change):
+    recovery = Recovery()
+    acting = book.login("root", SECRET, Entry.LAN, recovery_number=1)
+    other = book.login("root", SECRET, Entry.LAN, recovery_number=1)  # a second browser
+
+    with pytest.raises(Denied) as denied:
+        await during_derivation(
+            monkeypatch, change(book, acting, recovery), lambda: book.logout(acting)
+        )
+
+    assert denied.value.reason == "session_expired"
+    assert book._session(other)["name"] == "root"  # the other session stays valid
+    assert book.role("carol") is None
+    book.login("alice", SECRET, Entry.LAN)  # her old secret still works
+    assert all(event["actor"] is None for event in book.events())
+
+
+@pytest.mark.parametrize("change", [add_carol, reset_alice])
+async def test_a_change_is_refused_when_its_own_session_was_outdated_by_a_recovery(
+    book, monkeypatch, change
+):
+    recovery = Recovery(1)
+    acting = book.login("root", SECRET, Entry.LAN, recovery_number=1)
+
+    def recover():
+        recovery.number = 2
+
+    with pytest.raises(Denied) as denied:
+        await during_derivation(monkeypatch, change(book, acting, recovery), recover)
+
+    assert denied.value.reason == "session_expired"
+    assert book.role("carol") is None
+    book.login("alice", SECRET, Entry.LAN)
+    assert all(event["actor"] is None for event in book.events())
+
+
+async def test_a_change_is_refused_when_the_session_is_another_operators(book):
+    alice = book.login("alice", SECRET, Entry.LAN, recovery_number=1)
+
+    with pytest.raises(Denied) as denied:
+        await add_carol(book, alice, Recovery())()
+
+    assert denied.value.reason == "session_expired"
+    assert book.role("carol") is None
+
+
+@pytest.mark.parametrize("change", [add_carol, reset_alice])
+async def test_a_change_on_an_untouched_session_goes_through(book, monkeypatch, change):
+    recovery = Recovery()
+    acting = book.login("root", SECRET, Entry.LAN, recovery_number=1)
+
+    await during_derivation(monkeypatch, change(book, acting, recovery), lambda: None)
+
+    assert any(event["actor"] == "root" for event in book.events())
 
 
 async def test_the_command_line_has_no_acting_admin_to_check(book):

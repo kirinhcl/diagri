@@ -100,6 +100,32 @@ def safety_sensors(config: SafetyConfig, sensors: Mapping[str, str]) -> Denied |
     )
 
 
+def safety_rules_conflict(channel: str, names: list[str]) -> Denied:
+    """``names`` are the ids of every rule on ``channel``, in rule order."""
+    return Denied(
+        "approval_invalid",
+        f"safety rules {', '.join(names)} set {channel} to different levels; the device would "
+        "switch between them",
+        reason="safety_rules_conflict",
+        params={"channel": channel, "names": names},
+    )
+
+
+def safety_rule_levels(config: SafetyConfig) -> Denied | None:
+    """The refusal for protection rules that set one channel to different levels; else ``None``.
+    When several act at once each re-asserts its own level, so the device would switch between
+    them. Conservative: whether their conditions can hold together is not inferred. The first
+    such channel in rule order is named, with every rule on it in rule order."""
+    levels: dict[str, set[int]] = {}
+    for rule in config.rules:
+        levels.setdefault(rule.action.channel.value, set()).add(rule.action.level)
+    channel = next((name for name, found in levels.items() if len(found) > 1), None)
+    if channel is None:
+        return None
+    names = [rule.id for rule in config.rules if rule.action.channel.value == channel]
+    return safety_rules_conflict(channel, names)
+
+
 def safety_version_not_above(version: int, current_version: int) -> Denied:
     """``current_version`` is the highest version ever approved on the device (0 before the
     first), in force or not: a repeated number would make two approved sets look the same."""
