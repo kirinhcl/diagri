@@ -18,7 +18,10 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
+# The limit that stopped a run; the workbench names each one (tests/web/fixtures/known-codes.json).
+StopLimit = Literal["timeout", "memory", "cpu"]
 MIB = 1024**2
 # The server keeps at most this much of each stream, its start and its end; a script that prints
 # without end must not fill the server's memory, which also runs the irrigation control.
@@ -35,7 +38,8 @@ STOP_NOTES = {
     "memory_unread": "\n[sandbox] stopped: the run's memory could not be read to check its limit\n",
     "cpu": "\n[sandbox] stopped: the run used up its CPU time\n",
 }
-STOPPED_BY = {"memory_unread": "memory"}  # the limit a stop is reported as, where it differs
+# The limit a stop is reported as, where it differs from the stop's own name.
+STOPPED_BY: dict[str, StopLimit] = {"memory_unread": "memory"}
 RUSAGE_INFO_V0 = 0  # <libproc.h> flavour; v0 already carries the physical footprint
 
 # Runs as ``python -I -c BOOT <cpu> <fsize> <nofile> <script> <args...>``, each limit given as
@@ -60,7 +64,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     timed_out: bool
-    stopped_by: str | None = None  # the limit that stopped the run: "timeout", "memory" or "cpu"
+    stopped_by: StopLimit | None = None  # the limit that stopped the run, if one did
 
 
 def default_cpu_seconds(timeout: float) -> int:
@@ -265,7 +269,7 @@ def execute_captured(
     return SandboxResult(-1, stdout.text(), stderr.text() + note, stop == "timeout", named)
 
 
-def named_stop(result: SandboxResult, exits: Mapping[int, str]) -> SandboxResult:
+def named_stop(result: SandboxResult, exits: Mapping[int, StopLimit]) -> SandboxResult:
     """``result`` naming the limit its exit status shows (``exits``), when nothing else named
     one; the exit status itself is kept, and stderr says why the run stopped."""
     stop = exits.get(result.exit_code) if result.stopped_by is None else None
