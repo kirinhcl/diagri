@@ -15,7 +15,7 @@ from typing import Any
 from growbridge.agents.dispatch import trigger_claimed
 from growbridge.archive.models import ResearchTask
 from growbridge.observer.alerts import Alert
-from growbridge.runtime_waiting import waiting_message, waiting_params
+from growbridge.runtime_waiting import awaiting_pump_off_report, waiting_message, waiting_params
 from growbridge.workflow.auto_resume import OPERATOR_PAUSE
 from growbridge.workflow.states import StageState, TaskState
 
@@ -31,13 +31,17 @@ def stage_alerts(runtime: Any) -> None:
     The key names the history entry, so a new cause is a new alert and a new notification.
     A pause that an operator asked for raises none, and neither does a pause the system may
     still end by itself: ``auto_resume_pending`` says that one resumes on its own. Once that
-    pause reached its longest wait it waits for a person, and this alert comes back.
+    pause reached its longest wait it waits for a person, and this alert comes back. A pause
+    left on the pump-off read-back alone alerts one automatic check after it began, not at
+    once: the edge's report taken later in the same tick may still let it resume.
     """
-    workflow = runtime.workflow
+    workflow, now = runtime.workflow, runtime.clock.now()
     waiting = {
         f"{item['stage_id']}:{item['entry']}": item
         for item in workflow.waiting_stages()
-        if item["event"] != OPERATOR_PAUSE and not _resumes_by_itself(workflow, item)
+        if item["event"] != OPERATOR_PAUSE
+        and not _resumes_by_itself(workflow, item)
+        and not awaiting_pump_off_report(workflow, item, now)
     }
     known = {alert.key: alert for alert in runtime.book.open() if alert.kind == STAGE_ALERT}
     for key in set(known) - set(waiting):
