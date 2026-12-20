@@ -13,7 +13,6 @@ import asyncio
 import logging
 import math  # noqa: F401  # kept importable from here; its users moved to service_checks
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import Any
 
 from growbridge.archive.clock import Clock
@@ -42,6 +41,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.pump_run import PumpRun
 from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
@@ -63,18 +63,6 @@ from growbridge.service import Bridge, BridgeError
 
 log = logging.getLogger(__name__)
 PUMP_OFF_TRIES = 2
-
-
-@dataclass(eq=False)
-class PumpRun:
-    """One accepted pump run, run in its own task so no caller's cancel reaches its pump-off.
-    ``ended`` is its end marker; ``why`` says why it was ended (text, task_end code, params)."""
-
-    request_id: str
-    ended: asyncio.Event = field(default_factory=asyncio.Event)
-    why: tuple[str, str, dict[str, Any]] | None = None
-    task: "asyncio.Task[ActionRecord] | None" = None
-    caller_left: bool = False  # the caller was cancelled: nobody takes the run's result
 
 
 class ControlService(RequestChecks):
@@ -421,11 +409,12 @@ class ControlService(RequestChecks):
                 f"protection write: {request.trigger}",
                 code="protection_write",
                 params={"channel": request.channel.value},
+                waiting=True,
             )
             self._supersede_queued(request.channel)
         elif request.channel is Channel.PUMP and request.level == 0:
             # the pump goes off now, so the run it interrupts must not count the rest as run
-            self._end_cycle(f"pump off: {request.trigger}", code="pump_off_command")
+            self._end_cycle(f"pump off: {request.trigger}", code="pump_off_command", waiting=True)
         record = rights.intent(request, right, request.level, self.clock.now())
         self._save(record, fingerprint)
         urgent = right.kind is RightKind.PROTECTION
@@ -579,9 +568,15 @@ class ControlService(RequestChecks):
         code: str = "other",
         params: dict[str, Any] | None = None,
         run: PumpRun | None = None,
+        waiting: bool = False,
     ) -> None:
         """End the running cycle early, or ``run`` (also one not switched on yet: it is then
-        voided); ``reason`` is the English text, ``code`` and ``params`` the task_end message."""
+        voided); ``reason`` is the English text, ``code`` and ``params`` the task_end message.
+        ``waiting`` (a pump-off or a protection write): every accepted run ends too, also one
+        still waiting for the gate, so none switches the pump on after it."""
+        if run is None and waiting:
+            for each in list(self._runs.values()):
+                self._end_cycle(reason, code, params, run=each)
         cycle = self._cycle if run is None else run.ended
         if cycle is None or cycle.is_set():
             return
@@ -620,6 +615,9 @@ class ControlService(RequestChecks):
 
     def _void_ended(self, record: ActionRecord, run: PumpRun) -> ActionRecord:
         """``run`` was ended before its pump-on was written: it never switches the pump on."""
+        current = self.receipt(record.request_id)
+        if current is None or current.state is not ActionState.PENDING:  # voided already
+            raise refusals.right_voided(record.right_number)
         reason, code, _ = run.why or ("ended", "other", {})
         update = {
             "state": ActionState.VOID,
@@ -706,7 +704,7 @@ class ControlService(RequestChecks):
         self._require_host()
         if not self.bridge.connected:
             return False
-        self._end_cycle(f"pump switched off ({trigger})", code=f"pump_off_{trigger}")
+        self._end_cycle(f"pump switched off ({trigger})", code=f"pump_off_{trigger}", waiting=True)
         now = self.clock.now()
         pending = [item for item in self.ledger.unsettled() if item.channel is Channel.PUMP]
         record = ActionRecord(

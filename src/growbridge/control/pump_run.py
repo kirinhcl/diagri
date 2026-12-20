@@ -1,0 +1,20 @@
+"""One accepted pump run of the control service (service.py), held until its pump-off is done."""
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from growbridge.archive.models import ActionRecord
+
+
+@dataclass(eq=False)
+class PumpRun:
+    """One accepted pump run, run in its own task so no caller's cancel reaches its pump-off.
+    ``ended`` is its end marker; ``why`` says why it was ended (text, task_end code, params)."""
+
+    request_id: str
+    ended: asyncio.Event = field(default_factory=asyncio.Event)
+    why: tuple[str, str, dict[str, Any]] | None = None
+    task: "asyncio.Task[ActionRecord] | None" = None
+    caller_left: bool = False  # the caller was cancelled: nobody takes the run's result
