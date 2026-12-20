@@ -55,6 +55,9 @@ class PumpGuard:
             armed = armed and self._bridge.transport is transport
         except Exception:
             log.exception("arming the edge's pump-off for %s failed", request_id)
+        except BaseException:  # cancelled: the edge may hold it, so it stays known and is
+            self._armed = (transport, request_id)  # dropped with the next confirmed pump-off
+            raise
         finally:
             if not armed:
                 self._run = None
@@ -92,8 +95,13 @@ class PumpGuard:
         armed, self._armed = self._armed, None
         if armed is None or armed[0] is not self._bridge.transport:
             return  # nothing held, or its session ended and the edge sent it then
-        if await self._bridge.disarm_pump_off():
-            return
+        try:
+            if await self._bridge.disarm_pump_off():
+                return
+        except BaseException:  # cancelled: the edge may still hold it, so it stays known
+            if self._armed is None:
+                self._armed = armed
+            raise
         log.warning("the edge may still send the pump-off of %s after the pump is off", armed[1])
         self._ledger.event(LEFT_ARMED, {"request_id": armed[1]}, self._clock.now())
 
