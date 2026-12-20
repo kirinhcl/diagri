@@ -41,7 +41,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
-from growbridge.control.pump_run import PumpRun, void_update
+from growbridge.control.pump_run import PumpRun, release, void_update
 from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
@@ -501,10 +501,11 @@ class ControlService(RequestChecks):
                 raise refusals.serve_stopping()
             record = self._save(rights.intent(request, right, 1, self.clock.now()), fingerprint)
         except BaseException:
-            if self._runs.get(run.request_id) is run:
-                del self._runs[run.request_id]
-            if armed:
-                await self.guard.end(request.request_id, keep=False)
+            try:  # a stop's irrigation_ended waits until the edge's pump-off is put away
+                if armed:
+                    await self.guard.end(request.request_id, keep=False)
+            finally:
+                release(self._runs, run)
             raise
         # the run goes on in its own task: a cancel of this caller never reaches its pump-off;
         # one ended while the edge armed is voided there before its pump-on (_run_cycle)
@@ -522,8 +523,7 @@ class ControlService(RequestChecks):
             raise
 
     def _run_done(self, run: PumpRun, task: "asyncio.Task[ActionRecord]") -> None:
-        if self._runs.get(run.request_id) is run:
-            del self._runs[run.request_id]
+        release(self._runs, run)
         if task.cancelled():
             return
         error = task.exception()  # taken here, so it is never reported as not retrieved
@@ -539,13 +539,10 @@ class ControlService(RequestChecks):
             self._end_cycle("serve stopping", code="serve_stopping", run=run)
 
     async def irrigation_ended(self) -> None:
-        """Return once no accepted pump run is left (its pump-off done, its edge guard settled).
-        Cancelling the waiter leaves the runs alone."""
-        while True:
-            tasks = [run.task for run in self._runs.values() if run.task and not run.task.done()]
-            if not tasks:
-                return
-            await asyncio.wait(tasks)
+        """Return once no accepted pump run is left (its pump-off done, its edge guard settled),
+        also none still arming the edge. Cancelling the waiter leaves the runs alone."""
+        while self._runs:
+            await next(iter(self._runs.values())).over.wait()
 
     async def _send(self, record: ActionRecord) -> ActionRecord:
         update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
