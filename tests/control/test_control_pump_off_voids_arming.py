@@ -22,21 +22,24 @@ from test_control_pump_off_voids_waiting import (
     long_runs_allowed as long_runs_allowed,  # noqa: F401  (autouse fixture)
 )
 
-from growbridge.archive.models import ActionState, Channel
+from growbridge.archive.models import ActionState, Channel, RuleAction
 from growbridge.control import refusals
 from growbridge.ports import Denied
+from growbridge.sim.fixtures import make_safety
 
 
 def hold_arm(rig, refuse=False):
     """``guard.arm`` waits for the returned ``release`` once ``arming`` is set, then arms (or,
-    with ``refuse``, is refused as by the edge); ``ended`` lists each ``guard.end`` as ``keep``."""
+    with ``refuse``, the first arm is refused as by the edge); ``ended`` lists each
+    ``guard.end`` as ``keep``."""
     arming, release, ended = asyncio.Event(), asyncio.Event(), []
     arm, end = rig.service.guard.arm, rig.service.guard.end
+    refusing = [refuse]
 
     async def held(request_id, device_id):
         arming.set()
         await release.wait()
-        if refuse:
+        if refusing.pop() if refusing else False:
             raise refusals.edge_guard_unavailable()
         await arm(request_id, device_id)
 
@@ -53,6 +56,17 @@ def start_run(rig, number, request_id="pump", seconds=LONG):
     return asyncio.create_task(rig.service.irrigate(request, seconds))
 
 
+async def stop_by_pump_protection(rig, number):
+    """A protection write on the pump itself: with no intent yet there is nothing for it to
+    supersede, so the run ends as for any other protection write."""
+    pump_off = RuleAction(channel=Channel.PUMP, level=0)
+    rule = make_safety().rules[0].model_copy(update={"action": pump_off})
+    rig.service.approve_safety(make_safety(rules=(rule,)), "alice")
+    protection = rig.service.protection_right()
+    request = rig.request(protection, Channel.PUMP, 0, "protect")
+    return asyncio.create_task(rig.service.submit(request))
+
+
 @pytest.mark.parametrize(
     ("stop", "end_code"),
     [
@@ -60,6 +74,7 @@ def start_run(rig, number, request_id="pump", seconds=LONG):
         (stop_by_interlock, "pump_off_interlock"),
         (stop_by_watchdog, "pump_off_watchdog"),
         (stop_by_protection, "protection_write"),
+        (stop_by_pump_protection, "protection_write"),
     ],
 )
 async def test_a_pump_off_while_the_edge_arms_voids_the_run(rig, stop, end_code):
@@ -81,7 +96,14 @@ async def test_a_pump_off_while_the_edge_arms_voids_the_run(rig, stop, end_code)
     assert rig.service.irrigating() is False and rig.service.interlocked() is False
 
 
-async def test_an_arm_refused_after_a_pump_off_is_still_refused_with_no_intent(rig):
+async def retry_runs(rig, number, ended):
+    """The failed attempt left nothing behind: the same request id now runs in full."""
+    record = await start_run(rig, number, seconds=0.02)
+    assert record.state is ActionState.CONFIRMED
+    assert ended == [False]  # only the retry's own guard was ended
+
+
+async def test_an_arm_refused_after_a_pump_off_leaves_nothing_behind(rig):
     number = rig.manual_right()
     arming, release, ended = hold_arm(rig, refuse=True)
     caller = start_run(rig, number)
@@ -93,10 +115,27 @@ async def test_an_arm_refused_after_a_pump_off_is_still_refused_with_no_intent(r
         await caller
 
     assert refused.value.reason == "edge_guard_unavailable"
-    assert rig.service.receipt("pump") is None and pump_writes(rig) == [0]
-    assert ended == []
-    await rig.service.irrigation_ended()
-    assert rig.service.irrigating() is False
+    assert rig.service.receipt("pump") is None and pump_writes(rig) == [0]  # no intent
+    assert ended == []  # no guard end for an arm that failed
+    await retry_runs(rig, number, ended)
+    assert pump_writes(rig) == [0, 1, 0]
+
+
+async def test_a_caller_cancelled_while_the_edge_arms_leaves_nothing_behind(rig):
+    number = rig.manual_right()
+    arming, release, ended = hold_arm(rig)
+    caller = start_run(rig, number)
+    await arming.wait()
+
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+
+    assert rig.service.receipt("pump") is None and pump_writes(rig) == []  # no intent
+    assert ended == []  # no guard end for an arm that never finished
+    release.set()
+    await retry_runs(rig, number, ended)
+    assert pump_writes(rig) == [1, 0]
 
 
 async def test_the_same_request_sent_again_while_the_edge_arms_is_refused(rig):
