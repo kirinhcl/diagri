@@ -23,7 +23,8 @@ from typing import Any
 from growbridge.archive.clock import Clock
 from growbridge.control import refusals
 from growbridge.control.ledger import Ledger
-from growbridge.service import PUMP_OFF_MAY_BE_ARMED, Bridge
+from growbridge.ports import PUMP_OFF_MAY_BE_ARMED
+from growbridge.service import Bridge
 
 log = logging.getLogger(__name__)
 

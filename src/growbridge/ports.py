@@ -259,6 +259,10 @@ class StageEvent(Model):
 
 PacketCallback = Callable[[bytes], None]
 
+# ``WriteTransport.arm``: the request reached the edge but its answer never came back, so the
+# edge may hold the pump-off. ``remote_ble.MAY_BE_ARMED`` has the same value.
+PUMP_OFF_MAY_BE_ARMED = "may_be_armed"
+
 
 class WriteTransport(Protocol):
     """BLE transport. ``halt`` is the only source of old-write-stop confirmation (§7.3)."""
@@ -283,9 +287,11 @@ class WriteTransport(Protocol):
     """Pump-offs the edge sent on its own, reported at connect:
     ``{"at": wall seconds, "request_id", "sent": bool, "error": str | None}``."""
 
-    async def arm(self, command: dict[str, Any], request_id: str) -> bool:
+    async def arm(self, command: dict[str, Any], request_id: str) -> bool | str:
         """Hand the edge a complete pump-off to send verbatim if the session ends.
-        False: not stored (old edge, closed link). Local transports return True."""
+        True: stored. False: not stored (old edge, closed link, never written, refused by the
+        edge). ``PUMP_OFF_MAY_BE_ARMED``: written, but no answer came back (a timeout, a broken
+        pipe, the session ending), so the edge may hold it. Local transports return True."""
         ...
 
     async def disarm(self) -> bool:

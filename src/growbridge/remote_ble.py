@@ -36,8 +36,20 @@ GUARD_LOG = "edge-guard.jsonl"
 EDGE_FIRED_LIMIT = 200
 EDGE_FIRED_BYTES = 32 * 1024
 EDGE_EVENT_TEXT = 500  # characters kept of one logged text field
+# What ``SSHTransport.arm`` returns when the arm line was written but no answer came back: the
+# edge may hold the pump-off. Equal to ``ports.PUMP_OFF_MAY_BE_ARMED`` (this module runs on the
+# edge and imports only the standard library).
+MAY_BE_ARMED = "may_be_armed"
 
 log = logging.getLogger(__name__)
+
+
+class NotSent(ConnectionError):
+    """The request was never written to the edge."""
+
+
+class EdgeRefused(ConnectionError):
+    """The edge answered the request with an error: it did not carry it out."""
 
 
 def edge_features(reply):
@@ -125,14 +137,15 @@ class SSHTransport:
         self.connected = True
         self.heartbeat_task = asyncio.create_task(self._heartbeats())
 
-    async def _call(self, op, *, timeout=RPC_SECONDS, **fields):
+    async def _call(self, op, *, timeout=None, **fields):
+        timeout = RPC_SECONDS if timeout is None else timeout
         self.serial += 1
         ident = self.serial
         future = asyncio.get_running_loop().create_future()
         self.pending[ident] = future
         try:
             if self.process is None or self.process.returncode is not None:
-                raise ConnectionError("Edge SSH process is unavailable")
+                raise NotSent("Edge SSH process is unavailable")
             data = json.dumps({"id": ident, "op": op, **fields}).encode() + b"\n"
             self.process.stdin.write(data)
             # not wait_for: on 3.11 it drops a stop that lands as a step ends, and the caller
@@ -156,9 +169,7 @@ class SSHTransport:
                         if message.get("ok"):
                             future.set_result(message)
                         else:
-                            future.set_exception(
-                                ConnectionError(message.get("error", "Edge error"))
-                            )
+                            future.set_exception(EdgeRefused(message.get("error", "Edge error")))
         except (ValueError, OSError) as error:
             self._fail(error)
         finally:
@@ -182,7 +193,7 @@ class SSHTransport:
         # Serialize with halt: no queued write can cross a halt acknowledgement.
         async with self.write_lock:
             if self.halted or not self.connected:
-                raise ConnectionError("Edge BLE write path is closed")
+                raise NotSent("Edge BLE write path is closed")
             try:
                 return await self._call(op, **fields)
             except (OSError, TimeoutError, ConnectionError):
@@ -201,10 +212,22 @@ class SSHTransport:
         await self._edge_call("send", command=command)
 
     async def arm(self, command, request_id):
-        """True once the edge holds ``command`` to send verbatim if this session ends."""
+        """True once the edge holds ``command`` to send verbatim if this session ends; False
+        when it does not (the request was never written, or the edge refused it);
+        ``MAY_BE_ARMED`` when the request was written but no answer came back (a timeout, a
+        broken pipe, the session ending), so the edge may hold it."""
         if self.protocol < EDGE_PROTOCOL:
             return False  # an old edge treats unknown ops as errors and closes the radio
-        return await self._guard_call("arm", command=command, request_id=request_id)
+        try:
+            await self._edge_call("arm", command=command, request_id=request_id)
+        except (NotSent, EdgeRefused) as error:
+            log.warning("Edge arm failed: %s: %s", type(error).__name__, error)
+            return False
+        except (OSError, TimeoutError, ConnectionError) as error:
+            name = type(error).__name__
+            log.warning("Edge arm unanswered; it may hold the pump-off: %s: %s", name, error)
+            return MAY_BE_ARMED
+        return True
 
     async def disarm(self):
         """True once the edge holds no command; an old edge never held one."""
