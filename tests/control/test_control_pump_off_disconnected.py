@@ -74,3 +74,46 @@ async def test_a_disconnected_pump_off_voids_a_run_waiting_for_the_edge_arm(rig,
     assert 1 not in pump_writes(rig)
     assert ended == [False]  # the edge's pump-off is dropped again
     assert rig.service.irrigating() is False
+
+
+def hold_entered(rig):
+    """Set once the run holds the pump on: its pump-on was written and read back."""
+    holding, hold = asyncio.Event(), rig.service._hold
+
+    async def spied(cycle, seconds):
+        holding.set()
+        return await hold(cycle, seconds)
+
+    rig.service._hold = spied
+    return holding
+
+
+@pytest.mark.parametrize("trigger", ["interlock", "watchdog"])
+async def test_a_disconnected_pump_off_ends_a_run_whose_pump_is_on(rig, trigger):
+    """The run ends at once; its own pump-off cannot reach the device, so the run is recorded
+    unconfirmed, the interlock is set and the edge keeps its pump-off."""
+    number = rig.manual_right()
+    async with asyncio.timeout(BOUND):
+        holding = hold_entered(rig)
+        _, release, ended = hold_arm(rig)
+        release.set()  # arm at once; only the spy on guard.end is wanted
+        caller = start_run(rig, number)
+        await holding.wait()
+        assert pump_writes(rig) == [1]
+        disconnect(rig)
+        writes = len(rig.writes())
+
+        assert await rig.service.pump_off(trigger) is False
+        record = await caller
+        await rig.service.irrigation_ended()
+
+    assert record.state is ActionState.UNKNOWN
+    assert record.error_code == "pump_off_unconfirmed"
+    assert record.ended_early_code == f"pump_off_{trigger}"
+    assert len(rig.writes()) == writes  # the pump-off never reached the device
+    assert pump_writes(rig) == [1]
+    assert rig.service.interlocked() is True
+    assert [e["request_id"] for e in rig.service.ledger.events("interlock")] == ["pump"]
+    assert rig.service.ledger.events("pump_off") == []  # pump_off() itself recorded nothing
+    assert ended == [True]  # the edge keeps its pump-off
+    assert rig.service.irrigating() is False
