@@ -703,9 +703,9 @@ class ControlService(RequestChecks):
         It is recorded in the ledger under the system right 0 (trigger ``interlock`` or
         ``watchdog``) and links the pump action it follows through ``supersedes``."""
         self._require_host()
-        if not self.bridge.connected:
-            return False
         self._end_cycle(f"pump switched off ({trigger})", code=f"pump_off_{trigger}", waiting=True)
+        if not self.bridge.connected:  # no write, but no accepted run may switch the pump on
+            return False
         now = self.clock.now()
         pending = [item for item in self.ledger.unsettled() if item.channel is Channel.PUMP]
         record = ActionRecord(
