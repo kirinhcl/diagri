@@ -20,7 +20,8 @@ class PumpRun:
     why: tuple[str, str, dict[str, Any]] | None = None
     task: "asyncio.Task[ActionRecord] | None" = None
     caller_left: bool = False  # the caller was cancelled: nobody takes the run's result
-    over: asyncio.Event = field(default_factory=asyncio.Event)  # left the accepted runs
+    # left the accepted runs: set only through ``release``, which removes the run first
+    over: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 def release(runs: dict[str, PumpRun], run: PumpRun) -> None:

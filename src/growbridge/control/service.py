@@ -543,6 +543,7 @@ class ControlService(RequestChecks):
         also none still arming the edge. Cancelling the waiter leaves the runs alone."""
         while self._runs:
             await next(iter(self._runs.values())).over.wait()
+            await asyncio.sleep(0)  # a run left in _runs after its over never blocks the loop
 
     async def _send(self, record: ActionRecord) -> ActionRecord:
         update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
