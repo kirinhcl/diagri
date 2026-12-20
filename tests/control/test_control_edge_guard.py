@@ -300,6 +300,23 @@ async def test_a_second_irrigation_cannot_take_over_the_guard_of_the_first(edge)
     assert edge.calls == [("arm", "run-1"), ("pump", 1), ("pump", 0), ("disarm",)]
 
 
+async def test_a_pump_off_while_the_edge_arms_voids_the_run_and_disarms(edge):
+    right = edge.manual_right()
+    edge.session.arm_gate = asyncio.Event()
+    first = asyncio.create_task(edge.service.irrigate(edge.pump(right), PUMP_SECONDS))
+    await until(lambda: edge.calls == [("arm", "run-1")])
+
+    off = edge.pump(right, "off").model_copy(update={"level": 0})
+    assert (await edge.service.submit(off)).state is ActionState.CONFIRMED
+    edge.session.arm_gate.set()
+    record = await first
+
+    assert (record.state, record.error_code) == (ActionState.VOID, "void_cycle_ended")
+    assert record.error_params == {"end_code": "pump_off_command"}
+    assert edge.calls == [("arm", "run-1"), ("pump", 0), ("disarm",)]
+    assert edge.session.armed is None and edge.service.irrigating() is False
+
+
 async def test_a_session_lost_between_arm_and_start_refuses_the_run(edge):
     holding, release = asyncio.Event(), asyncio.Event()
 

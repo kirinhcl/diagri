@@ -41,7 +41,7 @@ from growbridge.control.ledger import (
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
-from growbridge.control.pump_run import PumpRun
+from growbridge.control.pump_run import PumpRun, void_update
 from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
@@ -490,16 +490,24 @@ class ControlService(RequestChecks):
             raise refusals.serve_stopping()
         right = self._authorize(request, starts_pump=True, planned=planned)
         self._check_cooldown()
-        await self.guard.arm(request.request_id, self.device_id)  # refused: no intent, no write
+        run = PumpRun(request.request_id)  # accepted now: a pump-off while arming ends it too
+        if self._runs.setdefault(request.request_id, run) is not run:
+            raise refusals.irrigation_running(self.device_id)
+        armed = False
         try:
+            await self.guard.arm(request.request_id, self.device_id)  # refused: no intent, no write
+            armed = True
             if self._stopping:  # the stop came while the edge was armed
                 raise refusals.serve_stopping()
             record = self._save(rights.intent(request, right, 1, self.clock.now()), fingerprint)
         except BaseException:
-            await self.guard.end(request.request_id, keep=False)
+            if self._runs.get(run.request_id) is run:
+                del self._runs[run.request_id]
+            if armed:
+                await self.guard.end(request.request_id, keep=False)
             raise
-        # the run goes on in its own task: a cancel of this caller never reaches its pump-off
-        run = self._runs[request.request_id] = PumpRun(request.request_id)
+        # the run goes on in its own task: a cancel of this caller never reaches its pump-off;
+        # one ended while the edge armed is voided there before its pump-on (_run_cycle)
         run.task = asyncio.create_task(
             self._run_cycle(record, request, seconds, planned, run),
             name=f"pump run {request.request_id}",
@@ -618,14 +626,7 @@ class ControlService(RequestChecks):
         current = self.receipt(record.request_id)
         if current is None or current.state is not ActionState.PENDING:  # voided already
             raise refusals.right_voided(record.right_number)
-        reason, code, _ = run.why or ("ended", "other", {})
-        update = {
-            "state": ActionState.VOID,
-            "error": f"ended before the pump was switched on: {reason}",
-            "error_code": "void_cycle_ended",
-            "error_params": {"end_code": code},
-        }
-        return self._save(record.model_copy(update=update))
+        return self._save(record.model_copy(update=void_update(run)))
 
     async def _run_cycle(
         self,
