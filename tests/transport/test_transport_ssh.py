@@ -477,6 +477,56 @@ async def test_an_arm_never_written_or_refused_is_not_armed(config, tmp_path):
     await transport.close()
 
 
+UNREADABLE = {
+    "garbled": b"{not json\n",
+    "non-utf-8": b'{"id": 2, "ok": true, "note": "\xff\xfe"}\n',
+    "over-limit": b"x" * (2**16 + 10) + b"\n",
+}
+
+
+class UnreadablePipe(ArmPipe):
+    """The edge takes the arm line; the server's reader then gets an unreadable line instead
+    of the answer."""
+
+    def write(self, data):
+        super().write(data)
+        if json.loads(data)["op"] == "arm":
+            self.process.stdout.feed_data(UNREADABLE[self.process.reply])
+
+
+@pytest.mark.parametrize("reply", sorted(UNREADABLE))
+async def test_a_written_arm_with_an_unreadable_reply_may_be_armed(config, tmp_path, reply):
+    process = ArmProcess(tmp_path, "lose")
+    process.reply = reply
+    process.stdin = UnreadablePipe(process)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+
+    assert await transport.arm(PUMP_OFF, "req-1") == remote_ble.MAY_BE_ARMED
+    assert not transport.connected
+    process.stdin.close()  # the session ends: the edge sends what it holds
+    await process.wait()
+    assert process.radio.commands == [PUMP_OFF]
+    await transport.close()
+
+
+@pytest.mark.parametrize("bad", ["unserialisable", "circular"])
+async def test_an_arm_that_cannot_be_serialised_is_not_armed(config, tmp_path, bad):
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    command = {"method": "setConfigField", "params": object()}
+    if bad == "circular":
+        command = dict(PUMP_OFF)
+        command["self"] = command
+
+    assert await transport.arm(command, "req-1") is False
+    process.stdin.close()
+    await process.wait()
+    assert process.radio.commands == [] and guard_events(tmp_path) == []
+    await transport.close()
+
+
 def test_the_may_be_armed_value_is_the_one_the_server_reads():
     from growbridge.ports import PUMP_OFF_MAY_BE_ARMED
 

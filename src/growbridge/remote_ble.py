@@ -146,7 +146,10 @@ class SSHTransport:
         try:
             if self.process is None or self.process.returncode is not None:
                 raise NotSent("Edge SSH process is unavailable")
-            data = json.dumps({"id": ident, "op": op, **fields}).encode() + b"\n"
+            try:
+                data = json.dumps({"id": ident, "op": op, **fields}).encode() + b"\n"
+            except (TypeError, ValueError) as error:
+                raise NotSent(f"Edge request could not be serialised: {error}") from error
             self.process.stdin.write(data)
             # not wait_for: on 3.11 it drops a stop that lands as a step ends, and the caller
             # runs on (a stopped pump run to its hold, a cancelled heartbeat on forever)
@@ -170,7 +173,11 @@ class SSHTransport:
                             future.set_result(message)
                         else:
                             future.set_exception(EdgeRefused(message.get("error", "Edge error")))
-        except (ValueError, OSError) as error:
+        except ValueError as error:
+            # A garbled, non-UTF-8 or over-long line: a request already written got no answer
+            # it can read, so callers see a lost answer, not a parsing error.
+            self._fail(ConnectionError(f"Edge sent an unreadable reply: {error}"))
+        except OSError as error:
             self._fail(error)
         finally:
             self.connected = False
@@ -215,7 +222,7 @@ class SSHTransport:
         """True once the edge holds ``command`` to send verbatim if this session ends; False
         when it does not (the request was never written, or the edge refused it);
         ``MAY_BE_ARMED`` when the request was written but no answer came back (a timeout, a
-        broken pipe, the session ending), so the edge may hold it."""
+        broken pipe, an unreadable reply, the session ending), so the edge may hold it."""
         if self.protocol < EDGE_PROTOCOL:
             return False  # an old edge treats unknown ops as errors and closes the radio
         try:
