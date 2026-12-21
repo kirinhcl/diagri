@@ -147,9 +147,11 @@ def _property(name: str, value: object) -> dict[str, Any]:
     return {"@type": "sc:PropertyValue", "name": name, "value": value}
 
 
-def _local_variable_ids(tables: Mapping[str, bytes]) -> list[str]:
+def _local_variable_ids(tables: Mapping[str, bytes], inputs: ExportInputs) -> list[str]:
+    """The exported variables that only this deployment's catalog defines. ``local`` in
+    variables.csv is computed from the same catalog, so the two always agree."""
     rows = csv.DictReader(io.StringIO(tables["variables.csv"].decode("utf-8"), newline=""))
-    return sorted(row["variable_id"] for row in rows if row["local"] == "true")
+    return sorted({row["variable_id"] for row in rows} & inputs.catalog.local_ids)
 
 
 def _properties(
@@ -165,7 +167,7 @@ def _properties(
         _property("current_catalog_digest", inputs.catalog.digest),
         _property(
             "local_variable_ids",
-            json.dumps(_local_variable_ids(tables), separators=(",", ":")),
+            json.dumps(_local_variable_ids(tables, inputs), separators=(",", ":")),
         ),
         _property("coverage", snapshot.coverage),
         _property("gaps", json.dumps(gaps, separators=(",", ":"))),
