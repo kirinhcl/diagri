@@ -11,7 +11,7 @@ from growbridge.archive.db import Database
 from growbridge.cli import main
 from growbridge.vocab import load_catalog, packaged_catalog, packaged_text
 from growbridge.vocab.catalog import CatalogError, Variable
-from growbridge.vocab.fold import FoldResult, fold_entries, lock_problems
+from growbridge.vocab.fold import FoldResult, fold_entries, lock_problems, write_folded
 from growbridge.vocab.proposals import CatalogProposals
 
 VOCAB = Path(growbridge.vocab.__file__).parent
@@ -258,6 +258,70 @@ def test_a_failed_temporary_write_leaves_both_files_unchanged(
     assert exit_info.value.code == 1
     assert "catalog fold refused: no space left" in capsys.readouterr().err
     assert snapshot(main_with.vocab) == before and leftovers(main_with.vocab) == []
+
+
+def test_an_unreadable_workflow_database_is_refused(main_with, capsys):
+    (main_with.data_dir / "workflow.sqlite3").write_bytes(b"not a database, " * 64)
+    before = snapshot(main_with.vocab)
+    with pytest.raises(SystemExit) as exit_info:
+        main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    captured = capsys.readouterr()
+    assert exit_info.value.code == 1 and captured.out == ""
+    assert captured.err.startswith("catalog fold refused: ")
+    assert snapshot(main_with.vocab) == before and leftovers(main_with.vocab) == []
+
+
+def failing_replace(monkeypatch, failures):
+    """os.replace in the fold module raises failures[n] on its n-th call (1-based)."""
+    import growbridge.vocab.fold as fold
+
+    real_replace, calls = fold.os.replace, []
+
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) in failures:
+            raise failures[len(calls)]
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fold.os, "replace", replace)
+
+
+def test_a_failed_restore_says_which_file_was_replaced(main_with, clock, capsys, monkeypatch):
+    confirm(main_with.data_dir, clock, SPAD)
+    before = snapshot(main_with.vocab)
+    failing_replace(monkeypatch, {2: OSError("disk full"), 3: OSError("still full")})
+    with pytest.raises(SystemExit) as exit_info:
+        main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 1 and err.startswith("catalog fold refused: ")
+    assert "catalog.toml was replaced" in err and "catalog.lock.json was not" in err
+    assert "out of step" in err and "still full" in err
+    after = snapshot(main_with.vocab)
+    assert after["catalog.lock.json"] == before["catalog.lock.json"]
+    assert after["catalog.toml"] != before["catalog.toml"]
+    assert leftovers(main_with.vocab) == []
+
+
+def test_a_failed_restore_is_chained_from_the_original_error(tmp_path, monkeypatch):
+    for name in NAMES:
+        shutil.copy(VOCAB / name, tmp_path / name)
+    original = OSError("disk full")
+    failing_replace(monkeypatch, {2: original, 3: OSError("still full")})
+    result = fold_entries(packaged_text(), LOCK, (SPAD,))
+    with pytest.raises(OSError, match="out of step") as raised:
+        write_folded(tmp_path / NAMES[0], tmp_path / NAMES[1], result)
+    assert raised.value.__cause__ is original
+
+
+def test_an_interrupt_between_the_replaces_restores_the_first_file(tmp_path, monkeypatch):
+    for name in NAMES:
+        shutil.copy(VOCAB / name, tmp_path / name)
+    before = snapshot(tmp_path)
+    failing_replace(monkeypatch, {2: KeyboardInterrupt()})
+    result = fold_entries(packaged_text(), LOCK, (SPAD,))
+    with pytest.raises(KeyboardInterrupt):
+        write_folded(tmp_path / NAMES[0], tmp_path / NAMES[1], result)
+    assert snapshot(tmp_path) == before and leftovers(tmp_path) == []
 
 
 def test_a_folded_factor_keeps_its_applies_and_digest():

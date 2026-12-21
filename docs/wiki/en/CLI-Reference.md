@@ -124,7 +124,7 @@ On success it exits 0 and prints the JSON summary. Any failure that is not one o
 | The configuration file already exists | `init` | traceback ending in `FileExistsError` | 1 |
 | The export cannot proceed | `export-dataset` | `export refused: <message>`, see [`export-dataset`](#export-dataset) | 1 |
 | `data_dir` has no `workflow.sqlite3` | `catalog fold` | `no workflow database at <path>` (nothing is created) | 1 |
-| The workflow database cannot be read, a catalog file cannot be read or written, or the folded result breaks a catalog or lock rule | `catalog fold` | `catalog fold refused: <reason>` (`catalog.toml` and `catalog.lock.json` both stay as they were) | 1 |
+| The workflow database cannot be read, a catalog file cannot be read or written, or the folded result breaks a catalog or lock rule | `catalog fold` | `catalog fold refused: <reason>` (`catalog.toml` and `catalog.lock.json` both stay as they were, unless putting a replaced `catalog.toml` back fails too: the reason then says which file was replaced and that the two are out of step) | 1 |
 | At least one entry was skipped | `catalog fold` | the `skipped:` lines; the other entries are folded | 1 |
 | Another daemon holds the lock on `data_dir` | `serve` | `A daemon already owns this data directory` | 2 |
 | A model-role token is shorter than 32 characters | `serve` in DiAGRI mode | `growbridge: the token of role '<role>' is shorter than 32 characters` | 1 |

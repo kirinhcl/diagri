@@ -124,7 +124,7 @@ growbridge [-h] [--version] [--config CONFIG]
 | 配置文件已经存在 | `init` | 以 `FileExistsError` 结尾的回溯 | 1 |
 | 导出无法进行 | `export-dataset` | `export refused: <message>`，见 [`export-dataset`](#export-dataset) | 1 |
 | `data_dir` 里没有 `workflow.sqlite3` | `catalog fold` | `no workflow database at <path>`（不创建任何东西） | 1 |
-| 工作流数据库读不了，目录文件读不了或写不了，或并入后的结果违反目录或锁的规则 | `catalog fold` | `catalog fold refused: <reason>`（`catalog.toml` 和 `catalog.lock.json` 都保持原样） | 1 |
+| 工作流数据库读不了，目录文件读不了或写不了，或并入后的结果违反目录或锁的规则 | `catalog fold` | `catalog fold refused: <reason>`（`catalog.toml` 和 `catalog.lock.json` 都保持原样；只有已替换的 `catalog.toml` 放回原样也失败时例外，这时原因里写明哪个文件已替换、两者对不上） | 1 |
 | 至少有一个条目被跳过 | `catalog fold` | `skipped:` 行；其余条目照常并入 | 1 |
 | 另一个守护进程持有 `data_dir` 上的锁 | `serve` | `A daemon already owns this data directory` | 2 |
 | 有模型角色令牌短于 32 个字符 | DiAGRI 模式下的 `serve` | `growbridge: the token of role '<role>' is shorter than 32 characters` | 1 |

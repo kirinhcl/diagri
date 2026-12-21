@@ -73,10 +73,27 @@ def _put(path: Path, data: bytes) -> None:
         temp.unlink(missing_ok=True)
 
 
+def _restore(replaced: Sequence[Path], kept: Sequence[Path], originals, error) -> None:
+    """Put the already replaced files back; if that fails, raise an OSError that names which
+    files were replaced and which were not, chained from the error that stopped the write."""
+    for path in replaced:
+        try:
+            _put(path, originals[path])
+        except OSError as restore_error:
+            done = ", ".join(p.name for p in replaced)
+            left = ", ".join(p.name for p in kept)
+            raise OSError(
+                f"{done} was replaced and {left} was not, so the two are out of step "
+                f"(putting {path.name} back failed: {restore_error}; the write failed: {error})"
+            ) from error
+
+
 def write_folded(toml_path: Path, lock_path: Path, result: FoldResult) -> None:
     """Write the folded catalog and its lock, both or neither. Both go to temporary files in
     their own directories first and replace the originals only when both are written; if the
-    second replace fails, the first file is put back. Raises OSError after cleaning up."""
+    second replace fails or is interrupted, the first file is put back. Raises OSError after
+    cleaning up; if putting the first file back fails too, the OSError says the two files are
+    out of step."""
     wanted = (
         (toml_path, result.toml_text.encode("utf-8")),
         (lock_path, lock_text(result.lock).encode("utf-8")),
@@ -91,9 +108,9 @@ def write_folded(toml_path: Path, lock_path: Path, result: FoldResult) -> None:
             for temp, path in temps:
                 os.replace(temp, path)
                 replaced.append(path)
-        except OSError:
-            for path in replaced:
-                _put(path, originals[path])
+        except BaseException as error:
+            kept = [path for _, path in temps if path not in replaced]
+            _restore(replaced, kept, originals, error)
             raise
     finally:
         for temp, _ in temps:
