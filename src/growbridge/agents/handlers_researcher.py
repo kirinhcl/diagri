@@ -39,6 +39,9 @@ MAX_LISTED_OUTSIDE = 20  # measurements left outside the window that inspect_sta
 MAX_SCRIPT_CHARS = 20_000
 MAX_TIMEOUT_SECONDS = 600.0
 MAX_OUTPUT = 2000
+# Output file names run_local_analysis lists; the rest are only counted, so a script that
+# writes thousands of files cannot flood the model's context.
+MAX_LISTED_FILES = 200
 ATTEMPT_ID = r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"  # used as a directory name: no separators
 
 
@@ -109,6 +112,7 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
     result = await asyncio.to_thread(
         deps.sandbox.run, script, snapshot_dir, out_dir, data.timeout_seconds
     )
+    files = sorted(p.name for p in out_dir.iterdir())
     return {
         "run_id": run_id,
         "label": "exploratory",
@@ -117,7 +121,9 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
         "stopped_by": result.stopped_by,  # the sandbox limit that stopped the script, if any
         "stdout": clip(result.stdout, MAX_OUTPUT),
         "stderr": clip(result.stderr, MAX_OUTPUT),
-        "files": sorted(p.name for p in out_dir.iterdir()),
+        "files": files[:MAX_LISTED_FILES],  # the first names in sorted order
+        "files_total": len(files),
+        "files_truncated": len(files) > MAX_LISTED_FILES,
     }
 
 
@@ -367,7 +373,9 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
             "in samples.jsonl, samples_untrusted.jsonl, actions.jsonl, measurements.jsonl, "
             "interventions.jsonl and frozen_periods.jsonl (and manual_tasks.jsonl and "
             "task_records.jsonl in a snapshot that records manual tasks). You get back stdout, "
-            "stderr and the names of the files written to sys.argv[2].",
+            "stderr and the names of the files written to sys.argv[2] in sorted order, at most "
+            f"{MAX_LISTED_FILES}; files_total counts them all and files_truncated says whether "
+            "the list was cut.",
             LocalAnalysisInput,
             lambda d: _local_analysis(deps, d),
             sandbox=True,
