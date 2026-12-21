@@ -233,3 +233,42 @@ async def test_a_job_of_the_tasks_project_is_read_through_the_real_service(env):
     )
 
     assert body["attempt_id"] == attempt_id and backend.calls == [("status", "job-1")]
+
+
+class ManyArtifactsCompute(ScopedCompute):
+    """Fetches return ``count`` artifacts, named in reverse order."""
+
+    def __init__(self, owners: dict[str, str], count: int):
+        super().__init__(owners)
+        self.count = count
+
+    async def fetch_compute_artifacts(self, attempt_id, submitter, out_dir):
+        return {f"f{n:05d}.txt": "sha" for n in reversed(range(self.count))}
+
+
+async def _fetch_body(env, count: int) -> dict:
+    own = env.task("researcher")
+    deps = env.make_deps(compute=ManyArtifactsCompute({"att-1": own.id}, count))
+    return _payload(
+        await env.invoke(
+            "researcher", "fetch_compute_artifacts", deps, task_id=own.id, attempt_id="att-1"
+        )
+    )
+
+
+async def test_fetched_artifacts_list_is_capped_and_says_it_was_cut(env):
+    from growbridge.agents.handlers_researcher import MAX_LISTED_FILES
+
+    total = MAX_LISTED_FILES + 5
+
+    body = await _fetch_body(env, total)
+
+    assert body["files"] == [f"f{n:05d}.txt" for n in range(MAX_LISTED_FILES)]
+    assert body["files_total"] == total and body["files_truncated"] is True
+
+
+async def test_a_few_fetched_artifacts_are_all_listed(env):
+    body = await _fetch_body(env, 3)
+
+    assert body["files"] == ["f00000.txt", "f00001.txt", "f00002.txt"]
+    assert body["files_total"] == 3 and body["files_truncated"] is False

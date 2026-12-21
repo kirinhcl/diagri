@@ -9,6 +9,7 @@ from the stage's run sheet, never from tool input, and leaves holdout outcomes o
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 
 from pydantic import Field
 
@@ -39,8 +40,8 @@ MAX_LISTED_OUTSIDE = 20  # measurements left outside the window that inspect_sta
 MAX_SCRIPT_CHARS = 20_000
 MAX_TIMEOUT_SECONDS = 600.0
 MAX_OUTPUT = 2000
-# Output file names run_local_analysis lists; the rest are only counted, so a script that
-# writes thousands of files cannot flood the model's context.
+# File names run_local_analysis and fetch_compute_artifacts list; the rest are only counted,
+# so a script or job that writes thousands of files cannot flood the model's context.
 MAX_LISTED_FILES = 200
 ATTEMPT_ID = r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$"  # used as a directory name: no separators
 
@@ -112,7 +113,6 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
     result = await asyncio.to_thread(
         deps.sandbox.run, script, snapshot_dir, out_dir, data.timeout_seconds
     )
-    files = sorted(p.name for p in out_dir.iterdir())
     return {
         "run_id": run_id,
         "label": "exploratory",
@@ -121,7 +121,15 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
         "stopped_by": result.stopped_by,  # the sandbox limit that stopped the script, if any
         "stdout": clip(result.stdout, MAX_OUTPUT),
         "stderr": clip(result.stderr, MAX_OUTPUT),
-        "files": files[:MAX_LISTED_FILES],  # the first names in sorted order
+        **_listed_files(p.name for p in out_dir.iterdir()),
+    }
+
+
+def _listed_files(names: Iterable[str]) -> dict:
+    """The first MAX_LISTED_FILES names in sorted order, with the total and whether it was cut."""
+    files = sorted(names)
+    return {
+        "files": files[:MAX_LISTED_FILES],
         "files_total": len(files),
         "files_truncated": len(files) > MAX_LISTED_FILES,
     }
@@ -331,7 +339,7 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
         out_dir = deps.work_root / "compute" / data.attempt_id
         out_dir.mkdir(parents=True, exist_ok=True)
         files = await resolve(compute.fetch_compute_artifacts(data.attempt_id, ROLE, out_dir))
-        return {"attempt_id": data.attempt_id, "files": sorted(files)}
+        return {"attempt_id": data.attempt_id, **_listed_files(files)}
 
     return [
         Tool(
@@ -399,7 +407,9 @@ def build_researcher_tools(deps: Deps) -> list[Tool]:
         Tool(
             "fetch_compute_artifacts",
             "Fetch and verify the outputs of a compute job. Pass the researcher task_id you are "
-            "working on; a job of another project is unknown.",
+            "working on; a job of another project is unknown. You get back the names of the "
+            f"fetched files in sorted order, at most {MAX_LISTED_FILES}; files_total counts "
+            "them all and files_truncated says whether the list was cut.",
             AttemptInput,
             fetch,
             writes=True,
