@@ -385,6 +385,154 @@ async def test_halt_fires_the_armed_command_before_the_radio_stops(config, tmp_p
     await transport.close()
 
 
+class ArmPipe(Pipe):
+    """The server's end of stdin: an arm line reaches the edge, then ``process.on_arm`` acts."""
+
+    def __init__(self, process):
+        super().__init__(process.edge_reader)
+        self.process = process
+
+    def write(self, data):
+        op, ident = json.loads(data)["op"], json.loads(data)["id"]
+        if op == "arm" and self.process.on_arm == "lose":
+            self.process.lost.add(ident)
+        if op == "arm" and self.process.on_arm == "refuse":
+            self.process.radio.connected = False  # the edge answers an error, stores nothing
+        super().write(data)
+        if op == "arm" and self.process.on_arm == "end":
+            self.process.end()
+
+
+class ArmProcess(Process):
+    """The edge takes the arm line, and its answer is lost ("lose"), or the server's reader ends
+    before it ("end"); or the edge refuses it ("refuse")."""
+
+    def __init__(self, root, on_arm):
+        self.on_arm, self.lost, self.ended = on_arm, set(), False
+        super().__init__(root)
+        self.stdin = ArmPipe(self)
+
+    def emit(self, item):
+        if not self.ended and item.get("id") not in self.lost:
+            super().emit(item)
+
+    def end(self):
+        if not self.ended:
+            self.ended = True
+            self.stdout.feed_eof()
+
+
+@pytest.mark.parametrize("on_arm", ["lose", "end"])
+async def test_a_written_arm_without_an_answer_may_be_armed(config, tmp_path, monkeypatch, on_arm):
+    monkeypatch.setattr(remote_ble, "RPC_SECONDS", 0.2)
+    process = ArmProcess(tmp_path, on_arm)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+
+    assert await transport.arm(PUMP_OFF, "req-1") == remote_ble.MAY_BE_ARMED
+    assert not transport.connected  # the session is over: the edge sends what it holds
+    await transport.close()
+    await process.wait()
+    assert process.radio.commands == [PUMP_OFF]
+    assert [(e["request_id"], e["sent"]) for e in guard_events(tmp_path)] == [("req-1", True)]
+
+
+async def test_an_arm_whose_pipe_breaks_after_the_write_may_be_armed(config, tmp_path):
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+
+    async def broken():
+        raise BrokenPipeError("the SSH pipe broke")
+
+    process.stdin.drain = broken  # the arm line is already with the edge
+    assert await transport.arm(PUMP_OFF, "req-1") == remote_ble.MAY_BE_ARMED
+    assert not transport.connected
+    process.stdin.close()
+    await process.wait()
+    assert process.radio.commands == [PUMP_OFF]
+    await transport.close()
+
+
+async def test_an_arm_never_written_or_refused_is_not_armed(config, tmp_path):
+    process = ArmProcess(tmp_path, "refuse")
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    assert await transport.arm(PUMP_OFF, "req-1") is False  # ok: false from the edge
+    await transport.close()
+    await process.wait()
+    assert process.radio.commands == [] and guard_events(tmp_path) == []
+
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    transport.connected = False  # the write path is closed
+    assert await transport.arm(PUMP_OFF, "req-2") is False
+    transport.connected, process.returncode = True, 1  # the process is gone
+    assert await transport.arm(PUMP_OFF, "req-3") is False
+    process.returncode = None
+    process.stdin.close()
+    await process.wait()
+    assert guard_events(tmp_path) == []  # nothing reached the edge to send
+    await transport.close()
+
+
+UNREADABLE = {
+    "garbled": b"{not json\n",
+    "non-utf-8": b'{"id": 2, "ok": true, "note": "\xff\xfe"}\n',
+    "over-limit": b"x" * (2**16 + 10) + b"\n",
+}
+
+
+class UnreadablePipe(ArmPipe):
+    """The edge takes the arm line; the server's reader then gets an unreadable line instead
+    of the answer."""
+
+    def write(self, data):
+        super().write(data)
+        if json.loads(data)["op"] == "arm":
+            self.process.stdout.feed_data(UNREADABLE[self.process.reply])
+
+
+@pytest.mark.parametrize("reply", sorted(UNREADABLE))
+async def test_a_written_arm_with_an_unreadable_reply_may_be_armed(config, tmp_path, reply):
+    process = ArmProcess(tmp_path, "lose")
+    process.reply = reply
+    process.stdin = UnreadablePipe(process)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+
+    assert await transport.arm(PUMP_OFF, "req-1") == remote_ble.MAY_BE_ARMED
+    assert not transport.connected
+    process.stdin.close()  # the session ends: the edge sends what it holds
+    await process.wait()
+    assert process.radio.commands == [PUMP_OFF]
+    await transport.close()
+
+
+@pytest.mark.parametrize("bad", ["unserialisable", "circular"])
+async def test_an_arm_that_cannot_be_serialised_is_not_armed(config, tmp_path, bad):
+    process = Process(tmp_path)
+    transport = SSHTransport(config, spawn=spawner(process))
+    await transport.connect(lambda data: None)
+    command = {"method": "setConfigField", "params": object()}
+    if bad == "circular":
+        command = dict(PUMP_OFF)
+        command["self"] = command
+
+    assert await transport.arm(command, "req-1") is False
+    process.stdin.close()
+    await process.wait()
+    assert process.radio.commands == [] and guard_events(tmp_path) == []
+    await transport.close()
+
+
+def test_the_may_be_armed_value_is_the_one_the_server_reads():
+    from growbridge.ports import PUMP_OFF_MAY_BE_ARMED
+
+    assert remote_ble.MAY_BE_ARMED == PUMP_OFF_MAY_BE_ARMED
+
+
 async def test_failed_pump_off_is_still_recorded(tmp_path):
     class DeadRadio(Radio):
         async def send(self, command):
