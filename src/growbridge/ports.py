@@ -290,8 +290,9 @@ class WriteTransport(Protocol):
     async def arm(self, command: dict[str, Any], request_id: str) -> bool | str:
         """Hand the edge a complete pump-off to send verbatim if the session ends.
         True: stored. False: not stored (old edge, closed link, never written, refused by the
-        edge). ``PUMP_OFF_MAY_BE_ARMED``: written, but no answer came back (a timeout, a broken
-        pipe, the session ending), so the edge may hold it. Local transports return True."""
+        edge). ``PUMP_OFF_MAY_BE_ARMED``: written, but no readable answer came back (a timeout,
+        a broken pipe, an unreadable reply, the session ending), so the edge may hold it. Local
+        transports return True."""
         ...
 
     async def disarm(self) -> bool:
