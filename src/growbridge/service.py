@@ -7,6 +7,7 @@ import time
 import uuid
 
 from .archive.clock import SystemClock
+from .ports import PUMP_OFF_MAY_BE_ARMED
 from .protocol import Decoder, ProtocolError, public_data
 from .store import Store
 from .transport import make_transport
@@ -224,7 +225,9 @@ class Bridge:
 
     async def arm_pump_off(self, request_id):
         """Hand the edge the pump-off that ends a run (the command a pump-off write sends), to
-        send by itself if its session ends. True only once this session holds it."""
+        send by itself if its session ends. True only once this session holds it;
+        ``PUMP_OFF_MAY_BE_ARMED`` when the transport wrote the request but no answer came back,
+        so the edge may hold it; False when it does not."""
         transport = self.transport
         if not self.connected or not self.identity or self.decoder.version != 1:
             return False
@@ -235,6 +238,9 @@ class Bridge:
         except (BridgeError, ConnectionError, OSError, TimeoutError, KeyError, TypeError) as error:
             log.warning("Edge pump-off not armed for %s: %s", request_id, error)
             return False
+        if stored == PUMP_OFF_MAY_BE_ARMED:
+            log.warning("Edge pump-off for %s may be armed: its answer never came", request_id)
+            return PUMP_OFF_MAY_BE_ARMED
         return stored is True and self.transport is transport
 
     async def disarm_pump_off(self):

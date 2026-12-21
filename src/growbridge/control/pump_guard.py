@@ -23,6 +23,7 @@ from typing import Any
 from growbridge.archive.clock import Clock
 from growbridge.control import refusals
 from growbridge.control.ledger import Ledger
+from growbridge.ports import PUMP_OFF_MAY_BE_ARMED
 from growbridge.service import Bridge
 
 log = logging.getLogger(__name__)
@@ -42,8 +43,10 @@ class PumpGuard:
 
     async def arm(self, request_id: str, device_id: str) -> None:
         """Arm the edge for run ``request_id``; raises ``irrigation_running`` while another run
-        holds the guard and ``edge_guard_unavailable`` when the edge did not take it. Nothing to
-        do for a transport that owns its radio."""
+        holds the guard and ``edge_guard_unavailable`` when the edge did not take it. An arm
+        whose answer was lost, or that was cancelled, keeps the pump-off the edge may hold on
+        record (never held by the run) for the next confirmed pump-off or run end to drop.
+        Nothing to do for a transport that owns its radio."""
         transport = self._bridge.transport
         if transport is None or not transport.guard_required:
             return
@@ -51,8 +54,10 @@ class PumpGuard:
             raise refusals.irrigation_running(device_id)
         self._run, armed = request_id, False
         try:
-            armed = await self._bridge.arm_pump_off(request_id) is True
-            armed = armed and self._bridge.transport is transport
+            result = await self._bridge.arm_pump_off(request_id)
+            if result == PUMP_OFF_MAY_BE_ARMED:  # its answer was lost: the edge may hold it,
+                self._armed = (transport, request_id)  # so it stays known like a cancelled arm
+            armed = result is True and self._bridge.transport is transport
         except Exception:
             log.exception("arming the edge's pump-off for %s failed", request_id)
         except BaseException:  # cancelled: the edge may hold it, so it stays known and is
@@ -67,12 +72,14 @@ class PumpGuard:
 
     def holds(self, request_id: str) -> bool:
         """Whether run ``request_id`` may switch the pump on: its pump-off lives on the session
-        the bridge uses now (always, for a transport that owns its radio)."""
+        the bridge uses now (always, for a transport that owns its radio). A pump-off kept from
+        an arm that was refused or cancelled is never held: that run does not hold the guard."""
         transport = self._bridge.transport
         if transport is not None and not transport.guard_required:
             return True
         armed = self._armed
-        return armed is not None and armed[0] is transport and armed[1] == request_id
+        held = armed is not None and armed[0] is transport and armed[1] == request_id
+        return held and self._run == request_id
 
     async def end(self, request_id: str, keep: bool) -> None:
         """Run ``request_id`` is over: drop its pump-off, or ``keep`` it while the pump is not
