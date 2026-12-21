@@ -1,10 +1,15 @@
 """Fold confirmed local catalog entries into the packaged catalog.toml and its lock file."""
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import stat
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from growbridge.vocab.catalog import Catalog, CatalogError, Variable, load_catalog
@@ -41,6 +46,76 @@ def lock_problems(catalog: Catalog, lock: Mapping[str, Any]) -> tuple[str, ...]:
 def lock_text(lock: Mapping[str, Any]) -> str:
     """The lock file as committed: two-space indent, trailing newline."""
     return json.dumps(lock, indent=2, ensure_ascii=False) + "\n"
+
+
+def _temporary(path: Path, data: bytes) -> Path:
+    """Write data to a new file beside path, flushed to disk, with path's permissions."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.exists():
+            os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    return temp
+
+
+def _put(path: Path, data: bytes) -> None:
+    temp = _temporary(path, data)
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _restore(replaced: Sequence[Path], kept: Sequence[Path], originals, error) -> None:
+    """Put the already replaced files back; if that fails, raise an OSError that names which
+    files were replaced and which were not, chained from the error that stopped the write."""
+    for path in replaced:
+        try:
+            _put(path, originals[path])
+        except OSError as restore_error:
+            done = ", ".join(p.name for p in replaced)
+            left = ", ".join(p.name for p in kept)
+            raise OSError(
+                f"{done} was replaced and {left} was not, so the two are out of step "
+                f"(putting {path.name} back failed: {restore_error}; the write failed: {error})"
+            ) from error
+
+
+def write_folded(toml_path: Path, lock_path: Path, result: FoldResult) -> None:
+    """Write the folded catalog and its lock, both or neither. Both go to temporary files in
+    their own directories first and replace the originals only when both are written; if the
+    second replace fails or is interrupted, the first file is put back. Raises OSError after
+    cleaning up; if putting the first file back fails too, the OSError says the two files are
+    out of step."""
+    wanted = (
+        (toml_path, result.toml_text.encode("utf-8")),
+        (lock_path, lock_text(result.lock).encode("utf-8")),
+    )
+    originals = {path: path.read_bytes() for path, _ in wanted}
+    temps: list[tuple[Path, Path]] = []
+    try:
+        for path, data in wanted:
+            temps.append((_temporary(path, data), path))
+        replaced: list[Path] = []
+        try:
+            for temp, path in temps:
+                os.replace(temp, path)
+                replaced.append(path)
+        except BaseException as error:
+            kept = [path for _, path in temps if path not in replaced]
+            _restore(replaced, kept, originals, error)
+            raise
+    finally:
+        for temp, _ in temps:
+            with contextlib.suppress(OSError):
+                temp.unlink(missing_ok=True)
 
 
 def _string(value: str) -> str:

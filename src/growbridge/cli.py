@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 import threading
 from collections.abc import Awaitable, Callable, Mapping
@@ -333,36 +334,36 @@ FOLD_REMINDER = (
 def _catalog_fold(settings, vocab_dir: Path) -> int:
     from .archive.db import Database
     from .vocab.catalog import CatalogError
-    from .vocab.fold import fold_entries, lock_text
+    from .vocab.fold import fold_entries, write_folded
     from .vocab.proposals import read_confirmed_entries
 
     path = Path(settings.data_dir) / "workflow.sqlite3"
     if not path.is_file():
         print(f"no workflow database at {path}", file=sys.stderr)
         return 1
-    db = Database(path)
-    try:
-        entries = read_confirmed_entries(db)
-    finally:
-        db.close()
     toml_path, lock_path = vocab_dir / "catalog.toml", vocab_dir / "catalog.lock.json"
     try:
+        db = Database(path)
+        try:
+            entries = read_confirmed_entries(db)
+        finally:
+            db.close()
         result = fold_entries(
             toml_path.read_text(encoding="utf-8"),
             json.loads(lock_path.read_text(encoding="utf-8")),
             entries,
         )
-    except (OSError, ValueError, CatalogError) as error:
+        if result.folded:
+            write_folded(toml_path, lock_path, result)
+    except (OSError, ValueError, CatalogError, sqlite3.Error) as error:
         print(f"catalog fold refused: {error}", file=sys.stderr)
         return 1
-    if result.folded:
-        toml_path.write_text(result.toml_text, encoding="utf-8")
-        lock_path.write_text(lock_text(result.lock), encoding="utf-8")
     for variable_id in result.folded:
         print(f"folded: {variable_id}")
     for conflict in result.skipped:
         print(f"skipped: {conflict.variable_id} ({conflict.clash}) {conflict.detail}")
-    print(FOLD_REMINDER)
+    if result.folded:
+        print(FOLD_REMINDER)
     return 1 if result.skipped else 0
 
 

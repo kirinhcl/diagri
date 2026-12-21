@@ -345,7 +345,38 @@ async def test_local_analysis_runs_only_through_the_sandbox_and_is_exploratory(e
     assert snapshot_dir == env.archive.root / "snapshots" / snapshot_id
     assert script.read_text() == "print(1)" and script.is_relative_to(env.work_root)
     assert body["files"] == ["result.txt"]
+    assert body["files_total"] == 1 and body["files_truncated"] is False
     assert body["stopped_by"] is None
+
+
+async def test_local_analysis_caps_the_files_list_and_says_it_cut_it(env):
+    from growbridge.agents.handlers_researcher import MAX_LISTED_FILES
+
+    task = env.task("researcher")
+    snapshot_id = _experiment(env, 1, 5.0)
+    total = MAX_LISTED_FILES + 5
+
+    class ManyFilesSandbox:
+        def run(self, script, snapshot_dir, out_dir, timeout):
+            for n in reversed(range(total)):
+                (out_dir / f"f{n:05d}.txt").write_text("x")
+            return SandboxResult(0, "", "", False)
+
+    deps = env.make_deps(sandbox=ManyFilesSandbox())
+
+    body = _payload(
+        await env.invoke(
+            "researcher",
+            "run_local_analysis",
+            deps,
+            task_id=task.id,
+            snapshot_id=snapshot_id,
+            script="print(1)",
+        )
+    )
+
+    assert body["files"] == [f"f{n:05d}.txt" for n in range(MAX_LISTED_FILES)]
+    assert body["files_total"] == total and body["files_truncated"] is True
 
 
 async def test_local_analysis_names_the_limit_that_stopped_the_script(env):

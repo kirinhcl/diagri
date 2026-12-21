@@ -70,7 +70,7 @@ The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/rol
 | --- | --- |
 | `inspect_stage_data` | Read-only summary of a started stage's data over the freeze window: coverage, gaps, trusted and untrusted samples, channel ranges, measurements per metric (held-out ones only counted), the measurements left outside the window (ones timed before the stage started belong to an earlier stage and are only counted, as `measurements_before_stage`), existing snapshots. Lets the researcher check the data before freezing. |
 | `freeze_dataset` | Freezes a stage's data into a verified snapshot. If the snapshot is complete, moves the round from `data_verification` to `analysis`. |
-| `run_local_analysis` | Runs a script on a snapshot in the sandbox. The result is always labelled exploratory. |
+| `run_local_analysis` | Runs a script on a snapshot in the sandbox. The result is always labelled exploratory. It lists the names of at most 200 output files, the first in sorted order; `files_total` counts them all and `files_truncated` says whether the list was cut. |
 | `submit_compute_job`, `fetch_compute_artifacts` | Submit a job from a registered template and fetch its outputs. Return `unavailable` unless the compute service is configured; inputs must be verified snapshots of the task's own project. |
 | `publish_research_report` | Writes the report. The label and the numbers are computed from the frozen data. It compares the device levels recorded in each snapshot with the round's allocated treatment: a round that never ran at its level counts as a protocol deviation and is named in the limitations. A final report moves the round from `analysis` to `delivered`. |
 
