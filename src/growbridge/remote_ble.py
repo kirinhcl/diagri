@@ -67,6 +67,22 @@ def edge_features(reply):
     return protocol, tuple(fired), total
 
 
+def _parse_reply(line):
+    """One edge line as ``(message, packet)``: a packet event gives its bytes, anything else
+    the answer object. A line the server cannot read raises ValueError, whatever is wrong."""
+    message = json.loads(line)
+    if not isinstance(message, dict):
+        raise ValueError(f"expected a JSON object, got {type(message).__name__}")
+    if message.get("event") == "packet":
+        data = message.get("data")
+        if not isinstance(data, str):
+            raise ValueError("packet event without hex data")
+        return message, bytes.fromhex(data)
+    if isinstance(message.get("id"), (list, dict)):
+        raise ValueError("reply id is not a scalar")
+    return message, None
+
+
 class SSHTransport:
     # The radio sits behind a link that can drop mid-run, so a pump run needs an armed pump-off.
     guard_required = True
@@ -163,9 +179,9 @@ class SSHTransport:
     async def _read(self, callback):
         try:
             while line := await self.process.stdout.readline():
-                message = json.loads(line)
-                if message.get("event") == "packet":
-                    callback(bytes.fromhex(message["data"]))
+                message, packet = _parse_reply(line)
+                if packet is not None:
+                    callback(packet)
                 else:
                     future = self.pending.get(message.get("id"))
                     if future is not None and not future.done():
@@ -174,8 +190,9 @@ class SSHTransport:
                         else:
                             future.set_exception(EdgeRefused(message.get("error", "Edge error")))
         except ValueError as error:
-            # A garbled, non-UTF-8 or over-long line: a request already written got no answer
-            # it can read, so callers see a lost answer, not a parsing error.
+            # A garbled, non-UTF-8, over-long or malformed line: a request already written got
+            # no answer it can read, so callers see a lost answer, not a parsing error.
+            log.warning("Edge sent an unreadable reply; ending the session: %s", error)
             self._fail(ConnectionError(f"Edge sent an unreadable reply: {error}"))
         except OSError as error:
             self._fail(error)

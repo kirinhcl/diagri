@@ -481,6 +481,14 @@ UNREADABLE = {
     "garbled": b"{not json\n",
     "non-utf-8": b'{"id": 2, "ok": true, "note": "\xff\xfe"}\n',
     "over-limit": b"x" * (2**16 + 10) + b"\n",
+    # valid JSON, but not a reply the server can read
+    "number": b"42\n",
+    "list": b"[1]\n",
+    "string": b'"x"\n',
+    "null": b"null\n",
+    "packet-without-data": b'{"event": "packet"}\n',
+    "packet-with-number-data": b'{"event": "packet", "data": 42}\n',
+    "unhashable-id": b'{"id": [2], "ok": true}\n',
 }
 
 
@@ -495,7 +503,8 @@ class UnreadablePipe(ArmPipe):
 
 
 @pytest.mark.parametrize("reply", sorted(UNREADABLE))
-async def test_a_written_arm_with_an_unreadable_reply_may_be_armed(config, tmp_path, reply):
+async def test_a_written_arm_with_an_unreadable_reply_may_be_armed(config, tmp_path, caplog, reply):
+    caplog.set_level("WARNING", logger="growbridge.remote_ble")
     process = ArmProcess(tmp_path, "lose")
     process.reply = reply
     process.stdin = UnreadablePipe(process)
@@ -504,6 +513,13 @@ async def test_a_written_arm_with_an_unreadable_reply_may_be_armed(config, tmp_p
 
     assert await transport.arm(PUMP_OFF, "req-1") == remote_ble.MAY_BE_ARMED
     assert not transport.connected
+    # the reader ended on its own path, not on an exception nobody retrieves
+    await asyncio.wait_for(asyncio.shield(transport.reader_task), 1)
+    assert transport.reader_task.exception() is None
+    messages = [r.getMessage() for r in caplog.records]
+    # the pending arm got the unreadable-reply error, not "connection ended"
+    assert any("ConnectionError: Edge sent an unreadable reply" in m for m in messages)
+    assert sum(m.startswith("Edge sent an unreadable reply") for m in messages) == 1
     process.stdin.close()  # the session ends: the edge sends what it holds
     await process.wait()
     assert process.radio.commands == [PUMP_OFF]
