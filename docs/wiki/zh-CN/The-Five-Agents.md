@@ -70,7 +70,7 @@
 | --- | --- |
 | `inspect_stage_data` | 只读，按冻结时间窗汇总一个已启动阶段的数据：覆盖率、缺口、可信和不可信样本、各通道取值范围、各指标的人工测量（留出批次只给条数）、落在窗口之外的测量（时间早于阶段开始的属于更早的阶段，只计数，即 `measurements_before_stage`）、已有快照。研究 Agent 用它在冻结前检查数据。 |
 | `freeze_dataset` | 把一个阶段的数据冻结成校验过的快照。快照完整时，把轮次从 `data_verification` 推进到 `analysis`。 |
-| `run_local_analysis` | 在沙箱里对快照运行脚本。结果一律标为探索性。 |
+| `run_local_analysis` | 在沙箱里对快照运行脚本。结果一律标为探索性。输出文件名最多列出 200 个，按排序取前面的；`files_total` 给出文件总数，`files_truncated` 说明列表是否被截断。 |
 | `submit_compute_job`、`fetch_compute_artifacts` | 按登记的模板提交作业、取回产物。没有配置计算服务时返回 `unavailable`；输入必须是任务所属项目的、已通过校验的快照。 |
 | `publish_research_report` | 写出报告。结论等级和数值都由冻结的数据算出。它会把每个快照里设备记录的档位和本轮分配的处理比对：从没达到分配档位的轮次按方案偏离计算，并写进报告的局限。报告为终稿时，把轮次从 `analysis` 推进到 `delivered`。 |
 
