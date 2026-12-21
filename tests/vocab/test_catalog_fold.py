@@ -165,6 +165,101 @@ def test_the_cli_exits_one_without_creating_a_missing_workflow_database(main_wit
     assert str(path) in capsys.readouterr().err and not path.exists()
 
 
+NAMES = ("catalog.toml", "catalog.lock.json")
+SPAD_B = SPAD.model_copy(update={"id": "a_leaf_spad", "label_en": "Leaf SPAD B"})
+
+
+def snapshot(vocab):
+    return {n: (vocab / n).read_bytes() for n in NAMES}
+
+
+def leftovers(vocab):
+    return sorted(p.name for p in vocab.iterdir() if p.name not in NAMES)
+
+
+def test_a_mixed_fold_folds_only_the_new_entries(main_with, clock, capsys):
+    confirm(main_with.data_dir, clock, SPAD)
+    main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    capsys.readouterr()
+    confirm(main_with.data_dir, clock, SPAD_B)
+    main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["folded: a_leaf_spad", FINAL_LINE]
+    catalog = load_catalog((main_with.vocab / "catalog.toml").read_text())
+    assert catalog.version == packaged_catalog().version + 2
+    assert catalog.get("leaf_spad") == SPAD and catalog.get("a_leaf_spad") == SPAD_B
+
+
+def test_a_second_run_folds_nothing_and_prints_no_reminder(main_with, clock, capsys):
+    confirm(main_with.data_dir, clock, SPAD)
+    main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    before = snapshot(main_with.vocab)
+    capsys.readouterr()
+    main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+    assert snapshot(main_with.vocab) == before and leftovers(main_with.vocab) == []
+
+
+def test_the_written_lock_is_sorted_and_matches_the_written_catalog(main_with, clock):
+    confirm(main_with.data_dir, clock, SPAD, SPAD_B)
+    main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    text = (main_with.vocab / "catalog.toml").read_text()
+    lock = json.loads((main_with.vocab / "catalog.lock.json").read_text())
+    assert list(lock["entries"]) == sorted(lock["entries"])
+    assert text.index('id = "leaf_spad"') < text.index('id = "a_leaf_spad"')
+    assert lock_problems(load_catalog(text), lock) == ()
+
+
+@pytest.mark.parametrize("failing_call", [1, 2])
+def test_a_failed_write_leaves_both_files_unchanged(
+    main_with, clock, capsys, monkeypatch, failing_call
+):
+    import growbridge.vocab.fold as fold
+
+    confirm(main_with.data_dir, clock, SPAD)
+    before = snapshot(main_with.vocab)
+    real_replace, calls = fold.os.replace, []
+
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) == failing_call:
+            raise OSError("disk full")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fold.os, "replace", replace)
+    with pytest.raises(SystemExit) as exit_info:
+        main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    captured = capsys.readouterr()
+    assert exit_info.value.code == 1
+    assert "catalog fold refused: " in captured.err and "disk full" in captured.err
+    assert FINAL_LINE not in captured.out and "folded:" not in captured.out
+    assert snapshot(main_with.vocab) == before and leftovers(main_with.vocab) == []
+
+
+def test_a_failed_temporary_write_leaves_both_files_unchanged(
+    main_with, clock, capsys, monkeypatch
+):
+    import growbridge.vocab.fold as fold
+
+    confirm(main_with.data_dir, clock, SPAD)
+    before = snapshot(main_with.vocab)
+    real_fsync, calls = fold.os.fsync, []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) == 2:
+            raise OSError("no space left")
+        real_fsync(fd)
+
+    monkeypatch.setattr(fold.os, "fsync", fsync)
+    with pytest.raises(SystemExit) as exit_info:
+        main_with("catalog", "fold", "--vocab-dir", str(main_with.vocab))
+    assert exit_info.value.code == 1
+    assert "catalog fold refused: no space left" in capsys.readouterr().err
+    assert snapshot(main_with.vocab) == before and leftovers(main_with.vocab) == []
+
+
 def test_a_folded_factor_keeps_its_applies_and_digest():
     entry = photoperiod_catalog().get("photoperiod")
     result = fold_entries(packaged_text(), LOCK, (entry,))
