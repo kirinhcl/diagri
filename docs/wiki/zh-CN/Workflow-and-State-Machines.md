@@ -221,7 +221,7 @@ stateDiagram-v2
 
 运行时每次 tick 都会对每个处于 `recovery_check` 的阶段做这个尝试（[`runtime.py`](../../../src/growbridge/runtime.py) 的 `_follow_up`）。进程重启时还在待审的阶段也在其中，尽管它从未启动过、不算当前阶段。
 
-退出后去哪里，取决于原来的状态：`running` 或 `paused` 变成 `paused`；`manual` 保持 `manual`，并拿到新的人工写入权；`pending_review` 仍是 `pending_review`。阶段不会直接回到 `running`：重启之后，或读回和边缘设备都确认已关泵的 `pump_off_unconfirmed` 恢复之后，它可以自己恢复（见“自动恢复”），其他情况下续跑必须由人确认。从备份恢复仍然是回到 `pending_review`。如果这期间恢复编号变过，要先重新批准安全配置，然后阶段回到 `pending_review` 重新审批。
+退出后去哪里，取决于原来的状态：`running` 或 `paused` 变成 `paused`；`manual` 保持 `manual`，并拿到新的人工写入权；`pending_review` 仍是 `pending_review`。阶段不会直接回到 `running`：重启之后，或读回和边缘设备都确认已关泵的 `pump_off_unconfirmed` 恢复之后，它可以自己恢复（见“自动恢复”），其他情况下续跑必须由人确认。从备份恢复仍然是回到 `pending_review`。如果这期间恢复编号变过，要先重新批准安全配置，然后阶段回到 `pending_review` 重新审批。这次退回同时清除 `end_pending`：下一次启动是新的一次运行，有新的开始时间和完整的时长。退出到 `paused` 或 `manual` 的阶段保留 `end_pending`，重新运行后执行完结束动作。
 
 ## 代码与附录 B 的差异
 

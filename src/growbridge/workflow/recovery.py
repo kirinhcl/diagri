@@ -183,6 +183,7 @@ class StageRecovery:
             safety = self.control.safety()
             if safety is None or safety.approved_by is None:
                 return None  # the safety config has to be confirmed again first
+            updates["end_pending"] = False  # the next start is a new run, not yet at its end
             return Plan(
                 S.PENDING_REVIEW,
                 "recovery_exit",
