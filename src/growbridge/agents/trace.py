@@ -24,6 +24,7 @@ from typing import Any
 from growbridge.agents.llm import ModelClient, ModelReply
 from growbridge.agents.tools import ToolOutcome, Toolset
 from growbridge.archive.clock import Clock
+from growbridge.archive.ids import json_lines
 from growbridge.archive.models import Model
 
 log = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ def _assemble(run: dict[str, Any], rest: Sequence[dict[str, Any]]) -> Trace:
 
 
 def read_trace(path: Path) -> Trace:
-    texts = Path(path).read_text(encoding="utf-8").splitlines()
+    texts = json_lines(Path(path).read_text(encoding="utf-8"))
     if not texts:
         raise TraceFormatError("trace file is empty")
     run = _parse_line(1, texts[0])

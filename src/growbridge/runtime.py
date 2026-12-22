@@ -524,8 +524,9 @@ class Runtime:
     def _report_text(self, stage: StageRuntime, day: date) -> str:
         zone = self.settings.report_timezone
         start, end = day_bounds(day, zone)
-        samples = self.archive.samples(stage.experiment_id, start, end)
         gap = stage.run_sheet.sampling.max_gap_seconds
+        # from one gap earlier: the last reading before midnight still holds when the day begins
+        samples = self.archive.samples(stage.experiment_id, start - gap, end)
         metrics = compute_daily_metrics(samples, day, zone, gap, {})
         actions = self.archive.actions(stage.experiment_id)
         protective = tuple(

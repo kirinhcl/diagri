@@ -18,6 +18,13 @@ def canonical_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def json_lines(text: str) -> list[str]:
+    """The lines of JSON-lines text, ended by a newline only. ``str.splitlines`` also splits at
+    U+2028, U+2029 and U+0085, which JSON text may hold unescaped, and would cut a record."""
+    lines = text.split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
 def content_digest(obj: Any) -> str:
     return hashlib.sha256(canonical_json(obj).encode()).hexdigest()
 
