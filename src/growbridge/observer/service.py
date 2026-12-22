@@ -55,12 +55,12 @@ class Observer:
         self.states: dict[str, RuleState] = {}
 
     def _queue_open_alerts(self) -> None:
-        """Queue every open alert on every channel. The outbox is idempotent per event id and
-        channel, so this also repairs an alert whose notification was lost to a crash."""
+        """Queue every open alert on every channel. The outbox takes an event once per channel and
+        severity reached, so this announces an alert that got worse, and also repairs an alert
+        whose notification was lost to a crash."""
         for alert in self.book.open():
-            text = f"[{alert.severity}] {alert.message}"
             for channel in self.notify_channels:
-                self.outbox.queue_notification(alert.event_id, channel, text)
+                self.outbox.queue_alert(alert.event_id, channel, alert.severity, alert.message)
 
     async def _pause(self, rule: AlertRule, alert: Alert) -> None:
         stage = self.stages.active_stage()
