@@ -66,7 +66,7 @@ The channels are in [`observer/channels.py`](../../../src/growbridge/observer/ch
 What the channels do:
 
 - Telegram posts to the registered chat ids and has no code that reads incoming messages. Email uses STARTTLS and logs in only when `GROWBRIDGE_SMTP_USER` is set. The sender address is `GROWBRIDGE_SMTP_FROM`, or the user, or `growbridge@localhost`.
-- Two kinds of message are sent: each alert, once, as `[severity] message`, and each daily report as its full text. Resolving an alert sends nothing.
+- Two kinds of message are sent: each alert as `[severity] message`, and each daily report as its full text. An alert is sent once, and once more each time it reaches a higher severity than was sent before (for example from `warning` to `critical`). Raising it again at the same or a lower severity sends nothing, also when it swings up and down, and neither does resolving it. If the milder message has not been delivered yet, the worse one replaces it and is tried from the start. An alert raised again after it was resolved is a new alert.
 - A channel reports `accepted`, `unknown` or `failed`. Anything not accepted is tried again after 30 seconds, then with a doubling delay up to 30 minutes, for at most 20 attempts in all ([`observer/outbox.py`](../../../src/growbridge/observer/outbox.py)). These numbers are constants in the code, not configuration. An `unknown` result can therefore give you the same message twice.
 
 There is no command that sends a test message. To check delivery, read `GET /wb/alerts`: the alert `run_health` names `oldest_undelivered_alert` when a notification on a configured channel has stayed undelivered for 900 seconds. Alerts themselves can always be read there, with or without a channel.

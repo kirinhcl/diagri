@@ -1,11 +1,11 @@
 """Durable notification outbox (architecture doc section 8.3).
 
-A notification is one row per (event id, channel). Delivery records what the channel said:
-``accepted``, ``unknown`` (it may or may not have arrived) or ``failed``. Anything not accepted is
-retried with exponential backoff up to a cap and an attempt limit, so an ``unknown`` outcome can
-produce a duplicate message; that is the accepted cost of never losing an alert. A send that does
-not answer within ``SEND_LIMIT_SECONDS`` is ``unknown`` too, so one silent channel cannot hold up
-the notifications queued behind it.
+A notification is one row per (event id, channel); an alert that gets worse takes over its row and
+is sent again. Delivery records what the channel said: ``accepted``, ``unknown`` (it may or may not
+have arrived) or ``failed``. Anything not accepted is retried with exponential backoff up to a cap
+and an attempt limit, so an ``unknown`` outcome can produce a duplicate message; that is the
+accepted cost of never losing an alert. A send that does not answer within ``SEND_LIMIT_SECONDS``
+is ``unknown`` too, so one silent channel cannot hold up the notifications queued behind it.
 """
 
 import asyncio
@@ -14,6 +14,7 @@ from collections.abc import Collection, Mapping
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
+from growbridge.observer.alerts import SEVERITY_ORDER, Severity
 from growbridge.observer.channels import NotifyChannel
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,15 @@ STEPS = (
     "id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL, channel TEXT NOT NULL, "
     "outcome TEXT NOT NULL, at REAL NOT NULL)",
 )
+
+
+def _queued_severity(text: str | None) -> Severity | None:
+    """The severity an alert text opens with. It is read from the text because every alert is
+    queued as ``[severity] message``, also by the runtime and in rows of earlier versions."""
+    for severity in SEVERITY_ORDER:
+        if text is not None and text.startswith(f"[{severity}] "):
+            return severity
+    return None
 
 
 class Outbox:
@@ -59,6 +69,34 @@ class Outbox:
         )
         return cursor.rowcount == 1
 
+    def queue_alert(self, event_id: str, channel: str, severity: Severity, message: str) -> bool:
+        """Queue an alert, and again each time it is worse than the severity last queued for it;
+        ``False`` when nothing was queued. The worse message takes the place of the earlier one,
+        so an undelivered milder text is never sent after it, and it gets all its attempts."""
+        text = f"[{severity}] {message}"
+        now = self.clock.now()
+        with self.db.transaction():
+            if self.queue_notification(event_id, channel, text):
+                return True
+            queued = _queued_severity(self._text(event_id, channel))
+            if queued is None or SEVERITY_ORDER.index(severity) <= SEVERITY_ORDER.index(queued):
+                return False
+            # nothing accepted yet: keep the age, so a channel that is down is still noticed
+            self.db.execute(
+                "UPDATE observer_outbox SET text = ?, attempts = 0, next_at = ?, "
+                "created_at = CASE status WHEN 'accepted' THEN ? ELSE created_at END, "
+                "status = 'pending' WHERE event_id = ? AND channel = ?",
+                (text, now, now, event_id, channel),
+            )
+        return True
+
+    def _text(self, event_id: str, channel: str) -> str | None:
+        row = self.db.one(
+            "SELECT text FROM observer_outbox WHERE event_id = ? AND channel = ?",
+            (event_id, channel),
+        )
+        return row["text"] if row else None
+
     def _due(self, channels: Mapping[str, NotifyChannel]) -> list[tuple[str, str, str, int]]:
         rows = self.db.query(
             "SELECT event_id, channel, text, attempts FROM observer_outbox "
@@ -72,14 +110,16 @@ class Outbox:
             if r["channel"] in channels
         ]
 
-    def _record(self, event_id: str, channel: str, attempts: int, outcome: str) -> None:
+    def _record(self, event_id: str, channel: str, text: str, attempts: int, outcome: str) -> None:
+        """Keep the outcome of sending ``text``. A worse message queued while the send was under
+        way has taken its place and stays pending: that outcome is not its own."""
         now = self.clock.now()
         delay = min(self.cap_seconds, self.base_seconds * 2 ** min(attempts, MAX_BACKOFF_EXPONENT))
         with self.db.transaction():
             self.db.execute(
                 "UPDATE observer_outbox SET status = ?, attempts = ?, next_at = ? "
-                "WHERE event_id = ? AND channel = ?",
-                (outcome, attempts + 1, now + delay, event_id, channel),
+                "WHERE event_id = ? AND channel = ? AND text = ?",
+                (outcome, attempts + 1, now + delay, event_id, channel, text),
             )
             self.db.execute(
                 "INSERT INTO observer_deliveries(event_id, channel, outcome, at) "
@@ -91,6 +131,8 @@ class Outbox:
         """Try every due notification once; returns how many were accepted."""
         accepted = 0
         for event_id, name, text, attempts in self._due(channels):
+            if self._text(event_id, name) != text:
+                continue  # replaced by a worse message during an earlier send: next time
             try:
                 # not wait_for: on 3.11 it drops a cancel of the job that meets a finished send
                 async with asyncio.timeout(SEND_LIMIT_SECONDS):
@@ -99,7 +141,7 @@ class Outbox:
                 # it may have been sent before the error; log the type only, never the text
                 log.warning("channel %s raised %s; outcome unknown", name, type(error).__name__)
                 outcome = "unknown"
-            self._record(event_id, name, attempts, outcome)
+            self._record(event_id, name, text, attempts, outcome)
             accepted += outcome == "accepted"
         return accepted
 
