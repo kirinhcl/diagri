@@ -68,6 +68,13 @@ def test_data_types():
     assert types["sensor_readings.csv", "stuck"] == "Boolean"
 
 
+def test_actions_describe_one_row_per_request():
+    actions = table("actions.csv")
+    assert "one row per request" in actions.description
+    (state,) = (c for c in actions.columns if c.name == "state")
+    assert "when the snapshot was frozen" in state.description
+
+
 def test_unknown_table_is_a_key_error():
     with pytest.raises(KeyError):
         table("nope.csv")

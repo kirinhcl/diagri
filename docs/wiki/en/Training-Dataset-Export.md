@@ -114,6 +114,8 @@ A measurement is refused (the whole export is refused) when its name is not in t
 
 `actions.csv`: `request_id`, `channel`, `outlet` (the power outlet a switch request turned on or off, its `planned_level` 1 for on and 0 for off; empty for every other request), `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes` and `operator`. The `trigger` is cleaned: see [Free text](#free-text-and-names).
 
+The archive and the snapshot's `actions.jsonl` keep one record for every state change of a request; `actions.csv` has one row per request, taken whole from the record archived last, whatever the clock said. A field that record leaves empty is empty in the row, even when an earlier record had a value. `state` is therefore the last state the request had reached when the snapshot was frozen: normally the final one, but `pending` or `maybe_sent` for a request that was still open at that moment.
+
 `interventions.csv`: `id`, `time`, `stage_id`, `kind`, `detail` (what the system recorded, as JSON with sorted keys) and `operator`.
 
 ### `withheld.csv`
@@ -160,8 +162,8 @@ The metadata follows Croissant 1.1 and conforms to `http://mlcommons.org/croissa
 | `withheld_at_export` | Measurements left out now by the holdout registry. |
 | `superseded_records` | Measurements replaced by a correction in the snapshot. |
 | `corrected_after_freeze` | Snapshot measurements corrected after the freeze; the export has the value as frozen. |
-| `notes_dropped` | Operator notes cut from triggers. |
-| `other_triggers` | Triggers exported as `other`. |
+| `notes_dropped` | Requests whose trigger had an operator note cut off. |
+| `other_triggers` | Requests whose trigger is exported as `other`. |
 | `unplaced_measurements` | Measurements whose position matched no unit. |
 
 ## Crop species

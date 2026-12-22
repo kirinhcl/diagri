@@ -117,9 +117,15 @@ def withheld_rows(holdouts: Sequence[Holdout], catalog: Catalog) -> tuple[dict, 
 
 
 def action_rows(actions: Sequence[ActionRecord], pseudonym: Pseudonymizer) -> ActionRows:
+    """One row per request, taken whole from its last record; ``actions`` is in archive order.
+
+    The archive appends a full record at every state change. The last one appended counts, never
+    the one with the latest time: the clock can be set back between two states.
+    """
+    latest = {action.request_id: action for action in actions}
     rows: list[dict] = []
     notes = other = 0
-    for action in actions:
+    for action in latest.values():
         trigger = clean_trigger(action.trigger)
         notes += trigger.note_dropped
         other += trigger.other
