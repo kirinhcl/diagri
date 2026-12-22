@@ -91,7 +91,13 @@ def _environment(metrics: DailyMetrics) -> list[str]:
         suffix = f", out of range {outside / 60:.1f} min" if outside is not None else ""
         lines.append(f"- {key}: mean {mean:.2f}{suffix}")
     if metrics.dli is not None:
-        lines.append(f"- DLI: {metrics.dli:.2f} mol/m2/d")
+        share = f"{metrics.dli_coverage * 100:.1f}%"
+        partial = (
+            f" (partial sum: PPFD measured for {share} of the day, the rest is not counted)"
+            if share != "100.0%"
+            else ""
+        )
+        lines.append(f"- DLI: {metrics.dli:.2f} mol/m2/d{partial}")
     return lines
 
 

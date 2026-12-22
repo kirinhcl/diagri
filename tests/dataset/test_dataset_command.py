@@ -19,6 +19,7 @@ from dataset_support import (
 
 from growbridge.archive import snapshot as snap
 from growbridge.archive.db import Database
+from growbridge.archive.models import ActionState
 from growbridge.archive.store import Archive
 from growbridge.cli import main
 from growbridge.dataset import command
@@ -176,6 +177,54 @@ def test_one_person_keeps_one_pseudonym_across_snapshots(world, tmp_path):
     # Bo Chen recorded m-tent-2 and, after the first freeze, its correction
     tent = first[("measurements.csv", "m-tent-2")]
     assert later[("measurements.csv", "m-tent-2-late-fix")] == tent
+
+
+def test_each_request_is_one_row_with_its_state_at_the_freeze(world, tmp_path):
+    """Archive to CSV: the archive keeps a record per state change, the table a row per request."""
+    from dataset_support import _action
+
+    def freeze():
+        return snap.freeze(
+            world.archive,
+            EXPERIMENT,
+            world.clock,
+            START,
+            START + WINDOW,
+            60,
+            90,
+            declared=PROTOCOL.variables,
+            catalog=CURRENT_CATALOG,
+        )
+
+    def exported(snapshot_id, name):
+        summary = export_dataset(world.data_dir, snapshot_id, tmp_path / name, *ARGS)
+        rows = rows_of(tmp_path / name, "actions.csv")
+        assert summary.rows["actions.csv"] == len(rows) == len({r["request_id"] for r in rows})
+        assert [r["created_at"] for r in rows] == sorted(r["created_at"] for r in rows)
+        return {r["request_id"]: r for r in rows}
+
+    # created inside the window, sent and confirmed after its end
+    unsent = {"sent_at": None, "confirmed_at": None, "confirmed_level": None}
+    created = _action("req-late", WINDOW - 1, "manual", state=ActionState.PENDING, **unsent)
+    sending = {"state": ActionState.MAYBE_SENT, "sent_at": START + WINDOW + 5}
+    sent = created.model_copy(update=sending)
+    done = {
+        "state": ActionState.CONFIRMED,
+        "confirmed_at": START + WINDOW + 6,
+        "confirmed_level": 40,
+    }
+    world.archive.append_action(created)
+    world.archive.append_action(sent)
+    early = freeze()
+    world.archive.append_action(sent.model_copy(update=done))
+    late = freeze()
+
+    before, after = exported(early.id, "early"), exported(late.id, "late")
+    assert before["req-late"]["state"] == "maybe_sent"
+    assert before["req-late"]["sent_at"] and not before["req-late"]["confirmed_at"]
+    assert after["req-late"]["state"] == "confirmed"
+    assert after["req-late"]["confirmed_level"] == "40"
+    assert before.keys() == after.keys()
 
 
 def test_export_writes_nothing_but_the_key(world, tmp_path):
