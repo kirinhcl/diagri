@@ -57,6 +57,7 @@ class Outbox:
         self.base_seconds = base_seconds
         self.cap_seconds = cap_seconds
         self.max_attempts = max_attempts
+        self._unreadable: set[tuple[str, str]] = set()  # (event id, channel) already warned about
         db.migrate(NAMESPACE, STEPS)
 
     def queue_notification(self, event_id: str, channel: str, text: str) -> bool:
@@ -79,7 +80,10 @@ class Outbox:
             if self.queue_notification(event_id, channel, text):
                 return True
             queued = _queued_severity(self._text(event_id, channel))
-            if queued is None or SEVERITY_ORDER.index(severity) <= SEVERITY_ORDER.index(queued):
+            if queued is None:
+                self._warn_unreadable(event_id, channel)
+                return False
+            if SEVERITY_ORDER.index(severity) <= SEVERITY_ORDER.index(queued):
                 return False
             # nothing accepted yet: keep the age, so a channel that is down is still noticed
             self.db.execute(
@@ -89,6 +93,19 @@ class Outbox:
                 (text, now, now, event_id, channel),
             )
         return True
+
+    def _warn_unreadable(self, event_id: str, channel: str) -> None:
+        """Once per event and channel until a restart: the tick asks again for every open alert.
+        The text itself is never logged."""
+        if (event_id, channel) in self._unreadable:
+            return
+        self._unreadable.add((event_id, channel))
+        log.warning(
+            "the text queued for alert %s on channel %s does not open with a severity; "
+            "the alert is not sent again if it gets worse",
+            event_id,
+            channel,
+        )
 
     def _text(self, event_id: str, channel: str) -> str | None:
         row = self.db.one(

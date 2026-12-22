@@ -444,11 +444,9 @@ class Runtime:
         return self._safely(lambda: self.book.resolve(kind, key, scope))
 
     def _announce(self, alert: Alert) -> None:
-        if alert.count != 1:
-            return
-        text = f"[{alert.severity}] {alert.message}"
+        """At every raise: a rise may be over before the tick; the outbox drops the repeats."""
         for channel in self.observer.notify_channels:
-            self.outbox.queue_notification(alert.event_id, channel, text)
+            self.outbox.queue_alert(alert.event_id, channel, alert.severity, alert.message)
 
     # --- the steps -----------------------------------------------------------------------------
 
