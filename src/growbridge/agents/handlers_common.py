@@ -26,6 +26,7 @@ from growbridge.planning.treatment import check_treatment
 from growbridge.planning.validate import validate_run_sheet
 from growbridge.ports import Actor, Denied, Finding
 from growbridge.research.holdout import refuse_holdout_rows
+from growbridge.workflow import denials
 from growbridge.workflow.states import RoundState, StageState
 
 MAX_ITEMS = 20
@@ -146,7 +147,7 @@ def clip(text: str, limit: int = MAX_TEXT) -> str:
 
 
 def require_round(deps: Deps, round_id: str, expected: RoundState, project_id: str) -> None:
-    """The round must belong to the project and be in the expected state.
+    """The round must belong to the project, be in the expected state and have no live stage.
 
     Checked before anything is created, so a refusal leaves no orphan snapshot or report.
     """
@@ -165,6 +166,8 @@ def require_round(deps: Deps, round_id: str, expected: RoundState, project_id: s
             reason="round_wrong_phase",
             params={"round_id": round_id, "state": state.value, "needed_state": expected.value},
         )
+    if live := deps.workflow.store.live_in_round(round_id):
+        raise denials.round_stage_live(live)
 
 
 def experiment_project(deps: Deps, experiment_id: str) -> str | None:
