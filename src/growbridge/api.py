@@ -7,6 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from inspect import signature
 from pathlib import Path
 from typing import Annotated
 
@@ -24,8 +25,11 @@ from .httperror import CodedHTTPError
 from .jsonsafe import json_safe
 from .service import Bridge, BridgeError, PumpOffUnconfirmed
 from .workbench.auth import allowed_origins, trusted_hosts
+from .workbench.common import SecretBody
 
 UNPROCESSABLE = 422
+# The hosts every server answers for; the registered entry addresses join them in create_app.
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
 # A BridgeError subclass with a meaning of its own: (coarse code, reason). Any other BridgeError
 # answers 409 with code and reason null.
 BRIDGE_ERROR_CODES = {PumpOffUnconfirmed: ("interlock", "pump_unconfirmed")}
@@ -49,8 +53,16 @@ class Pump(Operation):
     seconds: float = Field(gt=0, le=60)
 
 
-class BrowserCode(BaseModel):
+class BrowserCode(SecretBody):
     code: str = Field(min_length=20, max_length=100)
+
+
+def takes_secret(endpoint: Callable | None) -> bool:
+    """Whether a route's body is a ``SecretBody``; an unknown route counts as one."""
+    if endpoint is None:
+        return True
+    kinds = [parameter.annotation for parameter in signature(endpoint).parameters.values()]
+    return any(isinstance(kind, type) and issubclass(kind, SecretBody) for kind in kinds)
 
 
 def create_app(
@@ -70,7 +82,7 @@ def create_app(
     bridge = bridge or Bridge(settings)
     sessions = BrowserSessions()
     allowed = {settings.url, f"http://localhost:{settings.port}"}
-    hosts = ["localhost", "127.0.0.1", "testserver"]
+    hosts = list(LOCAL_HOSTS)
     if settings.auto_research:
         allowed |= allowed_origins(settings)
         hosts += trusted_hosts(settings)
@@ -93,7 +105,10 @@ def create_app(
 
     async def bearer(authorization: Annotated[str | None, Header()] = None):
         expected = f"Bearer {settings.token}"
-        if authorization is None or not hmac.compare_digest(authorization, expected):
+        # As bytes: compare_digest raises on a text that is not ASCII, and a header may be one.
+        if authorization is None or not hmac.compare_digest(
+            authorization.encode(), expected.encode()
+        ):
             raise CodedHTTPError(
                 401, "Authentication required", code="session", reason="not_signed_in"
             )
@@ -220,8 +235,13 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def unprocessable(request, error: RequestValidationError):
         """FastAPI's own 422 body, except that a NaN or an infinity the request carried is
-        echoed as text: JSON cannot hold it, and the answer would otherwise fail with 500."""
-        detail = json_safe(jsonable_encoder(error.errors()))
+        echoed as text: JSON cannot hold it, and the answer would otherwise fail with 500.
+        A route that takes a secret answers without ``input``, whichever field is wrong: the
+        error about one field can carry the whole body. ``msg`` and ``ctx`` name only the rule."""
+        problems = error.errors()
+        if takes_secret(request.scope.get("endpoint")):
+            problems = [{k: v for k, v in item.items() if k != "input"} for item in problems]
+        detail = json_safe(jsonable_encoder(problems))
         return JSONResponse(status_code=UNPROCESSABLE, content={"detail": detail})
 
     @api.get("/health")
