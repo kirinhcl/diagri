@@ -4,7 +4,7 @@ import { ApiError } from "../api.js";
 import { belowMinimum, minimumOf } from "../capabilities.js";
 import { labelOr } from "../i18n.js";
 import { claimIntent, intentKey, settleIntent, settleOnFinal } from "../intents.js";
-import { answerLost, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
+import { answerLost, newRequestId, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
 import { approveBody, availableActions, heldByEntry, sheetCheck } from "../stage-rules.js";
 import { confirmAction } from "../ui/dialog.js";
 import { h } from "../ui/dom.js";
@@ -14,6 +14,7 @@ import { confirmOrCancel, errorLines, formControls, simpleForm } from "../ui/for
 import { messageParts, messageView } from "../messages.js";
 import { displayName } from "../ui/names.js";
 import { formatDuration, levelText, shortDigest } from "../format.js";
+import { pumpOffLines } from "./greenhouse-devices.js";
 import { differenceText } from "./stage-diff.js";
 import { runSheetForm } from "./run-sheet-form.js";
 import { irrigationPrompt } from "./stage-tasks.js";
@@ -352,27 +353,27 @@ function levelField(ctx, rangeNow, minimumNow) {
   return { name: "level", label: ctx.t("stage.manual.level"), type: "number", step: 1, required: true, parse };
 }
 
-// Switching the pump off asks first; the write's own receipt line and one refresh say the rest.
-function pumpOffButton(env) {
-  const { ctx, stage } = env;
+// Switching the pump off, in every state and without a takeover. It asks first; what came of it goes
+// to the log, which outlives a redraw of the controls. Every press is a new request, never the id of
+// one whose answer was lost: that id would only fetch the earlier result and switch nothing off.
+function pumpOffGroup(env) {
+  const { ctx } = env;
   const label = ctx.t("stage.manual.pumpOff");
-  const box = errorBox();
   const button = h("button", { class: "button button-quiet", attrs: { type: "button" }, text: label });
   button.addEventListener("click", async () => {
-    box.hidden = true;
     const ask = { title: ctx.t("stage.manual.pumpOff.title"), lines: [ctx.t("stage.manual.pumpOff.line")], confirmLabel: label };
     if (!(await confirmAction(ctx.t, ask))) return;
     button.disabled = true;
     try {
-      const body = { stage_id: stage.stage_id, level: 0, note: "" };
-      await deviceWrite(env, { action: "manual:pump", channel: "pump", path: "/manual/pump", body, heading: manualHeading(ctx, "pump", 0), label });
-    } catch (error) {
-      await refused(env, box, error);
+      const sent = ctx.api.post("/pump/off", { request_id: newRequestId() }, { action: label });
+      const outcome = await sent.then((record) => ({ record }), (error) => ({ error }));
+      env.log.add(manualHeading(ctx, "pump", 0), pumpOffLines(ctx, outcome));
+      await env.onChanged();
     } finally {
       button.disabled = false;
     }
   });
-  return h("div", { class: "action" }, button, box);
+  return group("pump_off", label, note(ctx.t("stage.pumpOff.note")), h("div", { class: "action" }, button));
 }
 
 export function manualGroup(env) {
@@ -413,7 +414,7 @@ export function manualGroup(env) {
     hint.hidden = !range;
   };
   inputNamed(form, "channel").addEventListener("change", follow);
-  return group("manual", title, note(ctx.t("stage.manual.ranges")), form, hint, pumpOffButton(env));
+  return group("manual", title, note(ctx.t("stage.manual.ranges")), form, hint);
 }
 
 // Off the on-site entry the button stays visible but disabled, with the reason beside it.
@@ -499,16 +500,17 @@ const BUILDERS = {
   irrigation: (env) => irrigationGroup(env, true),
   handback: handbackGroup,
   onsite_check: onsiteGroup,
+  pump_off: pumpOffGroup,
 };
 
 // env = { ctx, stage, review (null when unread), roundId, log, onChanged }
 export function actionsView(env) {
   const { ctx, stage } = env;
   const entry = ctx.me && ctx.me.entry;
-  const offered = availableActions(stage.state, entry).map((action) => BUILDERS[action](env));
+  const actions = availableActions(stage.state, entry);
   const held = heldByEntry(stage.state, entry).map(() => irrigationGroup(env, false));
-  if (!offered.length && !held.length) return note(ctx.t("stage.noControls"));
-  return h("div", { class: "stage-actions" }, offered, held);
+  const none = actions.every((action) => action === "pump_off") && !held.length ? note(ctx.t("stage.noControls")) : null;
+  return h("div", { class: "stage-actions" }, none, actions.map((action) => BUILDERS[action](env)), held);
 }
 
 // --- what came of the operator's writes: kept while the controls above are redrawn --------------

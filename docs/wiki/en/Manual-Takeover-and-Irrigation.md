@@ -69,6 +69,8 @@ You should get the action record. Look at `state`:
 
 Sending the same `request_id` with the same body again returns the first record and writes nothing. `GET /wb/receipts/REQUEST_ID` returns the record at any time. Manual writes work on both entries.
 
+Switching the pump off needs no takeover. The stage page has the button "Switch the pump off" in every state of the stage, also in `recovery_check` and once the stage has ended or was stopped. It asks you to confirm, changes nothing about the stage, and writes what came of it under "Results of your actions". Every press is a new `POST /wb/pump/off`, also after no answer came.
+
 ## 4. Irrigate
 
 Irrigation is for operators only and is offered on the LAN entry only. It is the only path that switches the pump on: the executor never does, and `POST /wb/manual/pump` accepts level 0 only. The system also uses it for a planned irrigation marked `automatic` (see below).

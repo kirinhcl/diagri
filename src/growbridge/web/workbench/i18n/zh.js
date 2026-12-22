@@ -413,6 +413,7 @@ export default {
   "stage.manual.pumpOff": "关闭水泵",
   "stage.manual.pumpOff.title": "关闭水泵？",
   "stage.manual.pumpOff.line": "水泵会立即停止，正在进行的浇水也会停下。",
+  "stage.pumpOff.note": "阶段处于任何状态都可以用，不需要接管，也不改变阶段的状态。",
   "stage.irrigation.max": "最多 {max} 秒。",
   "stage.irrigation": "浇水",
   "stage.irrigation.seconds": "秒数",

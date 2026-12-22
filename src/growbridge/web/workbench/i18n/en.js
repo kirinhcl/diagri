@@ -415,6 +415,7 @@ export default {
   "stage.manual.pumpOff": "Switch the pump off",
   "stage.manual.pumpOff.title": "Switch the pump off?",
   "stage.manual.pumpOff.line": "The pump stops now, including a watering that is running.",
+  "stage.pumpOff.note": "Works in every state of the stage and needs no takeover. It does not change the stage.",
   "stage.irrigation.max": "At most {max} seconds.",
   "stage.irrigation": "Irrigation",
   "stage.irrigation.seconds": "Seconds",

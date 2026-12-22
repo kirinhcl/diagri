@@ -6,6 +6,9 @@
   that has finished starting. The greenhouse's holder and administrators may use it, and it never
   asks for the password. The panel always shows the button, says what came of each press and keeps
   that line when it is refreshed.
+- The stage page has "Switch the pump off" in every state of the stage, also in the recovery check
+  and after the stage has ended. Before, it was there only during a takeover. It asks first, and
+  the result is listed under "Results of your actions".
 - The same pump-off is available as `POST /wb/pump/off`. It changes no stage and records the name of
   the operator.
 - An operator's pump-off that was sent but not confirmed is no longer left unattended: it now sets
