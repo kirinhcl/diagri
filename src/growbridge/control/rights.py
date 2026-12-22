@@ -15,7 +15,7 @@ from growbridge.archive.models import (
     check_level,
 )
 from growbridge.control.outlet_roles import outlet_roles, switchable
-from growbridge.ports import ActionRequest, Capabilities, Denied, RightScope
+from growbridge.ports import ActionRequest, Capabilities, Denied, PumpOffRequest, RightScope
 
 LISTED_LEVEL_KINDS = (RightKind.CARE, RightKind.PROTECTION)
 ORDINARY_KINDS = (RightKind.STAGE, RightKind.MANUAL, RightKind.TEST, RightKind.HAND)
@@ -212,6 +212,32 @@ def persons_pump_off_record(record: ActionRecord) -> bool:
     off = record.channel is Channel.PUMP and record.planned_level == 0 and record.outlet is None
     under_a_right = record.right_kind in (RightKind.MANUAL, RightKind.HAND)
     return off and (under_a_right or (record.right_number == 0 and bool(record.operator)))
+
+
+def check_pump_off_operator(request: PumpOffRequest) -> None:
+    if not request.operator.strip():
+        raise Denied(
+            "not_operator", "a pump-off needs an identified operator", reason="not_operator"
+        )
+
+
+def pump_off_intent(request: PumpOffRequest, supersedes: str | None, now: float) -> ActionRecord:
+    """The ledger entry of an operator's pump-off, before it is sent: always the pump, always
+    off, under no write right (number 0), with the operator's name."""
+    return ActionRecord(
+        request_id=request.request_id,
+        state=ActionState.PENDING,
+        channel=Channel.PUMP,
+        planned_level=0,
+        right_number=0,
+        right_kind=RightKind.PROTECTION,
+        trigger=request.trigger,
+        created_at=now,
+        operator=request.operator,
+        experiment_id=request.experiment_id,
+        stage_id=request.stage_id,
+        supersedes=supersedes,
+    )
 
 
 def intent(

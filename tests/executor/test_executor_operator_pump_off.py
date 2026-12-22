@@ -1,10 +1,14 @@
 """After a person's pump-off that is not confirmed, the executor repeats the pump-off until its own
 is confirmed, with or without a stage (design 2026-12-22-operator-pump-off-always)."""
 
+import asyncio
+
 import pytest
+from executor_helpers import STAGE
 
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.ports import ActionRequest, RightScope
+from growbridge.workflow.operator_pump_off import OperatorPumpOff
 
 
 async def by_hand(rig, request_id: str) -> ActionRecord:
@@ -21,7 +25,13 @@ async def by_hand(rig, request_id: str) -> ActionRecord:
     return await rig.control.submit(request)
 
 
-PRESSES = pytest.mark.parametrize("press", [by_hand])
+async def by_button(rig, request_id: str) -> ActionRecord:
+    """The operator's pump-off, which needs no write right."""
+    off = OperatorPumpOff(rig.control, rig.svc.store, rig.clock, "SIMULATED", None, None)
+    return await off.press(request_id, rig.op)
+
+
+PRESSES = pytest.mark.parametrize("press", [by_hand, by_button])
 
 
 def executors(rig) -> list[bool]:
@@ -88,3 +98,71 @@ async def test_the_interlock_stays_while_the_old_path_is_not_confirmed_stopped(r
     assert executors(rig) == [True]
     assert rig.control.interlocked()
     assert [record.request_id for record in rig.control.unsettled_actions()] == ["off"]
+
+
+async def test_without_a_link_it_waits_and_goes_on_once_connected(rig):
+    await failed_press(rig, by_button)
+    rig.sim.fail_off = False
+    rig.sim.drop(refuse_connect=True)
+    await rig.tick()
+    assert executors(rig) == [] and rig.control.interlocked()
+
+    rig.sim.restore()
+    async with asyncio.timeout(10):
+        while not (rig.control.connected() and rig.control.pump_reading().mono):
+            await asyncio.sleep(0.01)
+    await rig.tick()
+
+    assert executors(rig) == [True] and not rig.control.interlocked()
+
+
+# --- a running stage -----------------------------------------------------------------------------
+
+
+async def test_a_confirmed_press_leaves_the_stage_running(rig):
+    await rig.start()
+    await second(rig)
+    pump_on(rig)
+
+    record = await by_button(rig, "off")
+    await second(rig)
+
+    assert record.state is ActionState.CONFIRMED and record.stage_id == STAGE
+    assert rig.state() == "running" and executors(rig) == []
+
+
+async def test_a_failed_press_the_executor_makes_good_leaves_the_schedule_running(rig):
+    await rig.start()
+    await second(rig)
+    right = rig.svc.stage(STAGE).right_number
+    await failed_press(rig, by_button)
+    assert rig.state() == "running"  # the press alone moves no stage
+    rig.sim.fail_off = False
+
+    await second(rig)
+    assert executors(rig) == [True] and not rig.control.interlocked()
+    assert rig.state() == "running" and rig.svc.stage(STAGE).right_number == right
+    rig.sim.external_change("device", "light", mLevel=5)
+    await second(rig)  # the schedule is looked after again: the change on the panel is seen
+
+    assert rig.state() == "paused"
+
+
+async def test_when_the_executors_fails_too_the_stage_goes_to_recovery_check(rig):
+    await rig.start()
+    await second(rig)
+    await failed_press(rig, by_button)
+
+    await second(rig)
+    assert executors(rig) == [False] and rig.state() == "recovery_check"
+    pump_on(rig)
+    rig.sim.fail_off = False
+    record = await by_button(rig, "off-2")  # a person can still switch it off here
+    assert record.state is ActionState.CONFIRMED and record.stage_id == STAGE
+    assert rig.state() == "recovery_check" and rig.control.interlocked()
+    assert (await rig.svc.try_exit_recovery(STAGE)).state.value == "recovery_check"
+
+    await second(rig)
+    assert executors(rig) == [False, True] and not rig.control.interlocked()
+    assert (await rig.svc.try_exit_recovery(STAGE)).state.value == "paused"  # a person resumes it
+    assert not rig.svc.pump_off_cleared({"at": rig.clock.now()})

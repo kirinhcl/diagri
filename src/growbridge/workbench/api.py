@@ -71,6 +71,7 @@ from growbridge.workflow.device_test import DeviceTests
 from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
+from growbridge.workflow.operator_pump_off import OperatorPumpOff
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.tasks import TaskBoard
@@ -264,8 +265,10 @@ class Workbench:
         self._session_routes()
         self._stage_routes()
         self._intervention_routes()
+        local = str(settings.device)
+        pump_off = OperatorPumpOff(control, workflow.store, self.clock, local, access, hand)
         writes = (self.router, self.operator, self.on_site, workflow, control)
-        add_device_write_routes(*writes, access)
+        add_device_write_routes(*writes, access, pump_off)
         self._record_routes()
         self._read_routes()
         reads = (self.router, self.operator, workflow, archive, control, self.clock)
@@ -314,7 +317,9 @@ class Workbench:
         if tasks is not None and budget is not None:
             add_model_task_routes(self.router, self.fresh, tasks, budget, access)
         if access is not None and locks is not None:
-            devices = None if hand is None else DeviceParts(self.on_site, hand, control, settings)
+            devices = None
+            if hand is not None:
+                devices = DeviceParts(self.on_site, hand, control, settings, pump_off)
             add_greenhouse_routes(
                 self.router, self.operator, self.fresh, locks, access, self.device_tests, devices
             )

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { afterEach } from "node:test";
 
+import { ApiError } from "../../src/growbridge/web/workbench/api.js";
 import en from "../../src/growbridge/web/workbench/i18n/devices.en.js";
 import zh from "../../src/growbridge/web/workbench/i18n/devices.zh.js";
 import { devicesSection, hasDevices } from "../../src/growbridge/web/workbench/pages/greenhouse-devices.js";
@@ -280,6 +281,118 @@ test("a device that cannot be read keeps the controls closed but the pump can go
   assert.equal(button(element, "Switch off"), undefined);
   assert.match(text, /The device state could not be read/);
   assert.ok(button(element, "Pump off") && button(element, "Refresh"));
+});
+
+const OFF = "/greenhouses/gh-01/devices/pump/off";
+const pressOff = async (element, label = "Pump off") => {
+  button(element, label).dispatchEvent(new Event("click"));
+  await flush();
+  await flush();
+};
+const refuses = (status, code, details = {}) => () => {
+  throw new ApiError(status, code, "said by the server", [], details);
+};
+
+test("the pump can be switched off however the panel is open, with one button", async () => {
+  const unread = { code: "state", reason: "state_unreadable", params: {}, message: "no answer" };
+  const views = [
+    VIEW,
+    { ...VIEW, mode: "takeover", session: null },
+    { ...VIEW, state: null, state_error: unread },
+    closed("hand_not_taken"),
+    closed("hand_taken"),
+    closed("devices_stage_running", { stage_id: "stage-1" }),
+    closed("devices_not_idle"),
+    null, // the panel's own read failed
+  ];
+  for (const view of views) {
+    const ctx = testCtx({ lang: "en", answers: { [OFF]: () => ({ state: "confirmed" }) } });
+    const element = devicesSection(ctx, ROW, view);
+    const name = view ? view.refusal?.reason || view.mode : "unread";
+    assert.equal(buttons(element).filter((el) => el.textContent === "Pump off").length, 1, name);
+    await pressOff(element);
+    assert.deepEqual(posts(ctx).map((call) => call.path), [OFF], name);
+    assert.match(visibleText(element), /The read-back shows the pump is off\./, name);
+  }
+});
+
+test("what came of a pump-off is said in one of four ways, in both languages", async () => {
+  const cases = [
+    [() => ({ state: "confirmed" }), /The read-back shows the pump is off\./, /回读显示水泵已关。/],
+    [() => ({ state: "unknown" }), /not confirmed.*may still be on.*keeps repeating.*on site/, /没有确认水泵已关，水泵可能还开着。.*自动重复关泵。请到现场查看水泵。/],
+    [() => ({ state: "failed" }), /not confirmed.*may still be on/, /没有确认水泵已关/],
+    [() => ({}), /not confirmed.*may still be on/, /没有确认水泵已关/],
+    [refuses(403, "not_connected", { reason: "no_live_link", params: { device_id: "x" } }), /No pump-off was sent\./, /没有发出关泵。/],
+    [refuses(0, "network"), /not known.*press again.*on site/, /不知道水泵是否已关。可以再按一次；请到现场查看水泵。/],
+    [refuses(502, "server_error"), /not known.*press again/, /没有收到结果/],
+  ];
+  const kinds = [/The read-back shows|回读显示/, /was not confirmed|没有确认/, /No pump-off was sent|没有发出/, /is not known|不知道/];
+  for (const [answer, en_, zh_] of cases) {
+    for (const [lang, expected, label] of [["en", en_, "Pump off"], ["zh", zh_, "关闭水泵"]]) {
+      const ctx = testCtx({ lang, answers: { [OFF]: answer } });
+      const element = devicesSection(ctx, ROW, closed("hand_not_taken"));
+      await pressOff(element, label);
+      const text = visibleText(element);
+      assert.match(text, expected);
+      assert.equal(kinds.filter((kind) => kind.test(text)).length, 1, text);
+    }
+  }
+});
+
+test("a refused pump-off names the server's reason", async () => {
+  const answers = { [OFF]: refuses(403, "not_connected", { reason: "no_live_link", params: { device_id: "x" } }) };
+  const ctx = testCtx({ lang: "en", answers });
+  const element = devicesSection(ctx, ROW, closed("hand_not_taken"));
+  await pressOff(element);
+
+  assert.ok(visibleText(element).includes(ctx.t("msg.denial.no_live_link")), visibleText(element));
+});
+
+test("the result of a pump-off stays when the panel is read again", async () => {
+  const ctx = testCtx({ lang: "en", answers: { [OFF]: () => ({ state: "unknown" }) } });
+  const element = devicesSection(ctx, ROW, VIEW);
+  await pressOff(element);
+  button(element, "Refresh").dispatchEvent(new Event("click"));
+  await flush();
+  await flush();
+
+  assert.ok(ctx.api.calls.filter((call) => call.method === "GET").length >= 2);
+  assert.match(visibleText(element), /may still be on/);
+});
+
+test("every pump-off is a new request, also after no answer came", async () => {
+  let presses = 0;
+  const answer = () => {
+    presses += 1;
+    if (presses === 1) throw new ApiError(0, "network", "offline");
+    return { state: "confirmed" };
+  };
+  const ctx = testCtx({ lang: "en", answers: { [OFF]: answer } });
+  const element = devicesSection(ctx, ROW, VIEW);
+  await pressOff(element);
+  await pressOff(element);
+
+  const [first, second] = posts(ctx).map((call) => call.body.request_id);
+  assert.match(first, REQUEST_ID);
+  assert.match(second, REQUEST_ID);
+  assert.notEqual(first, second);
+  assert.match(visibleText(element), /The read-back shows the pump is off\./);
+  assert.doesNotMatch(visibleText(element), /is not known/);
+});
+
+test("an earlier press that ends late does not replace the latest one's result", async () => {
+  const ends = [];
+  const ctx = testCtx({ lang: "en", answers: { [OFF]: () => new Promise((resolve) => ends.push(resolve)) } });
+  const element = devicesSection(ctx, ROW, VIEW);
+  await pressOff(element);
+  await pressOff(element);
+  ends[1]({ state: "unknown" });
+  await flush();
+  ends[0]({ state: "confirmed" });
+  await flush();
+
+  assert.match(visibleText(element), /may still be on/);
+  assert.doesNotMatch(visibleText(element), /The read-back shows/);
 });
 
 test("a channel a safety rule holds cannot be set", () => {

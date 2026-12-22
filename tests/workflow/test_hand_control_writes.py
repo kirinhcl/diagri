@@ -9,6 +9,7 @@ from growbridge.control import refusals
 from growbridge.ports import ActionRequest, Denied, RightScope
 from growbridge.sim.control import WritingFakeControl
 from growbridge.sim.fixtures import DEVICE
+from growbridge.workflow.operator_pump_off import OperatorPumpOff
 
 
 @pytest.fixture
@@ -24,6 +25,11 @@ def rig(world):
 @pytest.fixture
 async def session(rig):
     return await rig.hand.take("gh-01", rig.people.alice)
+
+
+def pump_off(rig) -> OperatorPumpOff:
+    world, access = rig.world, rig.people.access
+    return OperatorPumpOff(rig.control, world.svc.store, world.clock, DEVICE, access, rig.hand)
 
 
 async def refused(write) -> Denied:
@@ -90,9 +96,9 @@ async def test_a_protected_channel_is_refused(rig, session):
 async def test_pump_off_is_never_refused_for_protection(rig, session):
     rig.hand.protected = lambda: frozenset({Channel.PUMP})
 
-    await rig.hand.pump_off("gh-01", "r-8", rig.people.alice)
+    await pump_off(rig).press("r-8", rig.people.alice)
 
-    assert [entry[1:3] for entry in calls(rig, "submit")] == [(Channel.PUMP, 0)]
+    assert [entry[1] for entry in calls(rig, "operator_pump_off")] == ["r-8"]
 
 
 async def test_without_a_session_writes_are_refused(rig):
@@ -148,9 +154,9 @@ async def test_pump_run_uses_irrigate_with_the_seconds(rig, session):
 
 
 async def test_pump_off_writes_level_0(rig, session):
-    record = await rig.hand.pump_off("gh-01", "r-11", rig.people.alice)
+    record = await pump_off(rig).press("r-11", rig.people.alice)
 
-    assert [entry[1:3] for entry in calls(rig, "submit")] == [(Channel.PUMP, 0)]
+    assert (record.channel, record.planned_level) == (Channel.PUMP, 0)
     assert record.trigger == f"hand:{session.session_id}"
 
 

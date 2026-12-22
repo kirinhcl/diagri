@@ -1,18 +1,53 @@
-"""Sending one accepted action to the device and recording what came of it.
+"""Sending one accepted action to the device and recording what came of it; and the operator's
+pump-off, which needs no write right (design 2026-12-22-operator-pump-off-always).
 
-``ControlService`` inherits these; they use its device, clock, ``_save``, ``_last_pump_off_id`` and
-``_set_interlock``. A person's pump-off that ends unconfirmed, or is cut off, sets the interlock:
-the executor then sends its own until that one is confirmed.
+``ControlService`` inherits these; they use its device, clock, ledger, gate, pump runs and checks.
+A person's pump-off that ends unconfirmed, or is cut off, sets the interlock: the executor then
+sends its own until that one is confirmed.
 """
 
 from typing import Any
 
+from growbridge.archive.ids import content_digest
 from growbridge.archive.models import ActionRecord, ActionState, Channel
-from growbridge.control import rights
+from growbridge.control import refusals, rights
 from growbridge.control.device import Outcome, guarded
+from growbridge.control.priority_gate import URGENT
+from growbridge.ports import PumpOffRequest
 
 
 class ActionSending:
+    async def operator_pump_off(self, request: PumpOffRequest) -> ActionRecord:
+        """An operator's pump-off (``ControlPort``). Urgent: it waits only for the write already on
+        its way, so what is read back is the state after it."""
+        rights.check_pump_off_operator(request)
+        fingerprint = content_digest(  # not the stage or the trigger: they may change by a retry
+            {"operator_pump_off": request.request_id, "operator": request.operator}
+        )
+        known = self._known(request.request_id, fingerprint)
+        if known is not None:
+            return known
+        self._check_operator_pump_off()
+        follows = self._pump_action_to_follow()
+        why = f"pump off: {request.trigger}"
+        self._end_cycle(why, code="pump_off_command", waiting=True)
+        if not self.bridge.connected:  # no write, but no accepted run may switch the pump on
+            raise refusals.no_live_link(self.device_id)
+        record = rights.pump_off_intent(request, follows, self.clock.now())
+        self._save(record, fingerprint)
+        async with self.gate.acquire(URGENT):
+            self._recheck_operator_pump_off(record)
+            return await self._send(record)
+
+    def _pump_action_to_follow(self) -> str | None:
+        """What a pump-off supersedes: the run whose pump is on, else the latest pump action with
+        an unknown result. An interlock it sets still leads back to that run (``_run_of``)."""
+        for run in self._runs.values():
+            if run.ended is self._cycle:
+                return str(run.request_id)
+        pending = [item for item in self.ledger.unsettled() if item.channel is Channel.PUMP]
+        return pending[-1].request_id if pending else None
+
     async def _send(self, record: ActionRecord) -> ActionRecord:
         update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
         sent = self._save(record.model_copy(update=update))

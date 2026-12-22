@@ -1,5 +1,5 @@
 """Device writes by an operator from the stage page, under ``/wb``: a level set by hand and a pump
-run on a stage the operator took over.
+run on a stage the operator took over, and the pump-off, which needs no takeover and no stage.
 
 ``operator`` refuses model tokens, so a model never reaches these routes.
 """
@@ -12,9 +12,10 @@ from pydantic import Field, StrictInt
 from growbridge.archive.models import Channel
 from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
 from growbridge.workbench.common import REQUEST_ID, Body
-from growbridge.workbench.devices import checked_level
+from growbridge.workbench.devices import PumpOffIn, checked_level, written
 from growbridge.workbench.scope import stage_write
 from growbridge.workflow.access import Access
+from growbridge.workflow.operator_pump_off import OperatorPumpOff
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState
 
@@ -73,6 +74,7 @@ def add_device_write_routes(
     workflow: WorkflowService,
     control: ControlPort,
     access: Access | None,
+    pump_off: OperatorPumpOff,
 ) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     OnSite = Annotated[Actor, Depends(on_site)]  # noqa: N806
@@ -96,3 +98,7 @@ def add_device_write_routes(
         request = action_request(body, stage, actor, Channel.PUMP, 1)
         record = await control.irrigate(request, body.seconds)
         return record.model_dump(mode="json")
+
+    @router.post("/pump/off")  # any entry, never a re-authentication: it only stops water
+    async def switch_pump_off(body: PumpOffIn, actor: Operator):
+        return await written(pump_off.press(body.request_id, actor))

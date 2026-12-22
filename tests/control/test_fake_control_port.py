@@ -37,6 +37,28 @@ async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():
     assert refused.value.reason == "serve_stopping"
 
 
+async def test_writing_fake_control_switches_the_pump_off_without_a_right():
+    from growbridge.archive.models import ActionState, Channel
+    from growbridge.ports import PumpOffRequest
+    from growbridge.sim.control import WritingFakeControl
+
+    control = WritingFakeControl()
+    control.levels[Channel.PUMP] = 1
+
+    off = PumpOffRequest(request_id="off-1", operator="alice", trigger="operator")
+    record = await control.operator_pump_off(off)
+
+    assert record.state is ActionState.CONFIRMED and control.levels[Channel.PUMP] == 0
+    assert (record.right_number, record.operator) == (0, "alice")
+    assert control.receipt("off-1") == record and not control.interlocked()
+    control.not_taken = True
+
+    failed = await control.operator_pump_off(off.model_copy(update={"request_id": "off-2"}))
+
+    assert failed.state is ActionState.FAILED
+    assert control.interlocked() and control.last_pump_off_id() == "off-2"
+
+
 async def test_writing_fake_control_writes_snapshots_and_restores():
     from growbridge.archive.models import ActionState, Channel, RightKind
     from growbridge.ports import ActionRequest, RightScope
