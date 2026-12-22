@@ -10,6 +10,7 @@ from growbridge.agents.context import project_context
 from growbridge.archive.db import Database
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.control import FakeControl
+from growbridge.sim.fixtures import make_protocol
 
 SHARED = "experiment-stage-1"
 
@@ -18,7 +19,16 @@ SHARED = "experiment-stage-1"
 def env(tmp_path):
     clock = FakeClock()
     db = Database(tmp_path / "offer.db")
-    yield Env(db, clock, FakeControl(clock), tmp_path / "work", tmp_path / "archive")
+    env = Env(db, clock, FakeControl(clock), tmp_path / "work", tmp_path / "archive")
+    # a round takes one run sheet for each stage: at most two filed here and the offered one
+    env.protocol = make_protocol(
+        id="protocol-three-stages",
+        project_id=env.project_id,
+        stages=("vegetative", "flowering", "ripening"),
+    )
+    env.workflow.save_protocol(env.protocol, env.operator)
+    env.round_id = env.workflow.create_round(env.project_id, env.protocol.id, env.operator)
+    yield env
     db.close()
 
 

@@ -64,7 +64,8 @@ def _own_experiment(store: Any, round_id: str, stages: Any) -> str:
 
 def _new_stage(store: Any, row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
     """Ids for the next run sheet of a round that takes drafts. They are new by construction (the
-    round id is unique); the experiment stays the round's own once a stage has named one."""
+    round id is unique); the experiment is the first one the round's stages name that no other
+    round has, and a fresh one when there is none."""
     number = len(stages) + 1
     names = tuple(protocol.stages) if protocol is not None else ()
     experiment = _own_experiment(store, row["round_id"], stages)
