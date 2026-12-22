@@ -109,12 +109,11 @@ class PumpWatchdog:
             self._raise(UNEXPECTED, FAILED_TEXT, "critical", code="pump_unexpected_failed")
         if stage is None:
             return
-        after = self.control.last_pump_off_id()
         detail: dict[str, Any] = {
             "status_at": status_at,
             "off_confirmed": confirmed,
             "off_confirmed_at": self.clock.now() if confirmed else None,
-            "request_id": after if after != before else None,
+            "request_id": self._own_id(before),
         }
         try:
             self.stages.record_intervention(stage.stage_id, INTERVENTION, detail)
@@ -129,6 +128,20 @@ class PumpWatchdog:
             )
         else:
             self._leave(FAILURE, "intervention")
+
+    def _own_id(self, before: str | None) -> str | None:
+        """The id of the pump-off just sent from here. None when the last one is another's, such
+        as an operator's that ended unconfirmed meanwhile, or when its record cannot be read."""
+        try:
+            after = self.control.last_pump_off_id()
+            if after is None or after == before:
+                return None
+            record = self.control.receipt(after)
+        except Exception:
+            log.exception("could not tell which pump-off was the watchdog's own")
+            return None
+        own = record is not None and record.right_number == 0 and record.trigger == "watchdog"
+        return after if own else None
 
     def _raise(
         self,

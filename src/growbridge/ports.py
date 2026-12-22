@@ -371,7 +371,8 @@ class ControlPort(Protocol):
         ...
 
     def last_pump_off_id(self) -> str | None:
-        """The ``pump_off`` begun last, or the one that ended unconfirmed since then."""
+        """The ``pump_off`` begun last, or the pump-off that ended unconfirmed since then, one
+        sent through ``submit`` included. A confirmed one through ``submit`` never shows here."""
         ...
 
     def readings(self) -> tuple[Reading, ...]: ...
