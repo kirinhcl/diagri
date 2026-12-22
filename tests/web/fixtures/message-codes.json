@@ -2437,6 +2437,30 @@
       "action": false,
       "of": "param"
     },
+    "experiment_in_several_rounds": {
+      "params": [
+        "experiment_id"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "round_not_allocated": {
+      "params": [
+        "round",
+        "version"
+      ],
+      "action": false,
+      "of": "param"
+    },
+    "snapshot_round_mismatch": {
+      "params": [
+        "experiment_id",
+        "stated_round",
+        "round"
+      ],
+      "action": false,
+      "of": "param"
+    },
     "quota_proposal_limit": {
       "params": [
         "max_proposals"

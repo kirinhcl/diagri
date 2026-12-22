@@ -141,6 +141,10 @@ class SSHTransport:
         self.reader_task = asyncio.create_task(self._read(callback))
         reply = await self._call("connect", timeout=CONNECT_SECONDS, device=self.settings.device)
         self.protocol, self.edge_events, logged = edge_features(reply)
+        if self.reader_task.done():
+            # What came right behind the reply ended the reader before this task resumed: no
+            # later answer could be read. The edge keeps its guard events, as none is acked.
+            raise ConnectionError("Edge SSH session ended right after the connect reply")
         if self.protocol < EDGE_PROTOCOL:
             log.info("Edge connected: protocol %d, no edge pump-off guard", self.protocol)
         else:

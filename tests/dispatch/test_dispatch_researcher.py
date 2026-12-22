@@ -99,7 +99,7 @@ def _experiment(
     """Samples and one measurement for experiment e<number>, frozen; returns the snapshot id.
     ``lights`` gives the light level the device recorded in each round (default: none)."""
     name = f"e{number}"
-    env.stage_for(name)  # a snapshot is only usable when its experiment has a stage of the project
+    env.stage_for(name, number)  # the experiment's stage is in the project's round <number>
     _samples(env, name, seconds, None if lights is None else lights[number])
     if value is not None:
         env.archive.add_measurement(_measurement(name, value, f"m{number}", batch))
