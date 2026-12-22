@@ -520,6 +520,40 @@ async def test_a_written_arm_with_an_unreadable_reply_may_be_armed(config, tmp_p
     # the pending arm got the unreadable-reply error, not "connection ended"
     assert any("ConnectionError: Edge sent an unreadable reply" in m for m in messages)
     assert sum(m.startswith("Edge sent an unreadable reply") for m in messages) == 1
+    assert not any("Packet callback failed" in m for m in messages)
+    process.stdin.close()  # the session ends: the edge sends what it holds
+    await process.wait()
+    assert process.radio.commands == [PUMP_OFF]
+    await transport.close()
+
+
+# NotSent and EdgeRefused would read as "not armed" if they reached the pending arm unchanged
+@pytest.mark.parametrize(
+    "error", [ValueError, OSError, KeyError, remote_ble.NotSent, remote_ble.EdgeRefused]
+)
+async def test_a_packet_callback_error_is_not_an_unreadable_reply(config, tmp_path, caplog, error):
+    caplog.set_level("WARNING", logger="growbridge.remote_ble")
+    process = ArmProcess(tmp_path, "lose")
+    transport = SSHTransport(config, spawn=spawner(process))
+
+    def callback(packet):
+        if packet == b"bad":
+            raise error("boom")
+
+    await transport.connect(callback)
+    arming = asyncio.create_task(transport.arm(PUMP_OFF, "req-1"))
+    while not process.lost:  # until the arm line is written
+        await asyncio.sleep(0)
+    process.emit({"event": "packet", "data": b"bad".hex()})
+
+    assert await arming == remote_ble.MAY_BE_ARMED
+    assert not transport.connected
+    await asyncio.wait_for(asyncio.shield(transport.reader_task), 1)  # ended without raising
+    [record] = [r for r in caplog.records if r.getMessage().startswith("Packet callback failed")]
+    assert record.exc_info[0] is error  # the traceback is in the log
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("ConnectionError: Packet callback failed" in m for m in messages)
+    assert not any("unreadable reply" in m for m in messages)
     process.stdin.close()  # the session ends: the edge sends what it holds
     await process.wait()
     assert process.radio.commands == [PUMP_OFF]
