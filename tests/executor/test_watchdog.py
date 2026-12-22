@@ -1,5 +1,9 @@
 """The pump watchdog's decisions against a fake control service."""
 
+from types import SimpleNamespace
+
+import pytest
+
 from growbridge.executor.watchdog import PumpWatchdog
 from growbridge.ports import Denied, PumpReading
 from growbridge.sim.clock import FakeClock
@@ -16,6 +20,8 @@ class FakeControl:
         self.off_calls: list[str] = []
         self.off_id: str | None = None
         self.interlock_after = False
+        self.trigger = "watchdog"  # what the record behind off_id says it was sent for
+        self.receipt_error: Exception | None = None
 
     def connected(self):
         return self.connected_now
@@ -42,6 +48,11 @@ class FakeControl:
 
     def last_pump_off_id(self):
         return self.off_id
+
+    def receipt(self, request_id):
+        if self.receipt_error is not None:
+            raise self.receipt_error
+        return SimpleNamespace(request_id=request_id, trigger=self.trigger, right_number=0)
 
 
 class FakeStages:
@@ -109,6 +120,26 @@ async def test_switches_off_a_pump_found_on():
     assert detail["status_at"] == 100.0
     assert detail["request_id"] == "pumpoff-1"
     assert detail["off_confirmed"] is True
+
+
+@pytest.mark.parametrize("trigger", ["interlock", "workbench"])
+async def test_the_id_of_another_pump_off_is_not_recorded_as_its_own(trigger):
+    control, stages, _, dog, _, _, _ = make()
+    control.reading = on(10.0)
+    control.trigger = trigger
+    await dog.step(FakeStage())
+    [(_, _, detail)] = stages.interventions
+    assert detail["off_confirmed"] is True and detail["request_id"] is None
+
+
+async def test_a_record_that_cannot_be_read_does_not_lose_the_intervention():
+    control, stages, _, dog, alerts, _, _ = make()
+    control.reading = on(10.0)
+    control.receipt_error = RuntimeError("database is locked")
+    await dog.step(FakeStage())
+    [(_, _, detail)] = stages.interventions
+    assert detail["off_confirmed"] is True and detail["request_id"] is None
+    assert alerts == [("pump_unexpected", "pump", "critical")]
 
 
 async def test_quiet_while_irrigating():

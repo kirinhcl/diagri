@@ -3,9 +3,28 @@ import asyncio
 import pytest
 
 from growbridge.archive.models import ActionState, Channel, RightKind, RuleAction
-from growbridge.ports import Denied, RightScope
+from growbridge.control.rights import persons_pump_off
+from growbridge.ports import ActionRequest, Denied, RightScope
 
 DEVICE = "SIMULATED"
+
+
+@pytest.mark.parametrize("outlet", [None, 1, 4])
+@pytest.mark.parametrize("level", [0, 1])
+@pytest.mark.parametrize("channel", list(Channel))
+@pytest.mark.parametrize("kind", list(RightKind))
+def test_only_a_persons_pump_level_0_without_an_outlet_is_a_persons_pump_off(
+    kind, channel, level, outlet
+):
+    request = ActionRequest(
+        request_id="r", right_number=1, channel=channel, level=level, trigger="t", outlet=outlet
+    )
+    expected = (kind.value, channel.value, level, outlet) in {
+        ("manual", "pump", 0, None),
+        ("hand", "pump", 0, None),
+    }
+
+    assert persons_pump_off(kind, request) is expected
 
 
 def scope(**fields):
