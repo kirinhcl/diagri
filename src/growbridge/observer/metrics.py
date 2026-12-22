@@ -3,16 +3,21 @@
 Means, DLI and out-of-range time are time-weighted: each planned sample holds its value until the
 next planned sample, but never longer than ``max_gap_seconds``. What is left uncovered is listed as
 a gap. Active queries (``source == "query"``), unsynced clocks and invalid samples carry no weight.
+
+Readings are the numbers under ``data["sensor"]``, where the bridge stores them. The DLI is summed
+from measured PPFD only, never estimated from the light's level; ``dli_coverage`` tells how much of
+the day it was summed over.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+import math
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from growbridge.archive.models import Model, SampleRecord
 
+SENSOR_KEY = "sensor"
 PPFD_KEY = "ppfd"
-LIGHT_KEY = "light"
 EPSILON = 1e-9
 
 Segment = tuple[float, float, SampleRecord]
@@ -30,7 +35,8 @@ class DailyMetrics(Model):
     sample_count: int
     means: dict[str, float]
     out_of_range_seconds: dict[str, float]
-    dli: float | None  # mol m-2 d-1
+    dli: float | None  # mol m-2, summed over the time with a PPFD reading; None without one
+    dli_coverage: float  # fraction of the local day covered by held PPFD readings
     gaps: tuple[Gap, ...]
 
 
@@ -51,9 +57,22 @@ def _counts(sample: SampleRecord) -> bool:
 
 
 def _number(value: object) -> float | None:
+    """A finite number as a float; ``None`` for anything else, a bool included."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:  # an int beyond float range
+        return None
+
+
+def _readings(sample: SampleRecord) -> dict[str, float]:
+    """The sample's usable sensor readings; empty when it has no sensor block."""
+    block = sample.data.get(SENSOR_KEY)
+    if not isinstance(block, dict):
+        return {}
+    numbers = {key: _number(value) for key, value in block.items()}
+    return {key: value for key, value in numbers.items() if value is not None}
 
 
 def _segments(
@@ -99,47 +118,23 @@ def _gaps(segments: Sequence[Segment], start: float, end: float) -> tuple[Gap, .
     return tuple(gaps)
 
 
-def _light(sample: SampleRecord, per_percent: float | None) -> float | None:
-    direct = _number(sample.data.get(PPFD_KEY))
-    if direct is not None:
-        return direct
-    level = _number(sample.data.get(LIGHT_KEY))
-    if level is None or per_percent is None:
-        return None
-    return level * per_percent
-
-
-def _weighted(
-    segments: Sequence[Segment], value_of: Callable[[SampleRecord], float | None]
-) -> list[tuple[float, float]]:
-    pairs = []
+def _weighted(segments: Sequence[Segment]) -> dict[str, list[tuple[float, float]]]:
+    """Per sensor, each held reading with the seconds it was held."""
+    pairs: dict[str, list[tuple[float, float]]] = {}
     for begin, finish, sample in segments:
-        value = value_of(sample)
-        if value is not None and finish > begin:
-            pairs.append((value, finish - begin))
+        if finish <= begin:
+            continue
+        for key, value in _readings(sample).items():
+            pairs.setdefault(key, []).append((value, finish - begin))
     return pairs
 
 
-def _mean(pairs: Sequence[tuple[float, float]]) -> float | None:
-    total = sum(seconds for _, seconds in pairs)
-    return sum(value * seconds for value, seconds in pairs) / total if total > 0 else None
+def _mean(pairs: Sequence[tuple[float, float]]) -> float:
+    return sum(value * sec for value, sec in pairs) / sum(sec for _, sec in pairs)
 
 
-def _sensor_stats(
-    segments: Sequence[Segment], ranges: Mapping[str, tuple[float, float]]
-) -> tuple[dict[str, float], dict[str, float]]:
-    keys = sorted({k for _, _, s in segments for k, v in s.data.items() if _number(v) is not None})
-    means: dict[str, float] = {}
-    outside: dict[str, float] = {}
-    for key in keys:
-        pairs = _weighted(segments, lambda s, k=key: _number(s.data.get(k)))  # type: ignore[misc]
-        mean = _mean(pairs)
-        if mean is not None:
-            means[key] = mean
-        if key in ranges:
-            low, high = ranges[key]
-            outside[key] = sum(sec for value, sec in pairs if not low <= value <= high)
-    return means, outside
+def _outside(pairs: Sequence[tuple[float, float]], low: float, high: float) -> float:
+    return sum(sec for value, sec in pairs if not low <= value <= high)
 
 
 def compute_daily_metrics(
@@ -148,20 +143,22 @@ def compute_daily_metrics(
     timezone: str,
     max_gap_seconds: float,
     ranges: Mapping[str, tuple[float, float]],
-    ppfd_per_percent: float | None = None,
 ) -> DailyMetrics:
     start, end = day_bounds(day, timezone)
     segments = _segments([s for s in samples if _counts(s)], start, end, max_gap_seconds)
-    means, outside = _sensor_stats(segments, ranges)
-    light = _weighted(segments, lambda s: _light(s, ppfd_per_percent))
+    held = _weighted(segments)
+    light = held.get(PPFD_KEY, [])
     covered = sum(finish - begin for begin, finish, _ in segments)
     return DailyMetrics(
         date=day.isoformat(),
         timezone=timezone,
         coverage=covered / (end - start),
         sample_count=len(segments),
-        means=means,
-        out_of_range_seconds=outside,
+        means={key: _mean(pairs) for key, pairs in sorted(held.items())},
+        out_of_range_seconds={
+            key: _outside(pairs, *ranges[key]) for key, pairs in held.items() if key in ranges
+        },
         dli=sum(v * sec for v, sec in light) / 1e6 if light else None,
+        dli_coverage=sum(sec for _, sec in light) / (end - start),
         gaps=_gaps(segments, start, end),
     )

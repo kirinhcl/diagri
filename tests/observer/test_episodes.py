@@ -101,7 +101,7 @@ class World:
             captured_at=t,
             received_at=t,
             clock_synced=fields.pop("clock_synced", True),
-            data={"temp": 22.0},
+            data={"sensor": {"temp": 22.0}},
             **fields,
         )
         self.archive.append_sample(record)
