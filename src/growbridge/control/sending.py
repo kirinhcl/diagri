@@ -1,6 +1,6 @@
 """Sending one accepted action to the device and recording what came of it.
 
-``ControlService`` inherits these; they use its device, clock and ``_save``.
+``ControlService`` inherits these; they use its device, clock, ``_save`` and ``_last_pump_off_id``.
 """
 
 from typing import Any
@@ -13,7 +13,16 @@ class ActionSending:
     async def _send(self, record: ActionRecord) -> ActionRecord:
         update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
         sent = self._save(record.model_copy(update=update))
-        return self._settle(sent, await self._write(sent.channel, sent.planned_level, sent.outlet))
+        pump_off = sent.channel is Channel.PUMP and sent.planned_level == 0
+        confirmed = False
+        try:
+            outcome = await self._write(sent.channel, sent.planned_level, sent.outlet)
+            settled = self._settle(sent, outcome)
+            confirmed = settled.state is ActionState.CONFIRMED
+            return settled
+        finally:  # also on a cancel: in an interlock the executor then sends on the next tick
+            if pump_off and not confirmed:
+                self._last_pump_off_id = sent.request_id
 
     async def _write(self, channel: Channel, level: int, outlet: int | None = None) -> Outcome:
         if outlet is not None:  # a power outlet switched by hand

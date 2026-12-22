@@ -310,6 +310,73 @@ async def test_a_failing_pump_reading_does_not_keep_the_interlock_from_clearing(
     assert not rig.control.interlocked()
 
 
+async def persons_pump_off(rig, request_id: str) -> ActionState:
+    """An operator's pump-off under a manual right; how it ended."""
+    scope = RightScope(device_id="SIMULATED", channels=(Channel.PUMP,))
+    request = ActionRequest(
+        request_id=request_id,
+        right_number=rig.control.grant(RightKind.MANUAL, scope, operator="alice"),
+        channel=Channel.PUMP,
+        level=0,
+        trigger="test",
+        operator="alice",
+    )
+    return (await rig.control.submit(request)).state
+
+
+async def test_a_persons_confirmed_pump_off_does_not_move_the_executors_30_s(rig):
+    await held(rig)
+    sent = []
+    for tick in range(1, 61):
+        if tick in (10, 29, 45):
+            assert await persons_pump_off(rig, f"off-{tick}") is ActionState.CONFIRMED
+        sent.append(await second(rig))
+
+    assert [i + 1 for i, count in enumerate(sent) if count] == [30, 60]
+    assert rig.control.interlocked()
+
+
+async def test_a_persons_confirmed_pump_off_does_not_stand_in_for_the_executors_first(rig):
+    await rig.start()
+    await rig.interlock()
+    await old_path_unconfirmed(rig)
+    rig.sim.fail_off = False
+    assert await persons_pump_off(rig, "off-1") is ActionState.CONFIRMED
+
+    assert await second(rig) == 1
+
+
+@pytest.mark.parametrize("fault", ["fail_off", "reject", "lose_replies"])
+async def test_a_persons_pump_off_not_confirmed_sends_it_at_once(rig, fault):
+    await held(rig)
+    assert await second(rig) == 0
+    if fault == "reject":
+        rig.sim.reject_keys = {"O4"}
+    else:
+        setattr(rig.sim, fault, True)
+    assert await persons_pump_off(rig, "off-1") is not ActionState.CONFIRMED
+    rig.sim.reject_keys, rig.sim.fail_off, rig.sim.lose_replies = set(), False, False
+
+    assert await second(rig) == 1
+
+
+async def test_only_the_executors_own_pump_off_clears_the_interlock_after_a_persons(rig):
+    await held(rig)
+    rig.sim.fail_off = True
+    assert await persons_pump_off(rig, "off-1") is ActionState.UNKNOWN
+    rig.sim.fail_off = False
+    rig.sim.halt_confirmed = True
+    assert await rig.control.confirm_transport_stopped() is True
+    assert await persons_pump_off(rig, "off-2") is ActionState.CONFIRMED
+    assert rig.control.interlocked()
+    assert "off-1" in [item.request_id for item in rig.control.unsettled_actions()]
+
+    assert await second(rig) == 1
+
+    assert not rig.control.interlocked()
+    assert rig.control.unsettled_actions() == ()
+
+
 @pytest.mark.parametrize("fault", ["fail_off", "reject"])
 async def test_a_protection_pump_off_not_confirmed_sends_it_at_once(rig, fault):
     rule = ProtectionRule(

@@ -192,6 +192,19 @@ def check_pump_not_started(request: ActionRequest) -> None:
         )
 
 
+def persons_pump_off(kind: RightKind, request: ActionRequest) -> bool:
+    """A person's pump-off: an operator's manual or hand right, the pump channel, level 0 and no
+    outlet number. The interlock, an unconfirmed old write path, an unknown result and stale
+    readings do not hold it back, since stopping water is safe under each; it never clears the
+    interlock."""
+    return (
+        kind in (RightKind.MANUAL, RightKind.HAND)
+        and request.channel is Channel.PUMP
+        and request.level == 0
+        and request.outlet is None
+    )
+
+
 def intent(
     request: ActionRequest, right: WriteRight, planned_level: int, now: float
 ) -> ActionRecord:
