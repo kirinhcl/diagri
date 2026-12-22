@@ -24,10 +24,8 @@ def local(year, month, day, hour, minute=0, zone=TZ) -> float:
 
 @pytest.fixture
 def metrics(make_sample):
-    samples = [make_sample(t, {"temperature": 31.25}) for t in range(0, 3600, 60)]
-    return compute_daily_metrics(
-        samples, date(2026, 11, 10), TZ, 120.0, {"temperature": (20.0, 28.0)}
-    )
+    samples = [make_sample(t, {"sensor": {"temp": 31.25}}) for t in range(0, 3600, 60)]
+    return compute_daily_metrics(samples, date(2026, 11, 10), TZ, 120.0, {"temp": (20.0, 28.0)})
 
 
 def test_report_numbers_come_from_metrics_without_a_model(metrics):
@@ -36,8 +34,32 @@ def test_report_numbers_come_from_metrics_without_a_model(metrics):
     text = render_daily_report(metrics, context)
 
     assert "2026-11-10" in text and "Basil run 3" in text
-    assert "31.25" in text
+    assert "- temp: mean 31.25, out of range 61.0 min" in text.splitlines()
     assert f"{metrics.coverage * 100:.1f}" in text
+    assert "DLI" not in text  # no PPFD was measured
+
+
+@pytest.mark.parametrize(
+    ("hours", "line"),
+    [
+        (24, "- DLI: 43.20 mol/m2/d"),
+        (
+            6,
+            "- DLI: 10.80 mol/m2/d (partial sum: PPFD measured for 25.0% of the day, "
+            "the rest is not counted)",
+        ),
+    ],
+)
+def test_dli_line_says_when_ppfd_was_measured_for_part_of_the_day(make_sample, hours, line):
+    samples = [
+        make_sample(t, {"sensor": {"temp": 22.0} | ({"ppfd": 500.0} if t < hours * 3600 else {})})
+        for t in range(0, 86400, 60)
+    ]
+    metrics = compute_daily_metrics(samples, date(2026, 11, 10), TZ, 120.0, {})
+
+    text = render_daily_report(metrics, ReportContext(project_id="p1", project_name="Basil"))
+
+    assert line in text.splitlines()
 
 
 def test_report_lists_context_items_and_narrative(metrics):
