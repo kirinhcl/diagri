@@ -718,8 +718,8 @@ class ExecutorEngine:
     async def _note_outcome(
         self, tick: _Tick, stage: StageRuntime | None, action: RuleAction, record: ActionRecord
     ) -> None:
-        """Baseline a confirmed level; count failed readbacks and give up after a few. A failure
-        the stage could not be told of is not counted, so the next one is reported."""
+        """Baseline a confirmed level; count failed readbacks and give up after a few. A failed
+        protection write the stage could not be told of is not counted, so the next is reported."""
         channel = action.channel
         if channel is Channel.PUMP and record.state is not ActionState.CONFIRMED:
             self._pump_off.forget()  # a pump-off just failed: the interlock's goes out next tick

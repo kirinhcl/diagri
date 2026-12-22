@@ -109,13 +109,14 @@ async def test_a_held_level_is_corrected_at_once_during_and_after_the_gap(rig, m
     assert await level(rig) == 0
 
 
+@pytest.mark.parametrize("broken", ["active_stage", "connected"])
 @pytest.mark.parametrize("state", ["running", "paused"])
-async def test_no_stage_or_care_write_while_the_stage_cannot_be_read(rig, monkeypatch, state):
+async def test_no_stage_or_care_write_while_a_read_fails(rig, monkeypatch, state, broken):
     await rig.start()
     if state == "paused":
         await rig.svc.pause_stage(STAGE, rig.op, "test")
     with monkeypatch.context() as patch:
-        patch.setattr(rig.svc, "active_stage", fails)
+        patch.setattr(rig.svc if broken == "active_stage" else rig.control, broken, fails)
         await failed_tick(rig)
     assert rig.writes() == []
 
@@ -185,6 +186,27 @@ async def test_an_unconfirmed_pump_off_is_reported_once_the_stage_can_be_read(ri
     assert rig.state() == "recovery_check"
 
 
+async def test_a_clock_step_before_an_unread_stage_outlasts_the_resume(rig, monkeypatch):
+    await rig.start()
+    await rig.tick()
+    rig.clock.jump(30)
+    await rig.refresh()
+    assert StageEventKind.CLOCK_ANOMALY in (await rig.tick()).reported
+    assert rig.state() == "paused"
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.svc, "active_stage", fails)
+        await rig.svc.resume_stage(STAGE, rig.op)  # acknowledges the first step only
+        rig.clock.jump(30)
+        await rig.refresh()
+        await failed_tick(rig)
+
+    await rig.pass_time(1)
+    report = await rig.tick()
+
+    assert StageEventKind.CLOCK_ANOMALY in report.reported
+    assert rig.state() == "paused"
+
+
 async def test_protection_acts_when_the_idle_right_cannot_be_read(rig, monkeypatch):
     rig.control.approve_safety(make_safety(), "op-1")
     rig.sim.external_change("device", "light", mOnOff=1, mLevel=60)
@@ -217,6 +239,34 @@ async def test_an_unreadable_link_sends_nothing_and_is_no_outage(rig, monkeypatc
 
     assert report.gap_seconds is None
     assert await level(rig) == 0
+
+
+@pytest.mark.parametrize("state", ["running", "paused"])
+async def test_an_unreadable_link_sends_the_pump_off_on_every_tick(rig, monkeypatch, state):
+    vent = {"action": RuleAction(channel=Channel.EXHAUST, level=50), "duration_seconds": 0}
+    rule = make_safety().rules[0].model_copy(update=vent)
+    await rig.start(safety=make_safety(rules=(rule,)))
+    if state == "paused":
+        await rig.svc.pause_stage(STAGE, rig.op, "test")
+    rig.sim.set_sensor("temp", 40)
+    rig.control._set_interlock("irrigation-1")
+    rig.sim.halt_confirmed = False  # a confirmed pump-off does not clear the interlock
+    assert await rig.control.confirm_transport_stopped() is False
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.control, "connected", fails)
+        for sent in (1, 2):
+            await rig.pass_time(1)
+            await failed_tick(rig)
+
+            offs = rig.control.ledger.events("pump_off")
+            assert [e["confirmed"] for e in offs] == [True] * sent  # no wait after a confirmed one
+            assert {r.channel for r in rig.sink.actions} == {Channel.PUMP}  # and no other write
+
+    await rig.pass_time(1)
+    await rig.tick()
+
+    assert len(rig.control.ledger.events("pump_off")) == 2  # with the link readable, it waits
+    assert await level(rig, Channel.EXHAUST) == 50  # the rule was due all along
 
 
 # --- a report or a rule fails -------------------------------------------------------------------
