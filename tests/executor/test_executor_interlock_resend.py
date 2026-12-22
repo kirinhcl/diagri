@@ -268,6 +268,48 @@ async def test_an_error_while_sending_leaves_nothing_to_wait_on(rig, monkeypatch
     assert await second(rig) == 1
 
 
+@pytest.mark.parametrize("broken", ["pump_reading", "last_cycle_end", "last_pump_off_id"])
+async def test_a_check_that_fails_sends_it_on_every_tick_and_protection_still_runs(
+    rig, monkeypatch, caplog, broken
+):
+    await held(rig)
+    reached = []
+    real = rig.engine._protect
+
+    async def protect(*args):
+        reached.append(True)
+        await real(*args)
+
+    def fails():
+        raise RuntimeError("bad status")
+
+    monkeypatch.setattr(rig.engine, "_protect", protect)
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.control, broken, fails)
+        assert [await second(rig) for _ in range(3)] == [1, 1, 1]
+    assert len(reached) == 3
+    assert "bad status" in caplog.text
+    assert all(e["confirmed"] for e in pump_offs(rig)[-3:])
+
+    assert await second(rig) == 1  # nothing was remembered while it failed
+    assert await second(rig) == 0
+
+
+async def test_a_failing_pump_reading_does_not_keep_the_interlock_from_clearing(rig, monkeypatch):
+    await held(rig)
+    rig.sim.halt_confirmed = True
+    assert await rig.control.confirm_transport_stopped() is True
+
+    def fails():
+        raise RuntimeError("bad status")
+
+    monkeypatch.setattr(rig.control, "pump_reading", fails)
+
+    assert await second(rig) == 1
+
+    assert not rig.control.interlocked()
+
+
 @pytest.mark.parametrize("fault", ["fail_off", "reject"])
 async def test_a_protection_pump_off_not_confirmed_sends_it_at_once(rig, fault):
     rule = ProtectionRule(

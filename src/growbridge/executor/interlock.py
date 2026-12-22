@@ -7,11 +7,14 @@ is unknown, unreadable or new sends it at once. Leaving one out is never evidenc
 confirms nothing, clears nothing and reports nothing.
 """
 
+import logging
 from typing import Any, NamedTuple
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import ActionState
 from growbridge.ports import ControlPort, Denied
+
+log = logging.getLogger(__name__)
 
 REPEAT_SECONDS = 30.0  # counted from when the confirmed pump-off was sent
 # The status that shows the pump off may be at most this old: it bounds how long a pump switched
@@ -45,19 +48,33 @@ class InterlockPumpOff:
         if not control.interlocked():
             self._last = None
             return None
-        if self._stands():
-            return None
+        try:
+            if self._stands():
+                return None
+        except Exception:  # a check that fails never holds the pump-off back
+            log.exception("could not tell whether the last pump-off still stands; sending it")
         self._last = None  # also when the call below raises
-        # taken before it is sent: what changes while it is under way counts as new
-        at, link = self._clock.monotonic(), control.pump_reading().link
-        cycle_end = control.last_cycle_end()
+        before = self._before()
         try:
             confirmed = await control.pump_off()
         except Denied:
             return False
-        if confirmed:
-            self._remember(at, link, cycle_end)
+        if confirmed and before is not None:
+            try:
+                self._remember(*before)
+            except Exception:
+                log.exception("could not note the confirmed pump-off; the next tick sends it again")
         return confirmed
+
+    def _before(self) -> tuple[float, Any, float | None] | None:
+        """The time, the link and the last run's end, taken before the pump-off is sent: what
+        changes while it is under way counts as new. None when they cannot be read."""
+        control = self._control
+        try:
+            return self._clock.monotonic(), control.pump_reading().link, control.last_cycle_end()
+        except Exception:
+            log.exception("could not note what the pump-off rests on; the next tick sends it again")
+            return None
 
     def _remember(self, at: float, link: Any, cycle_end: float | None) -> None:
         request_id = self._control.last_pump_off_id()
