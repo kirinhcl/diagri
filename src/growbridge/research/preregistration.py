@@ -13,6 +13,7 @@ archive's own clock, never from ``measured_at``: that field is typed in by the o
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
+from growbridge.archive.ids import json_lines
 from growbridge.archive.models import ManualMeasurement
 from growbridge.ports import Denied
 
@@ -41,7 +42,7 @@ def require_measurements_after(
     """Refuse when a manual measurement in the snapshot was recorded before the freeze (or when
     no recording time is known: it predates the archive keeping one). Quotes no value."""
     ids = []
-    for line in measurements.read_text(encoding="utf-8").splitlines():
+    for line in json_lines(measurements.read_text(encoding="utf-8")):
         if line:
             ids.append(ManualMeasurement.model_validate_json(line).id)
     times = recorded_at(ids)
