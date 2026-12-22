@@ -1,5 +1,18 @@
+import asyncio
+import json
+import random
+import sqlite3
+import threading
+from contextlib import contextmanager
+
+import pytest
+
+from growbridge.archive import readings
 from growbridge.archive.models import SampleRecord
-from growbridge.archive.readings import MAX_POINTS, bucketed_samples
+from growbridge.archive.readings import MAX_POINTS, bucketed_samples, bucketed_samples_in_thread
+from growbridge.archive.store import Archive
+
+STUCK_SECONDS = 5.0  # a read that blocks the loop gives up then, so no test can hang
 
 
 def _add(archive, sample_id, at, experiment="e1", quality="ok", synced=True):
@@ -78,3 +91,115 @@ def test_readings_of_a_zero_width_window_include_a_sample_at_that_instant(archiv
     result = bucketed_samples(db, "e1", 50, 50, 600)
     assert [s["timestamp"] for s in result["samples"]] == [50]
     assert result["total_samples"] == 1
+
+
+# --- in a thread --------------------------------------------------------------------------------
+
+
+def _expected(added, experiment, start, end, points):
+    """The answer worked out by hand from ``added``, in the order the samples were stored."""
+    width = max(1.0, (end - start) / points)
+    buckets = {}
+    for sample in added:
+        if experiment in (None, sample["experiment"]) and start <= sample["at"] <= end:
+            buckets.setdefault(int((sample["at"] - start) / width), []).append(sample)
+    flagged = {
+        n: sum(s["quality"] != "ok" or not s["synced"] for s in bucket)
+        for n, bucket in buckets.items()
+    }
+    total = sum(map(len, buckets.values()))
+    return {
+        "samples": [
+            {
+                "timestamp": buckets[n][-1]["at"],
+                "data": {"temperature_c": buckets[n][-1]["at"]},
+                "quality": buckets[n][-1]["quality"],
+                "clock_synced": buckets[n][-1]["synced"],
+                "flagged": flagged[n],
+            }
+            for n in sorted(buckets)
+        ],
+        "window": {"start": start, "end": end, "bucket_seconds": width},
+        "total_samples": total,
+        "flagged_total": sum(flagged.values()),
+        "downsampled": total > len(buckets),
+    }
+
+
+@pytest.mark.parametrize("seed", range(5))
+async def test_the_thread_gives_the_same_bytes_on_a_random_archive(archive, db, seed):
+    rng = random.Random(seed)
+    added = []
+    for index in range(300):  # out of order, with a gap between 400 and 700
+        at = round(rng.choice((rng.uniform(0, 400), rng.uniform(700, 1000))), 3)
+        sample = {
+            "at": at,
+            "experiment": rng.choice(("e1", "e1", "e2", None)),
+            "quality": rng.choice(("ok", "ok", "ok", "suspect")),
+            "synced": rng.random() > 0.1,
+        }
+        _add(archive, f"a{index}", **sample)
+        added.append(sample)
+
+    windows = [(0.0, 1000.0), (350.0, 750.0), (450.0, 650.0), (100.5, 100.5), (900.0, 100.0)]
+    for start, end in windows:
+        for experiment in ("e1", None):
+            for points in (2, 37, 600):
+                asked = (experiment, start, end, points)
+                found = json.dumps(await bucketed_samples_in_thread(archive, *asked))
+                assert found == json.dumps(bucketed_samples(db, *asked))
+                assert found == json.dumps(_expected(added, *asked))
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """Holds a read in its thread, its connection open, until ``release`` is set."""
+    real = Archive.at_one_time
+
+    class Held:
+        entered, release, views = threading.Event(), threading.Event(), []
+
+    @contextmanager
+    def at_one_time(self):
+        with real(self) as view:
+            Held.views.append(view)
+            Held.entered.set()
+            assert Held.release.wait(STUCK_SECONDS), "the read blocked the event loop"
+            yield view
+
+    monkeypatch.setattr(Archive, "at_one_time", at_one_time)
+    yield Held
+    Held.release.set()
+
+
+async def test_a_cancelled_read_stops_inside_its_query_and_closes_its_connection(
+    archive, held, monkeypatch
+):
+    monkeypatch.setattr(readings, "STOP_CHECK_STEPS", 1)
+    for index in range(20):
+        _add(archive, f"a{index}", index)
+    ended = []
+    real = readings.bucketed_samples
+
+    def watched(*args):
+        try:
+            return real(*args)
+        except sqlite3.OperationalError as error:
+            ended.append(str(error))
+            raise
+
+    monkeypatch.setattr(readings, "bucketed_samples", watched)
+    running = asyncio.create_task(bucketed_samples_in_thread(archive, "e1", 0, 100, 5))
+    while not held.entered.is_set():
+        await asyncio.sleep(0.001)
+
+    running.cancel()
+    await asyncio.wait([running], timeout=STUCK_SECONDS)
+    assert running.cancelled() and not held.release.is_set()  # it did not wait for the thread
+    held.release.set()
+    await asyncio.get_running_loop().shutdown_default_executor()  # as when serving stops
+
+    assert ended == ["interrupted"]
+    with pytest.raises(sqlite3.ProgrammingError):
+        held.views[0].db.connection.total_changes  # noqa: B018
+    assert bucketed_samples(archive.db, "e1", 0, 100, 5)["total_samples"] == 20

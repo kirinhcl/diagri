@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import threading
 
 from growbridge.archive.db import Database
+from growbridge.archive.snapshot import in_thread
+from growbridge.archive.store import Archive
 
 DEFAULT_POINTS = 600
 MAX_POINTS = 2000
 MIN_POINTS = 2
+STOP_CHECK_STEPS = 10_000  # SQLite steps (a few hundred samples) a cancelled read may still take
 
 # One row per bucket: the newest sample's rowid, how many samples fell in the bucket and how
 # many of them are not plain "ok" or were stamped by an unsynchronised clock. Joined back to
@@ -45,6 +49,21 @@ def bucketed_samples(
     samples = [_sample(row) for row in rows]
     flagged_total = sum(int(row["flagged"] or 0) for row in rows)
     return _result(samples, window, sum(row["n"] for row in rows), flagged_total)
+
+
+async def bucketed_samples_in_thread(
+    archive: Archive, experiment_id: str | None, start: float, end: float, points: int
+) -> dict:
+    """``bucketed_samples`` for coroutines: a long stage takes seconds to read. SQLite does the
+    counting without holding the interpreter and gives back at most one row per bucket. When the
+    caller is cancelled the query is interrupted, and the thread's connection closes."""
+
+    def read(stop: threading.Event) -> dict:
+        with archive.at_one_time() as view:
+            view.db.connection.set_progress_handler(stop.is_set, STOP_CHECK_STEPS)
+            return bucketed_samples(view.db, experiment_id, start, end, points)
+
+    return await in_thread(read)
 
 
 def _result(samples: list[dict], window: dict, total: int, flagged_total: int) -> dict:
