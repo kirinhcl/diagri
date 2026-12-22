@@ -142,7 +142,7 @@ class ExecutorEngine:
         self._trust = ClockTrust(clock)
         # stages the clock anomaly paused -> the stage right they were paused under
         self._clock_paused: dict[str, int | None] = {}
-        self._link = LinkWatch()
+        self._link = LinkWatch(self._trust)
         self.watchdog = PumpWatchdog(control, stages, clock)
         self._pump_off = InterlockPumpOff(control, clock)
         self._lock = asyncio.Lock()
@@ -201,7 +201,7 @@ class ExecutorEngine:
             online = link = self.control.connected()
         except Exception as error:  # unknown: nothing is sent over it, and it is no outage
             tick.fail("the link state could not be read", error)
-        self._link.observe(link, mono, self._trust.carried())  # also when this tick fails
+        self._link.observe(link, mono, stage)  # also when this tick fails
         await self._interlock(tick, stage)  # 1
         if online:
             try:
@@ -213,7 +213,7 @@ class ExecutorEngine:
             await self._protect(tick, stage, mono)  # 2
         if tick.failed is not None:  # no stage, care or idle write; the runtime alerts on it
             raise tick.failed
-        if self._link.ended and await self._after_outage(tick, stage, online, now):  # 3
+        if self._link.ended and await self._after_outage(tick, stage, online, now, mono):  # 3
             return
         if stage is None:
             await self._idle(tick, online)
@@ -396,7 +396,7 @@ class ExecutorEngine:
     # --- 3. link accounting -------------------------------------------------------------------
 
     async def _after_outage(
-        self, tick: _Tick, stage: StageRuntime | None, online: bool, now: float | None
+        self, tick: _Tick, stage: StageRuntime | None, online: bool, now: float | None, mono: float
     ) -> bool:
         """Handle every finished outage since the last good tick: one report, and True, when they
         affect the running stage, else each is a gap. If this fails, the next tick tries again;
@@ -405,8 +405,8 @@ class ExecutorEngine:
         if stage is not None and stage.state is StageState.RUNNING:
             if not online:
                 return False
-            mine = self._link.ended_during(stage, self._phase_mono, self._trust.trusted)
-            if mine and await self._report_outages(tick, stage, mine, now):
+            mine = self._link.ended_during(stage)
+            if mine and await self._report_outages(tick, stage, mine, now, mono):
                 affected = mine
         gaps = (outage.seconds for outage in self._link.ended if outage not in affected)
         self._gaps = (*self._gaps, *gaps)
@@ -414,12 +414,17 @@ class ExecutorEngine:
         return bool(affected)
 
     async def _report_outages(
-        self, tick: _Tick, stage: StageRuntime, outages: Sequence[Outage], now: float | None
+        self,
+        tick: _Tick,
+        stage: StageRuntime,
+        outages: Sequence[Outage],
+        now: float | None,
+        mono: float,
     ) -> bool:
         unsettled = bool(self.control.unsettled_actions())
         found = await self._differences()
         differs = found is None or bool(found)  # an unreadable state is not "no difference"
-        reasons = outage_reasons(stage.run_sheet, outages, now, unsettled, differs)
+        reasons = outage_reasons(stage.run_sheet, outages, now, mono, unsettled, differs)
         if not reasons:
             return False
         detail = {"reasons": list(reasons), "seconds": total_seconds(outages)}

@@ -13,6 +13,7 @@ from growbridge.archive.models import Model, RunSheet
 from growbridge.ports import StageRuntime
 
 CLOCK_JUMP_SECONDS = 5.0  # wall time may differ this much from monotonic time between ticks
+MINUTES_LOOKED_AT = 25 * 60  # of an outage, for due actions: the longest day there is
 
 
 class ClockTrust:
@@ -65,9 +66,9 @@ class ClockTrust:
 
 class Outage(Model):
     start_mono: float
-    started_at: float | None  # trusted UTC time when the drop was noticed
+    started_at: float | None  # best known UTC time when the drop was noticed
     seconds: float
-    ended_at: float | None  # trusted UTC time when the link was seen up again
+    ended_at: float | None  # when the link was seen up again; None while the clock was not trusted
 
 
 class LinkWatch:
@@ -77,42 +78,49 @@ class LinkWatch:
     outage until a tick has handled it (``settle``).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, trust: ClockTrust) -> None:
+        self._trust = trust
         self._down: tuple[float, float | None] | None = None
         self._unknown: tuple[float, float | None] | None = None  # unreadable since, link was up
+        self._stage: tuple[str, float] | None = None  # the last stage read, first seen when
         self.ended: tuple[Outage, ...] = ()  # finished and not handled yet, oldest first
 
-    def observe(self, connected: bool | None, mono: float, trusted_now: float | None) -> None:
+    def observe(self, connected: bool | None, mono: float, stage: StageRuntime | None) -> None:
         """``None``: the state could not be read. That alone is no outage, but next to one it
         counts as down: the outage starts at the first such tick and ends when the link is seen
         up, so it is measured too long rather than too short."""
+        if stage is not None and (self._stage is None or self._stage[0] != stage.stage_id):
+            self._stage = (stage.stage_id, mono)
+        at = self._trust.carried()
         if connected is None:
             if self._down is None and self._unknown is None:
-                self._unknown = (mono, trusted_now)
+                self._unknown = (mono, at)
             return
         if not connected:
-            self._down = self._down or self._unknown or (mono, trusted_now)
+            self._down = self._down or self._unknown or (mono, at)
         elif self._down is not None:
-            start, at = self._down
+            start, started_at = self._down
             outage = Outage(
-                start_mono=start, started_at=at, seconds=mono - start, ended_at=trusted_now
+                start_mono=start,
+                started_at=started_at,
+                seconds=mono - start,
+                ended_at=at if self._trust.trusted else None,
             )
             self.ended, self._down = (*self.ended, outage), None
         self._unknown = None
 
-    def ended_during(
-        self, stage: StageRuntime, seen_mono: float, clock_trusted: bool
-    ) -> tuple[Outage, ...]:
-        """The finished outages without those that were surely over before the stage started.
-        ``seen_mono``: when the executor first saw the stage as it is now. An unknown time or an
-        untrusted clock proves nothing: the outage then counts."""
-        started = stage.started_at
-        if started is None or not clock_trusted:
+    def ended_during(self, stage: StageRuntime) -> tuple[Outage, ...]:
+        """The finished outages without those that were surely over before the stage started: no
+        tick had seen the stage by then, and the clock was trusted both then and now. Anything
+        unknown proves nothing: the outage then counts."""
+        started, seen = stage.started_at, self._stage
+        known = seen is not None and seen[0] == stage.stage_id
+        if started is None or not known or not self._trust.trusted:
             return self.ended
         return tuple(
             outage
             for outage in self.ended
-            if outage.start_mono + outage.seconds > seen_mono
+            if outage.start_mono + outage.seconds > seen[1]
             or outage.ended_at is None
             or outage.ended_at > started
         )
@@ -127,22 +135,38 @@ def total_seconds(outages: Sequence[Outage]) -> float:
     return sum(outage.seconds for outage in outages)
 
 
+def _level_changed(sheet: RunSheet, outage: Outage, now: float, mono: float) -> bool:
+    """Did the scheduled levels change during the outage, also when they changed back, or are
+    they different now? The outage is placed on the clock as it reads now, so a clock step an
+    operator has acknowledged since cannot hide a switch; ``started_at``, the time the executor
+    was following when the link dropped, counts as well."""
+    expected = sheet.expected_levels(now)
+    if outage.started_at is not None and sheet.expected_levels(outage.started_at) != expected:
+        return True
+    start = now - (mono - outage.start_mono)
+    # actions are due on whole minutes and repeat daily: one look a minute misses no switch
+    minutes = min(int(outage.seconds // 60), MINUTES_LOOKED_AT)
+    looks = (start + 60 * minute for minute in range(minutes + 1))
+    return any(sheet.expected_levels(at) != expected for at in (*looks, start + outage.seconds))
+
+
 def outage_reasons(
-    sheet: RunSheet, outages: Sequence[Outage], now: float | None, unsettled: bool, differs: bool
+    sheet: RunSheet,
+    outages: Sequence[Outage],
+    now: float | None,
+    mono: float,
+    unsettled: bool,
+    differs: bool,
 ) -> tuple[str, ...]:
     """Which of the §7.7 conditions hold; an empty tuple means the outages do not matter.
 
-    Several outages no tick could handle in between are judged together: a due action in any of
-    them counts, and so does the total time the link was down. An outage without ``started_at``
-    has no due action: no trusted time was known yet, so the executor had not followed the
-    schedule before it either.
+    ``now`` and ``mono`` are the same moment on both clocks. Several outages no tick could handle
+    in between are judged together: a due action in any of them counts, and so does the total
+    time the link was down.
     """
     reasons = []
-    starts = [outage.started_at for outage in outages if outage.started_at is not None]
-    if now is not None:
-        expected = sheet.expected_levels(now)
-        if any(sheet.expected_levels(start) != expected for start in starts):
-            reasons.append("due_action")
+    if now is not None and any(_level_changed(sheet, outage, now, mono) for outage in outages):
+        reasons.append("due_action")
     if differs:
         reasons.append("device_differs")
     if unsettled:
