@@ -37,11 +37,12 @@
 
 ## 与执行 Agent 的重发
 
-人的关泵不能让执行 Agent 少发一次：
+人的关泵从不算作执行 Agent 自己的关泵，但它的回读是一次新的状态，执行 Agent 照常据此判断：
 
-- 得到确认时，不更新 `last_pump_off_id()`。`InterlockPumpOff` 只凭自己发出并确认的关泵计时，30 秒的节奏不变。
+- 得到确认时，不更新 `last_pump_off_id()`。`InterlockPumpOff` 只凭自己发出并确认的关泵计时，30 秒既不重新开始，也不延长。但回读用的是 `getDevSta`，会更新最近的状态。原本只因为最近的状态显示泵开着、或已超过 5 秒而要在下一个 tick 发的那次，此时状态是新的、显示为关，就不再发，等 30 秒到时再发。省去重发的每个条件仍然都成立，所以保留这个行为。执行 Agent 还没有自己确认过的关泵时，下一个 tick 照发。
 - 没有得到确认时（`failed`、`unknown`，或发送途中调用方被取消），把 `last_pump_off_id()` 指向它。`_stands()` 随即不成立，下一个 tick 就重发。用 `try/finally` 实现，取消也覆盖到；`finally` 里没有 `await`，不依赖 3.11 与 3.14 的取消差异。
 - 这条规则对所有经 `submit` 发出的关泵一致，保护规则的关泵也在内（执行 Agent 对它已有 `forget()`，结果相同）。`executor/interlock.py` 不改。
+- 因为没有联锁时也这样指向，水泵看门狗在自己的 `pump_off()` 前后读到的编号可能是别人的。它写进 `unexpected_watering` 干预之前，先核对这个编号的动作记录是不是自己的（系统写入权 0，触发方 `watchdog`）；不是或读不出来就留空，不写错的编号。
 
 `service.py` 现有 799 行，上限 800。把 `_send`、`_write`、`_settle` 原样移到新文件 `control/sending.py` 的混入类，再在 `_send` 里加上面的规则。
 
@@ -56,9 +57,10 @@
 - `src/growbridge/control/rights.py`、`src/growbridge/control/service_checks.py`、`src/growbridge/control/service.py`
 - `src/growbridge/control/sending.py`（新）
 - `src/growbridge/ports.py`（只改 `last_pump_off_id` 的说明）
+- `src/growbridge/executor/watchdog.py`（只记自己的关泵编号）
 - `tests/control/test_control_persons_pump_off.py`（新）、`tests/control/test_control_rights.py`
-- `tests/executor/test_executor_interlock_resend.py`
-- `docs/wiki/en/` 与 `docs/wiki/zh-CN/` 下的 `Control-and-Safety-Model.md`、`Denial-Codes-and-Events.md`、`Troubleshooting-Runbook.md`、`Manual-Takeover-and-Irrigation.md`
+- `tests/executor/test_executor_interlock_resend.py`、`tests/executor/test_executor_watchdog.py`、`tests/executor/test_watchdog.py`
+- `docs/wiki/en/` 与 `docs/wiki/zh-CN/` 下的 `Control-and-Safety-Model.md`、`Denial-Codes-and-Events.md`、`Troubleshooting-Runbook.md`、`Manual-Takeover-and-Irrigation.md`、`Glossary.md`
 - `changelog.d/fix-pump-off-through-interlock.md`
 
 安全模型页要改的地方：第 6、7 项检查；“不重发”一节；联锁列表（操作员的关泵放行但不解除联锁）；“旧写入停止确认”一节里“除保护外都拒绝”的说法。联锁列表现在说服务器发给水泵的命令只有执行 Agent 和保护规则的关泵，要补上两种：人的关泵，以及 `Bridge.recover()` 在连接建立后为旧接口未完成的水泵操作发出的关泵。
@@ -78,8 +80,12 @@
 
 `tests/executor/test_executor_interlock_resend.py`：
 
-9. 人的关泵确认后，执行 Agent 仍按自己的 30 秒重发；执行 Agent 还没有确认过时，下一个 tick 照发。（重发）
+9. 人的关泵确认后，执行 Agent 仍按自己的 30 秒重发；执行 Agent 还没有确认过时，下一个 tick 照发。状态显示泵开着或已超过 5 秒之后，人的关泵得到确认：下一个 tick 不发，30 秒到时发。（重发）
 10. 人的关泵未确认后，下一个 tick 就重发。旧传输确认停止后，仍要执行 Agent 真正再发一次并确认，联锁才解除。（重发；解除条件）
+
+`tests/executor/test_executor_watchdog.py` 与 `test_watchdog.py`：
+
+11. 没有联锁，操作员的关泵还在途中，看门狗开始自己的关泵；操作员的回复丢失，看门狗的得到确认：干预里不出现操作员那次的编号。动作记录读不出来时，干预照记，编号留空。（记录）
 
 `tests/control/test_control_rights.py`：`persons_pump_off` 对全部写入权种类、通道、`level` 0 和 1、有无插座号的真值表。
 
@@ -98,5 +104,5 @@
 2. 它通过联锁、旧传输未停、未知结果和读数过期四道检查；启动中、没有连接和所有权限检查照旧拒绝。
 3. 排队时和闸门内用同一个判断。
 4. 它从不解除联锁、不结清其他动作、不丢弃边缘端的关泵，也不算自动恢复的证据，确认了也一样。
-5. 确认的关泵不影响执行 Agent 的重发；经 `submit` 的关泵只要未确认，就让下一个 tick 重发。
+5. 确认的关泵不算执行 Agent 自己的，不改变它的 30 秒计时；它的回读是新的状态，只因状态显示泵开着或过旧而要发的那次因此不再发。经 `submit` 的关泵只要未确认，就让下一个 tick 重发。
 6. 界面、路由和拒绝码不变。

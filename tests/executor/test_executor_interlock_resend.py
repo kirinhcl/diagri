@@ -336,6 +336,29 @@ async def test_a_persons_confirmed_pump_off_does_not_move_the_executors_30_s(rig
     assert rig.control.interlocked()
 
 
+@pytest.mark.parametrize("due", ["pump on", "status too old"])
+async def test_a_persons_confirmed_pump_off_is_a_fresh_status_within_the_30_s(rig, due):
+    """A send due only because of the last status is no longer due once a person's confirmed
+    pump-off has read the pump back as off; the 30 s neither restart nor get longer."""
+    await held(rig)
+    if due == "pump on":
+        rig.sim.external_change("outlet", "O4", mOnOff=1)
+        await rig.pass_time(6)
+        assert rig.control.pump_reading().on is True
+    else:
+        rig.clock.advance(6)
+        assert rig.clock.monotonic() - rig.control.pump_reading().mono > 5
+    assert await persons_pump_off(rig, "off-1") is ActionState.CONFIRMED
+    before = len(pump_offs(rig))
+
+    await rig.tick()
+
+    assert len(pump_offs(rig)) == before
+    sent = [await second(rig) for _ in range(7, 31)]
+    assert [i + 7 for i, count in enumerate(sent) if count] == [30]
+    assert rig.control.interlocked()
+
+
 async def test_a_persons_confirmed_pump_off_does_not_stand_in_for_the_executors_first(rig):
     await rig.start()
     await rig.interlock()
