@@ -65,7 +65,7 @@ You should get the action record. Look at `state`:
 | --- | --- |
 | `confirmed` | The device was read back and shows the level. |
 | `failed` | The write was not sent, was rejected, or the read-back shows another level. Nothing is pending. You may write again with a new `request_id`. |
-| `unknown` | The write may or may not have taken effect. Further manual writes are refused with `unsettled`. See "A write with result unknown" in the [Troubleshooting runbook](Troubleshooting-Runbook.md). |
+| `unknown` | The write may or may not have taken effect. Further manual writes are refused with `unsettled`, except pump-off. See "A write with result unknown" in the [Troubleshooting runbook](Troubleshooting-Runbook.md). |
 
 Sending the same `request_id` with the same body again returns the first record and writes nothing. `GET /wb/receipts/REQUEST_ID` returns the record at any time. Manual writes work on both entries.
 
@@ -141,9 +141,9 @@ A refusal has the body `{"detail": {"code": "...", "message": "..."}}`.
 | `pump_on_forbidden` | `POST /wb/manual/pump` with a level other than 0. | Use `POST /wb/irrigation`. |
 | `cooldown` | The last irrigation started less than `pump_cooldown_seconds` ago, or one is running. | Wait and send it again with a new `request_id`. |
 | `scope` | `seconds` is above `max_pump_seconds`, the channel is not host-controlled in the run sheet, or another operator holds the manual right. | Shorten the run, or have the operator who took over send the request. |
-| `interlock` | Pump-off is unconfirmed. Ordinary writes are blocked. | Check the pump on site. See the runbook. |
-| `unsettled` | An earlier write has an unknown result, the old write path is not confirmed stopped, or the control service is still starting. | See "A write with result unknown" in the runbook. |
-| `stale` | No fresh device telemetry within `stale_seconds` (default 20). | Wait for telemetry. If it does not return, treat it as a BLE outage. |
+| `interlock` | Pump-off is unconfirmed. Ordinary writes are blocked; your pump-off is not. | Check the pump on site. See the runbook. |
+| `unsettled` | An earlier write has an unknown result, the old write path is not confirmed stopped, or the control service is still starting. Only the last one holds a pump-off back. | See "A write with result unknown" in the runbook. |
+| `stale` | No fresh device telemetry within `stale_seconds` (default 20). A pump-off is not refused for this. | Wait for telemetry. If it does not return, treat it as a BLE outage. |
 | `not_connected` | No live BLE connection, or the device state could not be read. | Wait for the reconnect, then repeat. |
 | `right_invalid` | The manual right was revoked: the stage left `manual`, or the daemon restarted. | Read the stage. Take over again if it is not `manual`. |
 | `right_held` | A stage write right is still active on the device. Takeover revokes the stage's own right first, so this is not expected through the workbench. | Read the stage and repeat once. If it stays, report it. |
@@ -178,7 +178,7 @@ With several users (`multi_user` on), whoever holds a greenhouse can also set it
 2. While you have the devices by hand, the idle settings leave them alone, and no stage and no device test starts in this greenhouse.
 3. Drag the sliders for the light (0 to 100), the exhaust (0 to 100) and the fan (0 to 10). Letting go of a slider sends one write; while a write is on its way, only the latest value waits behind it. Next to each slider is what the controller read back. When `exhaust_min_level` is set, an exhaust level from 1 up to below it is not sent: the panel says the controller runs the exhaust only from that level and asks for 0 (off) or that level or more.
 4. The exhaust and the fan have their own power outlets, O2 and O3. You can switch these two off and on; switching off asks first and reminds you that safety rules cannot run the device while it is off. When one is off, the block says "Power outlet is off" under its device, whatever its level, and keeps warning about it after you hand back, while the block is closed. The light's outlet (O1) switches with the light, O4 powers the pump and O5 is not used: they have no switch here.
-5. "Run the pump" runs it for a few seconds, at most `max_pump_seconds`, after asking you to confirm, and it then rests for `pump_cooldown_seconds`. Running it needs the on-site address. "Pump off" works from anywhere, even when the device cannot be read. It also ends a run in progress, and that run's record says how long the pump really ran.
+5. "Run the pump" runs it for a few seconds, at most `max_pump_seconds`, after asking you to confirm, and it then rests for `pump_cooldown_seconds`. Running it needs the on-site address. "Pump off" works from anywhere, even when the last readings are old or while the pump interlock is set. It then stops the water but does not clear the interlock, also when it is confirmed. It needs a live connection and your right to write: after a takeover, once the stage has moved to `recovery_check`, you no longer have that right and "Pump off" is still refused. It also ends a run in progress, and that run's record says how long the pump really ran.
 6. A channel a safety rule is holding cannot be set. Every write goes through the same checks as any other write against the approved safety configuration.
 7. Every change is recorded as an action with the controller's read-back; an outlet switch records the outlet's number. The block lists your latest writes and how each ended.
 8. Press "Hand back" when you are done. Nothing is written back: the devices stay as you set them until the idle settings align them again. Releasing the greenhouse also hands them back, and so does a daemon restart.

@@ -14,6 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .archive.ids import json_lines
 from .protocol import NOTIFY_UUID, WRITE_UUID, encode
 
 
@@ -82,7 +83,7 @@ async def scan_devices(data_dir: Path, seconds: int = 8) -> list[dict]:
             "0",
         )
         await asyncio.wait_for(process.wait(), timeout=110)
-        events = [json.loads(line) for line in output.read_text().splitlines()]
+        events = [json.loads(line) for line in json_lines(output.read_text(encoding="utf-8"))]
         if events[-1].get("reason") != "scan_complete":
             raise RuntimeError(f"Bluetooth scan failed: {events[-1].get('reason')}")
         return [

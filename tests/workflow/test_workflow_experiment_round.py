@@ -168,6 +168,7 @@ async def test_a_stage_stored_in_two_rounds_can_still_finish(world):
 
 
 async def test_a_round_stored_with_anothers_experiment_goes_on_under_a_new_one(world):
+    await world.design(TWO)
     second = await _stored_in_two_rounds(world)
 
     exc = _refused(world, second, world.sheet("stage-3", experiment_id=SHARED))
