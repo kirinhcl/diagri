@@ -13,10 +13,8 @@ current stage, the idle levels instead (design 2026-11-24), aligned like care ru
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timedelta
+from collections.abc import Callable, Mapping
 from typing import Literal, NamedTuple
-from zoneinfo import ZoneInfo
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import (
@@ -26,7 +24,6 @@ from growbridge.archive.models import (
     Model,
     RuleAction,
     RunSheet,
-    TimedAction,
 )
 from growbridge.executor.freshness import newest_valid, readings_fresh
 from growbridge.executor.interlock import InterlockPumpOff
@@ -38,6 +35,7 @@ from growbridge.executor.rules import (
     evaluate_protection,
     resolve,
 )
+from growbridge.executor.schedule import care_steps, due_action, slot_day
 from growbridge.executor.watchdog import PumpWatchdog
 from growbridge.ports import (
     ActionRequest,
@@ -116,35 +114,7 @@ class _Tick:
         self.gap: float | None = None
 
 
-def due_action(
-    actions: Iterable[TimedAction], channel: Channel, minute: int
-) -> tuple[TimedAction, int]:
-    """The action in force at ``minute`` of the day and how many days back it was due."""
-    ordered = sorted((a for a in actions if a.channel is channel), key=lambda a: a.minute)
-    due = [action for action in ordered if action.minute <= minute]
-    return (due[-1], 0) if due else (ordered[-1], 1)
-
-
-def care_steps(sheet: RunSheet) -> list[TimedAction]:
-    """Every care step with its care rule's id in front of its own, ``<care id>/<step id>``.
-
-    A step id is unique only within its care rule, and the id goes into the write's cause and so
-    into its request id: two care rules with an ``on`` step on one channel at one level would
-    otherwise share a request id on a day, and the second write would be filed as a retry of the
-    first. Planning names a care step the same way in its findings."""
-    return [
-        step.model_copy(update={"id": f"{rule.id}/{step.id}"})
-        for rule in sheet.care_rules
-        for step in rule.schedule
-    ]
-
-
 log = logging.getLogger(__name__)
-
-
-def slot_day(sheet: RunSheet, at: float, days_back: int) -> str:
-    local = datetime.fromtimestamp(at, ZoneInfo(sheet.timezone))
-    return (local.date() - timedelta(days=days_back)).isoformat()
 
 
 class ExecutorEngine:
