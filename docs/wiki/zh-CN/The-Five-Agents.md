@@ -177,7 +177,7 @@
 
 **能读。** 传感器读数和当前阶段。生成日报时，还会读档案里的样本和动作记录，以及工作流服务记下的人工干预。
 
-**能做。** 评估阈值告警规则，维护告警簿（`AlertBook`）。把每条告警按渠道各入队一次，投递失败时按退避间隔重试（`Outbox`）。规则标了 `pause_stage` 时，上报 `ALERT_PAUSE` 阶段事件，由工作流服务把 `running` 的阶段暂停。用模板生成日报，里面的每个数字都来自 `compute_daily_metrics`。用六个探针检查运行健康（`RunHealthCheck`）。运行阶段检查（见下）。
+**能做。** 评估阈值告警规则，维护告警簿（`AlertBook`）。把每条告警按渠道各入队一次，之后每当它的严重程度高过已经发过的级别，再入队一次；投递失败时按退避间隔重试（`Outbox`；见[通知、日报与备份](Notifications-Reports-and-Backup.md)）。规则标了 `pause_stage` 时，上报 `ALERT_PAUSE` 阶段事件，由工作流服务把 `running` 的阶段暂停。用模板生成日报，里面的每个数字都来自 `compute_daily_metrics`。用六个探针检查运行健康（`RunHealthCheck`）。运行阶段检查（见下）。
 
 **冻结读数。** `FrozenWatch` 大约每五分钟检查一次已存的样本。某个传感器的数值超过门槛（安全配置里的 `frozen`；默认 temp 120、humi 60、co2 60、tempSoil 240 分钟）都没有变化，就在档案里开一个冻结时段，并发出 `frozen_reading` 告警。如果正在执行的阶段有反馈规则用到这个传感器，或者保护规则用到它，观察者就报告一条 `ALERT_PAUSE` 事件。这项检查本身出错时，会发出一条严重的 `frozen_watch` 告警，不影响其他告警规则。
 
