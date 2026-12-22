@@ -73,6 +73,23 @@ class Database:
         with self.lock:
             return self.connection.execute(sql, params).fetchone()
 
+    @contextmanager
+    def reader(self) -> Iterator["Database"]:
+        """The file as it is at this moment: a read-only connection of its own, in one read
+        transaction. For the thread that opens it and no other: a long read there keeps neither
+        this connection's lock nor any writer waiting."""
+        view = Database.__new__(Database)  # no pragmas, tables or migrations: it cannot write
+        view.path, view.lock, view.depth = self.path, threading.RLock(), 0
+        uri = Path(self.path).resolve().as_uri() + "?mode=ro"
+        view.connection = sqlite3.connect(uri, uri=True, isolation_level=None)
+        try:
+            view.connection.row_factory = sqlite3.Row
+            view.execute("BEGIN")
+            view.one("SELECT COUNT(*) FROM sqlite_master")  # the first read fixes the moment
+            yield view
+        finally:
+            view.close()
+
     def close(self) -> None:
         with self.lock:
             self.connection.close()
