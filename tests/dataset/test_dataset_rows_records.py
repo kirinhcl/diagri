@@ -167,6 +167,41 @@ def test_triggers_lose_their_notes():
     assert rows.rows[0]["operator"] == P("alice") and rows.rows[0]["state"] == "confirmed"
 
 
+def test_a_request_is_one_row_with_its_last_record():
+    """The last record by archive order counts, also when the clock was set back in between."""
+    rows = action_rows(
+        [
+            action("a1", state=ActionState.PENDING),
+            action("a2", state=ActionState.PENDING, created_at=2.0),
+            action("a1", state=ActionState.MAYBE_SENT, sent_at=100.0),
+            action("a1", sent_at=100.0, confirmed_at=40.0, confirmed_level=50),
+            action("a2", state=ActionState.VOID, created_at=2.0, error_code="void_restart"),
+        ],
+        P,
+    ).rows
+    assert [(r["request_id"], r["state"]) for r in rows] == [("a1", "confirmed"), ("a2", "void")]
+    assert (rows[0]["sent_at"], rows[0]["confirmed_at"]) == (100.0, 40.0)
+    assert rows[1]["error_code"] == "void_restart"
+
+
+def test_a_field_the_last_record_lacks_is_not_filled_from_an_earlier_one():
+    earlier = action("a1", confirmed_at=3.0, confirmed_level=50)
+    (row,) = action_rows([earlier, action("a1", state=ActionState.UNKNOWN)], P).rows
+    assert row["state"] == "unknown"
+    assert row["confirmed_at"] is None and row["confirmed_level"] is None
+
+
+def test_trigger_counts_are_of_requests_not_records():
+    states = (ActionState.PENDING, ActionState.MAYBE_SENT, ActionState.CONFIRMED)
+    records = [
+        action(id, state=state, trigger=trigger)
+        for id, trigger in (("a1", "manual: moved the lamp"), ("a2", "weird"))
+        for state in states
+    ]
+    rows = action_rows(records, P)
+    assert (rows.notes_dropped, rows.other_triggers) == (1, 1)
+
+
 def test_an_outlet_switch_names_its_outlet():
     switched = action("o1", channel="exhaust", planned_level=1, confirmed_level=1, outlet=2)
     rows = action_rows([switched, action("a1")], P).rows

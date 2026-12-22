@@ -1686,7 +1686,7 @@
           "@id": "actions/state",
           "@type": "cr:Field",
           "dataType": "sc:Text",
-          "description": "Final state of the request.",
+          "description": "Last state the request had reached when the snapshot was frozen.",
           "name": "state",
           "source": {
             "extract": {
