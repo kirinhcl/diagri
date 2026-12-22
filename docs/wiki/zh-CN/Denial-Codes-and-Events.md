@@ -18,11 +18,11 @@
 | `right_invalid` | 写入权不存在、已撤销，或属于更早的恢复编号；人工写入权没有绑定操作员；灌溉请求用的不是人工写入权；或者排队中的动作在发送前被作废。 | 控制服务、[`control/rights.py`](../../../src/growbridge/control/rights.py) | 不要重复同一个请求。通过工作流重新取得写入权（启动、恢复或接管阶段），再发新的请求。 |
 | `right_held` | 这台设备的阶段写入权已被持有，此时又申请阶段写入权或人工写入权。 | 控制服务 | 先把持有写入权的阶段暂停、停止或接管。 |
 | `scope` | 请求超出了写入权或调用方的范围：不是这台设备，通道或档位不在写入权列出的范围里，档位从 1 到控制器最低档位以下（`level_below_minimum`，见[配置参考](Configuration-Reference.md)里的 `exhaust_min_level`），阶段、实验或操作员对不上，灌溉时间过长或不是"开泵"。对模型工具来说：任务编号不是这次运行所对应的任务，在调度运行之外发起调用，任务、阶段、轮次、实验、数据快照、产物或计算作业属于其他项目或其他角色，实验被两个项目同时占用，或者快照里含有留出数据的结果。对工作流来说：运行单的 `experiment_id` 属于另一个项目。对人工测量来说：`experiment_id` 没有任何阶段拥有（`POST /wb/measurements`）。 | 控制服务、`control/rights.py`、计算服务、工作流服务（`WorkflowService.submit_run_sheet`）、模型工具的处理函数（[`agents/`](../../../src/growbridge/agents)） | 修改请求。原样重发还会被拒绝。 |
-| `pump_on_forbidden` | 一次普通写入试图开泵。 | `control/rights.py`；[`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `POST /wb/manual/{channel}` | 在局域网入口上使用 `POST /wb/irrigation`。 |
-| `interlock` | 关泵联锁生效：关泵没有得到确认。普通写入被拒绝（操作员在 `manual` 或 `hand` 写入权下的关泵除外），阶段也不能启动或恢复。 | 控制服务；工作流服务（[`workflow/service.py`](../../../src/growbridge/workflow/service.py)） | 到现场检查水泵，然后用 `POST /wb/stages/{stage_id}/onsite-check` 记录现场核对。执行 Agent 会持续尝试关泵。 |
+| `pump_on_forbidden` | 一次普通写入试图开泵。 | `control/rights.py`；[`workbench/device_writes.py`](../../../src/growbridge/workbench/device_writes.py) 的 `POST /wb/manual/{channel}` | 在局域网入口上使用 `POST /wb/irrigation`。 |
+| `interlock` | 关泵联锁生效：关泵没有得到确认。普通写入被拒绝（操作员的关泵除外），阶段也不能启动或恢复。操作员自己的关泵已发出而没有得到确认时，也会置上联锁。 | 控制服务；工作流服务（[`workflow/service.py`](../../../src/growbridge/workflow/service.py)） | 到现场检查水泵，然后用 `POST /wb/stages/{stage_id}/onsite-check` 记录现场核对。执行 Agent 会持续尝试关泵。 |
 | `edge_guard` | （消息码 `edge_guard_unavailable`）服务器经 SSH 边缘设备连到设备，而边缘设备没有存下保护这次水泵运行的关泵指令（旧版边缘设备不支持协议 2、连接已断，或者预存之后、开泵之前会话结束了）。水泵不会打开。预存时被拒，不写意图；开泵前一刻被拒，已写的意图作废。经边缘设备的每次水泵运行都受这道保护，人工和计划浇水都一样。 | 控制服务（[`control/pump_guard.py`](../../../src/growbridge/control/pump_guard.py)） | 检查到边缘设备的连接，以及边缘设备是否运行协议 2，再发新的请求。 |
 | `not_connected` | 没有有效的 BLE 连接，或者读不到设备状态。 | 控制服务 | 等连接恢复后重新发送请求。 |
-| `stale` | 最新样本比 `stale_seconds` 更旧。阶段写入和人工写入都要求数据新鲜；操作员在 `manual` 或 `hand` 写入权下的关泵不要求。 | 控制服务 | 等到有新样本（`GET /health` 里可以看到 `stale`），再重新发送请求。 |
+| `stale` | 最新样本比 `stale_seconds` 更旧。阶段写入和人工写入都要求数据新鲜；操作员的关泵不要求。 | 控制服务 | 等到有新样本（`GET /health` 里可以看到 `stale`），再重新发送请求。 |
 | `request_id_reused` | 这个 `request_id` 已经用于另一组参数。 | 控制服务 | 新动作用新的 `request_id`。只有重发完全相同的请求时才复用 ID。 |
 | `not_operator` | 调用方既不是操作员也不是模型角色，或者操作员名字为空。 | [`workflow/permissions.py`](../../../src/growbridge/workflow/permissions.py)；控制服务（`onsite_check`）；`AlertBook.mark_read` | 以已登录的操作员身份重做这个操作。 |
 | `model_role` | 模型角色请求了阶段、审批或控制类操作；给角色配置了不属于它的工具；该角色不是模型角色；没有为它配置模型；或者打开 `multi_user` 时，角色令牌去读阶段、实验变量、回执或告警这些存有操作员数据的接口（reason 为 `role_token_unscoped`）。 | `workflow/permissions.py`；[`agents/tools.py`](../../../src/growbridge/agents/tools.py)；[`agents/dispatch.py`](../../../src/growbridge/agents/dispatch.py)；[`workflow/access.py`](../../../src/growbridge/workflow/access.py) | 模型角色对此无能为力，需要操作员来做。如果是配置文件里的 `tools` 引起的，去掉那个工具名。 |
@@ -43,7 +43,7 @@
 | `batches` | 登记留出数据时，开发批次少于 2 个，没有留出批次，同一个批次同时在两边，或者批次名为空或重复（路由 `POST /wb/holdouts`）。 | [`research/holdout.py`](../../../src/growbridge/research/holdout.py) | 登记时至少提供 2 个开发批次和 1 个留出批次。 |
 | `model_unregistered` | 评估之前，模型没有在这份留出数据上登记，或者给出的模型哈希不是登记过的那个。 | `research/holdout.py` | 先登记模型、特征和预处理方式。 |
 | `sandbox_unavailable` | 当前平台没有可用的隔离后端，所以不会运行任何分析脚本。 | [`research/sandbox.py`](../../../src/growbridge/research/sandbox.py) | 在 macOS 上，或在装了 bubblewrap（`/usr/bin/bwrap`、`/usr/bin/prlimit`）、并且有一个正在运行、下放了 memory 和 pids 控制器的 systemd 用户管理器（`systemd-run --user --scope` 需要这一点）的 Linux 上运行分析；服务器日志会写明后端为什么被拒绝。在 macOS 上，DiAGRI 启动时会检查它所用的 Python 能否在 `sandbox-exec` 下启动，并向输出目录写入一个探测文件。检查不通过时，日志会写 “Python does not start in Seatbelt”，括号里是原因（探测的退出码和错误输出，或者探测为什么没能启动）：先解决这个原因指出的问题，再重启 DiAGRI，因为这个检查只在启动时进行。没有 `/usr/bin/sandbox-exec` 的 Mac 也会拒绝运行分析，但日志里没有这一行。 |
-| `unsettled` | 控制服务还没有启动完；服务器正在停止（浇水，原因 `serve_stopping`）；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成（停止之后，等下一次启动）。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续；养护和空闲写入只在结果未知的动作所在的通道上被挡住。操作员在 `manual` 或 `hand` 写入权下的关泵只需要等启动完成。 |
+| `unsettled` | 控制服务还没有启动完；服务器正在停止（浇水，原因 `serve_stopping`）；旧传输停止还没有得到确认；或者之前有动作结果未知。 | 控制服务 | 等启动完成（停止之后，等下一次启动）。其他情况下，要先通过回读或现场核对把结果确定下来，普通写入才能继续；养护和空闲写入只在结果未知的动作所在的通道上被挡住。操作员的关泵，有没有写入权都一样，只需要等启动完成。 |
 | `cooldown` | 有一次灌溉正在进行，或者距上一次开始还不到 `pump_cooldown_seconds`。 | 控制服务 | 等一等，再重新发送灌溉请求。 |
 | `unavailable` | 某个可选后端没有配置：搜索、计算服务、沙箱或留出数据登记。 | [`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) | 调用方无法解决；守护进程构建时就没有这个后端。 |
 | `locked` | 15 分钟内登录失败次数过多：同一名字从同一地址失败 5 次，或者同一名字从所有地址累计失败 25 次。 | `workbench/auth.py` | 等到这些失败记录超过 15 分钟。 |
@@ -134,7 +134,7 @@
 | `pending` | 动作已记入账本，还什么都没有发送。 | 控制服务受理请求时。 |
 | `maybe_sent` | 写入正在发往设备。 | 写入发出之前的那一刻。 |
 | `confirmed` | 回读显示设备处于计划的档位，并且是手动模式。此时会记下 `confirmed_at` 和 `confirmed_level`。 | 写入之后的回读对上了。 |
-| `unknown` | 结果未知：无法确定这次写入有没有生效。在它被确定下来（`settled_at`）之前，普通写入会以 `unsettled` 被拒绝（操作员在 `manual` 或 `hand` 写入权下的关泵除外），它所在通道上的养护和空闲写入也一样。 | 没有收到回执，发送时连接断开，无法回读，进程在动作处于 `maybe_sent` 时停止，或者灌溉后的关泵没有得到确认。 |
+| `unknown` | 结果未知：无法确定这次写入有没有生效。在它被确定下来（`settled_at`）之前，普通写入会以 `unsettled` 被拒绝（操作员的关泵除外），它所在通道上的养护和空闲写入也一样。 | 没有收到回执，发送时连接断开，无法回读，进程在动作处于 `maybe_sent` 时停止，或者灌溉后的关泵没有得到确认。 |
 | `failed` | 写入没有生效。 | 写入发不出去，设备拒绝，回读的档位不一致，或者回读的模式不是手动。 |
 | `void` | 动作排了队，但从未发送。 | 启动时，它的写入权被交接时，恢复编号变化时，同一通道上的保护写入作废了它，发送前的复核拒绝了它，或者一次浇水在开泵指令发出之前就被结束（服务停止、请求被取消、关泵、保护写入，`void_cycle_ended`）。 |
 
