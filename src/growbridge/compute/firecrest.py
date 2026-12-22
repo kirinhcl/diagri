@@ -313,7 +313,7 @@ class FirecrestBackend:
                 f"the template script asks for up to {request.cpus} CPU(s) for {request.minutes} "
                 f"minutes, which is {request.cpu_hours:.10g} CPU hours, more than its "
                 f"max_cpu_hours of {template.max_cpu_hours:.10g}; lower the time limit or the "
-                "CPUs, or raise max_cpu_hours"
+                "CPUs, or raise max_cpu_hours" + (f" ({request.hint})" if request.hint else "")
             )
         first, _, rest = script.partition("\n")
         return f"{first}\n#SBATCH --job-name={job_name}\n{rest}"

@@ -132,12 +132,12 @@
 - 只算以 `#SBATCH` 开头（前面没有空格）、并且在第一条命令之前的行，因为 `sbatch` 只读这些。同一个选项写了多次，以最后一次为准。
 - 运行时限可以写成分钟数、`分:秒`、`时:分:秒`、`天-时`、`天-时:分` 或 `天-时:分:秒`。Slurm 会向上取整到分钟。Slurm 读不懂的值会被拒绝；`0` 表示不限时，也会被拒绝。
 - CPU 数由 `--nodes`（范围取最大值）、`--ntasks`、`--ntasks-per-node`、`--cpus-per-task` 和 `--gpus` 得出。一个都没写时是 1 个 CPU。没写 `--nodes` 时，`--gpus` 按每个 GPU 最多一个节点计算。用 GPU 的作业必须写 `--cpus-per-task`。
-- 光看脚本无法确定用量上限的选项会被拒绝，并指出选项名：`--array`、`--requeue`、`--exclusive`、`--core-spec`、`--thread-spec`、`--nodelist`、`--nodefile`、`--mincpus`、`--cpus-per-gpu`、`--gpus-per-socket`、`--ntasks-per-gpu`、`--ntasks-per-core`、`--ntasks-per-socket`、`--tres-per-task`、`--hint`、`--extra-node-info`、`--sockets-per-node`、`--cores-per-socket`、`--threads-per-core`、数值为 0 的内存请求、`--constraint` 里的节点数，以及异构作业。检查不认识的选项和缩写的选项名也会被拒绝。
+- 光看脚本无法确定用量上限的选项会被拒绝，并指出选项名：`--array`、`--requeue`、`--exclusive`、`--core-spec`、`--thread-spec`、`--nodelist`、`--nodefile`、`--spread-job`、`--mincpus`、`--cpus-per-gpu`、`--gpus-per-socket`、`--ntasks-per-gpu`、`--ntasks-per-core`、`--ntasks-per-socket`、`--tres-per-task`、`--hint`、`--extra-node-info`、`--sockets-per-node`、`--cores-per-socket`、`--threads-per-core`、`--distribution=arbitrary`、`--dependency=expand`、数值为 0 的内存请求、`--constraint` 或 `--prefer` 里的节点数，以及异构作业。检查不认识的选项和缩写的选项名也会被拒绝。
 
 只有集群才知道的情况不在检查之内，设 `max_cpu_hours` 时请留出余量：
 
 - GPU 用量：`max_cpu_hours` 只算 CPU 小时，DiAGRI 不把 GPU 换算成计费单位。
-- 整节点：有的分区不管脚本要多少，都按整个节点分配和计费。CSC 的文档说 Roihu 的 `medium` 和 `large` 就是这样；在这些分区上，请写明要节点的全部 CPU。
+- 整节点：有的分区不管脚本要多少，都按整个节点分配和计费。CSC 的文档说 Roihu 的 `medium` 和 `large` 就是这样；在这些分区上，请写明要节点的全部 CPU。分区还可能规定最少节点数，Slurm 可能把较小的作业提高到这个数。
 - 内存：内存要得多，可能按更多的 CPU 计费，也可能让 Slurm 增加 CPU。CPU 数还可能向上取整到整个核心。
 - 重跑：节点出故障后，集群可能让作业重新运行；写上 `#SBATCH --no-requeue` 可以避免。
 - 脚本自己再提交的作业。

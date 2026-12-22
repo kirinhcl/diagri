@@ -43,7 +43,7 @@ def test_slurm_request_reads_every_documented_time_format(value, minutes, spelli
 @pytest.mark.parametrize(
     "value",
     ["", "ten", "1h", "10m", "1:2:3:4", "1-2:3:4:5", "1-2-3", "1-", "-5", ":10", "10:", "1.5"]
-    + ["$LIMIT", "<time>", "=10"],
+    + ["$LIMIT", "<time>", "=10", "9" * 5000, "1-" + "0" * 5000],
 )
 def test_slurm_request_refuses_a_time_slurm_would_not_read(value):
     with pytest.raises(UnreadableRequest, match="--time"):
@@ -141,6 +141,12 @@ def test_slurm_request_reads_windows_line_ends():
         (["--nodes=2", "--gres=gpu:a100:4", "--ntasks-per-node=4 --cpus-per-task=72"], 576),
         (["--ntasks=2", "--gpus-per-task=1", "-c 8"], 16),
         (["-Hn4"], 4),  # short options written together
+        (["--gres=gres/gpu:a100:4", "-c 8"], 8),
+        # a node without GPUs for all of its --ntasks-per-node tasks is not used: one node of four
+        (["--gpus-per-task=2", "--ntasks=4", "--ntasks-per-node=4", "-c 8"], 32),
+        (["--gpus-per-task=2", "--ntasks=4", "-c 8"], 32),
+        (["--distribution=block:cyclic", "--ntasks=4"], 4),
+        (["--use-min-nodes --contiguous --overcommit -s", "--ntasks=4"], 4),
     ],
 )
 def test_slurm_request_takes_the_most_cpus_the_options_can_use(options, cpus):
@@ -156,6 +162,7 @@ def test_slurm_request_ignores_options_that_do_not_change_the_cost():
         '--bb="#BB_LUA SBF storagesize=10G path=/data"',
         "--gres=nvme:100",
         "--mail-type=END --no-requeue --nice --no-kill=off",
+        "--get-user-env --get-user-env=10L",
         "--constraint=intel&fast",
         "--dependency=afterok:1",
     )
@@ -193,7 +200,18 @@ def test_slurm_request_cpu_hours_multiply_cpus_and_time():
         ("--tres-per-task=cpu=4", "--tres-per-task"),
         ("-w node[1-5]", "--nodelist"),
         ('--constraint="[a*2&b*4]"', "--constraint"),
+        ('--prefer="[a*2&b*4]"', "--prefer"),
+        ("--spread-job --ntasks=4 --ntasks-per-node=4", "--nodes"),
+        ("--distribution=arbitrary", "--distribution"),
+        ("-m Arbitrary", "--distribution"),
+        ("--dependency=expand:12", "--dependency"),
         ("--gres=gpu:4", "--cpus-per-task"),  # the site decides the CPUs of a GPU
+        ("--gres=gres/gpu:4", "--cpus-per-task"),  # the same request, written in full
+        ("--gres=nvme:10,gres/gpu:1", "--cpus-per-task"),
+        ("--gres=gres/gres/gpu:1", "--cpus-per-task"),
+        ("--gpus=gres/gpu:1", "--cpus-per-task"),
+        ("--gpus-per-node=gres/gpu:1", "--cpus-per-task"),
+        ("--tres-per-task=gres/gpu:1 -c 8", "--tres-per-task"),
         ("--gpus=1", "--cpus-per-task"),
         ("--gpus-per-node=2", "--cpus-per-task"),
         ("--gpus-per-task=1 -c 8", "--ntasks"),

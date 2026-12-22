@@ -88,6 +88,8 @@ def test_compute_loaded_templates_are_logged_with_id_version_and_digest(folder, 
         ({**TEMPLATE, "script": "#!/bin/bash\n#SBATCH --time=5h\nrun\n"}, "'5h'"),
         ({**TEMPLATE, "script": "#!/bin/bash\n#SBATCH -t 60 -c 11\nrun\n"}, "max_cpu_hours"),
         ({**TEMPLATE, "script": "#!/bin/bash\n#SBATCH -t 5 --exclusive\nrun\n"}, "--exclusive"),
+        # over the limit only because each GPU may be on its own node: the message says so
+        ({**TEMPLATE, "script": "#!/bin/bash\n#SBATCH -t 5 -G 4 -n1 -c 72\nrun\n"}, "--nodes=1"),
         (
             {**TEMPLATE, "parameters": {"label": {"kind": "str"}}, "result_changing": []},
             "pattern",

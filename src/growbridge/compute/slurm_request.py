@@ -8,9 +8,10 @@ What the script alone does not bound is refused, never guessed: an option that h
 count to the cluster, one that runs the job more than once, and any option this module does not
 know (sbatch also takes abbreviated names, so an unknown name may stand for one that matters).
 
-Not covered, because only the cluster knows it: a partition that gives or bills whole nodes, a
-memory request that is billed as CPUs or raises their number, CPUs rounded up to whole cores,
-GPU billing, a rerun after a node failure, and jobs the script itself submits.
+Not covered, because only the cluster knows it: a partition that gives or bills whole nodes or
+raises a job to its own least number of nodes, a memory request that is billed as CPUs or raises
+their number, CPUs rounded up to whole cores, GPU billing, a rerun after a node failure, and jobs
+the script itself submits.
 """
 
 import re
@@ -23,7 +24,7 @@ DIRECTIVE = "#SBATCH"
 OTHER_DIRECTIVES = ("#SLURM", "#PBS", "#BSUB")
 WHITESPACE = " \t\r\v\f"
 # minutes, minutes:seconds, hours:minutes:seconds, days-hours[:minutes[:seconds]]
-TIME = re.compile(r"(?:(?P<days>[0-9]+)-)?(?P<fields>[0-9]+(?::[0-9]+){0,2})")
+TIME = re.compile(r"(?:(?P<days>[0-9]{1,9})-)?(?P<fields>[0-9]{1,9}(?::[0-9]{1,9}){0,2})")
 TIME_FORMATS = (
     "minutes, minutes:seconds, hours:minutes:seconds, days-hours, days-hours:minutes or "
     "days-hours:minutes:seconds"
@@ -45,10 +46,10 @@ SHORT = {
 # Options without a value, with a value only after "=", and with a value. None of them raises
 # the number of CPUs or the run time, except the ones ``read_request`` looks at.
 FLAGS = frozenset(
-    "contiguous get-user-env hold ignore-pbs no-requeue overcommit oversubscribe parsable quiet "
-    "reboot spread-job stepmgr use-min-nodes verbose wait".split()
+    "contiguous hold ignore-pbs no-requeue overcommit oversubscribe parsable quiet reboot stepmgr "
+    "use-min-nodes verbose wait".split()
 )
-OPTIONAL_VALUE = frozenset("nice no-kill oom-kill-step propagate".split())
+OPTIONAL_VALUE = frozenset("get-user-env nice no-kill oom-kill-step propagate".split())
 WITH_VALUE = frozenset(
     "account acctg-freq batch bb bbf begin chdir cluster-constraint clusters comment constraint "
     "container container-id cpu-freq cpus-per-task deadline delay-boot dependency distribution "
@@ -68,6 +69,7 @@ UNBOUNDED = {
     "thread-spec": _WHOLE_NODES,
     "nodelist": "the list can add nodes; use --nodes",
     "nodefile": "the list can add nodes; use --nodes",
+    "spread-job": "the tasks are then spread over as many nodes as possible; use --nodes",
     "cpus-per-gpu": "use --cpus-per-task",
     "tres-per-task": "use --cpus-per-task and --gres",
     "gpus-per-socket": "use --gres or --gpus-per-node",
@@ -91,6 +93,7 @@ class UnreadableRequest(ValueError):
 class SlurmRequest:
     minutes: int
     cpus: int
+    hint: str = ""  # how to ask for fewer CPUs when the count is high for want of an option
 
     @property
     def cpu_hours(self) -> float:
@@ -231,10 +234,16 @@ def _check_values(options: dict[str, str]) -> None:
                 f"--{name}=0 asks for all the memory of a node, which cannot be bounded; "
                 "write an amount"
             )
-    if "*" in options.get("constraint", ""):
-        raise UnreadableRequest("--constraint with node counts (*) cannot be bounded; use --nodes")
-    on_gpus = any(n in options for n in ("gpus", "gpus-per-node", "gpus-per-task")) or any(
-        entry.startswith("gpu") for entry in options.get("gres", "").split(",")
+    for name in ("constraint", "prefer"):
+        if "*" in options.get(name, ""):
+            raise UnreadableRequest(f"--{name} with node counts (*) cannot be bounded; use --nodes")
+    if options.get("distribution", "").lower().startswith("a"):
+        raise UnreadableRequest("--distribution=arbitrary takes its nodes from a list; use --nodes")
+    if "expand" in options.get("dependency", "").lower():
+        raise UnreadableRequest("--dependency=expand adds the nodes to another job; remove it")
+    # Slurm reads "gres/gpu:1" as "gpu:1", so the name may stand anywhere in an entry.
+    on_gpus = "gpu" in options.get("gres", "").lower() or any(
+        name in options for name in ("gpus", "gpus-per-node", "gpus-per-task")
     )
     if on_gpus and "cpus-per-task" not in options:
         raise UnreadableRequest(
@@ -245,17 +254,27 @@ def _check_values(options: dict[str, str]) -> None:
         raise UnreadableRequest("--gpus-per-task needs --ntasks to bound the number of tasks")
 
 
-def _most_cpus(options: dict[str, str]) -> int:
+def _most_cpus(options: dict[str, str]) -> tuple[int, str]:
+    """The most CPUs, and a hint when only the GPUs without --nodes make them that many."""
     _check_values(options)
+    hint = ""
     tasks = _count(options, "ntasks") or 1
     per_node = _count(options, "ntasks-per-node") or 1
     gpus = _total_gpus(options["gpus"]) if "gpus" in options else 0
     if "nodes" in options:
         nodes = _most_nodes(options["nodes"])
-    else:  # Slurm takes the nodes the tasks need, and at most one for each GPU
-        nodes = max(-(-tasks // per_node), gpus)
+    else:
+        # Slurm takes the nodes the tasks need, and at most one for each GPU. With
+        # --ntasks-per-node it uses no node that lacks the CPUs or GPUs for that many tasks.
+        nodes = -(-tasks // per_node)
+        if gpus > nodes:
+            nodes = gpus
+            hint = (
+                f"without --nodes each of the {gpus} GPUs counts as a node of its own, so set "
+                "--nodes=1 if one node has them all"
+            )
     # Slurm reserves the CPUs of ``per_node`` tasks on every node, even when --ntasks is lower.
-    return max(tasks, nodes * per_node) * (_count(options, "cpus-per-task") or 1)
+    return max(tasks, nodes * per_node) * (_count(options, "cpus-per-task") or 1), hint
 
 
 def read_request(script: str) -> SlurmRequest:
@@ -270,4 +289,6 @@ def read_request(script: str) -> SlurmRequest:
             "the template script must set a time limit that sbatch reads: a line that starts "
             "with #SBATCH --time= and stands before the first command"
         )
-    return SlurmRequest(minutes=_minutes(options["time"]), cpus=_most_cpus(options))
+    minutes = _minutes(options["time"])
+    cpus, hint = _most_cpus(options)
+    return SlurmRequest(minutes=minutes, cpus=cpus, hint=hint)
