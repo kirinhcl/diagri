@@ -15,7 +15,7 @@
 | 回环 | `127.0.0.1:<port>` | 两种模式 | 桥接路由；DiAGRI 模式下还有工作台路由。从这个端口进来、`Host` 在 `overlay_hosts` 里的请求属于覆盖网络入口。 |
 | 局域网 | `<lan_bind>:<lan_port>` | DiAGRI 模式，且两个字段都已设置 | 同一个应用。从这个端口进来、`Host` 在 `lan_hosts` 里的请求属于局域网入口。 |
 
-请求的 `Host` 必须是 `localhost`、`127.0.0.1`、`testserver`（供测试客户端使用），或者在 DiAGRI 模式下是 `lan_hosts`、`overlay_hosts` 里的地址；否则在进入任何路由之前就返回 400。
+请求的 `Host` 必须是 `localhost`、`127.0.0.1`，或者在 DiAGRI 模式下是 `lan_hosts`、`overlay_hosts` 里的地址；否则在进入任何路由之前就返回 400。
 
 ## 桥接 HTTP API
 
@@ -54,7 +54,7 @@
 | 404 | `device` 不是 `light`、`exhaust` 或 `fan`。 |
 | 409 | 请求被桥接层拒绝或执行失败（`BridgeError`），例如控制未开启、数据过期、水泵冷却未结束，或 `request_id` 被用于不同的参数。响应体是 `{"detail": "<message>", "code": <代码或 null>, "reason": <原因或 null>, "params": {}}`；`detail` 仍是字符串，`code`、`reason` 和 `params` 见工作台错误表后面对错误体字段的说明（`PumpOffUnconfirmed` 错误是 `interlock` / `pump_unconfirmed`，`params` 为 `{"device_id": null}`，因为桥接层在这里不知道设备；其余的 `code`、`reason` 为 `null`，`params` 为 `{}`）。 |
 | 413 | 请求体超过 `max_request_body_bytes`（默认 1 MiB）。所有路由都适用，工作台的路由也一样；它在主机检查之后、登录检查之前进行，所以没带令牌时也是这个回答。声明的 `Content-Length` 超过上限时不读请求体直接拒绝；其他请求体边收边计数。响应体是 `{"detail": "Request body is larger than <limit> bytes", "code": "param", "reason": "body_too_large", "params": {"limit_bytes": <limit>}}`，并关闭连接（`Connection: close`）。 |
-| 422 | 请求体或查询参数没有通过校验。请求里的 NaN 或无穷大会以文本形式回显，例如 `"nan"`。 |
+| 422 | 请求体或查询参数没有通过校验。请求里的 NaN 或无穷大会以文本形式回显，例如 `"nan"`。接收密钥的路由（这里是 `POST /ui/session/redeem`）不会重复所发送的内容：它的错误里没有 `input`。 |
 | 429 | 已有 64 个 code 在等待，或已有 64 个会话。 |
 
 ## 工作台路由
@@ -268,7 +268,7 @@
 | 503 | 拒绝码 `unavailable`：构建工作台时没有传入设备日志存储（运行时总会传入） | 同样的结构 |
 | 404 | `GET /wb/receipts/{request_id:path}` 的 ID 不存在 | `{"detail": {"code": "state", "message": "Unknown request id", "reason": "unknown_request", "params": {"request_id": "<id>"}}}` |
 | 422 | `level` 超出该通道的范围，测量记录没有被接受，或者协议的 ID 或版本超出范围、含有非有限的数 | `{"detail": {"code": "param", "message": "<text>"}}` |
-| 422 | 请求体没有通过校验，包括运行单里有非有限的数，以及安全配置或运行单里有重复的 id 或超出范围的值（见上面关于模型的一段） | 校验错误列表；请求里的 NaN 或无穷大以文本形式回显 |
+| 422 | 请求体没有通过校验，包括运行单里有非有限的数，以及安全配置或运行单里有重复的 id 或超出范围的值（见上面关于模型的一段） | 校验错误列表；请求里的 NaN 或无穷大以文本形式回显。接收密钥的路由（`/wb/login`、`/wb/reauth`、`/wb/admin/operators`、`/wb/admin/operators/secret`）不会重复所发送的内容：它们的错误里没有 `input` |
 
 ### 多用户路由
 
