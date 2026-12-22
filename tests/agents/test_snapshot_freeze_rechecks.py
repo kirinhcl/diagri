@@ -17,6 +17,7 @@ from growbridge.archive import snapshot as snapshots
 from growbridge.archive.db import Database
 from growbridge.archive.ids import json_lines
 from growbridge.archive.models import ManualMeasurement, SampleRecord, Treatment
+from growbridge.ports import StageEvent, StageEventKind
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.sim.clock import START, FakeClock
 from growbridge.sim.control import FakeControl
@@ -144,15 +145,32 @@ class LateHoldout:
 # --- freeze_dataset -----------------------------------------------------------------------------
 
 
+async def _end_stage(env) -> None:
+    """End the running stage after its 10 s, the round's only one: the round goes on to data
+    verification."""
+    env.clock.advance(10)
+    met, done = StageEventKind.END_CONDITION_MET, StageEventKind.END_ACTIONS
+    for kind, detail in ((met, {}), (done, {"confirmed": True})):
+        event = StageEvent(
+            event_id=f"ev-{kind.value}",
+            kind=kind,
+            stage_id="stage-1",
+            at=env.clock.now(),
+            detail=detail,
+        )
+        await env.workflow.report(event)
+    assert env.workflow.round_state(env.round_id) is RoundState.DATA_VERIFICATION
+
+
 async def _stage_to_freeze(env, batch="batch-1") -> dict:
-    """A started stage with data, its round in data verification: the freeze input."""
+    """An ended stage with data, its round in data verification: the freeze input."""
     env.workflow.submit_run_sheet(env.round_id, env.sheet(duration_seconds=10), env.operator)
     env.workflow.approve("stage-1", env.operator)
     await env.workflow.start_stage("stage-1", env.operator)
     for second in range(11):
         _sample(env, EXPERIMENT, second)
     _measure(env, EXPERIMENT, "m-stage", batch)
-    env.workflow.store.update_round(env.round_id, state=RoundState.DATA_VERIFICATION)
+    await _end_stage(env)
     task_id = env.task("researcher").id
     return {"task_id": task_id, "stage_id": "stage-1", "round_id": env.round_id}
 
