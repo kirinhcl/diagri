@@ -234,18 +234,28 @@ export function pumpOffLines(ctx, { record = null, error = null }) {
 
 // Outside the panel's body: the button is there however the panel is open, also when it could not be
 // read, and the result stays when the panel is read again. Every press is a new request, since the
-// same id again would only fetch the earlier result; the latest press has the last word.
+// same id again would only fetch the earlier result. Presses made while one is under way (a key held
+// down) become one more after it, so none is lost and the last one sent has the last word.
 function pumpOffRow(panel) {
   const { ctx } = panel;
   const label = ctx.t("devices.pump.off");
   const result = h("div", { class: "block-note", attrs: { role: "status", "aria-live": "polite" } });
-  let presses = 0;
+  let busy = false;
+  let again = false;
   const press = async () => {
-    presses += 1;
-    const mine = presses;
-    result.replaceChildren();
-    const outcome = await panel.post("/devices/pump/off", {}, label).then((record) => ({ record }), (error) => ({ error }));
-    if (mine === presses) result.replaceChildren(...pumpOffLines(ctx, outcome));
+    again = true;
+    if (busy) return;
+    busy = true;
+    try {
+      while (again) {
+        again = false;
+        result.replaceChildren();
+        const outcome = await panel.post("/devices/pump/off", {}, label).then((record) => ({ record }), (error) => ({ error }));
+        result.replaceChildren(...pumpOffLines(ctx, outcome));
+      }
+    } finally {
+      busy = false;
+    }
   };
   return h("div", { class: "device-actions-row" }, actionButton(label, () => panel.run(press)), result);
 }

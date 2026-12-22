@@ -380,19 +380,25 @@ test("every pump-off is a new request, also after no answer came", async () => {
   assert.doesNotMatch(visibleText(element), /is not known/);
 });
 
-test("an earlier press that ends late does not replace the latest one's result", async () => {
+test("a key held down sends one pump-off after the one under way, and none is lost", async () => {
   const ends = [];
   const ctx = testCtx({ lang: "en", answers: { [OFF]: () => new Promise((resolve) => ends.push(resolve)) } });
   const element = devicesSection(ctx, ROW, VIEW);
-  await pressOff(element);
-  await pressOff(element);
-  ends[1]({ state: "unknown" });
-  await flush();
+  for (let i = 0; i < 30; i += 1) await pressOff(element);
+  assert.equal(posts(ctx).length, 1);
   ends[0]({ state: "confirmed" });
   await flush();
+  assert.equal(posts(ctx).length, 2, "the presses made meanwhile are one more pump-off");
+  ends[1]({ state: "unknown" });
+  await flush();
+  await flush();
 
+  assert.equal(posts(ctx).length, 2);
+  assert.notEqual(posts(ctx)[0].body.request_id, posts(ctx)[1].body.request_id);
   assert.match(visibleText(element), /may still be on/);
   assert.doesNotMatch(visibleText(element), /The read-back shows/);
+  await pressOff(element);
+  assert.equal(posts(ctx).length, 3, "and the button works again");
 });
 
 test("a channel a safety rule holds cannot be set", () => {
