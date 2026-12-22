@@ -22,6 +22,7 @@ from growbridge.archive.models import (
     ActionState,
     Channel,
     Model,
+    RightKind,
     RuleAction,
     RunSheet,
 )
@@ -112,6 +113,13 @@ class _Tick:
         self.refusals: list[WriteRefusal] = []
         self.written: list[tuple[str | None, Channel]] = []
         self.gap: float | None = None
+        self.unread = False  # the stage could not be read: ``stage`` is None, but not "no stage"
+        self.failed: Exception | None = None
+
+    def fail(self, message: str, error: Exception) -> None:
+        """Log a failure and keep the first: it is raised once the protection rules have run."""
+        log.exception(message)
+        self.failed = self.failed or error
 
 
 log = logging.getLogger(__name__)
@@ -149,6 +157,7 @@ class ExecutorEngine:
         self._phase: tuple[object, ...] | None = None
         self._phase_mono = 0.0
         self._sent: frozenset[str] = frozenset()  # event ids already reported in this phase
+        self._max_gap = DEFAULT_MAX_GAP_SECONDS  # as of the last tick that read the stage
 
     def heartbeat(self) -> float | None:
         """Monotonic time at which the last tick completed; ``None`` before the first."""
@@ -175,13 +184,23 @@ class ExecutorEngine:
             )
 
     async def _tick(self, tick: _Tick) -> None:
-        stage = self.stages.active_stage()
-        self._clock_checked(stage)
-        self._trust.observe()
-        now, mono = self._trust.now(), self.clock.monotonic()
-        self._enter_phase(stage, mono)
-        online = self.control.connected()
-        failed = await self._interlock(tick, stage)  # 1
+        stage, now, mono, online = None, None, self.clock.monotonic(), False
+        try:
+            stage = self.stages.active_stage()
+            self._clock_checked(stage)
+            self._trust.observe()  # not without the stage: a new clock step must outlast the check
+            now = self._trust.now()
+            self._enter_phase(stage, mono)
+            sampling = stage.run_sheet.sampling if stage else None
+            self._max_gap = sampling.max_gap_seconds if sampling else DEFAULT_MAX_GAP_SECONDS
+        except Exception as error:  # unknown: the last phase, its baseline and events stay
+            tick.fail("the stage could not be read; only pump-off and protection run", error)
+            stage, tick.unread = None, True
+        try:
+            online = self.control.connected()
+        except Exception as error:  # unknown: nothing is sent over it, and it is no outage
+            tick.fail("the link state could not be read", error)
+        await self._interlock(tick, stage)  # 1
         if online:
             try:
                 await self.watchdog.step(stage)
@@ -190,8 +209,8 @@ class ExecutorEngine:
                 self.watchdog.step_failed(error)
         if online:
             await self._protect(tick, stage, mono)  # 2
-        if failed is not None:  # no stage, care or idle write; the runtime alerts on it
-            raise failed
+        if tick.failed is not None:  # no stage, care or idle write; the runtime alerts on it
+            raise tick.failed
         outage = self._link.observe(online, mono, now)
         if stage is None:
             await self._idle(tick, online)
@@ -264,25 +283,21 @@ class ExecutorEngine:
 
     # --- 1. interlock -------------------------------------------------------------------------
 
-    async def _interlock(self, tick: _Tick, stage: StageRuntime | None) -> Exception | None:
-        """The pump-off, and the stage's report when it was not confirmed. Returns the first
-        failure instead of raising it, so that the protection rules run before the tick fails."""
-        failed: Exception | None = None
+    async def _interlock(self, tick: _Tick, stage: StageRuntime | None) -> None:
+        """The pump-off, and the stage's report when it was not confirmed. A failure is kept, not
+        raised, so that the protection rules run before the tick fails."""
         unconfirmed = False  # none sent, or the interlock not readable: says nothing
         try:
             if self._pump_off.due():
                 unconfirmed = True  # also when the call raises
                 unconfirmed = not await self._pump_off.send()
         except Exception as error:
-            log.exception("the interlock step failed; the next tick tries again")
-            failed = error
+            tick.fail("the interlock step failed; the next tick tries again", error)
         if unconfirmed and stage is not None:
             try:
                 await self._report(tick, stage, Kind.PUMP_OFF_UNCONFIRMED, "interlock")
             except Exception as error:
-                log.exception("the unconfirmed pump-off could not be reported to the stage")
-                failed = failed or error
-        return failed
+                tick.fail("the unconfirmed pump-off could not be reported to the stage", error)
 
     # --- 2. protection ------------------------------------------------------------------------
 
@@ -291,13 +306,17 @@ class ExecutorEngine:
         if safety is None or right is None:
             return
         readings = {reading.sensor: reading for reading in self.control.readings()}
-        gap = stage.run_sheet.sampling.max_gap_seconds if stage else DEFAULT_MAX_GAP_SECONDS
+        # with the stage unread, the longer limit: a shorter one could restart a rule's timer
+        gap = max(self._max_gap, DEFAULT_MAX_GAP_SECONDS) if tick.unread else self._max_gap
         for rule in safety.rules:
-            old = self._protection.get(rule.id, RuleState())
-            decision = evaluate_protection(rule, readings.get(rule.sensor), old, mono, gap)
-            self._protection = {**self._protection, rule.id: decision.state}
-            if decision.action is not None:
-                await self._hold_protection(tick, stage, right, rule.id, decision, mono)
+            try:
+                old = self._protection.get(rule.id, RuleState())
+                decision = evaluate_protection(rule, readings.get(rule.sensor), old, mono, gap)
+                self._protection = {**self._protection, rule.id: decision.state}
+                if decision.action is not None:
+                    await self._hold_protection(tick, stage, right, rule.id, decision, mono)
+            except Exception as error:  # one rule never holds back the others
+                tick.fail(f"protection rule {rule.id} failed", error)
         held = {
             (rule.action.channel, rule.action.level)
             for rule in safety.rules
@@ -699,7 +718,8 @@ class ExecutorEngine:
     async def _note_outcome(
         self, tick: _Tick, stage: StageRuntime | None, action: RuleAction, record: ActionRecord
     ) -> None:
-        """Baseline a confirmed level; count failed readbacks and give up after a few."""
+        """Baseline a confirmed level; count failed readbacks and give up after a few. A failure
+        the stage could not be told of is not counted, so the next one is reported."""
         channel = action.channel
         if channel is Channel.PUMP and record.state is not ActionState.CONFIRMED:
             self._pump_off.forget()  # a pump-off just failed: the interlock's goes out next tick
@@ -708,10 +728,18 @@ class ExecutorEngine:
             self._failed = {k: v for k, v in self._failed.items() if k is not channel}
         elif record.state is ActionState.FAILED:
             count = self._failed.get(channel, 0) + 1
-            self._failed = {**self._failed, channel: count}
+            if tick.unread and count >= MAX_FAILED_WRITES:
+                return
+            before, self._failed = self._failed, {**self._failed, channel: count}
             if count >= MAX_FAILED_WRITES and stage is not None:
                 detail = {"channel": channel.value, "level": action.level, "failed": count}
-                await self._report(tick, stage, Kind.EXTERNAL_CHANGE, "stuck", detail)
+                try:
+                    await self._report(tick, stage, Kind.EXTERNAL_CHANGE, "stuck", detail)
+                except Exception as error:
+                    if record.right_kind is not RightKind.PROTECTION:
+                        raise
+                    self._failed = before
+                    tick.fail("a channel that takes no write could not be reported", error)
 
     def _free_id(self, base: str) -> tuple[str, str | None]:
         """The first unused id for this target, derived from the ledger, not from memory.
