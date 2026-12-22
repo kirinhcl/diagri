@@ -205,6 +205,15 @@ def persons_pump_off(kind: RightKind, request: ActionRequest) -> bool:
     )
 
 
+def persons_pump_off_record(record: ActionRecord) -> bool:
+    """Whether a ledger entry is a person's pump-off: sent under a manual or hand right, or
+    without a write right (number 0) and naming its operator. The interlock's and the watchdog's
+    own pump-offs name none."""
+    off = record.channel is Channel.PUMP and record.planned_level == 0 and record.outlet is None
+    under_a_right = record.right_kind in (RightKind.MANUAL, RightKind.HAND)
+    return off and (under_a_right or (record.right_number == 0 and bool(record.operator)))
+
+
 def intent(
     request: ActionRequest, right: WriteRight, planned_level: int, now: float
 ) -> ActionRecord:

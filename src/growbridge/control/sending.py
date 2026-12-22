@@ -1,11 +1,14 @@
 """Sending one accepted action to the device and recording what came of it.
 
-``ControlService`` inherits these; they use its device, clock, ``_save`` and ``_last_pump_off_id``.
+``ControlService`` inherits these; they use its device, clock, ``_save``, ``_last_pump_off_id`` and
+``_set_interlock``. A person's pump-off that ends unconfirmed, or is cut off, sets the interlock:
+the executor then sends its own until that one is confirmed.
 """
 
 from typing import Any
 
 from growbridge.archive.models import ActionRecord, ActionState, Channel
+from growbridge.control import rights
 from growbridge.control.device import Outcome, guarded
 
 
@@ -20,9 +23,11 @@ class ActionSending:
             settled = self._settle(sent, outcome)
             confirmed = settled.state is ActionState.CONFIRMED
             return settled
-        finally:  # also on a cancel: in an interlock the executor then sends on the next tick
+        finally:  # also on a cancel, so nothing is awaited here
             if pump_off and not confirmed:
                 self._last_pump_off_id = sent.request_id
+                if rights.persons_pump_off_record(sent):  # the executor repeats it from now on
+                    self._set_interlock(sent.request_id)
 
     async def _write(self, channel: Channel, level: int, outlet: int | None = None) -> Outcome:
         if outlet is not None:  # a power outlet switched by hand
