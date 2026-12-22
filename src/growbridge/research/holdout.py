@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
+from growbridge.archive.ids import json_lines
 from growbridge.archive.models import Label, ManualMeasurement, Model
 from growbridge.ports import Denied
 from growbridge.vocab import Catalog, packaged_catalog
@@ -361,7 +362,7 @@ def refuse_holdout_rows(
     if registry is None:
         return
     keep = registry.development_filter(project_id)
-    for line in measurements.read_text(encoding="utf-8").splitlines():
+    for line in json_lines(measurements.read_text(encoding="utf-8")):
         if line and not keep(ManualMeasurement.model_validate_json(line)):
             raise Denied(
                 "scope",
