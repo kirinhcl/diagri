@@ -7,6 +7,7 @@ stopped stage; and aborts a round. Every route here needs an operator session: a
 refused with ``model_role``, reads included.
 """
 
+import asyncio
 import json
 import pathlib
 from collections.abc import Awaitable, Callable
@@ -166,7 +167,12 @@ def _report_path(archive: Archive, round_id: str, artifact: Artifact) -> pathlib
     return path
 
 
-def report_json(
+def _report_body(archive: Archive, round_id: str, artifact: Artifact) -> Any:
+    """The report read from its file, checked by ``_report_path``; needs no database."""
+    return json.loads(_report_path(archive, round_id, artifact).read_text(encoding="utf-8"))
+
+
+async def report_json(
     workflow: WorkflowService,
     archive: Archive,
     round_id: str,
@@ -175,10 +181,11 @@ def report_json(
 ) -> dict:
     """The round's published report, read from its file once the file matches the digest the
     archive recorded for it; a round without a report is refused with ``state``. ``round_card``
-    says whether it can become an evidence card (see ``round_card_state``)."""
+    says whether it can become an evidence card (see ``round_card_state``). The file is hashed
+    in a thread: the executor tick shares the event loop."""
     rnd = workflow.store.round(round_id)
     artifact = _report_artifact(archive, round_id, rnd.report_artifact_id)
-    path = _report_path(archive, round_id, artifact)
+    report = await asyncio.to_thread(_report_body, archive, round_id, artifact)
     protocol = workflow.store.protocol(rnd.protocol_id, rnd.protocol_version)
     return {
         "round_id": round_id,
@@ -186,7 +193,7 @@ def report_json(
         "artifact_id": artifact.id,
         "label": artifact.label,
         "sha256": artifact.sha256,
-        "report": json.loads(path.read_text(encoding="utf-8")),
+        "report": report,
         "round_card": round_card_state(
             round_card_sources(workflow, archive, holdout, access is not None), round_id
         ),
@@ -386,7 +393,9 @@ def _steering_routes(
                 "no archive is mounted: reports cannot be read",
                 reason="archive_not_mounted",
             )
-        return report_json(workflow, archive, round_id, holdout, access)
+        body = await report_json(workflow, archive, round_id, holdout, access)
+        visible_round(round_id, actor)  # the project may have changed hands during the hash
+        return body
 
     @router.get("/stages/{stage_id}/run-sheet")
     async def read_run_sheet(stage_id: PathId, actor: Operator):

@@ -282,15 +282,36 @@ class SSHTransport:
     async def halt(self):
         self.halted = True
         self.connected = False
+        if self._reader_ended():
+            # Not under write_lock: a write stuck in a full pipe may hold it, and there is no
+            # acknowledgement for a queued write to cross (``halted`` already refuses those).
+            return self.confirmed or self._halt_unheard()
         async with self.write_lock:
             if self.confirmed:
                 return True
+            if self._reader_ended():  # while this call waited for the lock
+                return self._halt_unheard()
             try:
                 reply = await self._call("halt")
                 self.confirmed = reply.get("confirmed") is True
             except (OSError, TimeoutError, ConnectionError):
                 return False
             return self.confirmed
+
+    def _reader_ended(self):
+        return self.reader_task is not None and self.reader_task.done()
+
+    def _halt_unheard(self):
+        """Ask the edge to halt when nobody can read its answer: never confirmed, never waits.
+
+        The request still goes out, as the edge may be alive and its session open: it then
+        sends the pump-off it holds and stops the radio now, not at its idle timeout."""
+        if self.process is not None and self.process.returncode is None:
+            self.serial += 1
+            data = json.dumps({"id": self.serial, "op": "halt"}).encode() + b"\n"
+            with contextlib.suppress(OSError):
+                self.process.stdin.write(data)
+        return False
 
     async def close(self):
         if self.heartbeat_task:
