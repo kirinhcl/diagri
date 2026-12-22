@@ -13,6 +13,7 @@ from growbridge.archive.models import (
     RightKind,
     RuleAction,
 )
+from growbridge.control.device import Outcome
 from growbridge.executor.engine import ExecutorEngine
 from growbridge.ports import ActionRequest, RightScope
 from growbridge.ports import StageEventKind as Kind
@@ -182,6 +183,30 @@ async def test_another_pump_off_not_confirmed_since_sends_it_at_once(rig):
     rig.sim.fail_off = True
     assert await rig.control.pump_off() is False  # not the executor's own
     rig.sim.fail_off = False
+
+    assert await second(rig) == 1
+
+
+@pytest.mark.parametrize("state", [ActionState.UNKNOWN, ActionState.FAILED])
+async def test_an_earlier_pump_off_that_ends_unconfirmed_later_sends_it_at_once(
+    rig, monkeypatch, state
+):
+    await held(rig)
+    begun, release = asyncio.Event(), asyncio.Event()
+
+    async def slow():
+        begun.set()
+        await release.wait()
+        return Outcome(state, "not confirmed", error_code="pump_off_unconfirmed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.control, "_switch_pump_off", slow)
+        other = asyncio.create_task(rig.control.pump_off())  # not the executor's own
+        await begun.wait()
+    sent = await second(rig)  # the executor's own starts later and is confirmed first
+    assert sent == 1 and pump_offs(rig)[-1]["confirmed"] is True
+    release.set()
+    assert await other is False
 
     assert await second(rig) == 1
 

@@ -727,6 +727,7 @@ class ControlService(RequestChecks):
         detail = {"confirmed": confirmed, "trigger": trigger, "request_id": record.request_id}
         self.ledger.event("pump_off", detail, self.clock.now())
         if not confirmed:
+            self._last_pump_off_id = record.request_id  # also over a later one, confirmed before it
             self._set_interlock(record.request_id)
             return False
         if self.transport_stopped():
