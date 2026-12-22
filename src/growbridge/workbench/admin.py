@@ -21,7 +21,7 @@ from growbridge.workbench.auth import (
     ROLES,
     Operators,
 )
-from growbridge.workbench.common import Body, rejected
+from growbridge.workbench.common import Body, SecretBody, rejected
 from growbridge.workbench.greenhouses import greenhouse_rows
 from growbridge.workbench.rounds import PathId
 from growbridge.workflow import denials
@@ -35,7 +35,7 @@ Secret = Annotated[str, Field(min_length=1, max_length=256)]
 Note = Annotated[str, Field(min_length=1, max_length=500)]
 
 
-class OperatorIn(Body):
+class OperatorIn(SecretBody):
     name: Name
     secret: Secret
     role: Literal["user", "admin"] = "user"
@@ -45,7 +45,7 @@ class NameIn(Body):
     name: Name
 
 
-class SecretIn(Body):
+class SecretIn(SecretBody):
     name: Name
     secret: Secret
 

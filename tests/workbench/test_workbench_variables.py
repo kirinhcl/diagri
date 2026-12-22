@@ -51,15 +51,18 @@ def test_wrong_unit_is_refused(bench, operator):
 
 
 def run_under_v2(bench, variables: tuple[str, ...]) -> None:
-    """A new round runs the bench's experiment under protocol version 2, declaring `variables`."""
+    """A new round runs the bench's experiment under protocol version 2, declaring `variables`.
+    The workflow refuses such a run sheet now, but rows stored before that rule remain: the stage
+    is submitted under its own experiment and then given the bench's in the database."""
     v2 = make_protocol(
         project_id=bench.project_id, version=2, stages=("vegetative",), variables=variables
     )
     bench.workflow.save_protocol(v2, bench.designer)
     round_id = bench.workflow.create_round(bench.project_id, v2.id, bench.designer)
-    change = {"experiment_id": EXPERIMENT, "protocol_version": 2}
-    bench.workflow.submit_run_sheet(
-        round_id, bench.sheet("stage-v2").model_copy(update=change), bench.designer
+    sheet = bench.sheet("stage-v2").model_copy(update={"protocol_version": 2})
+    bench.workflow.submit_run_sheet(round_id, sheet, bench.designer)
+    bench.db.execute(
+        "UPDATE wf_stages SET experiment_id = ? WHERE stage_id = 'stage-v2'", (EXPERIMENT,)
     )
 
 

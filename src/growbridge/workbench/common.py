@@ -30,3 +30,8 @@ class Body(BaseModel):
     """Unknown fields are dropped: an identity or permission in a body never counts."""
 
     model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
+
+
+class SecretBody(Body):
+    """A body that carries a secret: a validation error on its route never repeats any of it.
+    Check such a field only by type and length; a validator's message could quote the value."""

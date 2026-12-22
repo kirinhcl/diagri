@@ -24,7 +24,12 @@ from growbridge.agents.handlers_common import (
     unavailable,
 )
 from growbridge.agents.handlers_evidence import query_evidence_tool
-from growbridge.agents.handlers_report import PublishInput, own_task, publish
+from growbridge.agents.handlers_report import (
+    PublishInput,
+    own_task,
+    publish,
+    refuse_invalidated,
+)
 from growbridge.agents.tools import Tool
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.ids import new_id
@@ -87,23 +92,26 @@ class AttemptInput(ToolInput):
 
 
 async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
-    """Binding, scope and snapshot checks run on the event loop; only the sandbox is threaded.
+    """Binding and scope checks run on the event loop; hashing and the sandbox are threaded.
 
-    ``sandbox.run`` blocks for up to ``MAX_TIMEOUT_SECONDS``. ``serve`` runs the executor tick
-    and the model roles in one event loop, so running it inline would stop the protection rules
-    and the pump interlock: safety must never wait for a model.
+    ``sandbox.run`` blocks for up to ``MAX_TIMEOUT_SECONDS``, and hashing a large snapshot takes
+    a while too. ``serve`` runs the executor tick and the model roles in one event loop, so
+    running either inline would stop the protection rules and the pump interlock: safety must
+    never wait for a model.
     """
     task = own_task(deps, data.task_id)
     scoped_snapshot(deps, task, data.snapshot_id)  # before anything is mounted or read
     if deps.sandbox is None:
         unavailable("sandbox")
-    if not snapshots.verify(deps.archive, data.snapshot_id):
+    if not await snapshots.verify_in_thread(deps.archive, data.snapshot_id):
         raise Denied(
             "snapshot_incomplete",
             f"snapshot {data.snapshot_id} fails verification",
             reason="snapshot_fails_verification",
             params={"snapshot_id": data.snapshot_id},
         )
+    # again: a holdout may have been registered during the hash
+    scoped_snapshot(deps, own_task(deps, data.task_id), data.snapshot_id)
     run_id = new_id("local")
     out_dir = deps.work_root / "local" / run_id / "out"
     out_dir.mkdir(parents=True)
@@ -248,7 +256,7 @@ def stage_preview(deps: Deps, stage) -> dict:
     }
 
 
-def _freeze(deps: Deps, data: FreezeInput) -> dict:
+async def _freeze(deps: Deps, data: FreezeInput) -> dict:
     task, stage = _started_stage(deps, data.task_id, data.stage_id)
     if data.round_id is not None:
         require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
@@ -265,7 +273,11 @@ def _freeze(deps: Deps, data: FreezeInput) -> dict:
         declared=deps.workflow.store.declared_variables(experiment_id),
         catalog=deps.workflow.catalog,
     )
-    verified = snapshots.verify(deps.archive, shot.id)
+    verified = await snapshots.verify_in_thread(deps.archive, shot.id)
+    whole = shot.complete and verified
+    if data.round_id is not None and whole:  # again: other coroutines ran during the hash
+        require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
+        refuse_invalidated(deps, shot.id)
     body = {
         "snapshot_id": shot.id,
         "experiment_id": shot.experiment_id,
@@ -276,7 +288,7 @@ def _freeze(deps: Deps, data: FreezeInput) -> dict:
         "verified": verified,
     }
     if data.round_id is not None:
-        body["round_state"] = _advance(deps, data.round_id, shot.id, shot.complete and verified)
+        body["round_state"] = _advance(deps, data.round_id, shot.id, whole)
     return body
 
 

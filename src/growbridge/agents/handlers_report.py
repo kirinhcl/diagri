@@ -138,16 +138,25 @@ def own_task(deps: Deps, task_id: str) -> ResearchTask:
     return task
 
 
-def _verified(deps: Deps, task: ResearchTask, snapshot_id: str) -> Snapshot:
-    snap = scoped_snapshot(deps, task, snapshot_id)  # project and holdout checks come first
-    if deps.archive.is_invalid(snap.id):
+def refuse_invalidated(deps: Deps, snapshot_id: str) -> None:
+    if deps.archive.is_invalid(snapshot_id):
         raise Denied(
             "state",
-            f"snapshot {snap.id} was invalidated by a later correction",
+            f"snapshot {snapshot_id} was invalidated by a later correction",
             reason="snapshot_invalidated",
-            params={"snapshot_id": snap.id},
+            params={"snapshot_id": snapshot_id},
         )
-    if not snapshots.verify(deps.archive, snap.id):
+
+
+def _usable(deps: Deps, task: ResearchTask, snapshot_id: str) -> Snapshot:
+    snap = scoped_snapshot(deps, task, snapshot_id)  # project and holdout checks come first
+    refuse_invalidated(deps, snap.id)
+    return snap
+
+
+async def _verified(deps: Deps, task: ResearchTask, snapshot_id: str) -> Snapshot:
+    snap = _usable(deps, task, snapshot_id)
+    if not await snapshots.verify_in_thread(deps.archive, snap.id):
         raise Denied(
             "snapshot_incomplete",
             f"snapshot {snap.id} fails verification",
@@ -163,14 +172,14 @@ def _read_rows(deps: Deps, snap: Snapshot) -> list[ManualMeasurement]:
     return [ManualMeasurement.model_validate_json(line) for line in lines if line]
 
 
-def _cited(
+async def _cited(
     deps: Deps, task: ResearchTask, data: PublishInput
 ) -> tuple[tuple[Snapshot, ...], dict[str, int]]:
     """The verified snapshots and the round the model states for each experiment."""
     snaps: list[Snapshot] = []
     stated: dict[str, int] = {}
     for item in data.snapshots:
-        snap = _verified(deps, task, item.snapshot_id)
+        snap = await _verified(deps, task, item.snapshot_id)
         if stated.setdefault(snap.experiment_id, item.round) != item.round:
             raise Denied(
                 "param",
@@ -639,9 +648,14 @@ def _written_notes(path: str) -> list[dict]:
         return json.load(handle)["notes"]
 
 
-def publish(deps: Deps, data: PublishInput) -> dict:
+async def publish(deps: Deps, data: PublishInput) -> dict:
+    """Only hashing the cited snapshots gives way to other coroutines (the executor tick). What
+    they may have changed meanwhile is checked again after it, and from there to the last write
+    nothing awaits, so a second call sees the first one's report and round."""
+    snaps, stated = await _cited(deps, _precheck(deps, data), data)
     task = _precheck(deps, data)
-    snaps, stated = _cited(deps, task, data)
+    for snap in snaps:
+        _usable(deps, task, snap.id)
     protocol = _data_protocol(deps, task, data, snaps)  # scope first: only then name a round
     frozen = _freeze_inputs(deps, protocol, snaps, stated)
     _require_registered_runs(deps, protocol, frozen)

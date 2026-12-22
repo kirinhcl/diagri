@@ -44,7 +44,7 @@ from growbridge.workbench.auth import (
     host_only,
 )
 from growbridge.workbench.catalog import add_catalog_routes
-from growbridge.workbench.common import REQUEST_ID, Body, rejected
+from growbridge.workbench.common import REQUEST_ID, Body, SecretBody, rejected
 from growbridge.workbench.compute import add_compute_routes
 from growbridge.workbench.devices import DeviceParts, checked_level
 from growbridge.workbench.evidence import add_evidence_routes
@@ -87,12 +87,12 @@ STATUS_BY_CODE = {
 # --- request bodies ----------------------------------------------------------------------------
 
 
-class Login(Body):
+class Login(SecretBody):
     name: str = Field(min_length=1, max_length=64)
     secret: str = Field(min_length=1, max_length=256)
 
 
-class Reauth(Body):
+class Reauth(SecretBody):
     secret: str = Field(min_length=1, max_length=256)
 
 
