@@ -190,6 +190,9 @@ class FakeControl:
     async def operator_pump_off(self, request: PumpOffRequest) -> ActionRecord:
         raise NotImplementedError("FakeControl does not simulate writes")
 
+    def ended_by_pump_off(self, request_id: str) -> bool:
+        return False  # no pump run is ever in flight here
+
     async def take_edge_events(self) -> tuple[dict, ...]:
         return ()  # no edge between this control and its device
 

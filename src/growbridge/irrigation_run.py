@@ -43,6 +43,21 @@ def earlier_run(control: ControlPort, stage_id: str, item: Occurrence) -> Action
     return None
 
 
+def stopped_by_pump_off(control: ControlPort, stage_id: str, item: Occurrence) -> bool:
+    """A pump-off command ended an attempt of the occurrence before its pump started, and no
+    attempt of it may have changed the device: the system then does not start it again."""
+    stopped = False
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        request_id = planned_request_id(stage_id, item.task_id, item.due_at, attempt)
+        found = control.receipt(request_id)
+        if found is not None and not changed_nothing(found.state, found.error, found.error_code):
+            return False  # the occurrence's run
+        stopped = stopped or control.ended_by_pump_off(request_id)
+        if found is None:  # the last attempt: ended while the edge armed, it has no receipt
+            break
+    return stopped
+
+
 async def run_once(control: ControlPort, request: ActionRequest, item: Occurrence) -> ActionRecord:
     """Run the occurrence's pump cycle at most once. An attempt that certainly changed nothing
     on the device (refused before sending, voided, not sent, rejected) makes way for the next;

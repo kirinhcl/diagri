@@ -18,11 +18,18 @@ import pytest_asyncio
 
 from growbridge.archive.db import Database
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import ManualTask, TaskRecord
+from growbridge.archive.models import Channel, ManualTask, TaskRecord
 from growbridge.archive.store import Archive
-from growbridge.auto_irrigation import AUTO_OPERATOR, CONDITIONS, MISSED, AutoIrrigation
+from growbridge.auto_irrigation import (
+    AUTO_OPERATOR,
+    CONDITIONS,
+    MISSED,
+    STOPPED_BY_PUMP_OFF,
+    AutoIrrigation,
+)
 from growbridge.config import Settings
 from growbridge.control import refusals
+from growbridge.control.priority_gate import NORMAL
 from growbridge.control.service import ControlService
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS
 from growbridge.executor.watchdog import PumpWatchdog
@@ -30,13 +37,20 @@ from growbridge.irrigation_run import planned_request_id, run_planned_irrigation
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.stage_checks import STAGE_KINDS
 from growbridge.planning.manual_tasks import ON_TIME_SECONDS, occurrences
-from growbridge.ports import Actor, Denied, StageEvent, StageEventKind
+from growbridge.ports import (
+    ActionRequest,
+    Actor,
+    Denied,
+    PumpOffRequest,
+    StageEvent,
+    StageEventKind,
+)
 from growbridge.readiness import CONDITIONS as READINESS
 from growbridge.runtime_auto import CONDITIONS as RESUME_CONDITIONS
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
-from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_run_sheet
+from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_run_sheet, make_safety
 from growbridge.workflow.service import WorkflowService
 
 STAGE = "stage-1"
@@ -152,6 +166,12 @@ class Rig:
         await self.refresh()
         await self.auto.step()
         await self.idle()
+
+    async def at_step(self, moment: float) -> None:
+        """As ``at``, without waiting for the run it started."""
+        self.clock.advance(moment - self.clock.now())
+        await self.refresh()
+        await self.step_once()
 
     async def tick(self, seconds: float = 1.0, step: float = 1.0) -> None:
         """``seconds`` of runtime ticks: time passes, a status arrives, the step runs, and the
@@ -582,6 +602,172 @@ async def test_a_run_whose_record_was_lost_is_recorded_after_its_window(rig, mon
     assert (record.outcome, record.operator) == ("done", AUTO_OPERATOR)
     assert record.irrigation_request_id == planned_request_id(STAGE, "water", DUE, 1)
     assert rig.pump_writes() == [1, 0] and rig.missed() == []
+
+
+# --- an operator's pump-off holds against a run that has not started its pump yet --------------
+
+
+def press(request_id="off-1") -> PumpOffRequest:
+    return PumpOffRequest(request_id=request_id, operator="alice", trigger="operator")
+
+
+async def start_waiting_run(rig, monkeypatch, where: str) -> asyncio.Event:
+    """The automatic run is accepted and waits: for the edge's arm, which then succeeds
+    (``arming``) or fails (``arm-refused``), or for the gate. Returns what lets it go on."""
+    go = asyncio.Event()
+    begun = asyncio.Event()
+    if where == "gate":
+
+        async def hold_the_gate():
+            async with rig.control.gate.acquire(NORMAL):
+                begun.set()
+                await go.wait()
+
+        rig.holder = asyncio.create_task(hold_the_gate())
+        await begun.wait()
+    else:
+
+        async def arm(request_id, device_id):
+            begun.set()
+            await go.wait()
+            if where == "arm-refused":
+                raise refusals.edge_guard_unavailable()
+
+        monkeypatch.setattr(rig.control.guard, "arm", arm)
+    await rig.at_step(DUE)
+    first = planned_request_id(STAGE, "water", DUE, 1)
+    if where == "gate":
+        await until(lambda: rig.control.receipt(first) is not None)
+    else:
+        await asyncio.wait_for(begun.wait(), 3)
+    return go
+
+
+WAITING = ["arming", "arm-refused", "gate"]
+
+
+async def long_after(rig) -> None:
+    """The checks go on well past the next one, and past the window."""
+    await rig.tick(5 * AUTO_CHECK_SECONDS, step=AUTO_CHECK_SECONDS / 2)
+    await rig.tick(ON_TIME_SECONDS + 600, step=60)
+
+
+@pytest.mark.parametrize("where", WAITING)
+async def test_a_pressed_pump_off_is_not_undone_by_the_next_check(rig, monkeypatch, where):
+    await rig.running(automatic())
+    go = await start_waiting_run(rig, monkeypatch, where)
+
+    off = asyncio.create_task(rig.control.operator_pump_off(press()))
+    await until(lambda: rig.control.receipt("off-1") is not None)
+    go.set()
+    assert (await off).state.value == "confirmed"
+    await rig.idle()
+    monkeypatch.undo()
+    await long_after(rig)
+
+    assert 1 not in rig.pump_writes()
+    (record,) = rig.records()
+    assert (record.outcome, record.not_run_reason) == ("not_run", STOPPED_BY_PUMP_OFF)
+    assert record.operator == AUTO_OPERATOR and record.irrigation_request_id is None
+    assert record.recorded_at < DUE + 2 * AUTO_CHECK_SECONDS  # said at once, not after the window
+    assert rig.missed() == []  # a person chose it: no alert
+
+
+@pytest.mark.parametrize("where", WAITING)
+async def test_one_pressed_without_a_link_holds_once_the_link_is_back(rig, monkeypatch, where):
+    await rig.running(automatic())
+    go = await start_waiting_run(rig, monkeypatch, where)
+    rig.sim.drop(refuse_connect=True)
+
+    with pytest.raises(Denied) as error:
+        await rig.control.operator_pump_off(press())
+    rig.sim.restore()
+    async with asyncio.timeout(10):
+        while not (rig.bridge.connected and rig.control.pump_reading().mono):
+            await asyncio.sleep(0.01)
+    go.set()
+    await rig.idle()
+    monkeypatch.undo()
+    await long_after(rig)
+
+    assert error.value.reason == "no_live_link"
+    assert 1 not in rig.pump_writes()
+    assert [record.not_run_reason for record in rig.records()] == [STOPPED_BY_PUMP_OFF]
+
+
+@pytest.mark.parametrize("where", WAITING)
+async def test_a_pressed_pump_off_holds_across_a_restart(rig, monkeypatch, where):
+    await rig.running(automatic())
+    go = await start_waiting_run(rig, monkeypatch, where)
+    off = asyncio.create_task(rig.control.operator_pump_off(press()))
+    await until(lambda: rig.control.receipt("off-1") is not None)
+    go.set()
+    await off
+    await rig.idle()
+    monkeypatch.undo()
+    assert rig.records() == []  # the process ends before the next step
+
+    await rig.restart()
+    await rig.workflow.on_restart()
+    await rig.workflow.try_exit_recovery(STAGE)
+    await rig.workflow.resume_stage(STAGE, rig.op)  # running again: a new attempt could water
+    await long_after(rig)
+
+    assert 1 not in rig.pump_writes()
+    assert [record.not_run_reason for record in rig.records()] == [STOPPED_BY_PUMP_OFF]
+
+
+@pytest.mark.parametrize("trigger", ["interlock", "watchdog"])
+async def test_a_run_the_systems_own_pump_off_voided_is_tried_again(rig, monkeypatch, trigger):
+    await rig.running(automatic())
+    go = await start_waiting_run(rig, monkeypatch, "gate")
+
+    assert await rig.control.pump_off(trigger) is True
+    go.set()
+    await rig.idle()
+    await rig.tick(2 * AUTO_CHECK_SECONDS, step=AUTO_CHECK_SECONDS)
+
+    first = rig.control.receipt(planned_request_id(STAGE, "water", DUE, 1))
+    assert first.state.value == "void"
+    assert rig.pump_writes()[-2:] == [1, 0]
+    assert [record.outcome for record in rig.records()] == ["done"]
+
+
+async def test_a_run_a_protection_write_voided_is_tried_again(rig, monkeypatch):
+    number = rig.control.approve_safety(make_safety(), "op-1")
+    await rig.running(automatic())
+    go = await start_waiting_run(rig, monkeypatch, "gate")
+    request = ActionRequest(
+        request_id="rule-1", right_number=number, channel=Channel.LIGHT, level=0, trigger="protect"
+    )
+    write = asyncio.create_task(rig.control.submit(request))
+    await until(lambda: rig.control.receipt("rule-1") is not None)
+    go.set()
+    await write
+    await rig.idle()
+    await rig.tick(2 * AUTO_CHECK_SECONDS, step=AUTO_CHECK_SECONDS)
+
+    assert rig.pump_writes() == [1, 0]
+    assert [record.outcome for record in rig.records()] == ["done"]
+
+
+async def test_a_person_may_make_up_what_a_pump_off_stopped(rig, monkeypatch):
+    await rig.running(automatic(make_up_allowed=True))
+    go = await start_waiting_run(rig, monkeypatch, "gate")
+    off = asyncio.create_task(rig.control.operator_pump_off(press()))
+    await until(lambda: rig.control.receipt("off-1") is not None)
+    go.set()
+    await off
+    await rig.idle()
+    await rig.tick()
+    stage = rig.workflow.active_stage()
+    (item,) = [i for i in occurrences(stage.run_sheet, STARTED, DUE + 1) if i.due_at == DUE]
+
+    run = await run_planned_irrigation(rig.control, rig.archive, stage, item, "alice", rig.clock)
+
+    assert run.record is not None and run.record.outcome == "done"
+    assert run.action.request_id == planned_request_id(STAGE, "water", DUE, 2)
+    assert rig.pump_writes() == [0, 1, 0]
 
 
 # --- the pump watchdog, the alert's life, the console's codes ----------------------------------

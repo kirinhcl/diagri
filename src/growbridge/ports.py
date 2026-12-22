@@ -449,6 +449,13 @@ class ControlPort(Protocol):
         accepted irrigation is ended all the same."""
         ...
 
+    def ended_by_pump_off(self, request_id: str) -> bool:
+        """Whether a pump-off command ended the accepted pump run ``request_id``, also one that
+        left no receipt (the edge then refused to guard it). Read from the ledger, so it holds
+        across a restart. Not for the interlock's or the watchdog's pump-off, nor a protection
+        write."""
+        ...
+
     async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
         """Pump-offs the edge sent on its own and reported since the last call, each recorded
         once as a control event ``edge_pump_off`` and returned once."""

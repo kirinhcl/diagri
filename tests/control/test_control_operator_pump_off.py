@@ -295,6 +295,57 @@ async def test_it_ends_a_running_irrigation_early(rig):
     assert not pump_is_on(rig)
 
 
+# --- the runs it ended stay known ----------------------------------------------------------------
+
+
+async def test_the_ledger_says_which_waiting_run_it_ended_also_after_a_restart(rig, restart):
+    free, holder = await hold_gate(rig)
+    run = await waiting_run(rig, rig.manual_right())
+    off = asyncio.create_task(rig.service.operator_pump_off(press()))
+    await wait_until(lambda: rig.service.receipt("off") is not None)
+    free.set()
+    await holder
+    await off
+
+    assert (await run).state is ActionState.VOID
+    for service in (rig.service, restart()):
+        assert service.ended_by_pump_off("pump") is True
+        assert service.ended_by_pump_off("another") is False
+
+
+@pytest.mark.parametrize("trigger", ["interlock", "watchdog"])
+async def test_a_run_the_systems_own_pump_off_ended_is_not_named(rig, trigger):
+    free, holder = await hold_gate(rig)
+    run = await waiting_run(rig, rig.manual_right())
+    assert await rig.service.pump_off(trigger) is True
+    free.set()
+    await holder
+
+    assert (await run).state is ActionState.VOID
+    assert rig.service.ended_by_pump_off("pump") is False
+
+
+async def test_failing_to_note_the_runs_does_not_hold_it_back(rig, monkeypatch, caplog):
+    free, holder = await hold_gate(rig)
+    run = await waiting_run(rig, rig.manual_right())
+    event = rig.service.ledger.event
+
+    def broken(kind, detail, at):
+        if kind == "pump_off_command":
+            raise RuntimeError("disk full")
+        event(kind, detail, at)
+
+    monkeypatch.setattr(rig.service.ledger, "event", broken)
+    off = asyncio.create_task(rig.service.operator_pump_off(press()))
+    await wait_until(lambda: rig.service.receipt("off") is not None)
+    free.set()
+    await holder
+
+    assert (await off).state is ActionState.CONFIRMED and "disk full" in caplog.text
+    assert (await run).state is ActionState.VOID
+    assert rig.service.ended_by_pump_off("pump") is True  # by the run's own record
+
+
 # --- 5: request ids ------------------------------------------------------------------------------
 
 

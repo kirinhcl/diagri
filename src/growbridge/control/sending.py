@@ -6,6 +6,7 @@ A person's pump-off that ends unconfirmed, or is cut off, sets the interlock: th
 sends its own until that one is confirmed.
 """
 
+import logging
 from typing import Any
 
 from growbridge.archive.ids import content_digest
@@ -14,6 +15,11 @@ from growbridge.control import refusals, rights
 from growbridge.control.device import Outcome, guarded
 from growbridge.control.priority_gate import URGENT
 from growbridge.ports import PumpOffRequest
+
+log = logging.getLogger(__name__)
+
+# the end code of a pump run that a pump-off ended, and the kind of the event that names such runs
+PUMP_OFF_COMMAND = "pump_off_command"
 
 
 class ActionSending:
@@ -29,8 +35,10 @@ class ActionSending:
             return known
         self._check_operator_pump_off()
         follows = self._pump_action_to_follow()
+        accepted = list(self._runs)
         why = f"pump off: {request.trigger}"
-        self._end_cycle(why, code="pump_off_command", waiting=True)
+        self._end_cycle(why, code=PUMP_OFF_COMMAND, waiting=True)
+        self._note_ended(request, accepted)
         if not self.bridge.connected:  # no write, but no accepted run may switch the pump on
             raise refusals.no_live_link(self.device_id)
         record = rights.pump_off_intent(request, follows, self.clock.now())
@@ -38,6 +46,24 @@ class ActionSending:
         async with self.gate.acquire(URGENT):
             self._recheck_operator_pump_off(record)
             return await self._send(record)
+
+    def _note_ended(self, request: PumpOffRequest, runs: list[str]) -> None:
+        """Keep which accepted runs an operator's pump-off ended: one the edge then refuses to
+        guard leaves no record of its own, and a press without a link leaves none either. Failing
+        to keep it never holds the pump-off back; a voided run's own record still says it."""
+        if not runs:
+            return
+        detail = {"request_id": request.request_id, "operator": request.operator, "runs": runs}
+        try:
+            self.ledger.event(PUMP_OFF_COMMAND, detail, self.clock.now())
+        except Exception:
+            log.exception("could not note the pump runs an operator's pump-off ended")
+
+    def ended_by_pump_off(self, request_id: str) -> bool:
+        found = self.ledger.action(request_id)
+        if found is not None and found[0].error_params.get("end_code") == PUMP_OFF_COMMAND:
+            return True
+        return any(request_id in event["runs"] for event in self.ledger.events(PUMP_OFF_COMMAND))
 
     def _pump_action_to_follow(self) -> str | None:
         """What a pump-off supersedes: the run whose pump is on, else the latest pump action with

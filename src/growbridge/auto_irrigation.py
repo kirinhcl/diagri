@@ -24,6 +24,11 @@ it (``make_up_allowed`` does not extend it):
 - What does not hold is the occurrence's condition that failed last (``CONDITIONS``). A refused
   run is tried again at the next check; a cooldown refusal (another run still running, or too
   soon after the last) is only a wait.
+- An accepted run that a pump-off command ended before its pump started is not tried again: a
+  person switched the water off, and the next check must not switch it on. The occurrence is
+  recorded ``not_run`` at once (``STOPPED_BY_PUMP_OFF``, no alert), read from the control ledger,
+  so it holds across a restart; a person may still run it. One the interlock, the watchdog or a
+  protection write ended is tried again.
 - When the window has passed without a run, the system writes a ``not_run`` task record naming
   that condition. Unless that condition is a deliberate state (``DELIBERATE``: an operator paused
   the stage or took it over, or automatic irrigation is switched off), it then raises
@@ -57,6 +62,7 @@ from growbridge.irrigation_run import (
     earlier_run,
     record_run,
     run_planned_irrigation,
+    stopped_by_pump_off,
 )
 from growbridge.observer.alerts import AlertHook, Scope
 from growbridge.planning import manual_tasks
@@ -96,8 +102,11 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
     "run_refused",  # another refusal of the run (its code and text are in the log)
     "run_failed",  # the run raised an error (in the log, and in the tick's alert)
 )
+# not a condition that failed: a pump-off ended an accepted run before its pump started, so the
+# system does not start the occurrence again (a person may, where that is allowed)
+STOPPED_BY_PUMP_OFF = "pump_off_command"  # the task_end code of the same end
 # states a person or the configuration chose: the not_run record says so, but no alert is raised
-DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled"})
+DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled", STOPPED_BY_PUMP_OFF})
 WAIT_CODE = "cooldown"  # a refusal that is only a wait: another run, or too soon after the last
 _BY_REASON = {  # a refusal's reason, then its code, names the condition
     "irrigation_running": "irrigation_running",
@@ -226,6 +235,9 @@ class AutoIrrigation:
             elif not recover:
                 self._open.setdefault(key, _Open())
                 waiting.append(item)  # the check names the run in flight (irrigation_running)
+            elif stopped_by_pump_off(self._control, stage.stage_id, item):
+                self._not_run(stage, item, key, STOPPED_BY_PUMP_OFF)  # at once, not at the end
+                self._open.pop(key, None)
             elif now > item.due_at + ON_TIME_SECONDS:
                 self._settle(stage, item, key)
             elif key in self._open or not self._recovered(stage, item, key):
@@ -409,6 +421,9 @@ class AutoIrrigation:
             not_run_reason=condition,
         )
         self._handled.add(key)
+        if condition == STOPPED_BY_PUMP_OFF:
+            log.info("automatic irrigation %s due %s: ended by a pump-off, not tried again", *key)
+            return
         due = datetime.fromtimestamp(item.due_at, ZoneInfo(stage.run_sheet.timezone))
         message = (
             f"Automatic irrigation {item.task_id} of stage {stage.stage_id}, due "

@@ -123,7 +123,7 @@ When the server reaches the device through an SSH edge, the edge holds the pump-
 | `edge_pump_off` | control event | The edge reports that it sent the pump-off. `detail` has `request_id`, `at` (the edge's clock), `received_at` (the server's clock), `sent`, `error`. Each report is recorded once. | If it ended a run of a live stage: a system intervention `edge_pump_off` on that stage, and the task record of the run is corrected to `partial` with `ended_early_code` `edge_pump_off` and `ended_early_params.off_at`. Durable across a restart. A report with `sent` true for the run that set the pump interlock, received after that interlock, is also the second piece of evidence that lets a stage paused by `pump_off_unconfirmed` resume by itself (`pump_off_cleared`). |
 | `edge_guard_left_armed` | control event | The pump was confirmed off but the guard could not be dropped (the disarm failed), so the edge still held the pump-off. | The edge's pump-off that follows ended no run. |
 
-A task record with outcome `not_run` is written by the system, never by a person, and says in `not_run_reason` why a planned irrigation did not run. It counts as missed; a later record from a person replaces it.
+A task record with outcome `not_run` is written by the system, never by a person, and says in `not_run_reason` why a planned irrigation did not run. It counts as missed; a later record from a person replaces it. The reason `pump_off_command` means a pump-off ended the run before its pump started: it is recorded at once, raises no alert, and the system does not start that irrigation again.
 
 ## Action states
 
