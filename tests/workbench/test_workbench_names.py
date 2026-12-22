@@ -106,6 +106,8 @@ def test_model_tokens_get_no_names_on_the_stage_read(bench):
 def test_phase_is_none_beyond_the_protocol_stages(bench, operator):
     first, _ = seed(bench, phases=("vegetative",))
     bench.pending("stage-1")
+    store = bench.workflow.store  # a stopped stage gives its place in the round back
+    store.update_stage(store.stage("stage-1"), state=StageState.STOPPED)
     bench.pending("stage-2")
 
     stages = operator.get(f"/wb/rounds/{first}").json()["stages"]

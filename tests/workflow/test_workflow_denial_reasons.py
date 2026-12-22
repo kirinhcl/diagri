@@ -278,9 +278,9 @@ async def test_pump_unconfirmed_carries_the_device(world):
 
 
 async def test_device_busy_carries_the_stage_the_device_and_the_other_stage(world):
-    await world.approved("stage-1")
+    await world.running("stage-1")
+    world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
     await world.approved("stage-2")
-    await world.svc.start_stage("stage-1", world.op)
     exc = await refused(world.svc.start_stage("stage-2", world.op), "state")
     assert exc.reason == "device_busy"
     assert exc.params == {

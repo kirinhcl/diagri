@@ -17,6 +17,18 @@ Choice = Literal["redo", "next", "verify", "abort"]
 
 
 class RoundSteps:
+    def _require_round_open(self, round_id: str) -> None:
+        """A stage is approved and started only while its round is in stage review and waits for
+        no choice. Nothing else a person does to a started stage asks this: it must always be
+        possible to govern and stop one."""
+        rnd = self.store.round(round_id)
+        if rnd.state in ROUND_TERMINAL:
+            raise denials.round_already_ended(round_id, rnd.state.value)
+        if rnd.awaiting_choice is not None:
+            raise denials.round_awaiting_choice(round_id, rnd.awaiting_choice)
+        if rnd.state is not RoundState.STAGE_REVIEW:
+            raise denials.round_not_in_review(round_id, rnd.state.value)
+
     async def choose_after_stop(self, round_id: str, choice: Choice, actor: Actor) -> RoundState:
         require_operator(actor, self.clock.now())
         guard_round(self.access, actor, self.store, round_id)
@@ -25,14 +37,19 @@ class RoundSteps:
             raise denials.no_choice_pending(round_id)
         if choice == "abort":
             return await self.abort_round(round_id, actor)
+        if live := self.store.live_in_round(round_id):  # it is never stopped for the operator
+            raise denials.round_stage_live(live)
         changes: dict[str, Any] = {"awaiting_choice": None, "state": RoundState.STAGE_REVIEW}
-        if choice == "verify":
+        if choice == "redo":
+            if rnd.stages_done >= max(self.store.stage_total(rnd), 1):
+                raise denials.no_next_stage(round_id)  # the round could take no run sheet
+        elif choice == "verify":
             changes["state"] = RoundState.DATA_VERIFICATION
         elif choice == "next":
             if rnd.stages_done + 1 >= self.store.stage_total(rnd):
                 raise denials.no_next_stage(round_id)
             changes["stages_done"] = rnd.stages_done + 1
-        elif choice != "redo":
+        else:
             raise denials.unknown_choice(choice)
         with self.db.transaction():
             now = self.clock.now()
