@@ -11,7 +11,6 @@ from test_transport_ssh import (
 )
 from test_transport_ssh import config as config  # the shared fixture
 
-from growbridge import remote_ble
 from growbridge.remote_ble import SSHTransport
 from growbridge.service import Bridge
 
@@ -46,12 +45,6 @@ class EndingProcess(Process):
 def callback(packet):
     if packet == BAD_PACKET:
         raise RuntimeError("boom")
-
-
-@pytest.fixture(autouse=True)
-def short_rpc(monkeypatch):
-    # closing asks the edge to halt, and no reader is left to take its answer
-    monkeypatch.setattr(remote_ble, "RPC_SECONDS", 0.05)
 
 
 @pytest.mark.parametrize("behind", sorted(BEHIND_THE_REPLY))

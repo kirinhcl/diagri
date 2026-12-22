@@ -29,6 +29,7 @@ from growbridge.archive.models import (
     TimedAction,
 )
 from growbridge.executor.freshness import newest_valid, readings_fresh
+from growbridge.executor.interlock import InterlockPumpOff
 from growbridge.executor.outage import ClockTrust, LinkWatch, Outage, outage_reasons
 from growbridge.executor.rules import (
     Decision,
@@ -165,6 +166,7 @@ class ExecutorEngine:
         self._clock_paused: dict[str, int | None] = {}
         self._link = LinkWatch()
         self.watchdog = PumpWatchdog(control, stages, clock)
+        self._pump_off = InterlockPumpOff(control, clock)
         self._lock = asyncio.Lock()
         self._beat: float | None = None
         self._gaps: tuple[float, ...] = ()
@@ -291,13 +293,8 @@ class ExecutorEngine:
     # --- 1. interlock -------------------------------------------------------------------------
 
     async def _interlock(self, tick: _Tick, stage: StageRuntime | None) -> None:
-        if not self.control.interlocked():
-            return
-        try:
-            confirmed = await self.control.pump_off()
-        except Denied:
-            confirmed = False
-        if not confirmed and stage is not None:
+        confirmed = await self._pump_off.step()  # None: none was sent, which says nothing
+        if confirmed is False and stage is not None:
             await self._report(tick, stage, Kind.PUMP_OFF_UNCONFIRMED, "interlock")
 
     # --- 2. protection ------------------------------------------------------------------------
@@ -717,6 +714,8 @@ class ExecutorEngine:
     ) -> None:
         """Baseline a confirmed level; count failed readbacks and give up after a few."""
         channel = action.channel
+        if channel is Channel.PUMP and record.state is not ActionState.CONFIRMED:
+            self._pump_off.forget()  # a pump-off just failed: the interlock's goes out next tick
         if record.state is ActionState.CONFIRMED and record.confirmed_level == action.level:
             self._applied = {**self._applied, channel: action.level}
             self._failed = {k: v for k, v in self._failed.items() if k is not channel}

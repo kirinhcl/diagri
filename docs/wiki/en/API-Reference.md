@@ -15,7 +15,7 @@ An operator creates a project, a research protocol and a research round, sets a 
 | loopback | `127.0.0.1:<port>` | both | The bridge routes, and in DiAGRI mode the workbench routes too. A request on this port with a `Host` in `overlay_hosts` is on the overlay entry. |
 | LAN | `<lan_bind>:<lan_port>` | DiAGRI mode, when both fields are set | The same application. A request on this port with a `Host` in `lan_hosts` is on the LAN entry. |
 
-A request is answered 400 before any route runs unless its `Host` is `localhost`, `127.0.0.1`, `testserver` (for the test client) or, in DiAGRI mode, one of `lan_hosts` and `overlay_hosts`.
+A request is answered 400 before any route runs unless its `Host` is `localhost`, `127.0.0.1` or, in DiAGRI mode, one of `lan_hosts` and `overlay_hosts`.
 
 ## Bridge HTTP API
 
@@ -54,7 +54,7 @@ Source: `create_app` in [`api.py`](../../../src/growbridge/api.py). There are 14
 | 404 | `device` is not `light`, `exhaust` or `fan`. |
 | 409 | The bridge refused or failed the request (`BridgeError`), for example controls disabled, stale data, pump cooldown, or a `request_id` reused with other arguments. The body is `{"detail": "<message>", "code": <code or null>, "reason": <reason or null>, "params": {}}`; `detail` stays a string, and `code`, `reason` and `params` are the fields of the error body described under the table of the workbench errors (a `PumpOffUnconfirmed` error is `interlock` / `pump_unconfirmed` with `"params": {"device_id": null}`, since the bridge does not know the device there; any other has `null` and `{}`). |
 | 413 | The request body is larger than `max_request_body_bytes` (default 1 MiB). This holds for every route, the workbench's included, and is checked after the host check and before sign-in, so it is also the answer without a token. A declared `Content-Length` above the limit is refused without reading the body; any other body is counted as it arrives. The body is `{"detail": "Request body is larger than <limit> bytes", "code": "param", "reason": "body_too_large", "params": {"limit_bytes": <limit>}}`, and the connection is closed (`Connection: close`). |
-| 422 | The body or the query did not pass validation. A NaN or an infinity the request carried is echoed back as text, such as `"nan"`. |
+| 422 | The body or the query did not pass validation. A NaN or an infinity the request carried is echoed back as text, such as `"nan"`. A route that takes a secret (here `POST /ui/session/redeem`) does not repeat what was sent: its errors have no `input`. |
 | 429 | 64 codes are waiting, or 64 sessions are open. |
 
 ## Workbench routes
@@ -268,7 +268,7 @@ Names that people gave are shown and ids stay in the technical details. The trea
 | 503 | denial code `unavailable`: a workbench built without the device-note store (the runtime always passes it) | same shape |
 | 404 | `GET /wb/receipts/{request_id:path}` with an unknown id | `{"detail": {"code": "state", "message": "Unknown request id", "reason": "unknown_request", "params": {"request_id": "<id>"}}}` |
 | 422 | `level` outside the range of the channel, a measurement that was not accepted, or a protocol with an id or a version out of range or a number that is not finite | `{"detail": {"code": "param", "message": "<text>"}}` |
-| 422 | a body that does not pass validation, a run sheet with a number that is not finite among them, and a safety configuration or run sheet with a repeated id or a value outside its range (see the models paragraph above) | the validation errors; a NaN or an infinity the request carried is echoed as text |
+| 422 | a body that does not pass validation, a run sheet with a number that is not finite among them, and a safety configuration or run sheet with a repeated id or a value outside its range (see the models paragraph above) | the validation errors; a NaN or an infinity the request carried is echoed as text. The routes that take a secret (`/wb/login`, `/wb/reauth`, `/wb/admin/operators`, `/wb/admin/operators/secret`) do not repeat what was sent: their errors have no `input` |
 
 ### Multi-user routes
 
