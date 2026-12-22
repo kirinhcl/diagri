@@ -106,6 +106,7 @@ class ControlService(RequestChecks):
             on=self.device.pump_on(self.bridge.data),
             at=self.bridge.received_at,
             mono=self.bridge.received_monotonic,
+            link=self.bridge.decoder,  # the bridge makes a new one for every link
         )
 
     def last_cycle_end(self) -> float | None:
@@ -726,6 +727,7 @@ class ControlService(RequestChecks):
         detail = {"confirmed": confirmed, "trigger": trigger, "request_id": record.request_id}
         self.ledger.event("pump_off", detail, self.clock.now())
         if not confirmed:
+            self._last_pump_off_id = record.request_id  # also over a later one, confirmed before it
             self._set_interlock(record.request_id)
             return False
         if self.transport_stopped():
