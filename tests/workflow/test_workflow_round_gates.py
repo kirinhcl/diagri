@@ -131,6 +131,16 @@ async def test_the_round_is_named_before_an_approval_that_no_longer_fits(world):
     assert world.svc.approvals("stage-1")[0].voided_at is None
 
 
+async def test_the_round_is_named_before_a_run_sheet_that_changed_since_its_review(world):
+    await world.pending()
+    set_round(world, state=RoundState.DELIVERED)
+
+    with pytest.raises(Denied) as caught:
+        world.svc.approve("stage-1", world.op, expected_digest="another-sheet")
+
+    assert caught.value.reason == "round_already_ended"
+
+
 async def test_starting_a_running_stage_again_still_returns_it(world):
     await world.running()
     set_round(world, state=RoundState.DELIVERED)
@@ -278,6 +288,61 @@ async def test_a_start_cancelled_after_the_handover_gives_the_earlier_care_back(
     assert again != care and world.control.live(RightKind.CARE) == [again]
 
 
+async def test_a_refused_start_withdraws_every_new_right_even_when_cancelled(world):
+    care = await next_stage_ready(world)
+    original, withdrawing, go_on = world.control.handover, asyncio.Event(), asyncio.Event()
+
+    async def slow(number, reason):
+        if reason != "state change rolled back":
+            world.svc.revoke_approval("stage-3", world.op)  # the start is refused after this
+        await original(number, reason)
+        if reason == "state change rolled back":
+            withdrawing.set()
+            await go_on.wait()  # the receipt of the action already on its way
+
+    world.control.handover = slow
+    starting = asyncio.create_task(world.svc.start_stage("stage-2", world.op))
+    await withdrawing.wait()
+    for _ in range(2):  # an impatient caller
+        starting.cancel()
+        await asyncio.sleep(0)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+
+    assert len(world.control.granted(RightKind.CARE)) == 2  # stage 1's and the withdrawn one
+    assert world.control.live(RightKind.STAGE) == [] and world.control.live(RightKind.CARE) == []
+    world.control.handover = original
+    await world.svc.restore_care()
+    assert world.svc.stage("stage-1").care_right not in (None, care)
+
+
+@pytest.mark.parametrize("state", LIVE)
+async def test_a_start_is_refused_when_another_rounds_stage_went_live_meanwhile(world, state):
+    """Both starts found the device free; a paused or recovering stage holds no stage right, so
+    the control service alone would let the second one through."""
+    await world.running()
+    await end_stage(world)
+    for stage_id in ("stage-a", "stage-b"):
+        world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
+        await world.approved(stage_id)
+
+    async def first_one_starts():
+        await start(world, "stage-a")
+        await make_live(world, state, "stage-a")
+
+    on_first_handover(world, first_one_starts)
+    refused = await refused_start(world, "stage-b")
+
+    assert refused.reason == "device_busy" and refused.params["other_stage_id"] == "stage-a"
+    assert (world.state("stage-a"), world.state("stage-b")) == (state, "pending_review")
+    assert world.round_state() == "stage_review"
+    first = world.svc.stage("stage-a")
+    held = {first.right_number, first.care_right, first.manual_right} - {None}
+    kinds = (RightKind.STAGE, RightKind.CARE, RightKind.MANUAL)
+    assert {number for kind in kinds for number in world.control.live(kind)} == held
+
+
 async def test_two_starts_of_one_stage_at_once_both_get_the_running_stage(world):
     await next_stage_ready(world)
     seen = []
@@ -334,6 +399,58 @@ async def test_abort_does_not_wait_for_the_live_stage(world, state):
     assert world.state() == "stopped"
     for kind in (RightKind.STAGE, RightKind.CARE, RightKind.MANUAL):
         assert world.control.live(kind) == []
+
+
+async def nothing_held_after_abort(world):
+    """The round is aborted, holds no valid right and leaves the device free for a new stage."""
+    assert world.round_state() == "aborted"
+    for kind in (RightKind.STAGE, RightKind.CARE, RightKind.MANUAL):
+        assert world.control.live(kind) == []
+    for stage in world.svc.store.stages_of_round(world.round_id):
+        assert stage.state.value in ("ended", "stopped")
+        assert stage.right_number is stage.care_right is stage.manual_right is None
+    world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
+    await world.running("stage-new")
+
+
+async def test_abort_hands_back_the_rights_of_a_start_that_commits_meanwhile(world):
+    await next_stage_ready(world)
+    on_first_handover(world, lambda: start(world, "stage-2"))
+
+    await world.svc.abort_round(world.round_id, world.op)
+
+    assert world.state("stage-2") == "stopped"
+    await nothing_held_after_abort(world)
+
+
+async def test_abort_hands_back_the_right_of_a_resume_that_commits_meanwhile(world):
+    await world.running()
+    await world.svc.pause_stage("stage-1", world.op, "look")
+    on_first_handover(world, lambda: world.svc.resume_stage("stage-1", world.op))
+
+    await world.svc.abort_round(world.round_id, world.op)
+
+    await nothing_held_after_abort(world)
+
+
+async def test_abort_hands_each_right_back_once_however_often_the_stage_changes(world):
+    await world.running()
+    original, changes = world.control.handover, []
+
+    async def busy(number, reason):
+        await original(number, reason)
+        if reason == "round aborted" and len(changes) < 3:  # requests that were on their way
+            changes.append(number)
+            await world.svc.pause_stage("stage-1", world.op, "look")
+            await world.svc.resume_stage("stage-1", world.op)
+
+    world.control.handover = busy
+    await world.svc.abort_round(world.round_id, world.op)
+    world.control.handover = original
+
+    aborted = [number for number, reason in world.control.handovers if reason == "round aborted"]
+    assert len(aborted) == len(set(aborted)) and len(changes) == 3
+    await nothing_held_after_abort(world)
 
 
 async def test_a_draft_leaving_recovery_does_not_move_the_round_of_a_live_stage(world):

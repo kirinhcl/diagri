@@ -67,7 +67,11 @@ from growbridge.workflow.service_design import (  # noqa: F401  # re-exported fr
     MODEL_DRAFTER,
     DesignSteps,
 )
-from growbridge.workflow.service_rounds import Choice, RoundSteps  # noqa: F401  # Choice re-exported
+from growbridge.workflow.service_rounds import (  # noqa: F401  # Choice re-exported
+    Choice,
+    RoundSteps,
+    withdraw,
+)
 from growbridge.workflow.states import (
     ROUND_TERMINAL,
     STAGE_TERMINAL,
@@ -224,7 +228,7 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             reason="next stage starts",
             round_effect="started",
             extra=lambda _row: self._release_care(holders),
-            check=lambda: self._require_round_open(stage.round_id),  # the hand-overs waited
+            check=lambda: self._check_still_free(stage),
         )
         try:
             with self.idle_care.held_back() if self.idle_care else nullcontext():
@@ -232,6 +236,17 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
         except BaseException:  # a cancelled request too
             self._drop_dead_care(holders)
             raise
+
+    def _check_still_free(self, stage: StageRow) -> None:
+        """In the transaction of a start: its hand-overs waited, and the round may have moved on
+        or a stage of another round started. A paused or recovering one holds no stage right, so
+        the control service does not refuse the second. Only a start makes a stage live."""
+        self._require_round_open(stage.round_id)
+        self._require_device_free(stage)
+
+    def _require_device_free(self, stage: StageRow) -> None:
+        if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
+            raise denials.device_busy(stage, other)
 
     def _check_controls(self, sheet: RunSheet) -> None:
         if needs_device_writes(sheet) and not self.control.controls_enabled():
@@ -253,8 +268,7 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             raise denials.safety_conflict(stage.stage_id, [f.message for f in found])
         if self.control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
-        if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
-            raise denials.device_busy(stage, other)
+        self._require_device_free(stage)
 
     async def _check_returnable(
         self, stage: StageRow, sheet: RunSheet, actor: Actor | None, renew: bool = False
@@ -728,8 +742,8 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             updated = self._commit(stage, plan, event, numbers)
         except Exception:
             self._unsent.clear()
-            for number in numbers.values():  # rights issued for a change that was not saved
-                await self.control.handover(number, "state change rolled back")
+            # rights issued for a change that was not saved
+            await withdraw(self.control, numbers.values(), "state change rolled back")
             raise
         self._hand_on_interventions()
         return updated

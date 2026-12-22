@@ -4,16 +4,44 @@ marks that move a finished round through verification, analysis and delivery.
 ``WorkflowService`` inherits them; they read its store, clock, control and access rules.
 """
 
+import asyncio
+import logging
+from collections.abc import Collection
 from typing import Any, Literal
 
-from growbridge.ports import Actor
+from growbridge.ports import Actor, ControlPort
 from growbridge.workflow import denials
 from growbridge.workflow.access import guard_round
 from growbridge.workflow.permissions import require_operator
 from growbridge.workflow.states import ROUND_TERMINAL, STAGE_TERMINAL, RoundState
-from growbridge.workflow.store import held
+from growbridge.workflow.store import StageRow, held
 
 Choice = Literal["redo", "next", "verify", "abort"]
+
+
+log = logging.getLogger(__name__)
+
+
+async def withdraw(control: ControlPort, numbers: Collection[int], reason: str) -> None:
+    """Hand back every right, also when the caller is cancelled meanwhile: no stage names these
+    rights, so one left valid would block the device until a restart. The cancel goes on once
+    all are back. A hand-over that fails is logged and does not keep the others."""
+    if not numbers:
+        return
+    work = asyncio.gather(
+        *(control.handover(number, reason) for number in numbers), return_exceptions=True
+    )
+    cancelled: asyncio.CancelledError | None = None
+    while not work.done():
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError as error:
+            cancelled = error
+    for number, result in zip(numbers, work.result(), strict=True):
+        if isinstance(result, BaseException):
+            log.error("write right %s could not be handed back", number, exc_info=result)
+    if cancelled is not None:
+        raise cancelled
 
 
 class RoundSteps:
@@ -63,13 +91,18 @@ class RoundSteps:
         if rnd.state in ROUND_TERMINAL:
             raise denials.round_already_ended(round_id, rnd.state.value)
         cared: list[tuple[str, int]] = []  # finished stages whose care was handed back
+        handed: set[int] = set()
         aborted = False
         try:
-            for stage in self.store.stages_of_round(round_id):
-                for number in held(stage.right_number, stage.manual_right, stage.care_right):
-                    await self.control.handover(number, "round aborted")
-                if stage.state in STAGE_TERMINAL and stage.care_right is not None:
-                    cared.append((stage.stage_id, stage.care_right))
+            # read again before each hand-over: a start or resume already on its way may save a
+            # new right while this waits. Each turn hands back one right it has not handed back
+            # yet, so it ends once no such request is left; nothing is awaited after the last look
+            while due := self._right_to_hand_back(round_id, handed):
+                stage, number = due
+                await self.control.handover(number, "round aborted")
+                handed.add(number)
+                if stage.state in STAGE_TERMINAL and number == stage.care_right:
+                    cared.append((stage.stage_id, number))
             with self.db.transaction():
                 guard_round(self.access, actor, self.store, round_id)  # transferred meanwhile?
                 fresh = self.store.round(round_id)
@@ -91,6 +124,14 @@ class RoundSteps:
                 # can be left naming a dead right; it comes back on the next restore_care
                 for stage_id, number in cared:
                     self.store.drop_care(stage_id, number)
+
+    def _right_to_hand_back(self, round_id: str, handed: set[int]) -> tuple[StageRow, int] | None:
+        """A right a stage of the round holds now and that is not in ``handed``, if any."""
+        for stage in self.store.stages_of_round(round_id):
+            for number in held(stage.right_number, stage.manual_right, stage.care_right):
+                if number not in handed:
+                    return stage, number
+        return None
 
     def mark_snapshot_frozen(self, round_id: str, snapshot_id: str, event_id: str) -> RoundState:
         changes = {"snapshot_id": snapshot_id}
