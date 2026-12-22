@@ -308,6 +308,8 @@ class FirecrestBackend:
             request = read_request(script)
         except UnreadableRequest as error:
             raise SubmitRejected(str(error)) from None
+        if request.names_job:
+            raise SubmitRejected("the template script must not set its own job name")
         if request.cpu_hours > template.max_cpu_hours:
             raise SubmitRejected(
                 f"the template script asks for up to {request.cpus} CPU(s) for {request.minutes} "

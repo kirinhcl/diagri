@@ -1,8 +1,12 @@
 """The most a batch script asks of Slurm: its time limit and its number of CPUs.
 
-``read_request`` reads the ``#SBATCH`` lines the way the sbatch manual says sbatch does: only
-lines that start with ``#SBATCH`` and stand before the first command, all their words taken
-together, the last value of a repeated option winning. Of a range it takes the most.
+``read_request`` reads the ``#SBATCH`` lines the way sbatch does: only those that start with
+``#SBATCH`` and stand before the first command, all their words taken together, the last value of
+a repeated option winning. Of a range it takes the most.
+
+sbatch takes options from other lines too, and a script with one of those is refused: ``#PBS`` and
+``#BSUB`` lines, which it reads after the first command as well and which override ``#SBATCH``,
+and ``#SLURM`` lines before the first command.
 
 What the script alone does not bound is refused, never guessed: an option that hands the CPU
 count to the cluster, one that runs the job more than once, and any option this module does not
@@ -20,8 +24,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 DIRECTIVE = "#SBATCH"
-# "#SLURM" is read by sbatch as a misspelt "#SBATCH"; the other two unless it is told not to.
-OTHER_DIRECTIVES = ("#SLURM", "#PBS", "#BSUB")
+MISSPELT = "#SLURM"  # sbatch reads it as "#SBATCH", so only before the first command
+FOREIGN_DIRECTIVES = ("#PBS", "#BSUB")  # sbatch looks for these after the first command too
 WHITESPACE = " \t\r\v\f"
 # minutes, minutes:seconds, hours:minutes:seconds, days-hours[:minutes[:seconds]]
 TIME = re.compile(r"(?:(?P<days>[0-9]{1,9})-)?(?P<fields>[0-9]{1,9}(?::[0-9]{1,9}){0,2})")
@@ -94,6 +98,7 @@ class SlurmRequest:
     minutes: int
     cpus: int
     hint: str = ""  # how to ask for fewer CPUs when the count is high for want of an option
+    names_job: bool = False  # the script sets its own job name
 
     @property
     def cpu_hours(self) -> float:
@@ -112,29 +117,27 @@ def _words(line: str) -> list[str]:
         raise UnreadableRequest(f"a quotation mark is not closed in {line.strip()!r}") from None
     if "" in words:
         raise UnreadableRequest(f"an empty value in {line.strip()!r} cannot be checked; remove it")
+    for word in words:  # even as a value: sbatch then drops the rest of the line
+        if word.lower() in ("hetjob", "packjob"):
+            raise UnreadableRequest(f"#SBATCH {word} (a heterogeneous job) cannot be bounded")
     return words
 
 
 def _header_words(script: str) -> list[str]:
-    """Every word of the lines sbatch reads; it stops at the first command."""
+    """Every word of the ``#SBATCH`` lines before the first command, where sbatch stops."""
     words: list[str] = []
+    in_header = True
     for line in script.split("\n"):
-        if line.startswith(DIRECTIVE):
-            words += _words(line)
-        elif line.startswith(OTHER_DIRECTIVES):
+        if line.startswith(FOREIGN_DIRECTIVES) or (in_header and line.startswith(MISSPELT)):
             raise UnreadableRequest(
                 f"sbatch may read the line {line.strip()!r} as options; write options as "
                 "#SBATCH and comments with a space after the #"
             )
+        if in_header and line.startswith(DIRECTIVE):
+            words += _words(line)
         elif line.strip(WHITESPACE) and not line.lstrip(WHITESPACE).startswith("#"):
-            break
+            in_header = False
     return words
-
-
-def _not_an_option(word: str) -> UnreadableRequest:
-    if word.lower() in ("hetjob", "packjob"):
-        return UnreadableRequest(f"#SBATCH {word} (a heterogeneous job) cannot be bounded")
-    return UnreadableRequest(f"{word!r} on a #SBATCH line is not an option")
 
 
 def _check_known(name: str, written: str) -> None:
@@ -162,7 +165,7 @@ def _options(words: list[str]) -> dict[str, str]:
     rest = iter(words)
     for word in rest:
         if word in ("-", "--") or not word.startswith("-"):
-            raise _not_an_option(word)
+            raise UnreadableRequest(f"{word!r} on a #SBATCH line is not an option")
         if word.startswith("--"):
             name, equals, value = word[2:].partition("=")
             _check_known(name, f"--{name}")
@@ -291,4 +294,4 @@ def read_request(script: str) -> SlurmRequest:
         )
     minutes = _minutes(options["time"])
     cpus, hint = _most_cpus(options)
-    return SlurmRequest(minutes=minutes, cpus=cpus, hint=hint)
+    return SlurmRequest(minutes=minutes, cpus=cpus, hint=hint, names_job="job-name" in options)

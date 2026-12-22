@@ -129,7 +129,8 @@
 
 一次尝试按 `max_cpu_hours` 计账，所以作业可能用得更多的模板，在 `serve` 启动时就被拒绝，提交时还会再查一次（[`compute/slurm_request.py`](../../../src/growbridge/compute/slurm_request.py)）。检查的办法是把运行时限乘以 `#SBATCH` 行最多能要到的 CPU 数：
 
-- 只算以 `#SBATCH` 开头（前面没有空格）、并且在第一条命令之前的行，因为 `sbatch` 只读这些。同一个选项写了多次，以最后一次为准。
+- `#SBATCH` 行只有写在第一条命令之前、并且 `#` 前面什么都没有时才算；其他的 `#SBATCH` 行 `sbatch` 会跳过。同一个选项写了多次，以最后一次为准。
+- `sbatch` 还会从以 `#PBS` 或 `#BSUB` 开头的行读取选项，写在第一条命令之后也会读，并且会覆盖 `#SBATCH` 行。脚本里任何位置有这样的行，都会被拒绝。第一条命令之前有 `#SLURM` 行的脚本也会被拒绝，因为 `sbatch` 把它当作 `#SBATCH` 来读。如果注释要以这几个词开头，请在 `#` 后面加一个空格。
 - 运行时限可以写成分钟数、`分:秒`、`时:分:秒`、`天-时`、`天-时:分` 或 `天-时:分:秒`。Slurm 会向上取整到分钟。Slurm 读不懂的值会被拒绝；`0` 表示不限时，也会被拒绝。
 - CPU 数由 `--nodes`（范围取最大值）、`--ntasks`、`--ntasks-per-node`、`--cpus-per-task` 和 `--gpus` 得出。一个都没写时是 1 个 CPU。没写 `--nodes` 时，`--gpus` 按每个 GPU 最多一个节点计算。用 GPU 的作业必须写 `--cpus-per-task`。
 - 光看脚本无法确定用量上限的选项会被拒绝，并指出选项名：`--array`、`--requeue`、`--exclusive`、`--core-spec`、`--thread-spec`、`--nodelist`、`--nodefile`、`--spread-job`、`--mincpus`、`--cpus-per-gpu`、`--gpus-per-socket`、`--ntasks-per-gpu`、`--ntasks-per-core`、`--ntasks-per-socket`、`--tres-per-task`、`--hint`、`--extra-node-info`、`--sockets-per-node`、`--cores-per-socket`、`--threads-per-core`、`--distribution=arbitrary`、`--dependency=expand`、数值为 0 的内存请求、`--constraint` 或 `--prefer` 里的节点数，以及异构作业。检查不认识的选项和缩写的选项名也会被拒绝。

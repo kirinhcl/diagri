@@ -248,3 +248,35 @@ def test_slurm_request_refuses_what_it_cannot_bound_and_names_it(option, named):
 def test_slurm_request_refuses_directives_of_other_spellings_sbatch_may_read(line):
     with pytest.raises(UnreadableRequest, match=line.split()[0]):
         read_request(script("#SBATCH --time=10", line))
+
+
+@pytest.mark.parametrize("line", ["#PBS -l walltime=99:00:00", "#BSUB -n 64", "#BSUB-n64"])
+@pytest.mark.parametrize("before", ["run", "run \\", "cat <<'END'", "run\n" * 200])
+def test_slurm_request_refuses_pbs_and_bsub_lines_after_a_command_too(line, before):
+    # sbatch looks for these two beyond the first command, and they override #SBATCH lines
+    with pytest.raises(UnreadableRequest, match=line[:4]):
+        read_request(script("#SBATCH --time=10", before, line))
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["#SLURM --ntasks=64", " #PBS -l nodes=2", "\f#BSUB -n 64", "\r#PBS -J 1-9", "#pbs -J 1-9"]
+    + ["##PBS -J 1-9", "# PBS -J 1-9", "echo '#PBS -J 1-9'"],
+)
+def test_slurm_request_accepts_lines_after_a_command_that_sbatch_does_not_read(line):
+    assert read_request(script("#SBATCH --time=10", "run", line)).cpus == 1
+
+
+@pytest.mark.parametrize("word", ["hetjob", "packjob", "HetJob"])
+def test_slurm_request_refuses_a_hetjob_word_anywhere_on_a_line(word):
+    # sbatch drops the word and the rest of its line, so it would not read --time=1 here
+    with pytest.raises(UnreadableRequest, match="heterogeneous"):
+        read_request(script(f"#SBATCH --time=1000 --account {word} --time=1", "#SBATCH --hold"))
+
+
+@pytest.mark.parametrize(
+    ("option", "named"),
+    [("-J mine", True), ("-HJmine", True), ("--job-name=mine", True), ("-H -A J", False)],
+)
+def test_slurm_request_says_whether_the_script_names_its_job(option, named):
+    assert read_request(directives(option)).names_job is named
