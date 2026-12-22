@@ -17,6 +17,8 @@ export default {
   "msg.denial.round_not_accepting_run_sheets.action": "Submit the run sheet in a round that can still be changed.",
   "msg.denial.run_sheet_mismatch": "The {record_kind} named in the run sheet does not match where it was submitted.",
   "msg.denial.run_sheet_mismatch.action": "Check the project, protocol, stage and device in the run sheet, correct it and submit again.",
+  "msg.denial.experiment_of_another_round": "The experiment in this run sheet already belongs to another round of the project. An experiment runs in one round only.",
+  "msg.denial.experiment_of_another_round.action": "Give the run sheet a new experiment ID and submit again.",
   "msg.denial.run_sheet_needs_switch": "This stage has already started, so its run sheet can no longer be replaced directly (state: {state}).",
   "msg.denial.run_sheet_needs_switch.action": "Use “Submit a changed run sheet” to move to a new version.",
   "msg.denial.run_sheet_version_conflict": "Version {version} of this run sheet was already saved with other content, most likely by someone else after you opened the page.",

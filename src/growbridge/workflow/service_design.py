@@ -129,7 +129,16 @@ class DesignSteps:
         measured = check_measurement_tasks(run_sheet, protocol, self.catalog)
         return (*own, *check_treatment(run_sheet, protocol, number, self.catalog), *measured)
 
+    def _check_experiment_round(self, rnd: RoundRow, sheet: RunSheet) -> None:
+        """An experiment runs in one round, an aborted one included: its data could not be told
+        apart otherwise. Only a new stage is checked: a stored stage keeps its experiment, so a
+        stage an earlier version stored in this state can still get a corrected sheet."""
+        for round_id in self.store.round_ids_of_experiment(sheet.experiment_id):
+            if round_id != rnd.id:
+                raise denials.experiment_of_another_round(sheet.experiment_id, round_id)
+
     def _add_stage(self, rnd: RoundRow, sheet: RunSheet) -> None:
+        self._check_experiment_round(rnd, sheet)
         if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:
             raise denials.run_sheet_version_in_use(sheet.id, sheet.version)
         now = self.clock.now()
