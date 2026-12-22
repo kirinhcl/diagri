@@ -69,7 +69,7 @@ export default {
   "msg.denial.round_stage_live.action": "Let that stage end or stop it, then continue.",
   "msg.denial.round_stages_full": "Every stage this round has left already has a run sheet.",
   "msg.denial.round_stages_full.action": "To change one, submit a higher version of the run sheet for the same stage.",
-  "msg.denial.unknown_choice":"That choice is not recognised.",
+  "msg.denial.unknown_choice": "That choice is not recognised.",
   "msg.denial.approval_blocking_findings": "The run sheet still has blocking check results: {count}.",
   "msg.denial.approval_blocking_findings.action": "Fix them with “Submit a changed run sheet” on the stage page, then approve.",
   "msg.denial.approval_none_valid": "This stage has no valid approval.",

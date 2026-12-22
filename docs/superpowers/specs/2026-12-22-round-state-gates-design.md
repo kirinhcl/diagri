@@ -89,7 +89,7 @@ denied (state): round R already has a run sheet for every stage it has left (N i
 
 | 原因 | 参数 | 中文文字和建议 |
 | --- | --- | --- |
-| `round_not_in_review` | `round_id`, `state` | 这一轮现在是“{state}”，不能批准或启动阶段。／ 等这一轮回到“阶段待审”再操作；不再需要的草稿可以停止。 |
+| `round_not_in_review` | `round_id`, `state` | 这一轮现在是“{state}”，不能批准或启动阶段。／ 等这一轮回到“阶段审阅中”再操作；不再需要的草稿可以停止。 |
 | `round_awaiting_choice` | `round_id`, `stage_id` | 有一个阶段停止了，这一轮在等你选择下一步。／ 先在轮次页面选择重做、下一阶段、进入数据核验或中止。 |
 | `round_stage_live` | `round_id`, `stage_id`, `state` | 这一轮还有一个阶段没有结束（{state}）。／ 先让那个阶段结束或停止，再继续。 |
 | `round_stages_full` | `round_id`, `stage_total` | 这一轮剩下的每个阶段都已经有运行单。／ 要修改，请给原来的阶段提交更高版本的运行单。 |

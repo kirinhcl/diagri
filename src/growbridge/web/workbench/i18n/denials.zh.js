@@ -69,7 +69,7 @@ export default {
   "msg.denial.round_stage_live.action": "请先让那个阶段结束或停止，再继续。",
   "msg.denial.round_stages_full": "这一轮剩下的每个阶段都已经有运行单。",
   "msg.denial.round_stages_full.action": "要修改，请给原来的阶段提交更高版本的运行单。",
-  "msg.denial.unknown_choice":"这个选项不认识。",
+  "msg.denial.unknown_choice": "这个选项不认识。",
   "msg.denial.approval_blocking_findings": "运行单还有 {count} 条阻断性的检查结果。",
   "msg.denial.approval_blocking_findings.action": "请在阶段页用“提交修改后的运行单”改正这些问题，再审批。",
   "msg.denial.approval_none_valid": "这个阶段没有有效的批准。",
