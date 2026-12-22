@@ -41,22 +41,25 @@ class InterlockPumpOff:
         """Something spoke against the last pump-off: the next step sends it again."""
         self._last = None
 
-    async def step(self) -> bool | None:
-        """Send the pump-off when the interlock asks for it: True when it was confirmed, False
-        when it was not, None when none was sent."""
-        control = self._control
-        if not control.interlocked():
-            self._last = None
-            return None
+    def due(self) -> bool:
+        """Whether the interlock asks for the pump-off now. Raises when the interlock itself
+        cannot be read, and then remembers nothing: the next one is sent without waiting."""
+        last, self._last = self._last, None
+        if not self._control.interlocked():
+            return False
+        self._last = last
         try:
-            if self._stands():
-                return None
+            return not self._stands()
         except Exception:  # a check that fails never holds the pump-off back
             log.exception("could not tell whether the last pump-off still stands; sending it")
+            return True
+
+    async def send(self) -> bool:
+        """Send the pump-off: True when it was confirmed. One that raises was not confirmed."""
         self._last = None  # also when the call below raises
         before = self._before()
         try:
-            confirmed = await control.pump_off()
+            confirmed = await self._control.pump_off()
         except Denied:
             return False
         if confirmed and before is not None:

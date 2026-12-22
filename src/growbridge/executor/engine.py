@@ -211,7 +211,7 @@ class ExecutorEngine:
         now, mono = self._trust.now(), self.clock.monotonic()
         self._enter_phase(stage, mono)
         online = self.control.connected()
-        await self._interlock(tick, stage)  # 1
+        failed = await self._interlock(tick, stage)  # 1
         if online:
             try:
                 await self.watchdog.step(stage)
@@ -220,6 +220,8 @@ class ExecutorEngine:
                 self.watchdog.step_failed(error)
         if online:
             await self._protect(tick, stage, mono)  # 2
+        if failed is not None:  # no stage, care or idle write; the runtime alerts on it
+            raise failed
         outage = self._link.observe(online, mono, now)
         if stage is None:
             await self._idle(tick, online)
@@ -292,10 +294,25 @@ class ExecutorEngine:
 
     # --- 1. interlock -------------------------------------------------------------------------
 
-    async def _interlock(self, tick: _Tick, stage: StageRuntime | None) -> None:
-        confirmed = await self._pump_off.step()  # None: none was sent, which says nothing
-        if confirmed is False and stage is not None:
-            await self._report(tick, stage, Kind.PUMP_OFF_UNCONFIRMED, "interlock")
+    async def _interlock(self, tick: _Tick, stage: StageRuntime | None) -> Exception | None:
+        """The pump-off, and the stage's report when it was not confirmed. Returns the first
+        failure instead of raising it, so that the protection rules run before the tick fails."""
+        failed: Exception | None = None
+        unconfirmed = False  # none sent, or the interlock not readable: says nothing
+        try:
+            if self._pump_off.due():
+                unconfirmed = True  # also when the call raises
+                unconfirmed = not await self._pump_off.send()
+        except Exception as error:
+            log.exception("the interlock step failed; the next tick tries again")
+            failed = error
+        if unconfirmed and stage is not None:
+            try:
+                await self._report(tick, stage, Kind.PUMP_OFF_UNCONFIRMED, "interlock")
+            except Exception as error:
+                log.exception("the unconfirmed pump-off could not be reported to the stage")
+                failed = failed or error
+        return failed
 
     # --- 2. protection ------------------------------------------------------------------------
 
