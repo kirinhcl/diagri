@@ -114,7 +114,8 @@ If the link drops while the pump is running, the program cannot be sure to switc
 **The pump-off interlock.** If the switch-off cannot be confirmed, the control service sets the interlock flag in its ledger. While it is set:
 
 - writes under a stage or manual right are refused with `interlock`, and a stage cannot be started or resumed;
-- the executor calls `pump_off` first in every tick. This path can only write "pump off" and read it back;
+- the executor calls `pump_off` first in every tick, until one is confirmed. This path can only write "pump off" and read it back;
+- a confirmed pump-off does not clear the interlock while the old write path is not confirmed stopped, since an old switch-on may still be queued. The executor then repeats the pump-off every 30 seconds instead of on every tick ([`executor/interlock.py`](../../../src/growbridge/executor/interlock.py)). It sends it on the next tick, without waiting, when the last status shows the pump on, does not show the pump outlet, or is older than 5 seconds; when a pump-off was not confirmed or a pump run has ended since; while a run is in progress; when the link was lost and made again; after a restart; and once the old write path is confirmed stopped, so that the interlock can clear. A repeat that is left out confirms nothing and reports nothing. The watchdog and an operator's pump-off are not held back;
 - if pump-off is still unconfirmed, the executor reports `PUMP_OFF_UNCONFIRMED` and a live stage goes to `recovery_check`;
 - protection writes still pass. The gate also lets a care write on a channel other than the pump through, once the old write path is confirmed stopped and no action on its channel is unknown.
 

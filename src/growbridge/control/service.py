@@ -106,6 +106,7 @@ class ControlService(RequestChecks):
             on=self.device.pump_on(self.bridge.data),
             at=self.bridge.received_at,
             mono=self.bridge.received_monotonic,
+            link=self.bridge.decoder,  # the bridge makes a new one for every link
         )
 
     def last_cycle_end(self) -> float | None:

@@ -81,6 +81,8 @@ class PumpReading(Model):
     on: bool | None
     at: float  # wall time the status was received
     mono: float  # monotonic time the status was received; 0.0 before the first status
+    # which link it came over, compared with ``is``: a link made again is another one. None: unknown
+    link: Any = Field(default=None, exclude=True, repr=False)
 
 
 PumpOffTrigger = Literal["interlock", "watchdog"]
