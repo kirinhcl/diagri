@@ -181,7 +181,16 @@ class SSHTransport:
             while line := await self.process.stdout.readline():
                 message, packet = _parse_reply(line)
                 if packet is not None:
-                    callback(packet)
+                    try:
+                        callback(packet)
+                    except Exception as error:
+                        # The server's own fault, not the edge's. Pending calls get a plain
+                        # ConnectionError: the error itself could be a NotSent or EdgeRefused,
+                        # and a written arm would then read as not armed.
+                        reason = f"{type(error).__name__}: {error}"
+                        log.exception("Packet callback failed; ending the session: %s", reason)
+                        self._fail(ConnectionError(f"Packet callback failed: {reason}"))
+                        return
                 else:
                     future = self.pending.get(message.get("id"))
                     if future is not None and not future.done():
