@@ -1,6 +1,8 @@
 """The round report checks catalog factors that name the device channel applying them: levels
 as well as hours a day (final review of device-applied factors)."""
 
+from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 from photoperiod_support import HEL, light_points, photoperiod_catalog, timed
@@ -83,10 +85,11 @@ def test_hours_on_a_channel_the_device_cannot_read_are_unread():
 
 
 def _deps(catalog, zone, monkeypatch, samples, treatment):
-    monkeypatch.setattr(handlers_report, "_samples", lambda deps, snap: samples)
+    monkeypatch.setattr(handlers_report, "_samples", lambda *args: samples)
     monkeypatch.setattr(handlers_report, "allocated", lambda protocol, number: treatment)
     store = SimpleNamespace(experiment_timezone=lambda experiment_id: zone)
     return SimpleNamespace(
+        archive=SimpleNamespace(root=Path("archive")),
         control=SimpleNamespace(capabilities=lambda: SimpleNamespace(light_power_outlet=None)),
         workflow=SimpleNamespace(catalog=catalog, store=store),
     )
@@ -95,11 +98,16 @@ def _deps(catalog, zone, monkeypatch, samples, treatment):
 FROZEN = SimpleNamespace(snaps=[SimpleNamespace(experiment_id="e1")], round_of={"e1": 1})
 
 
+def _check(deps):
+    context = handlers_report._check_context(deps, FROZEN)
+    return handlers_report._treatment_check(context, None, FROZEN, Event())
+
+
 def test_the_report_fails_a_round_whose_catalog_level_factor_was_not_applied(monkeypatch):
     samples = [(float(i * 600), row) for i, row in enumerate(_rows(90, 20))]
     deps = _deps(CATALOG, HEL, monkeypatch, samples, FAN_50)
 
-    check = handlers_report._treatment_check(deps, None, FROZEN)
+    check = _check(deps)
 
     assert check.failed == frozenset({"e1"})
     assert check.details[0]["problems"][0]["channel"] == "fan"
@@ -109,7 +117,7 @@ def test_the_report_passes_a_round_whose_catalog_level_factor_was_applied(monkey
     samples = [(float(i * 600), row) for i, row in enumerate(_rows(50, 20))]
     deps = _deps(CATALOG, HEL, monkeypatch, samples, FAN_50)
 
-    check = handlers_report._treatment_check(deps, None, FROZEN)
+    check = _check(deps)
 
     assert check.failed == frozenset()
     assert check.unverified == ()
@@ -124,7 +132,7 @@ def test_the_report_flags_days_off_the_photoperiod_with_the_stage_timezone(monke
     samples = timed(light_points("2026-05-01T00:00", "2026-05-04T00:00", on=("06:00", "18:00")))
     deps = _deps(photoperiod_catalog(), HEL, monkeypatch, samples, _short_treatment())
 
-    check = handlers_report._treatment_check(deps, None, FROZEN)
+    check = _check(deps)
 
     assert check.failed == frozenset({"e1"})
     problem = next(p for p in check.details[0]["problems"] if p["kind"] == "daily_hours")
@@ -135,7 +143,7 @@ def test_the_report_lists_the_channel_as_unverified_without_a_stage_timezone(mon
     samples = timed(light_points("2026-05-01T00:00", "2026-05-04T00:00"))
     deps = _deps(photoperiod_catalog(), None, monkeypatch, samples, _short_treatment())
 
-    check = handlers_report._treatment_check(deps, None, FROZEN)
+    check = _check(deps)
 
     assert check.failed == frozenset()
     assert check.unverified[0]["channels"] == ["light"]
