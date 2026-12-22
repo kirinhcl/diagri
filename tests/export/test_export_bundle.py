@@ -14,6 +14,7 @@ from export_support import (
     snapshot_of,
     started,
 )
+from test_export_readiness import seed_stages
 
 from growbridge.dataset.build import dataset_tables
 from growbridge.dataset.command import assemble_inputs
@@ -222,6 +223,7 @@ def test_zh_readme(bench):
 
 
 def test_two_stage_round_exports_both_stages(bench):
+    seed_stages(bench, 2)
     round_id, first = frozen_round(bench)
     bench.pending("stage-2")
     started(bench, "stage-2", START + 100)
@@ -277,6 +279,7 @@ def test_a_cited_id_outside_the_project_is_never_resolved(bench):
 
 
 def test_an_unfrozen_stage_is_named_in_the_readme(bench):
+    seed_stages(bench, 2)
     round_id, _ = frozen_round(bench)
     bench.pending("stage-2")
     started(bench, "stage-2", START + 100)

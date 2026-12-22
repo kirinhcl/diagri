@@ -1170,6 +1170,39 @@
       "action": true,
       "of": "state"
     },
+    "round_not_in_review": {
+      "params": [
+        "round_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_awaiting_choice": {
+      "params": [
+        "round_id",
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_stage_live": {
+      "params": [
+        "round_id",
+        "stage_id",
+        "state"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_stages_full": {
+      "params": [
+        "round_id",
+        "stage_total"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "unknown_choice": {
       "params": [
         "choice"

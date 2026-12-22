@@ -40,6 +40,12 @@ LIVE_STATES = (
     StageState.MANUAL,
     StageState.RECOVERY_CHECK,
 )
+# A stage under way, as SQL over ``wf_stages s``: a restart puts waiting drafts into recovery
+# check too, and those hold no rights; one whose prior state is unknown counts as under way.
+UNDER_WAY = (
+    f"(s.state IN ('{S.RUNNING.value}', '{S.PAUSED.value}', '{S.MANUAL.value}') OR"
+    f" (s.state = '{S.RECOVERY_CHECK.value}' AND s.prior_state IS NOT '{S.PENDING_REVIEW.value}'))"
+)
 
 STEPS = (
     "CREATE TABLE wf_projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at REAL NOT NULL)",
@@ -470,13 +476,24 @@ class WorkflowStore:
         )
         return None if row is None else str(row["stage_id"])
 
+    def live_in_round(self, round_id: str) -> StageRow | None:
+        """A stage of the round that is under way (``UNDER_WAY``), if any."""
+        row = self.db.one(
+            f"SELECT s.* FROM wf_stages s WHERE s.round_id = ? AND {UNDER_WAY}"
+            " ORDER BY s.rowid LIMIT 1",
+            (round_id,),
+        )
+        return None if row is None else self._stage_row(row)
+
     def active(self, include_released: bool = False) -> StageRow | None:
-        """Latest started stage of a round that is not yet delivered or aborted; ``None`` when a
-        greenhouse release ended it, unless ``include_released`` (design 2026-11-24, 5.2)."""
+        """The stage under way, whatever became of its round: one that may still write is always
+        governed. Without one, the latest started stage of a round that is not yet delivered or
+        aborted; ``None`` when a greenhouse release ended it, unless ``include_released``
+        (design 2026-11-24, 5.2)."""
         row = self.db.one(
             "SELECT s.* FROM wf_stages s JOIN wf_rounds r ON r.id = s.round_id"
-            " WHERE s.started_at IS NOT NULL AND r.state NOT IN (?, ?)"
-            " ORDER BY s.started_at DESC, s.rowid DESC LIMIT 1",
+            f" WHERE s.started_at IS NOT NULL AND ({UNDER_WAY} OR r.state NOT IN (?, ?))"
+            f" ORDER BY {UNDER_WAY} DESC, s.started_at DESC, s.rowid DESC LIMIT 1",
             (RoundState.DELIVERED.value, RoundState.ABORTED.value),
         )
         stage = None if row is None else self._stage_row(row)
@@ -701,7 +718,8 @@ class WorkflowStore:
         if effect == "started" and rnd.state is RoundState.STAGE_REVIEW:
             self.update_round(rnd.id, state=RoundState.STAGE_RUNNING)
         elif effect == "to_review" and rnd.state is RoundState.STAGE_RUNNING:
-            self.update_round(rnd.id, state=RoundState.STAGE_REVIEW)
+            if self.live_in_round(rnd.id) is None:  # another stage may still be under way
+                self.update_round(rnd.id, state=RoundState.STAGE_REVIEW)
         elif effect == "stopped":
             self.update_round(rnd.id, awaiting_choice=stage.stage_id)
         elif effect == "ended" and rnd.state is RoundState.STAGE_RUNNING:
@@ -729,14 +747,15 @@ class WorkflowStore:
         changes: dict[str, Any],
         now: float,
     ) -> RoundState:
-        """Advance once per event id; an event that arrives in the wrong state is dropped."""
+        """Advance once per event id; an event that arrives in the wrong state, or while a stage
+        of the round is under way, is dropped. It never stops a stage."""
         expected, target = move
-        rnd = self.round(round_id)
         if self.event_seen(event_id):
-            return rnd.state
-        applies = rnd.state is expected
+            return self.round(round_id).state
         try:
             with self.db.transaction():
+                in_state = self.round(round_id).state is expected
+                applies = in_state and self.live_in_round(round_id) is None
                 outcome = "applied" if applies else "dropped"
                 self.record_event(event_id, None, round_id, kind, now, outcome, now)
                 if applies:
