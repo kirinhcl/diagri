@@ -522,12 +522,23 @@ def save_v2(bench):
     return protocol
 
 
-def round_reusing(bench, experiment_id: str, stage_id: str, version: int):
-    """A round under the latest protocol version whose run sheet names an existing experiment."""
+def round_running(bench, experiment_id: str, stage_id: str, version: int):
+    """A round under the latest protocol version whose run sheet names ``experiment_id``."""
     round_id = bench.workflow.create_round(bench.project_id, PROTOCOL, bench.designer)
     change = {"experiment_id": experiment_id, "protocol_version": version}
     sheet = bench.sheet(stage_id).model_copy(update=change)
     bench.workflow.submit_run_sheet(round_id, sheet, bench.designer)
+    return round_id
+
+
+def round_reusing(bench, experiment_id: str, stage_id: str, version: int):
+    """A round whose stage runs the experiment of another round. The workflow refuses such a run
+    sheet now, but rows stored before that rule remain: the stage is submitted under its own
+    experiment and then given the other round's in the database."""
+    round_id = round_running(bench, f"experiment-{stage_id}", stage_id, version)
+    bench.db.execute(
+        "UPDATE wf_stages SET experiment_id = ? WHERE stage_id = ?", (experiment_id, stage_id)
+    )
     return round_id
 
 
@@ -586,7 +597,7 @@ def test_a_measurement_recorded_before_the_freeze_keeps_the_snapshot_from_a_run(
     seeded.clock.advance(60)
     assert freeze(seeded, operator).status_code == 200
     seeded.clock.advance(60)
-    round_reusing(seeded, "experiment-late", "stage-late", version=1)
+    round_running(seeded, "experiment-late", "stage-late", version=1)
     start_the_stage(seeded, "stage-late")  # the stage itself starts after the freeze
     snap = snapshot_of(seeded, experiment="experiment-late")
 

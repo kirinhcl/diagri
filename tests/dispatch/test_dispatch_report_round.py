@@ -42,6 +42,16 @@ def _file_sheet(env, round_id: str, name: str, stage_id: str, **fields) -> None:
     env.workflow.submit_run_sheet(round_id, sheet, env.operator)
 
 
+def _store_in_two_rounds(env, name: str, first: int, second: int) -> None:
+    """Experiment ``name`` with a stage in each of two rounds: the workflow refuses the second
+    sheet now, so the second stage gets the id as an earlier version would have stored it."""
+    _file_sheet(env, env.round_at(first), name, "stage-a")
+    _file_sheet(env, env.round_at(second), f"{name}-other", "stage-b")
+    env.workflow.db.execute(
+        "UPDATE wf_stages SET experiment_id = ? WHERE stage_id = 'stage-b'", (name,)
+    )
+
+
 async def test_the_true_rounds_give_the_true_effect(env):
     task = env.task("researcher")
 
@@ -72,8 +82,7 @@ async def test_one_wrong_label_among_true_ones_is_refused(env):
 
 @pytest.mark.parametrize("stated", [1, 2, 3])
 async def test_an_experiment_with_stages_in_two_rounds_is_refused_whatever_is_stated(env, stated):
-    _file_sheet(env, env.round_at(1), "shared", "stage-a")
-    _file_sheet(env, env.round_at(2), "shared", "stage-b")
+    _store_in_two_rounds(env, "shared", 1, 2)
     snapshot_id = _frozen(env, "shared", 5.0)
 
     exc = await _refusal(env, [{"snapshot_id": snapshot_id, "round": stated}])
@@ -84,8 +93,7 @@ async def test_an_experiment_with_stages_in_two_rounds_is_refused_whatever_is_st
 
 async def test_an_ambiguous_experiment_is_named_before_any_wrong_label(env):
     first = {"snapshot_id": _experiment(env, 1, VALUES[0]), "round": 4}  # a wrong label
-    _file_sheet(env, env.round_at(2), "shared", "stage-a")
-    _file_sheet(env, env.round_at(3), "shared", "stage-b")
+    _store_in_two_rounds(env, "shared", 2, 3)
     shared = {"snapshot_id": _frozen(env, "shared", 4.0), "round": 2}
 
     exc = await _refusal(env, [first, shared])
