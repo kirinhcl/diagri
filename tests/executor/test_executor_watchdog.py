@@ -4,7 +4,8 @@ import asyncio
 
 from executor_helpers import STAGE
 
-from growbridge.archive.models import Channel
+from growbridge.archive.models import ActionState, Channel
+from growbridge.control.device import Outcome
 from growbridge.ports import ActionRequest, RightKind, RightScope
 
 
@@ -31,6 +32,53 @@ async def test_panel_pump_on_is_switched_off_and_recorded(rig):
     [item] = watering(rig)
     assert item["operator"] is None
     assert rig.state() == "running"
+
+
+async def test_the_recorded_pump_off_is_its_own(rig):
+    await rig.start()
+    panel_pump_on(rig)
+    await let_it_see(rig)
+    [item] = watering(rig)
+    record = rig.control.receipt(item["request_id"])
+    assert record.trigger == "watchdog" and record.state is ActionState.CONFIRMED
+
+
+async def test_an_operators_failed_pump_off_is_not_recorded_as_its_confirmed_one(rig, monkeypatch):
+    await rig.start()
+    stage = await rig.svc.takeover(STAGE, rig.op)
+    request = ActionRequest(
+        request_id="operators-off",
+        right_number=stage.manual_right,
+        channel=Channel.PUMP,
+        level=0,
+        trigger="test",
+        operator=rig.op.id,
+    )
+    panel_pump_on(rig)
+    await rig.pass_time(5)
+    real = rig.control.device.write
+    begun, lost = asyncio.Event(), asyncio.Event()
+
+    async def write(channel, level):
+        if not begun.is_set():  # the operator's: on its way until its reply is lost
+            begun.set()
+            await lost.wait()
+            return Outcome(ActionState.UNKNOWN, "no reply", error_code="pump_off_unconfirmed")
+        lost.set()  # the watchdog's, begun meanwhile, ends after the operator's
+        assert (await operators).state is ActionState.UNKNOWN
+        return await real(channel, level)
+
+    monkeypatch.setattr(rig.control.device, "write", write)
+    operators = asyncio.create_task(rig.control.submit(request))
+    await begun.wait()
+    assert not rig.control.interlocked()
+
+    async with asyncio.timeout(10):
+        await rig.engine.watchdog.step(rig.svc.active_stage())
+
+    assert rig.control.last_pump_off_id() == "operators-off"
+    [item] = watering(rig)
+    assert item["off_confirmed"] is True and item["request_id"] is None
 
 
 async def test_panel_pump_on_during_manual_takeover_is_switched_off(rig):

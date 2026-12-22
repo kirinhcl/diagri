@@ -39,6 +39,7 @@ class Plan:
     round_effect: Literal["started", "ended", "stopped", "to_review"] | None = None
     sheet: RunSheet | None = None  # governs the new rights when the run sheet changes
     extra: Hook | None = None  # more records, written inside the same transaction
+    check: Callable[[], None] | None = None  # may refuse, first in that transaction
 
 
 def held(*numbers: int | None) -> tuple[int, ...]:

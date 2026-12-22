@@ -12,6 +12,20 @@ from growbridge.export.readiness import (
 )
 from growbridge.ports import Denied
 from growbridge.sim.clock import START
+from growbridge.sim.fixtures import make_protocol
+
+
+def seed_stages(bench, count: int) -> None:
+    """The bench's project and round, under a protocol of ``count`` stages: a round takes one
+    run sheet for each."""
+    bench.project_id = bench.workflow.create_project("lettuce light series", bench.designer)
+    protocol = make_protocol(
+        project_id=bench.project_id,
+        stages=("vegetative", "flowering", "ripening")[:count],
+        variables=("canopy_area_growth", "height", "yield_g"),
+    )
+    bench.workflow.save_protocol(protocol, bench.designer)
+    bench.round_id = bench.workflow.create_round(bench.project_id, protocol.id, bench.designer)
 
 
 def test_no_snapshot_is_not_ready(bench):
@@ -62,6 +76,7 @@ def test_check_exportable_refuses_a_changed_file(bench):
 
 
 def test_two_stage_round_collects_both_snapshots(bench):
+    seed_stages(bench, 2)
     round_id, first = frozen_round(bench)
     bench.pending("stage-2")
     started(bench, "stage-2", START + 100)
@@ -98,6 +113,7 @@ def test_a_newer_freeze_that_fails_verification_is_skipped(bench):
 
 
 def test_a_started_stage_with_only_an_incomplete_freeze_is_named(bench):
+    seed_stages(bench, 2)
     round_id, first = frozen_round(bench)
     bench.pending("stage-2")
     started(bench, "stage-2", START + 100)
@@ -111,6 +127,7 @@ def test_a_started_stage_with_only_an_incomplete_freeze_is_named(bench):
 
 
 def test_stage_numbers_count_every_stage_of_the_round(bench):
+    seed_stages(bench, 3)
     round_id, first = frozen_round(bench)
     bench.pending("stage-2")  # never started
     bench.pending("stage-3")

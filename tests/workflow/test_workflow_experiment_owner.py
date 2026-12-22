@@ -49,6 +49,7 @@ async def test_the_owner_is_checked_for_a_replacement_sheet_too(world):
 
 
 async def test_one_project_may_reuse_its_own_experiment_id(world):
+    await world.design(("vegetative", "flowering"))
     await world.pending("stage-1")
 
     world.svc.submit_run_sheet(
