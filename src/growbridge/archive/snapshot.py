@@ -4,6 +4,7 @@ A snapshot is a directory of JSON-lines files plus a manifest holding every file
 Late additions never change a snapshot; freezing again writes a new version.
 """
 
+import asyncio
 import json
 from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
@@ -338,3 +339,13 @@ def verify(archive: Archive, snapshot_id: str) -> bool:
         return all(file_digest(directory / name) == digest for name, digest in listed.items())
     except (OSError, ValueError, KeyError):
         return False
+
+
+async def verify_in_thread(archive: Archive, snapshot_id: str) -> bool:
+    """``verify`` for coroutines: hashing a large snapshot takes a while, and the executor tick
+    shares the event loop. ``Database`` locks each read, so the thread may read the snapshot row.
+
+    Other coroutines run meanwhile: whatever the caller checked before (the task, the round, a
+    correction or a holdout) must be checked again before it is relied on.
+    """
+    return await asyncio.to_thread(verify, archive, snapshot_id)
