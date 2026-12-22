@@ -263,7 +263,7 @@ async def test_a_report_needing_review_does_not_deliver_the_round(env, tmp_path)
 
 async def test_publish_with_a_round_in_the_wrong_state_is_an_error_and_publishes_nothing(env):
     task = env.task("researcher")
-    rounds = _rounds(env)  # the round is still designing
+    rounds = _rounds(env)  # the round is not in analysis yet
 
     outcome = await _publish(env, task.id, rounds, round_id=env.round_id)
 
@@ -447,7 +447,7 @@ def _with_tasks(env, number: int, done: int, planned: int = 4, frozen_at=None) -
     from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence
 
     name = f"e{number}"
-    env.stage_for(name)
+    env.stage_for(name, number)
     _samples(env, name, light=ALLOCATED_LIGHT[number])
     env.archive.add_measurement(_measurement(name, VALUES[number - 1], f"m{number}"))
     items = [

@@ -147,18 +147,32 @@ class Env:
         }
         return make_run_sheet(**{**defaults, **fields})
 
-    def stage_for(self, experiment_id: str) -> str:
+    def round_at(self, number: int) -> str:
+        """The project's round ``number`` of the main protocol (the main round is 1); the rounds
+        up to it are created when missing, under the protocol's latest version."""
+        while True:
+            rows = self.db.query(
+                "SELECT id FROM wf_rounds WHERE project_id = ? AND protocol_id = ? ORDER BY rowid",
+                (self.project_id, self.protocol.id),
+            )
+            if len(rows) >= number:
+                return rows[number - 1]["id"]
+            self.workflow.create_round(self.project_id, self.protocol.id, self.operator)
+
+    def stage_for(self, experiment_id: str, number: int = 2) -> str:
         """Register a stage of this project for an experiment, so its snapshots have an owner.
 
-        The stage goes into a second round, leaving the main round's state alone.
+        The stage goes into round ``number``; by default the second one, leaving the main
+        round's state alone. A report must state that number for the experiment.
         """
-        if not hasattr(self, "_experiment_round"):
-            self._experiment_round = self.workflow.create_round(
-                self.project_id, self.protocol.id, self.operator
-            )
+        round_id = self.round_at(number)
         stage_id = f"stage-of-{experiment_id}"
-        sheet = self.sheet(stage_id, experiment_id=experiment_id)
-        self.workflow.submit_run_sheet(self._experiment_round, sheet, self.operator)
+        sheet = self.sheet(
+            stage_id,
+            experiment_id=experiment_id,
+            protocol_version=self.workflow.store.round(round_id).protocol_version,
+        )
+        self.workflow.submit_run_sheet(round_id, sheet, self.operator)
         return stage_id
 
     def other_project(self) -> tuple[str, str]:
