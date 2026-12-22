@@ -163,13 +163,15 @@ def _read_rows(deps: Deps, snap: Snapshot) -> list[ManualMeasurement]:
     return [ManualMeasurement.model_validate_json(line) for line in lines if line]
 
 
-def _freeze_inputs(deps: Deps, task: ResearchTask, data: PublishInput) -> Frozen:
+def _cited(
+    deps: Deps, task: ResearchTask, data: PublishInput
+) -> tuple[tuple[Snapshot, ...], dict[str, int]]:
+    """The verified snapshots and the round the model states for each experiment."""
     snaps: list[Snapshot] = []
-    round_of: dict[str, int] = {}
-    rows: list[ManualMeasurement] = []
+    stated: dict[str, int] = {}
     for item in data.snapshots:
         snap = _verified(deps, task, item.snapshot_id)
-        if round_of.setdefault(snap.experiment_id, item.round) != item.round:
+        if stated.setdefault(snap.experiment_id, item.round) != item.round:
             raise Denied(
                 "param",
                 f"experiment {snap.experiment_id} listed in two rounds",
@@ -177,8 +179,56 @@ def _freeze_inputs(deps: Deps, task: ResearchTask, data: PublishInput) -> Frozen
                 params={"experiment_id": snap.experiment_id},
             )
         snaps.append(snap)
-        rows.extend(_read_rows(deps, snap))
-    return Frozen(tuple(snaps), round_of, tuple(rows))
+    return tuple(snaps), stated
+
+
+def _server_round(deps: Deps, protocol: ResearchProtocol, experiment_id: str) -> int:
+    """The protocol round the experiment ran in, from the workflow's own records.
+
+    Measurements are filed by experiment, so one with stages in several rounds cannot be split
+    between them; a round the protocol version does not allocate has no treatment to report.
+    """
+    store = deps.workflow.store
+    round_ids = store.round_ids_of_experiment(experiment_id)
+    if len(round_ids) != 1:
+        raise Denied(
+            "param",
+            f"experiment {experiment_id} has stages in several rounds, so its measurements"
+            " cannot be assigned to one treatment",
+            reason="experiment_in_several_rounds",
+            params={"experiment_id": experiment_id},
+        )
+    number = store.round_number(round_ids[0])
+    if all(a.round != number for a in protocol.allocations):
+        raise Denied(
+            "param",
+            f"protocol version {protocol.version} allocates no treatment to round {number}",
+            reason="round_not_allocated",
+            params={"round": number, "version": protocol.version},
+        )
+    return number
+
+
+def _freeze_inputs(
+    deps: Deps, protocol: ResearchProtocol, snaps: tuple[Snapshot, ...], stated: dict[str, int]
+) -> Frozen:
+    """The rounds come from the server; a stated round is only compared with them, because the
+    round decides which treatment every measurement counts for."""
+    round_of = {e: _server_round(deps, protocol, e) for e in stated}
+    for experiment_id, number in round_of.items():
+        if stated[experiment_id] != number:
+            raise Denied(
+                "param",
+                f"experiment {experiment_id} ran in round {number}, not {stated[experiment_id]}",
+                reason="snapshot_round_mismatch",
+                params={
+                    "experiment_id": experiment_id,
+                    "stated_round": stated[experiment_id],
+                    "round": number,
+                },
+            )
+    rows = tuple(row for snap in snaps for row in _read_rows(deps, snap))
+    return Frozen(snaps, round_of, rows)
 
 
 def _data_rounds(frozen: Frozen, metric: str, catalog: Catalog) -> set[int]:
@@ -548,7 +598,7 @@ def _precheck(deps: Deps, data: PublishInput) -> ResearchTask:
 
 
 def _data_protocol(
-    deps: Deps, task: ResearchTask, data: PublishInput, frozen: Frozen
+    deps: Deps, task: ResearchTask, data: PublishInput, snaps: tuple[Snapshot, ...]
 ) -> ResearchProtocol:
     """The protocol version the cited snapshots were collected under.
 
@@ -558,9 +608,7 @@ def _data_protocol(
     another protocol, cannot be analysed together.
     """
     store = deps.workflow.store
-    found = {
-        pair for snap in frozen.snaps for pair in store.protocol_versions_of(snap.experiment_id)
-    }
+    found = {pair for snap in snaps for pair in store.protocol_versions_of(snap.experiment_id)}
     if len(found) > 1:
         raise Denied(
             "param",
@@ -593,8 +641,9 @@ def _written_notes(path: str) -> list[dict]:
 
 def publish(deps: Deps, data: PublishInput) -> dict:
     task = _precheck(deps, data)
-    frozen = _freeze_inputs(deps, task, data)
-    protocol = _data_protocol(deps, task, data, frozen)
+    snaps, stated = _cited(deps, task, data)
+    protocol = _data_protocol(deps, task, data, snaps)  # scope first: only then name a round
+    frozen = _freeze_inputs(deps, protocol, snaps, stated)
     _require_registered_runs(deps, protocol, frozen)
     table = _table(deps, protocol, data, frozen)
     check = _treatment_check(deps, protocol, frozen)

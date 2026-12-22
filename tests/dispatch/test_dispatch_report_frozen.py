@@ -35,19 +35,11 @@ class ScriptedSandbox:
         return SandboxResult(self.exit_code, "", "", False)
 
 
-def _stage(env, name: str, version: int) -> None:
-    """A stage of this project for experiment ``name``, in a round under ``version``."""
-    if version == 1:
-        env.stage_for(name)
-        return
-    round_id = env.workflow.create_round(env.project_id, env.protocol.id, env.operator)
-    sheet = env.sheet(f"stage-of-{name}", experiment_id=name, protocol_version=version)
-    env.workflow.submit_run_sheet(round_id, sheet, env.operator)
-
-
 def _snapshot(env, number: int, value: float, holdout=None, version: int = 1) -> str:
+    """A snapshot of experiment e<number>, whose stage is in the project's round ``number``."""
     name = f"e{number}"
-    _stage(env, name, version)
+    env.stage_for(name, number)
+    assert env.workflow.store.protocol_versions_of(name) == ((env.protocol.id, version),)
     for second in range(11):
         env.archive.append_sample(
             SampleRecord(

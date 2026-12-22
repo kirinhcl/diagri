@@ -72,7 +72,7 @@
 | `freeze_dataset` | 把一个阶段的数据冻结成校验过的快照。快照完整时，把轮次从 `data_verification` 推进到 `analysis`。 |
 | `run_local_analysis` | 在沙箱里对快照运行脚本。结果一律标为探索性。输出文件名最多列出 200 个，按排序取前面的；`files_total` 给出文件总数，`files_truncated` 说明列表是否被截断。 |
 | `submit_compute_job`、`fetch_compute_artifacts` | 按登记的模板提交作业、取回产物。没有配置计算服务时返回 `unavailable`；输入必须是任务所属项目的、已通过校验的快照。取回时最多列出 200 个文件名，按排序取前面的；`files_total` 和 `files_truncated` 的含义与 `run_local_analysis` 相同。 |
-| `publish_research_report` | 写出报告。结论等级和数值都由冻结的数据算出。它会把每个快照里设备记录的档位和本轮分配的处理比对：从没达到分配档位的轮次按方案偏离计算，并写进报告的局限。报告为终稿时，把轮次从 `analysis` 推进到 `delivered`。 |
+| `publish_research_report` | 写出报告。结论等级和数值都由冻结的数据算出。每份快照属于第几轮由服务端得出，模型写的轮次与它不一致就被拒绝。它会把每个快照里设备记录的档位和本轮分配的处理比对：从没达到分配档位的轮次按方案偏离计算，并写进报告的局限。报告为终稿时，把轮次从 `analysis` 推进到 `delivered`。 |
 
 **只能在自己任务的范围内操作。** `inspect_stage_data`、`freeze_dataset`、`run_local_analysis`、`get_compute_job`、`fetch_compute_artifacts` 和 `publish_research_report` 都要带上 `task_id`，而且这个编号必须就是调度器正在运行的任务（见下面的“绑定到正在运行的任务”），该任务必须归研究 Agent 所有。同一次调用里出现的阶段、轮次、快照编号，都必须属于这个任务所在的项目，否则在写入、挂载或读取任何东西之前，就以 `Denied("scope")` 拒绝。不存在的快照和别的项目的快照，得到的答复一模一样，所以从答复里探不出任何信息。含有留出批次结局的快照同样被拒绝。计算作业必须是在同一项目的任务下提交的：别的项目的作业，或者所属任务已经不存在的作业，回答和不存在的作业一样，而且在询问计算服务或创建文件夹之前就回答。别的项目的留出集 `holdout_id` 按不存在的留出集回答，它的那一次读取不会被用掉。原因是：编号是模型随手写的，没有这道检查，一个项目里的任务就能读到另一个项目的数据，或者推进另一个项目的轮次。检查代码是 [`agents/handlers_report.py`](../../../src/growbridge/agents/handlers_report.py) 的 `own_task`，[`agents/handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 的 `require_round` 和 `scoped_snapshot`，以及 [`agents/handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py) 的 `_own_attempt`。
 

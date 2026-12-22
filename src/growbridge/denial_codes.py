@@ -348,6 +348,10 @@ _register(
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
     ("snapshots_mixed_protocol", ()),
     ("snapshots_other_protocol", ("protocol_id",)),
+    ("experiment_in_several_rounds", ("experiment_id",)),
+    ("round_not_allocated", ("round", "version")),
+    # round: the one the server has; stated_round: the one the model gave
+    ("snapshot_round_mismatch", ("experiment_id", "stated_round", "round")),
     action=False,
 )
 _register("quota", ("quota_proposal_limit", ("max_proposals",)), action=False)
