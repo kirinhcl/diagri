@@ -161,6 +161,37 @@ async def test_a_reader_that_ends_while_halt_waits_fails_it_at_once(config, tmp_
     assert_edge_stopped_safely(process, tmp_path)
 
 
+async def test_a_reader_that_ends_while_halt_queues_behind_a_send_fails_both_at_once(
+    config, tmp_path
+):
+    process = MutedProcess(tmp_path)
+    transport = await pumping(config, process)
+    process.muted = True  # the next send reaches the edge, but its answer never arrives
+    sending = asyncio.create_task(transport.send(PUMP_ON))
+    async with asyncio.timeout(AT_ONCE):
+        while process.ops.count("send") < 2:
+            await asyncio.sleep(0)
+        halting = asyncio.create_task(transport.halt())
+        while not transport.halted:
+            await asyncio.sleep(0)
+        assert transport.write_lock.locked()  # the send holds it, so the halt is queued
+        assert not halting.done()
+        assert "halt" not in process.ops
+
+        process.end_reader(None)
+
+        assert await halting is False
+        with pytest.raises(ConnectionError):
+            await sending
+        await process.wait()  # stdin is still open: the halt request ended the session
+    assert transport.confirmed is False
+    assert process.ops.count("halt") == 1
+    # The radio refuses writes once halted, so this proves the pump-off went first.
+    assert process.radio.commands == [PUMP_ON, PUMP_ON, PUMP_OFF]
+    assert process.radio.halted
+    await transport.close()
+
+
 async def test_a_running_reader_still_waits_for_the_confirmation(config, tmp_path):
     process = MutedProcess(tmp_path)
     transport = await pumping(config, process)
