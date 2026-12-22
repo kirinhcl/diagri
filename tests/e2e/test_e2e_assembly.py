@@ -105,6 +105,26 @@ async def test_daily_report_is_made_once_per_day_and_queued_for_delivery(world):
     assert channel.sent.count(text) == 1
 
 
+async def test_daily_report_shows_the_means_and_light_sum_of_the_readings(world):
+    runtime = await world.boot(channels={})
+    project, _round = await world.approved_stage(runtime)
+    world.sim.set_sensor("ppfd", 500.0)
+    for _ in range(10):
+        await world.beat(runtime, 60)
+
+    world.clock.advance(86400)
+    await world.beat(runtime, 60)
+
+    lines = (runtime.reports.get(project, "2027-01-15") or "").splitlines()
+    assert "- temp: mean 22.50" in lines
+    assert "- ppfd: mean 500.00" in lines
+    # ten samples a minute apart, the last held for the sheet's 120 s gap limit: 660 s at 500
+    assert (
+        "- DLI: 0.33 mol/m2/d (partial sum: PPFD measured for 0.8% of the day, "
+        "the rest is not counted)"
+    ) in lines
+
+
 async def test_daily_report_lists_frozen_readings_overlapping_the_day(world, settings):
     runtime = await world.boot(channels={})
     project, _round = await world.approved_stage(runtime)

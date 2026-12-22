@@ -224,7 +224,7 @@ TABLES: tuple[Table, ...] = (
                 "Power outlet this request switched; planned_level 1 is on, 0 is off."
                 " Empty for a level write.",
             ),
-            _t("state", "Final state of the request."),
+            _t("state", "Last state the request had reached when the snapshot was frozen."),
             _t("trigger", "Cleaned trigger category, with operators' notes removed."),
             _i(
                 "planned_level",

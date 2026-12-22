@@ -114,6 +114,8 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 `actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
 
+档案和快照里的 `actions.jsonl` 为请求的每次状态变化各存一条记录；`actions.csv` 每个请求只有一行，整行取自最后存入档案的那条记录，不看时钟上的时间。那条记录里为空的字段，在这一行里也为空，即使更早的记录有值。所以 `state` 是快照冻结时请求已经到达的最后状态：通常就是最终状态，但冻结时还没有结束的请求会是 `pending` 或 `maybe_sent`。
+
 `interventions.csv`：`id`、`time`、`stage_id`、`kind`、`detail`（系统记录的内容，JSON，键有序）和 `operator`。
 
 ### `withheld.csv`
@@ -160,8 +162,8 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 | `withheld_at_export` | 现在被留出登记去掉的测量。 |
 | `superseded_records` | 在快照中被更正取代的测量。 |
 | `corrected_after_freeze` | 冻结之后又被更正的快照测量；导出里是冻结时的值。 |
-| `notes_dropped` | 从 trigger 里去掉的操作员备注。 |
-| `other_triggers` | 导出为 `other` 的 trigger。 |
+| `notes_dropped` | trigger 里被去掉操作员备注的请求数。 |
+| `other_triggers` | trigger 导出为 `other` 的请求数。 |
 | `unplaced_measurements` | 位置对不上任何单位的测量。 |
 
 ## 作物物种
