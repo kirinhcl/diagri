@@ -13,12 +13,12 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field
 
 from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import Channel, Entry, ManualMeasurement, RunSheet, SafetyConfig
+from growbridge.archive.models import Entry, ManualMeasurement, RunSheet, SafetyConfig
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
@@ -29,7 +29,7 @@ from growbridge.literature.store import SOURCES_DIR, SourceStore
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
 from growbridge.planning.rule_links import tagged_json
-from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
+from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.vocab import Variable
@@ -44,9 +44,15 @@ from growbridge.workbench.auth import (
     host_only,
 )
 from growbridge.workbench.catalog import add_catalog_routes
-from growbridge.workbench.common import REQUEST_ID, Body, SecretBody, rejected
+from growbridge.workbench.common import Body, SecretBody, rejected
 from growbridge.workbench.compute import add_compute_routes
-from growbridge.workbench.devices import DeviceParts, checked_level
+from growbridge.workbench.device_writes import (  # noqa: F401  # its bodies stay importable here
+    MAX_IRRIGATION_SECONDS,
+    Irrigation,
+    ManualWrite,
+    add_device_write_routes,
+)
+from growbridge.workbench.devices import DeviceParts
 from growbridge.workbench.evidence import add_evidence_routes
 from growbridge.workbench.evidence_relations import add_evidence_relation_routes
 from growbridge.workbench.export import add_export_routes
@@ -58,7 +64,7 @@ from growbridge.workbench.model_tasks import add_model_task_routes
 from growbridge.workbench.reads import add_read_routes
 from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
-from growbridge.workbench.scope import project_read, project_write, stage_read, stage_write
+from growbridge.workbench.scope import project_read, project_write, stage_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access, refuse_role_token
 from growbridge.workflow.device_test import DeviceTests
@@ -67,12 +73,10 @@ from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 from growbridge.workflow.service import WorkflowService
-from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
 
 COOKIE = "growbridge_operator"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-MAX_IRRIGATION_SECONDS = 60
 MIN_ROLE_TOKEN_LENGTH = 32
 STATUS_BY_CODE = {
     "state": 409,
@@ -125,20 +129,6 @@ class Note(Body):
 class Draft(Body):
     round_id: str = Field(min_length=1, max_length=100)
     run_sheet: RunSheet
-
-
-class ManualWrite(Body):
-    stage_id: str = Field(min_length=1, max_length=100)
-    request_id: str = Field(pattern=REQUEST_ID)
-    level: StrictInt
-    note: str = Field(default="", max_length=200)
-
-
-class Irrigation(Body):
-    stage_id: str = Field(min_length=1, max_length=100)
-    request_id: str = Field(pattern=REQUEST_ID)
-    seconds: float = Field(gt=0, le=MAX_IRRIGATION_SECONDS)
-    note: str = Field(default="", max_length=200)
 
 
 class MeasurementIn(Body):
@@ -274,7 +264,8 @@ class Workbench:
         self._session_routes()
         self._stage_routes()
         self._intervention_routes()
-        self._write_routes()
+        writes = (self.router, self.operator, self.on_site, workflow, control)
+        add_device_write_routes(*writes, access)
         self._record_routes()
         self._read_routes()
         reads = (self.router, self.operator, workflow, archive, control, self.clock)
@@ -555,60 +546,6 @@ class Workbench:
                 "stage_id": body.run_sheet.stage_id,
                 "findings": tagged_json(findings, workflow.rulebook),
             }
-
-    # --- device writes by the operator ---------------------------------------------------------
-
-    def manual_stage(self, stage_id: str, actor: Actor) -> StageRuntime:
-        stage_write(self.access, actor, stage_id)
-        stage = self.workflow.stage(stage_id)
-        if stage.state is not StageState.MANUAL or stage.manual_right is None:
-            raise Denied(
-                "state",
-                "the stage is not under manual control",
-                reason="stage_not_in_manual",
-                params={"stage_id": stage_id, "state": stage.state.value},
-            )
-        return stage
-
-    def action_request(
-        self, body: ManualWrite | Irrigation, stage: StageRuntime, actor: Actor, channel, level
-    ) -> ActionRequest:
-        note = body.note.strip()
-        return ActionRequest(
-            request_id=body.request_id,
-            right_number=stage.manual_right or 0,
-            channel=channel,
-            level=level,
-            trigger=f"manual: {note}" if note else "manual",
-            experiment_id=stage.experiment_id,
-            stage_id=stage.stage_id,
-            operator=actor.id,
-        )
-
-    def _write_routes(self) -> None:
-        router = self.router
-        Operator = Annotated[Actor, Depends(self.operator)]  # noqa: N806
-        OnSite = Annotated[Actor, Depends(self.on_site)]  # noqa: N806
-
-        @router.post("/manual/{channel}")
-        async def manual(channel: Channel, body: ManualWrite, actor: Operator):
-            checked_level(channel, body.level)
-            if channel is Channel.PUMP and body.level != 0:
-                raise Denied(
-                    "pump_on_forbidden",
-                    "the pump is only started by an irrigation run",
-                    reason="pump_on_forbidden",
-                )
-            stage = self.manual_stage(body.stage_id, actor)
-            request = self.action_request(body, stage, actor, channel, body.level)
-            return (await self.control.submit(request)).model_dump(mode="json")
-
-        @router.post("/irrigation")
-        async def irrigation(body: Irrigation, actor: OnSite):
-            stage = self.manual_stage(body.stage_id, actor)
-            request = self.action_request(body, stage, actor, Channel.PUMP, 1)
-            record = await self.control.irrigate(request, body.seconds)
-            return record.model_dump(mode="json")
 
     # --- records -------------------------------------------------------------------------------
 
