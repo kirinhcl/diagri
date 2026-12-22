@@ -23,7 +23,7 @@ from growbridge.agents.handlers_common import (
     unavailable,
 )
 from growbridge.archive import snapshot as snapshots
-from growbridge.archive.ids import new_id
+from growbridge.archive.ids import json_lines, new_id
 from growbridge.archive.models import (
     ManualMeasurement,
     ResearchProtocol,
@@ -159,7 +159,7 @@ def _verified(deps: Deps, task: ResearchTask, snapshot_id: str) -> Snapshot:
 
 def _read_rows(deps: Deps, snap: Snapshot) -> list[ManualMeasurement]:
     path = deps.archive.root / "snapshots" / snap.id / "measurements.jsonl"
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = json_lines(path.read_text(encoding="utf-8"))
     return [ManualMeasurement.model_validate_json(line) for line in lines if line]
 
 
@@ -315,7 +315,7 @@ def _samples(deps: Deps, snap: Snapshot) -> list[TimedSample]:
     counts from the time it was received."""
     path = deps.archive.root / "snapshots" / snap.id / "samples.jsonl"
     found: list[TimedSample] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in json_lines(path.read_text(encoding="utf-8")):
         if line:
             row = json.loads(line)
             at = row.get("captured_at")
@@ -416,7 +416,7 @@ class ManualCheck:
 
 def _rows(deps: Deps, snap: Snapshot, name: str) -> list[str]:
     path = deps.archive.root / "snapshots" / snap.id / name
-    return [line for line in path.read_text(encoding="utf-8").splitlines() if line]
+    return [line for line in json_lines(path.read_text(encoding="utf-8")) if line]
 
 
 def _manual_check(deps: Deps, frozen: Frozen) -> ManualCheck:

@@ -10,6 +10,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from growbridge.archive import snapshot as snapshot_module
+from growbridge.archive.ids import json_lines
 from growbridge.archive.models import (
     ActionRecord,
     ManualMeasurement,
@@ -42,7 +43,7 @@ def _lines(archive: Archive, snapshot_id: str, name: str) -> list[Any]:
     path = archive.root / "snapshots" / snapshot_id / name
     try:
         text = path.read_text(encoding="utf-8")
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
+        return [json.loads(line) for line in json_lines(text) if line.strip()]
     except (OSError, ValueError) as error:
         raise ExportRefused(f"Snapshot file {name} cannot be read: {error}") from error
 
