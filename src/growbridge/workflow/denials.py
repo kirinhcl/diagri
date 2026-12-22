@@ -128,6 +128,17 @@ def not_this_project(project_id: str, experiment_id: str) -> Denied:
     )
 
 
+def experiment_of_another_round(experiment_id: str, round_id: str) -> Denied:
+    """``round_id`` is the round that has the experiment. Models read only the message."""
+    return Denied(
+        "state",
+        f"experiment {experiment_id} already belongs to round {round_id}: an experiment runs in"
+        " one round only, so give this run sheet a new experiment id",
+        reason="experiment_of_another_round",
+        params={"experiment_id": experiment_id, "round_id": round_id},
+    )
+
+
 def run_sheet_version_in_use(run_sheet_id: str, version: int) -> Denied:
     return Denied(
         "state",

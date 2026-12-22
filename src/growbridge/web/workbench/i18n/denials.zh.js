@@ -17,6 +17,8 @@ export default {
   "msg.denial.round_not_accepting_run_sheets.action": "请在仍可修改的轮次里提交运行单。",
   "msg.denial.run_sheet_mismatch": "运行单写的{record_kind}和提交的目标不符。",
   "msg.denial.run_sheet_mismatch.action": "请核对运行单里的项目、方案、阶段和设备，改正后再提交。",
+  "msg.denial.experiment_of_another_round": "运行单里的实验已经属于项目的另一个轮次。一个实验只能在一个轮次里运行。",
+  "msg.denial.experiment_of_another_round.action": "请给运行单换一个新的实验编号，再提交。",
   "msg.denial.run_sheet_needs_switch": "这个阶段已经是“{state}”，不能再直接改运行单。",
   "msg.denial.run_sheet_needs_switch.action": "请用“提交修改后的运行单”换新版本。",
   "msg.denial.run_sheet_version_conflict": "运行单的版本 {version} 已经以别的内容保存过，多半是你打开页面之后有人改过它。",
