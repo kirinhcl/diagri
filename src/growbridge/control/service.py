@@ -42,6 +42,7 @@ from growbridge.control.ledger import (
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
 from growbridge.control.pump_run import PumpRun, release, void_update
+from growbridge.control.sending import ActionSending
 from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
@@ -65,7 +66,7 @@ log = logging.getLogger(__name__)
 PUMP_OFF_TRIES = 2
 
 
-class ControlService(RequestChecks):
+class ControlService(RequestChecks, ActionSending):
     def __init__(
         self,
         bridge: Bridge,
@@ -545,27 +546,6 @@ class ControlService(RequestChecks):
         while self._runs:
             await next(iter(self._runs.values())).over.wait()
             await asyncio.sleep(0)  # a run left in _runs after its over never blocks the loop
-
-    async def _send(self, record: ActionRecord) -> ActionRecord:
-        update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
-        sent = self._save(record.model_copy(update=update))
-        return self._settle(sent, await self._write(sent.channel, sent.planned_level, sent.outlet))
-
-    async def _write(self, channel: Channel, level: int, outlet: int | None = None) -> Outcome:
-        if outlet is not None:  # a power outlet switched by hand
-            return await guarded(self.device.write_outlet(channel, outlet, level == 1))
-        return await guarded(self.device.write(channel, level))
-
-    def _settle(self, record: ActionRecord, outcome: Outcome) -> ActionRecord:
-        update: dict[str, Any] = {
-            "state": outcome.state,
-            "error": outcome.error,
-            "error_code": outcome.error_code,
-            "error_params": dict(outcome.error_params),
-        }
-        if outcome.state is ActionState.CONFIRMED:
-            update.update(confirmed_at=self.clock.now(), confirmed_level=record.planned_level)
-        return self._save(record.model_copy(update=update))
 
     # --- pump (7.6, 7.8) ----------------------------------------------------------------------
 
