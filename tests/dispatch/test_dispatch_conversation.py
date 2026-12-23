@@ -8,6 +8,7 @@ from growbridge.agents.context import project_context
 from growbridge.agents.conversation import ConversationLog
 from growbridge.agents.dispatch import Dispatcher, delivered
 from growbridge.agents.tools import ToolOutcome
+from growbridge.sim.fixtures import make_protocol
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
 from growbridge.workflow.states import TaskState
 
@@ -169,13 +170,18 @@ async def test_the_context_says_how_each_protocol_variable_is_recorded(env):
 
 
 async def test_the_next_stage_keeps_the_rounds_experiment(env):
-    env.workflow.submit_run_sheet(env.round_id, env.sheet("stage-a"), env.operator)
-    task = env.task("planner", "ev-plan", input_refs=(f"round:{env.round_id}",))
+    env.protocol = make_protocol(
+        id="protocol-two-stages", project_id=env.project_id, stages=("vegetative", "flowering")
+    )
+    env.workflow.save_protocol(env.protocol, env.operator)
+    round_id = env.workflow.create_round(env.project_id, env.protocol.id, env.operator)
+    env.workflow.submit_run_sheet(round_id, env.sheet("stage-a"), env.operator)
+    task = env.task("planner", "ev-plan", input_refs=(f"round:{round_id}",))
 
-    (listed,) = project_context(env.workflow, env.control, "UTC", task, "en")["rounds"]
+    listed = project_context(env.workflow, env.control, "UTC", task, "en")["rounds"][0]
 
     assert [s["stage_id"] for s in listed["stages"]] == ["stage-a"]
-    assert listed["new_stage"]["stage_id"] == f"stage-{env.round_id}-2"
+    assert listed["new_stage"]["stage_id"] == f"stage-{round_id}-2"
     assert listed["new_stage"]["experiment_id"] == "experiment-stage-a"
 
 
