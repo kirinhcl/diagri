@@ -19,7 +19,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -80,6 +80,7 @@ TOOL_INPUT_CHARS = 1500
 TOOL_RESULT_CHARS = 2500
 TASK_REF = "task:"
 ContextOf = Callable[[ResearchTask], dict]
+Prepare = Callable[[ResearchTask], Awaitable[ContextOf]]
 ToolsetWrap = Callable[[Toolset], Toolset]
 
 
@@ -196,6 +197,10 @@ def trigger_claimed(db: Database, trigger_event_id: str) -> bool:
     it is moved back to in progress. Readable without a dispatcher (the tick has none): on a
     database no dispatcher used yet, the claims table is made here, empty."""
     db.migrate(NAMESPACE, STEPS)
+    return _has_claim(db, trigger_event_id)
+
+
+def _has_claim(db: Database, trigger_event_id: str) -> bool:
     row = db.one("SELECT 1 FROM dispatch_claims WHERE trigger_event_id = ?", (trigger_event_id,))
     return row is not None
 
@@ -215,6 +220,7 @@ class Dispatcher:
         trace: TraceSettings | None = None,
         archive: Archive | None = None,  # what a literature task's follow-up is written from
         literature_available: bool = True,  # False: the orchestrator's prompt omits literature
+        prepare: Prepare | None = None,  # a run's long reads, off the event loop
     ):
         self.client = client
         self.roles = roles
@@ -228,9 +234,19 @@ class Dispatcher:
         self.trace = trace
         self.archive = archive
         self.literature_available = literature_available
+        self.prepare = prepare
         db.migrate(NAMESPACE, STEPS)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
+        """Run a task that can be claimed. Its long reads (``prepare``) come before the claim:
+        whatever changes meanwhile is judged after them, and nothing is awaited from the claim to
+        the message the model gets."""
+        context = self.context
+        if self.prepare is not None:
+            waiting = self._runnable(task_id)
+            if waiting is None or _has_claim(self.db, waiting.trigger_event_id):
+                return None
+            context = await self.prepare(waiting)
         task = self._claim(task_id)
         if task is None:
             return None
@@ -240,7 +256,7 @@ class Dispatcher:
         trace: RunTrace | None = None
         started = self.clock.monotonic()
         try:
-            user = self.message_for(task)
+            user = self.message_for(task, context)
             trace = self._open_trace(task, user)
             client, wrap = (self.client, _unwrapped)
             if trace is not None:
@@ -377,12 +393,19 @@ class Dispatcher:
     def _finish(self, task: ResearchTask, end: RunEnd) -> None:
         self._end(task, end.state, end.reason, end.said, code=end.code, params=end.params)
 
-    def _claim(self, task_id: str) -> ResearchTask | None:
+    def _runnable(self, task_id: str) -> ResearchTask | None:
+        """The task while it is in progress and owned by a model role, else None."""
         try:
             task = self.tasks.get(task_id)
         except Denied:
             return None
         if task.state is not TaskState.IN_PROGRESS or task.owner_role not in ROLE_TOOLS:
+            return None
+        return task
+
+    def _claim(self, task_id: str) -> ResearchTask | None:
+        task = self._runnable(task_id)
+        if task is None:
             return None
         # before the claim row: a crash between the two leaves an early deadline, never a
         # claimed task without one (the board and the claims live in different databases)
@@ -499,8 +522,11 @@ class Dispatcher:
         except Denied:
             return None
 
-    def message_for(self, task: ResearchTask) -> str:
-        context = self.context(task) if self.context is not None else None
+    def message_for(self, task: ResearchTask, context_of: ContextOf | None = None) -> str:
+        """The run's first message. ``context_of`` is what ``prepare`` gave; without it the
+        dispatcher's own ``context`` reads everything at once, which only a replay may do."""
+        context_of = context_of or self.context
+        context = context_of(task) if context_of is not None else None
         history: list[dict] = []
         if self.conversation is not None and task.owner_role == LEAD:
             entries = self.conversation.recent(

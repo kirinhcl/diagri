@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from test_e2e_agents import design, task
 
+from growbridge import runtime_report
 from growbridge.agents.dispatch import INTRO
 from growbridge.archive.ids import file_digest
 from growbridge.archive.models import (
@@ -158,5 +159,5 @@ async def test_a_planner_task_sees_the_earlier_round_and_the_device_history(worl
     # the daily report of the day before lists the same problem
     zone = ZoneInfo(runtime.settings.report_timezone)
     day = datetime.fromtimestamp(now - DAY, zone).date()
-    text = runtime._report_text(runtime.workflow.stage(STAGE), day)
+    text = await runtime_report.report_text(runtime, runtime.workflow.stage(STAGE), day)
     assert "Recurring:\n- protect:hot on 3 of the last 7 days" in text

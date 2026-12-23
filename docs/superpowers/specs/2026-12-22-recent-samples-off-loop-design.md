@@ -45,6 +45,18 @@
 
 **选窄查询加线程。** 窄查询省掉约八成以上的工作，还顺带让 60 天的 `read_round_history` 降到 1.1 秒。只用窄查询在这台机器上也达标，但阻塞随机器变慢而变长，而且当天的样本仍要整条读。部分索引要改表结构，60 天的归档首次启动要多花 1.1 秒建索引；有了线程，它没有必要。
 
+### 2.3 实现后（秒）
+
+真实的报告和历史摘要，60 天归档，82.6 万条（每 15 小时留一个 40 分钟的缺口）。格内是总时间 / 循环最长停顿。
+
+| 操作 | 改前 3.14 | 改前 3.11 | 改后 3.14 | 改后 3.11 |
+| --- | --- | --- | --- | --- |
+| 一份报告 | 0.7 / 0.7 | 1.4–1.6 / 1.4–1.6 | 0.3–0.4 / 0.02 | 0.3–0.9 / 0.03–0.04，九次中有一次 0.23 |
+| 补 7 份报告 | 5.2 / 5.2 | 9.6 / 9.6 | 1.9 / 0.02 | 2.0–2.1 / 0.04–0.05 |
+| 一次模型运行（含历史摘要） | 0.5–0.6 / 0.5–0.6 | 1.1–1.2 / 1.1–1.2 | 0.2 / 0.005 | 0.2 / 0.02 |
+
+60 天的 `read_round_history` 现在约 1.3 秒，仍在循环上（第 7 节）。
+
 ## 3. 改什么
 
 报告和历史摘要的文字不变。用户能看到的差别：做报告、开始一次模型运行时 tick 照常；报告失败后 5 分钟再试，而不是每秒重试。设备收到的命令不变。
@@ -53,7 +65,7 @@
 
 - `readings.countable_times(db, experiment_id, start, end)`：按时间顺序逐个产出 `[start, end)` 内样本的 `at`，只含计划采样、时钟已同步、质量为 `ok` 的，与 `metrics._counts` 同一条件。正文里缺 `source` 或 `quality` 时按模型默认值算。`at` 列就是采集时间，没有时是接收时间，与 `metrics._stamp` 相同。
 - `metrics.coverage_gaps` 改为接收有序的时间，逐个处理，仍走现有的 `_gaps`，这样浮点结果也不变。
-- `episodes` 把缺口分成两步。`gap_windows(store, windows, since, now)` 在循环上算出要读的实验、起止和允许间隔；`read_gaps(archive, gap_windows, stop)` 用 `at_one_time()` 和 `until_stopped` 读取，可在任何线程运行，不碰工作流库。
+- `episodes` 把缺口分成两步。`gap_windows(store, windows, since, now)` 在循环上算出要读的实验、起止和允许间隔；`read_gaps(archive, gap_windows, stop)` 用 `at_one_time()` 和 `until_stopped` 读取，可在任何线程运行，不碰工作流库。真正的读取在 `gaps_in(view, gap_windows, stop)` 里，它接收一个已打开的视图，这样每日报告能让两次读取共用同一个视图。
 - `project_episodes`、`recurring_for_report`、`report_recurring` 多一个可选参数 `gaps`；不给就自己读，供 `read_round_history` 和离线重放使用。协程必须先在线程里读好再传入。
 
 ### 3.2 每日报告（新文件 `runtime_report.py`，`runtime.py`，`runtime_background.py`）
@@ -171,7 +183,7 @@
 
 ## 7. 不做，应另立任务
 
-1. **阶段页图表。** 60 天的阶段每次刷新阻塞 1.4 到 1.8 秒，页面开着时约 15 秒一次，是剩下的最大的经常性阻塞。环境页的 7 天窗口（约 0.2 秒，5 秒一次，无缓存）可一起改。在 `workbench/reads.py` 和 `workbench/environment.py`。
+1. **阶段页图表。**（已由 PR #169 完成。）60 天的阶段每次刷新阻塞 1.4 到 1.8 秒，页面开着时约 15 秒一次，是剩下的最大的经常性阻塞。环境页的 7 天窗口（约 0.2 秒，5 秒一次，无缓存）可一起改。在 `workbench/reads.py` 和 `workbench/environment.py`。
 2. **`read_round_history`。** 本设计后 60 天从 7 到 14 秒降到约 1.1 秒，仍超标，要用同样的 `gap_windows` 和 `in_thread`。在 `agents/handlers_memory.py`。
 
 读数不变检查、灯光检查和补存样本都在 0.1 秒以内，不改。不改报告的内容、时间和补报天数，不改表结构。
