@@ -193,7 +193,7 @@ A failure of these checks raises a critical `stage_checks` alert (key `check`) a
 
 **Can never.** Write to the device. Resume, stop or approve anything. Put a number into a report that the metrics did not compute.
 
-**Why it never calls a model.** (The stage checks included.) An alert that depends on a model would be silent exactly when the model is down. The daily report is template-only: `render_daily_report` accepts an optional model-written narrative, but `Runtime._report_text` never passes one.
+**Why it never calls a model.** (The stage checks included.) An alert that depends on a model would be silent exactly when the model is down. The daily report is template-only: `render_daily_report` accepts an optional model-written narrative, but `report_text` in `runtime_report.py` never passes one.
 
 **Not started yet.** The runtime ships with an empty alert-rule list (`DEFAULT_ALERT_RULES`), and the external monitor (`ExternalMonitor`) runs only when both heartbeat URLs are set in the environment. Delivery to real Telegram and email has not been verified.
 

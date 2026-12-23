@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 
 from e2e_support import STAGE, World, local
 
+from growbridge import runtime_report
 from growbridge.archive.models import SampleRecord
 from growbridge.config import Settings
 from growbridge.observer.metrics import day_bounds
@@ -71,15 +72,16 @@ def store_from(runtime, first: float, end: float) -> None:
         at += INTERVAL
 
 
-def report(runtime) -> list[str]:
-    return runtime._report_text(runtime.workflow.stage(STAGE), DAY).splitlines()
+async def report(runtime) -> list[str]:
+    text = await runtime_report.report_text(runtime, runtime.workflow.stage(STAGE), DAY)
+    return text.splitlines()
 
 
 async def test_full_day_of_samples_reads_complete(running):
     start, end = bounds(running)
     store_from(running, start - 30, end)  # samples at half past each minute, none at midnight
 
-    lines = report(running)
+    lines = await report(running)
 
     assert "Data coverage: 100.0%" in lines
     assert not any(line.startswith("- gap") for line in lines)
@@ -90,7 +92,7 @@ async def test_reading_captured_before_midnight_but_received_after_is_carried(ru
     start, _ = bounds(running)
     store(running, start - 30, received_after=45)
 
-    assert "Data coverage: 0.1%" in report(running)  # held until 90 s after midnight
+    assert "Data coverage: 0.1%" in await report(running)  # held until 90 s after midnight
 
 
 async def test_reading_before_midnight_is_held_no_longer_than_the_gap(running):
@@ -98,7 +100,7 @@ async def test_reading_before_midnight_is_held_no_longer_than_the_gap(running):
     store(running, start - 30)
     store_from(running, start + 3600, end)
 
-    lines = report(running)
+    lines = await report(running)
 
     # 90 s carried, then nothing until 01:00: 82890 of 86400 s
     assert "Data coverage: 95.9%" in lines
@@ -110,7 +112,7 @@ async def test_reading_as_old_as_the_gap_is_not_carried(running, age):
     start, _ = bounds(running)
     store(running, start - age)
 
-    lines = report(running)
+    lines = await report(running)
 
     assert "Data coverage: 0.0%" in lines
     assert not any(line.startswith(("- ppfd", "- DLI")) for line in lines)
@@ -120,7 +122,7 @@ async def test_day_the_samples_began_on_stays_partial(running):
     start, end = bounds(running)
     store_from(running, start + 43200, end)
 
-    lines = report(running)
+    lines = await report(running)
 
     assert "Data coverage: 50.0%" in lines
     assert any("partial sum: PPFD measured for 50.0% of the day" in line for line in lines)

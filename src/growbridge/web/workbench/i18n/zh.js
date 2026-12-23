@@ -302,7 +302,7 @@ export default {
   "stage.pausedAt": "暂停时间",
   "stage.endPending": "已到结束条件，正在确认结束动作。",
   "stage.controls": "控制",
-  "stage.noControls": "这个状态下的阶段没有可用的控制操作。",
+  "stage.noControls": "这个状态下的阶段没有其他可用的控制操作。",
   "stage.log": "你的操作结果",
   "stage.actionDone": "{action}：已完成。",
   "stage.readings": "环境",

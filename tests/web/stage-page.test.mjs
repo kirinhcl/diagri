@@ -212,3 +212,101 @@ test("the tasks' row details, earlier tasks and rules stay open when the minute 
   const openRows = after.filter(classed("tech-details")).filter((fold) => fold.hasAttribute("open"));
   assert.deepEqual(openRows.map((fold) => fold.textContent), [rowText], "only the same occurrence's details are open again");
 });
+
+// --- the pump-off: in every state, a new request each time, its result in the log ------------------
+import { ApiError } from "../../src/growbridge/web/workbench/api.js";
+import { PUMP_OFF_MERGE_MS } from "../../src/growbridge/web/workbench/pages/greenhouse-devices.js";
+import { answerNextDialog, resetDialogs } from "./support/dialogs.mjs";
+import { visibleText } from "./support/leaks.mjs";
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function pumpOffPage(state, answer, lang = "en") {
+  const stage = { ...FIXTURES["stage.json"], state };
+  const page = await renderPage("stage", { stageId: stage.stage_id }, { lang, fixtures: { "stage.json": stage }, answers: { "/pump/off": answer } });
+  const label = lang === "en" ? "Switch the pump off" : "关闭水泵";
+  page.offButtons = () => descendantsOf(page.element).filter((node) => node.localName === "button" && node.textContent === label);
+  page.press = async () => {
+    answerNextDialog(true);
+    page.offButtons()[0].dispatchEvent(new Event("click"));
+    for (let i = 0; i < 5; i += 1) await settled();
+    resetDialogs();
+  };
+  page.sent = () => page.ctx.api.calls.filter((call) => call.method === "POST");
+  return page;
+}
+
+test("every state of a stage offers one pump-off, sent without the stage", async () => {
+  for (const state of ["pending_review", "running", "paused", "manual", "recovery_check", "ended", "stopped"]) {
+    const page = await pumpOffPage(state, () => ({ state: "confirmed" }));
+    assert.equal(page.offButtons().length, 1, state);
+    await page.press();
+    assert.deepEqual(page.sent().map((call) => [call.path, Object.keys(call.body)]), [["/pump/off", ["request_id"]]], state);
+    assert.match(visibleText(page.element), /The read-back shows the pump is off\./, state);
+  }
+});
+
+test("the stage page says each result of a pump-off, and keeps it when the page is read again", async () => {
+  const refuses = (status, code, details) => () => {
+    throw new ApiError(status, code, "said by the server", [], details);
+  };
+  const cases = [
+    [() => ({ state: "unknown" }), "en", /was not confirmed.*may still be on.*on site/],
+    [() => ({ state: "failed" }), "zh", /没有确认水泵已关，水泵可能还开着。/],
+    [refuses(403, "not_connected", { reason: "no_live_link", params: { device_id: "x" } }), "en", /No pump-off was sent\./],
+    [refuses(0, "network", {}), "zh", /没有收到结果，不知道水泵是否已关。/],
+  ];
+  for (const [answer, lang, expected] of cases) {
+    const page = await pumpOffPage("running", answer, lang);
+    await page.press();
+    await page.refresh();
+    assert.match(visibleText(page.element), expected);
+  }
+});
+
+test("a pump-off that never gets an answer frees the button after a few seconds, and says it is under way", async (t) => {
+  const ends = [];
+  const page = await pumpOffPage("running", () => new Promise((resolve) => ends.push(resolve)));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const later = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const press = async () => {
+    answerNextDialog(true);
+    page.offButtons()[0].dispatchEvent(new Event("click"));
+    await later();
+    resetDialogs();
+  };
+  await press();
+  assert.match(visibleText(page.element), /The pump-off is being sent/);
+  assert.equal(page.offButtons()[0].disabled, true);
+  t.mock.timers.tick(PUMP_OFF_MERGE_MS);
+  await later();
+  assert.equal(page.offButtons()[0].disabled, false);
+
+  await press();
+  assert.equal(page.sent().length, 2);
+  ends[1]({ state: "unknown" });
+  await later();
+  ends[0]({ state: "confirmed" });
+  await later();
+  const text = visibleText(page.element);
+  assert.doesNotMatch(text, /being sent/);
+  // each press keeps its own entry, the latest on top: the late answer does not replace it
+  const [latest, earlier] = [text.indexOf("may still be on"), text.indexOf("The read-back shows")];
+  assert.ok(latest >= 0 && latest < earlier, text);
+});
+
+test("pressing again after no answer came is a new request", async () => {
+  let presses = 0;
+  const page = await pumpOffPage("recovery_check", () => {
+    presses += 1;
+    if (presses === 1) throw new ApiError(0, "network", "offline");
+    return { state: "confirmed" };
+  });
+  await page.press();
+  await page.press();
+  const [first, second] = page.sent().map((call) => call.body.request_id);
+  assert.match(first, /^[a-zA-Z0-9_-]{8,100}$/);
+  assert.ok(second && first !== second);
+});

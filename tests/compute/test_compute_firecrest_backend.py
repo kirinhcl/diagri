@@ -507,6 +507,26 @@ def test_firecrest_a_template_must_bound_its_run_time(script, ok):
             FirecrestBackend.check_template(tmpl)
 
 
+def test_firecrest_a_template_may_ask_for_exactly_its_cpu_hours():
+    # template() allows 10 CPU hours
+    FirecrestBackend.check_template(template("#!/bin/bash\n#SBATCH -t 5:00:00 -c 2\nrun\n"))
+
+
+def test_firecrest_a_template_must_not_ask_for_more_than_its_cpu_hours():
+    with pytest.raises(SubmitRejected) as info:
+        FirecrestBackend.check_template(template("#!/bin/bash\n#SBATCH -t 5:01:00 -c 2\nrun\n"))
+
+    message = str(info.value)
+    assert "2 CPU" in message and "301 minutes" in message
+    assert "max_cpu_hours" in message and "10" in message
+
+
+async def test_firecrest_submit_refuses_a_template_over_its_cpu_hours(backend, client):
+    with pytest.raises(SubmitRejected, match="max_cpu_hours"):
+        await submitted(backend, client, script="#!/bin/bash\n#SBATCH -t 1-0 -c 2\nrun\n")
+    assert client.submitted == [] and client.dirs == set()
+
+
 # --- the output limits -----------------------------------------------------------------------
 
 

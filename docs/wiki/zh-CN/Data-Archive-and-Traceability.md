@@ -12,7 +12,7 @@
 
 | 记录 | 模型 | 由谁写入 | 标识 |
 | --- | --- | --- | --- |
-| 样本 | `SampleRecord` | 运行时的归档步骤 `Runtime._ingest`（[`runtime.py`](../../../src/growbridge/runtime.py)），每个 tick（每秒一次）执行一次 | `<device_id>:<rowid>` |
+| 样本 | `SampleRecord` | 运行时的归档步骤 `SampleIngest.step`（[`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py)），每个 tick（每秒一次）执行一次 | `<device_id>:<rowid>` |
 | 动作 | `ActionRecord` | 控制服务，经 `RecordSink.append_action` 写入。状态每变一次就多一行 | `request_id` |
 | 人工测量 | `ManualMeasurement` | 操作员，通过 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `POST /wb/measurements` | `id` |
 | 干预 | 表里的一行，没有模型 | 工作流服务。`InterventionMirror` 把每条干预向档案复制一次 | `intv_...` |
@@ -67,6 +67,7 @@
 基础守护进程仍然把每条读数写进自己的表，和 DiAGRI 其余部分出现之前一样。档案再从那里复制。这样 BLE 链路不用改，复制过程也可以随时中断、随时续上。代码在 [`archive/source.py`](../../../src/growbridge/archive/source.py) 和 `Archive.ingest`。
 
 - **游标。** `LegacySampleSource.read_after` 返回 `rowid` 大于档案游标的行。`ingest` 把一批数据（每批 500 行，每个 tick 最多 10 批）和新游标放在同一个事务里保存，崩溃之后要么两者都在，要么都不在。重放不会写入重复数据，因为记录 ID 就是 `<device_id>:<rowid>`。
+- **档案被锁时。** 别的程序占着档案的写锁时，归档不等它，因为保护规则和水泵的关泵计时与归档共用一个事件循环。样本留在旧表里，下个 tick 再试；内存里不排队，所以这期间停机或崩溃都不会丢数据。满 60 秒发出警告 `samples_waiting`，第一次写成功后关闭。往档案里写的线程（备份、快照）等锁时，事件循环仍能使用这个连接。
 - **时间。** 旧表只有接收时间，所以 `captured_at` 为空，档案按 `received_at` 排序。旧表也没有质量标记，不区分计划采样和主动状态查询，因此归档进来的样本全部是 `ok` 和 `planned`。
 - **时钟未同步期间的样本。** 数据源会记下第一次发现时钟未同步的时刻，以及之后第一次发现恢复同步的时刻。这段时间里收到的行标为 `clock_synced = false`。这些行照常归档，但不算可信数据（见下一节）。如果一段未同步期整个发生在进程停机期间，或者落在两次观察之间，就观察不到。
 - **保护尚未归档的历史。** 运行时启动之后，`Store.prune` 只删除同时满足两个条件的旧行：早于 `retention_days`，并且已经归档。时钟未同步时什么都不删，最新的一行永远不删。
@@ -86,6 +87,13 @@
 4. **写入其他文件。** `actions.jsonl`、`measurements.jsonl` 和 `interventions.jsonl` 保存时间窗内的相应记录。`frozen_periods.jsonl` 列出与时间窗有重叠的、传感器读数一直不变的时段（还没关闭的时段，`last_at`、`closed_at` 和 `close_reason` 为空）。研究 Agent 用 `freeze_dataset` 冻结时，还会写入 `manual_tasks.jsonl`（运行单在时间窗内计划的人工任务）和 `task_records.jsonl`（操作员对这些任务的记录：已完成或已跳过，只追加，以最新的为准）。每行是一个键已排序的 JSON 对象。
 5. **覆盖率按时长算，不按条数算。** 相邻两条可信样本的间隔不超过允许的缺口时，中间这段时间算作已覆盖。间隔更长时，前一条样本只记一个采样间隔，其余部分列为缺口。覆盖率不低于 0.9（`DEFAULT_MIN_COVERAGE`）的快照才标为 `complete`。
 6. **写清单。** `manifest.json` 包含 ID、实验、版本、时间窗、`measurement_grace_seconds`、覆盖率、`complete`、缺口、`min_coverage`、`measurements_excluded`、`manual_tasks_judged_at`（快照含人工任务时），以及 `files`：每个文件由 `file_digest` 算出的 SHA-256。档案里保存一条 `Snapshot` 记录，带同样的文件列表，另有 `manifest_sha256`，也就是清单文件本身的摘要。
+
+写一个长阶段的数据要很多秒，所以 `freeze_dataset` 分两步做，执行循环照常运行：
+
+- **准备，在线程里。** 所有记录都通过一个单独的只读连接、在同一个读事务里读出，所以各个文件反映的是档案在同一时刻的状态，也不会让别的操作等待。这一步写好除清单外的所有文件，随后把样本的 ID 分成小批记进档案。
+- **登记，在事件循环上。** 先重新检查任务、轮次和留出登记，再用一个事务定下版本号、写清单、保存 `Snapshot` 记录。写文件期间如果有测量被更正，快照一登记就标记为失效。
+
+登记之前，快照不存在。被拒绝、出错或被取消的冻结会删掉自己的目录。进程崩溃可能留下一个目录和一些样本 ID，但没有任何地方会列出或使用它们。
 
 重新冻结不会改动已有的快照，而是新建一个目录，版本号加一。
 

@@ -28,12 +28,14 @@ class ApprovalSteps:
         if stage.state is not S.PENDING_REVIEW:
             message = f"stage {stage_id} is {stage.state.value}; nothing to approve"
             raise denials.stage_not_awaiting_approval(stage, message)
+        self._require_round_open(stage.round_id)
         sheet = self._sheet(stage)
         if expected_digest is not None and expected_digest != sheet.digest():
             raise denials.run_sheet_changed_since_review(stage_id, expected_digest, sheet.digest())
         found = self._approval_findings(sheet, stage_id, stage.round_id)  # blocking: refused
         approval = self._approval_for(sheet, actor, now)
         with self.db.transaction():
+            self._require_round_open(stage.round_id)  # again, in one step with the write
             self.store.void_approvals(stage_id, now)
             self._add_approval_checked(approval, sheet, found)
             self.store.update_stage(stage, recovery_number=approval.recovery_number)

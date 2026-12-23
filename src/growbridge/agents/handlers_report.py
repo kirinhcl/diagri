@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
+from threading import Event
 
 from pydantic import Field, model_validator
 
@@ -22,8 +24,9 @@ from growbridge.agents.handlers_common import (
     scoped_snapshot,
     unavailable,
 )
+from growbridge.agents.report_rounds import require_covered_round
 from growbridge.archive import snapshot as snapshots
-from growbridge.archive.ids import json_lines, new_id
+from growbridge.archive.ids import canonical_json, iter_json_lines, json_lines, new_id
 from growbridge.archive.models import (
     ManualMeasurement,
     ResearchProtocol,
@@ -66,7 +69,14 @@ UNCHECKED_NOTE = note("manual_tasks_unchecked")
 
 class SnapshotRound(ToolInput):
     snapshot_id: str
-    round: int = Field(ge=1)
+    round: int = Field(
+        ge=1,
+        description=(
+            "The protocol round the snapshot's experiment ran in, counted from 1 over the "
+            "project's rounds of this protocol, aborted ones included. The server compares it "
+            "with its own records and refuses another number."
+        ),
+    )
 
 
 class Flags(ToolInput):
@@ -105,7 +115,13 @@ class PublishInput(ToolInput):
             "writing rules: plain words, local times, no ids or field names."
         ),
     )
-    round_id: str | None = None  # deliver this round when the report is final
+    round_id: str | None = Field(
+        default=None,
+        description=(
+            "Deliver this round when the report is final. At least one cited snapshot must "
+            "belong to it."
+        ),
+    )
     holdout_id: str | None = None  # read this holdout with a registered model ...
     model_sha: str | None = None  # ... identified by this digest
 
@@ -319,16 +335,40 @@ class TreatmentCheck:
         return failed + unread
 
 
-def _samples(deps: Deps, snap: Snapshot) -> list[TimedSample]:
-    """The snapshot's samples as (UTC seconds, ``data``); a sample without a capture time
-    counts from the time it was received."""
-    path = deps.archive.root / "snapshots" / snap.id / "samples.jsonl"
+@dataclass(frozen=True)
+class CheckContext:
+    """What the treatment check needs besides the protocol and the snapshots' own files. It is
+    gathered on the event loop: the check runs in a thread and asks no service."""
+
+    folder: Path  # the folder of the snapshots
+    catalog: Catalog
+    outlet: int | None  # the outlet switched with the light: a lamp without power is off
+    zones: dict[str, str | None]  # each experiment's timezone (None: it has no stage)
+
+
+def _check_context(deps: Deps, frozen: Frozen) -> CheckContext:
+    return CheckContext(
+        deps.archive.root / "snapshots",
+        deps.workflow.catalog,
+        deps.control.capabilities().light_power_outlet,
+        {e: deps.workflow.store.experiment_timezone(e) for e in frozen.round_of},
+    )
+
+
+def _samples(context: CheckContext, snap: Snapshot, stop: Event) -> list[TimedSample]:
+    """The snapshot's samples as (UTC seconds, ``data`` without its sensor readings, which no
+    treatment is checked against); a sample without a capture time counts from the time it was
+    received. Equal device states share one object: a long stage has a million samples."""
     found: list[TimedSample] = []
-    for line in json_lines(path.read_text(encoding="utf-8")):
+    states: dict[str, dict] = {}
+    lines = iter_json_lines(context.folder / snap.id / "samples.jsonl")
+    for line in snapshots.until_stopped(lines, stop):
         if line:
             row = json.loads(line)
             at = row.get("captured_at")
-            found.append((row["received_at"] if at is None else at, row.get("data", {})))
+            state = {k: v for k, v in row.get("data", {}).items() if k != "sensor"}
+            state = states.setdefault(canonical_json(state), state)
+            found.append((row["received_at"] if at is None else at, state))
     return found
 
 
@@ -341,19 +381,15 @@ def _identified(number: int, treatment: Treatment) -> dict:
 
 
 def _hours_check(
-    deps: Deps,
-    snap: Snapshot,
-    treatment: Treatment,
-    timed: list[TimedSample],
-    outlet: int | None,
+    context: CheckContext, snap: Snapshot, treatment: Treatment, timed: list[TimedSample]
 ) -> tuple[list[dict], list[str]]:
     """The hours-a-day problems and the channels whose hours could not be read; a snapshot
     whose experiment has no stage timezone cannot count local days, so those are unread."""
-    catalog = deps.workflow.catalog
+    catalog, outlet = context.catalog, context.outlet
     asked = [r for r in requirements(treatment, catalog) if r.measure == "daily_hours"]
     if not asked:
         return [], []
-    zone = deps.workflow.store.experiment_timezone(snap.experiment_id)
+    zone = context.zones[snap.experiment_id]
     if zone is None:
         return [], list(dict.fromkeys(r.channel.value for r in asked))
     return (
@@ -362,20 +398,21 @@ def _hours_check(
     )
 
 
-def _treatment_check(deps: Deps, protocol: ResearchProtocol, frozen: Frozen) -> TreatmentCheck:
+def _treatment_check(
+    context: CheckContext, protocol: ResearchProtocol, frozen: Frozen, stop: Event
+) -> TreatmentCheck:
     """Compare each snapshot's recorded levels with its round's allocated treatment; a round
     that never ran its treatment counts as a protocol deviation, whatever the model says."""
     failed, details, unverified = set(), [], []
-    outlet = deps.control.capabilities().light_power_outlet  # a lamp without power is off
+    catalog, outlet = context.catalog, context.outlet
     for snap in frozen.snaps:
         number = frozen.round_of[snap.experiment_id]
         treatment = allocated(protocol, number)
         if treatment is None:
             continue
-        timed = _samples(deps, snap)
+        timed = _samples(context, snap, stop)
         rows = [data for _, data in timed]
-        hour_problems, hour_unread = _hours_check(deps, snap, treatment, timed, outlet)
-        catalog = deps.workflow.catalog
+        hour_problems, hour_unread = _hours_check(context, snap, treatment, timed)
         problems = delivered(rows, treatment, outlet, catalog) + hour_problems
         if problems:
             failed.add(snap.experiment_id)
@@ -648,19 +685,34 @@ def _written_notes(path: str) -> list[dict]:
         return json.load(handle)["notes"]
 
 
-async def publish(deps: Deps, data: PublishInput) -> dict:
-    """Only hashing the cited snapshots gives way to other coroutines (the executor tick). What
-    they may have changed meanwhile is checked again after it, and from there to the last write
-    nothing awaits, so a second call sees the first one's report and round."""
-    snaps, stated = await _cited(deps, _precheck(deps, data), data)
+def _admitted(
+    deps: Deps, data: PublishInput, snaps: tuple[Snapshot, ...], stated: dict[str, int]
+) -> tuple[ResearchTask, ResearchProtocol, Frozen, UnitTable]:
+    """Every condition of the report as it is now, and what the verified snapshots hold."""
     task = _precheck(deps, data)
     for snap in snaps:
         _usable(deps, task, snap.id)
     protocol = _data_protocol(deps, task, data, snaps)  # scope first: only then name a round
     frozen = _freeze_inputs(deps, protocol, snaps, stated)
+    if data.round_id is not None:
+        require_covered_round(deps, protocol, frozen.round_of, data.round_id)
     _require_registered_runs(deps, protocol, frozen)
-    table = _table(deps, protocol, data, frozen)
-    check = _treatment_check(deps, protocol, frozen)
+    return task, protocol, frozen, _table(deps, protocol, data, frozen)
+
+
+async def publish(deps: Deps, data: PublishInput) -> dict:
+    """Hashing the cited snapshots and reading their samples give way to other coroutines (the
+    executor tick). What they may have changed meanwhile is checked again after each, and from
+    the last check to the last write nothing awaits, so a second call sees the first one's report
+    and round. A stage never moves to another round, so the protocol and the rounds the samples
+    were checked against are still the ones the last check finds."""
+    snaps, stated = await _cited(deps, _precheck(deps, data), data)
+    _, protocol, frozen, _ = _admitted(deps, data, snaps, stated)
+    context = _check_context(deps, frozen)
+    check = await snapshots.in_thread(
+        lambda stop: _treatment_check(context, protocol, frozen, stop)
+    )
+    task, protocol, frozen, table = _admitted(deps, data, snaps, stated)
     manual = _manual_check(deps, frozen)
     facts = _facts(deps, protocol, data, frozen, table, check, manual)
     decision = _decide(deps, protocol, frozen, facts)

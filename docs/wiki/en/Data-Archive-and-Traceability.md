@@ -12,7 +12,7 @@ The record types are frozen models in [`archive/models.py`](../../../src/growbri
 
 | Record | Model | Written by | Identifier |
 | --- | --- | --- | --- |
-| Sample | `SampleRecord` | The runtime's ingestion step, `Runtime._ingest` in [`runtime.py`](../../../src/growbridge/runtime.py), on every tick | `<device_id>:<rowid>` |
+| Sample | `SampleRecord` | The runtime's ingestion step, `SampleIngest.step` in [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py), on every tick | `<device_id>:<rowid>` |
 | Action | `ActionRecord` | The control service, through `RecordSink.append_action`. One row per state change | `request_id` |
 | Manual measurement | `ManualMeasurement` | An operator, with `POST /wb/measurements` in [`workbench/api.py`](../../../src/growbridge/workbench/api.py) | `id` |
 | Intervention | a table row, no model | The workflow service. `InterventionMirror` copies each one into the archive once | `intv_...` |
@@ -67,6 +67,7 @@ One limit: the rule lives in the `Archive` class. The database has no triggers, 
 The base daemon writes every reading to its own table, as it did before the rest of DiAGRI existed. The archive copies the rows from there. The BLE path stays as it was, and the copy can stop and resume at any point. The code is [`archive/source.py`](../../../src/growbridge/archive/source.py) and `Archive.ingest`.
 
 - **Cursor.** `LegacySampleSource.read_after` returns the rows whose `rowid` is above the archive's cursor. `ingest` stores a batch (500 rows, up to 10 batches per tick) and the new cursor in one transaction, so after a crash either both are there or neither. A replay adds nothing twice, because the record id is `<device_id>:<rowid>`.
+- **Locked archive.** While another program holds the archive's write lock, ingestion does not wait for it, because the protection rules and the pump's switch-off share its event loop. The rows stay in the legacy table and the next tick tries again; nothing is queued in memory, so a stop or a crash meanwhile loses nothing. After 60 seconds the warning `samples_waiting` opens; it closes at the first write that succeeds. Threads that write to the archive (a backup, a snapshot) let the event loop use the connection while they wait for the lock.
 - **Time.** The legacy table only has the receive time. `captured_at` is therefore empty and the archive orders samples by `received_at`. The legacy table also has no quality flag and does not tell planned sampling from a status query, so every ingested sample is `ok` and `planned`.
 - **Clock-unsynced samples.** The source notes when it first sees the clock unsynced and when it next sees it synced. Rows received in between get `clock_synced = false`. They are archived, but they do not count as trusted data (next section). A period that starts and ends while the process is down, or between two observations, is not seen.
 - **Protected history.** Once the runtime has started, `Store.prune` deletes a legacy row only if it is older than `retention_days` and already archived. It deletes nothing while the clock is unsynced, and never the newest row.
@@ -86,6 +87,13 @@ An analysis must run on data that cannot move under it. `freeze()` in [`archive/
 4. **Write the other files.** `actions.jsonl`, `measurements.jsonl` and `interventions.jsonl` hold the records of the window. `frozen_periods.jsonl` lists the periods in which a sensor kept reporting exactly the same value that overlap the window (one that has not closed yet has `last_at`, `closed_at` and `close_reason` empty). A freeze by the researcher's `freeze_dataset` also writes `manual_tasks.jsonl`, the manual task occurrences the run sheet planned in the window, and `task_records.jsonl`, the operator's records of them (done or skipped, appended, the latest counts). Every line is one JSON object with sorted keys.
 5. **Measure coverage by time, not by rows.** Two neighbouring trusted samples no further apart than the allowed gap cover the time between them. After a longer silence the earlier sample is credited one sampling interval and the rest is listed as a gap. A snapshot is `complete` when coverage is at least 0.9 (`DEFAULT_MIN_COVERAGE`).
 6. **Write the manifest.** `manifest.json` holds the id, experiment, version, window, `measurement_grace_seconds`, coverage, `complete`, the gaps, `min_coverage`, `measurements_excluded`, `manual_tasks_judged_at` (when the snapshot holds manual tasks), and `files`: the SHA-256 of each file, computed by `file_digest`. The archive stores a `Snapshot` row with the same list and with `manifest_sha256`, the digest of the manifest file itself.
+
+A long stage takes many seconds to write, so `freeze_dataset` does it in two steps and the executor tick keeps running:
+
+- **Prepare, in a thread.** The records are read in one read transaction on a read-only connection of its own, so all files show the archive at the same moment and nothing else waits. Every file but the manifest is written. The ids of the samples are then noted in the archive in small batches.
+- **Register, on the event loop.** The task, the round and the holdout registry are checked again. Then one transaction gives the snapshot its version, writes the manifest and stores the `Snapshot` row. A measurement that was corrected while the files were being written marks the snapshot invalid at once.
+
+Until it is registered there is no snapshot. A freeze that is refused, fails or is cancelled removes its folder. A crash can leave a folder and some sample ids behind; nothing lists or uses them.
 
 Freezing again never changes an existing snapshot. It writes a new folder with the next version number.
 

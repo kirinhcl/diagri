@@ -4,8 +4,10 @@ Raw records are only ever inserted. A correction is a new record that points at 
 a record that other results depend on is flagged ("依赖失效") rather than changed.
 """
 
+import copy
 import json
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -81,6 +83,10 @@ STEPS = (
     "CREATE TABLE evidence_checks(card_id TEXT PRIMARY KEY, body TEXT NOT NULL)",
 )
 
+SAMPLES_IN_WINDOW = (
+    "SELECT body FROM samples WHERE experiment_id = ? AND at >= ? AND at <= ? ORDER BY at, id"
+)
+
 FROZEN_CLOSE_REASONS = ("value_changed", "no_longer_listed", "nothing_checked")
 
 MODEL_SOURCE = "model:"  # cards from a model role: it may not vouch for calibration
@@ -132,6 +138,17 @@ class Archive:
         self.clock = clock
         db.migrate(NAMESPACE, STEPS)
         self.ledger = EvidenceLedger(db, clock)
+
+    @contextmanager
+    def at_one_time(self) -> Iterator["Archive"]:
+        """This archive as it is at this moment, for reading only and in one thread
+        (``Database.reader``): whatever is recorded meanwhile, every read agrees."""
+        with self.db.reader() as db:
+            view = copy.copy(self)
+            view.db = db
+            view.ledger = copy.copy(self.ledger)
+            view.ledger.db = db
+            yield view
 
     # --- internal ------------------------------------------------------------------------------
 
@@ -185,6 +202,8 @@ class Archive:
 
         ``context(received_at)`` names the experiment and stage a sample belongs to; it is asked
         for every sample, so a backlog is attributed by when its rows arrived, not by now.
+        While another connection holds the write lock it raises at once (``is_busy``) and stores
+        nothing: the rows stay in the source, and the next call takes them from the cursor.
         """
         batch = list(source.read_after(self.cursor(device_id), limit))
         if not batch:
@@ -206,7 +225,7 @@ class Archive:
                 )
             )
         stored = 0
-        with self.db.transaction():
+        with self.db.transaction(wait=False):
             for record in records:
                 extra = {"experiment_id": record.experiment_id, "at": _sample_time(record)}
                 stored += self._insert_once("samples", record.id, record, extra)
@@ -220,12 +239,17 @@ class Archive:
                 self._touch()
         return stored
 
+    def iter_samples(self, experiment_id: str, start: float, end: float) -> Iterator[SampleRecord]:
+        """``samples`` one at a time, for a stage too long to hold in memory. Only on the view
+        ``at_one_time`` gives: nothing locks the connection between two rows."""
+        for row in self.db.execute(SAMPLES_IN_WINDOW, (experiment_id, start, end)):
+            yield SampleRecord.model_validate_json(row["body"])
+
     def samples(
         self, experiment_id: str, start: float | None = None, end: float | None = None
     ) -> tuple[SampleRecord, ...]:
         rows = self.db.query(
-            "SELECT body FROM samples WHERE experiment_id = ? AND at >= ? AND at <= ?"
-            " ORDER BY at, id",
+            SAMPLES_IN_WINDOW,
             (
                 experiment_id,
                 float("-inf") if start is None else start,
@@ -657,6 +681,28 @@ class Archive:
                     [(snapshot.id, rid) for rid in record_ids],
                 )
             self._touch()
+
+    def add_snapshot_samples(self, snapshot_id: str, sample_ids: Sequence[str]) -> None:
+        """Note some of the samples a snapshot holds, in a transaction of their own. The
+        snapshot itself exists only once ``save_snapshot`` has stored its row. Call it in a
+        thread: it may wait for the write lock."""
+        with self.db.transaction_in_thread():
+            self.db.connection.executemany(
+                "INSERT OR IGNORE INTO snapshot_records VALUES(?, ?)",
+                [(snapshot_id, sample_id) for sample_id in sample_ids],
+            )
+
+    def last_measurement_seq(self) -> int:
+        """The number of the measurement recorded last (0: none)."""
+        return self._next_seq("measurements") - 1
+
+    def corrected_after(self, seq: int) -> tuple[str, ...]:
+        """The measurements corrected by one recorded after measurement number ``seq``."""
+        rows = self.db.query(
+            "SELECT DISTINCT corrects FROM measurements WHERE seq > ? AND corrects IS NOT NULL",
+            (seq,),
+        )
+        return tuple(row["corrects"] for row in rows)
 
     def snapshot(self, snapshot_id: str) -> Snapshot | None:
         row = self.db.one("SELECT body FROM snapshots WHERE id = ?", (snapshot_id,))

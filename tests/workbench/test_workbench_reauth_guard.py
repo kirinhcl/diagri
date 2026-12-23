@@ -303,8 +303,8 @@ def taken_over(bench: Bench, client: TestClient) -> None:
 
 
 def pumped_off(bench: Bench) -> bool:
-    sent = [(r.request_id, r.channel, r.level) for r in bench.control.submitted]
-    return sent == [(PUMP_OFF_ID, Channel.PUMP, 0)]
+    record = bench.control.receipt(PUMP_OFF_ID)
+    return record is not None and (record.channel, record.planned_level) == (Channel.PUMP, 0)
 
 
 def panel_handed_back(bench: Bench) -> bool:
@@ -326,7 +326,18 @@ NEVER_WAITS = {
         lambda b: len(b.archive.evidence_entries()) == 1,
     ),
     "pump off": NeverWaits(
+        running,
+        lambda b, c: b.post(c, "/wb/pump/off", {"request_id": PUMP_OFF_ID}),
+        pumped_off,
+    ),
+    "device panel pump off": NeverWaits(
         panel_taken,
+        lambda b, c: b.post(c, f"{BASE}/devices/pump/off", {"request_id": PUMP_OFF_ID}),
+        pumped_off,
+        multi_user=True,
+    ),
+    "device panel pump off without a hand session": NeverWaits(
+        outlets_held,
         lambda b, c: b.post(c, f"{BASE}/devices/pump/off", {"request_id": PUMP_OFF_ID}),
         pumped_off,
         multi_user=True,

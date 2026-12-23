@@ -6,6 +6,8 @@ and holds idle care back (its right handed back, none granted) until the session
 ends by hand back, by the greenhouse's release, or on the runtime tick once its right is no longer
 valid (a restart revokes every right: reason ``right_lost``). Nothing is written back when a
 session ends: the device stays as the operator set it until idle care aligns it again.
+
+Switching the pump off needs no session: ``operator_pump_off.py``.
 """
 
 import asyncio
@@ -18,7 +20,7 @@ from growbridge.archive.ids import new_id
 from growbridge.archive.models import ActionRecord, Channel, Model, RightKind
 from growbridge.config import Greenhouse
 from growbridge.control.outlet_roles import switchable
-from growbridge.control.rights import not_switchable
+from growbridge.control.rights import not_switchable, persons_pump_off_record
 from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, RightScope
 from growbridge.workflow import device_test_denials
 from growbridge.workflow import hand_denials as denials
@@ -250,12 +252,6 @@ class HandControl:
         request = self._request(context, request_id, Channel.PUMP, 1, note, actor)
         return await self._write(context, request, lambda: self.control.irrigate(request, seconds))
 
-    async def pump_off(self, greenhouse_id: str, request_id: str, actor: Actor) -> ActionRecord:
-        """Never refused for a protection rule: switching the pump off only makes it safer."""
-        context = self.context(greenhouse_id, actor)
-        request = self._request(context, request_id, Channel.PUMP, 0, "", actor)
-        return await self._write(context, request, lambda: self.control.submit(request))
-
     def recent_actions(self, session_id: str, limit: int = RECENT) -> list[ActionRecord]:
         """The session's writes, newest first, as the control ledger has them now. A request id
         is the caller's choice, so only a record under the session's right and trigger shows."""
@@ -310,19 +306,22 @@ class HandControl:
         the link again."""
         if context.session_id is None:
             return await send()
-        linked = self._link(context.session_id, request.request_id)
+        linked = self.link(context.session_id, request.request_id)
         try:
             return await send()
         except Denied:
             stored = self.control.receipt(request.request_id)
             if linked and (stored is None or stored.right_number != context.right):
-                self.db.execute(
-                    "DELETE FROM hand_control_actions WHERE session_id = ? AND request_id = ?",
-                    (context.session_id, request.request_id),
-                )
+                self.unlink(context.session_id, request.request_id)
             raise
 
-    def _link(self, session_id: str, request_id: str) -> bool:
+    def unlink(self, session_id: str, request_id: str) -> None:
+        self.db.execute(
+            "DELETE FROM hand_control_actions WHERE session_id = ? AND request_id = ?",
+            (session_id, request_id),
+        )
+
+    def link(self, session_id: str, request_id: str) -> bool:
         """Whether this call added the link (a repeated request id is already linked)."""
         known = self.db.one(
             "SELECT 1 FROM hand_control_actions WHERE session_id = ? AND request_id = ?",
@@ -404,7 +403,10 @@ class HandControl:
 
 
 def _own(session: HandSession, record: ActionRecord) -> bool:
-    """A write of this session: its right, and its trigger with or without a note."""
+    """A write of this session: its right, and its trigger with or without a note. A pump-off
+    goes under no write right (``operator_pump_off.py``) and carries the trigger alone."""
     trigger = f"hand:{session.session_id}"
     named = record.trigger == trigger or record.trigger.startswith(f"{trigger}: ")
-    return named and record.right_number == session.right_number
+    return named and (
+        record.right_number == session.right_number or persons_pump_off_record(record)
+    )
