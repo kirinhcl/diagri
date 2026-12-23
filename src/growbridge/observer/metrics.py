@@ -10,8 +10,9 @@ the day it was summed over.
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime, timedelta
+from itertools import chain, pairwise
 from zoneinfo import ZoneInfo
 
 from growbridge.archive.models import Model, SampleRecord
@@ -20,6 +21,7 @@ SENSOR_KEY = "sensor"
 PPFD_KEY = "ppfd"
 EPSILON = 1e-9
 
+Span = tuple[float, float]
 Segment = tuple[float, float, SampleRecord]
 
 
@@ -96,20 +98,26 @@ def _segments(
 
 
 def coverage_gaps(
-    samples: Sequence[SampleRecord], start: float, end: float, max_gap: float
+    times: Iterable[float], start: float, end: float, max_gap: float
 ) -> tuple[tuple[float, float], ...]:
-    """Uncovered spans of ``[start, end)`` in absolute time, counting only the samples the daily
-    metrics count (planned, clock synced, quality ok)."""
-    segments = _segments([s for s in samples if _counts(s)], start, end, max_gap)
-    return tuple(
-        (start + g.start_offset, start + g.end_offset) for g in _gaps(segments, start, end)
-    )
+    """Uncovered spans of ``[start, end)`` in absolute time. ``times`` are those of the samples the
+    daily metrics count, inside the window and oldest first (``readings.countable_times``); they
+    are used one at a time."""
+    spans = _held_spans(times, end, max_gap)
+    return tuple((start + g.start_offset, start + g.end_offset) for g in _gaps(spans, start, end))
 
 
-def _gaps(segments: Sequence[Segment], start: float, end: float) -> tuple[Gap, ...]:
+def _held_spans(times: Iterable[float], end: float, max_gap: float) -> Iterator[Span]:
+    """The held interval of every sample, as ``_segments`` cuts it."""
+    for at, following in pairwise(chain(times, (None,))):
+        reach = at + max_gap
+        yield at, min(reach if following is None else following, reach, end)
+
+
+def _gaps(spans: Iterable[Span], start: float, end: float) -> tuple[Gap, ...]:
     gaps: list[Gap] = []
     cursor = start
-    for begin, finish, _ in segments:
+    for begin, finish in spans:
         if begin - cursor > EPSILON:
             gaps.append(Gap(start_offset=cursor - start, end_offset=begin - start))
         cursor = max(cursor, finish)
@@ -160,5 +168,5 @@ def compute_daily_metrics(
         },
         dli=sum(v * sec for v, sec in light) / 1e6 if light else None,
         dli_coverage=sum(sec for _, sec in light) / (end - start),
-        gaps=_gaps(segments, start, end),
+        gaps=_gaps(((begin, finish) for begin, finish, _ in segments), start, end),
     )

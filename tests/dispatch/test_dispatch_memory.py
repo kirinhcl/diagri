@@ -15,6 +15,7 @@ from growbridge.agents.memory import build_history
 from growbridge.agents.memory_rounds import load_report
 from growbridge.agents.memory_sources import MemorySources
 from growbridge.agents.tools import ROLE_TOOLS
+from growbridge.archive import readings
 from growbridge.workflow.states import RoundState
 
 TOOL = "read_round_history"
@@ -135,9 +136,11 @@ async def test_the_tool_reads_samples_only_inside_the_round(env, monkeypatch):
         )
     )
     calls = []
-    real = env.archive.samples
+    real = readings.countable_times
     monkeypatch.setattr(
-        env.archive, "samples", lambda exp, a, b: calls.append((a, b)) or real(exp, a, b)
+        readings,
+        "countable_times",
+        lambda db, exp, a, b: calls.append((a, b)) or real(db, exp, a, b),
     )
 
     await env.invoke("planner", TOOL, env.make_deps(memory=memory(env)), round_id=env.round_id)
