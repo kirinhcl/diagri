@@ -1,9 +1,13 @@
 """Environment episodes (protection writes, frozen periods, data gaps) and recurring patterns."""
 
+import random
+import threading
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
 
+from growbridge.archive import readings
 from growbridge.archive.db import Database
 from growbridge.archive.models import (
     ActionRecord,
@@ -12,12 +16,15 @@ from growbridge.archive.models import (
     RightKind,
     SampleRecord,
 )
+from growbridge.archive.snapshot import Stopped
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.episodes import (
     Episode,
+    gap_windows,
     patterns,
     project_episodes,
+    read_gaps,
     recurring_lines,
     stage_windows,
 )
@@ -239,14 +246,44 @@ def test_gaps_read_only_the_last_seven_days(world, monkeypatch):
     world.stage("old", T0, T0 + DAY)
     world.stage("across", T0 + 20 * DAY, T0 + 30 * DAY)
     calls = []
-    real = world.archive.samples
+    real = readings.countable_times
     monkeypatch.setattr(
-        world.archive, "samples", lambda exp, a, b: calls.append((exp, a, b)) or real(exp, a, b)
+        readings,
+        "countable_times",
+        lambda db, exp, a, b: calls.append((exp, a, b)) or real(db, exp, a, b),
     )
+    monkeypatch.setattr(Archive, "samples", lambda *_: pytest.fail("whole samples read"))
 
     now = T0 + 31 * DAY
     world.episodes(now)
     assert calls == [("exp-across", now - 7 * DAY, T0 + 30 * DAY)]
+
+
+def test_gaps_read_beforehand_give_the_same_episodes(world, monkeypatch):
+    world.stage("s1", T0, T0 + DAY)
+    world.stage("s2", T0 + 2 * DAY)
+    for t in range(0, 6 * 3600, 300):
+        world.sample("s1", T0 + t)
+    now = T0 + 3 * DAY
+    windows = gap_windows(world.store, stage_windows(world.store, PROJECT, now), T0, now)
+    found = read_gaps(world.archive, windows)
+    expected = world.episodes(now, since=T0)
+    assert [e for e in expected if e.kind == "data_gap"] == list(found) != []
+
+    monkeypatch.setattr(readings, "countable_times", lambda *_: pytest.fail("read again"))
+    args = (world.store, world.archive, world.book, PROJECT, T0, now, False)
+    assert project_episodes(*args, gaps=found) == expected
+
+
+def test_a_gap_read_ends_when_its_caller_is_gone(world):
+    world.stage("s1", T0, T0 + DAY)
+    world.sample("s1", T0)
+    windows = gap_windows(world.store, stage_windows(world.store, PROJECT, T0 + DAY), T0, T0 + DAY)
+    stop = threading.Event()
+    stop.set()
+
+    with pytest.raises(Stopped):
+        read_gaps(world.archive, windows, stop)
 
 
 # --- cutoff ---------------------------------------------------------------------------------
@@ -349,17 +386,45 @@ def test_recurring_patterns_come_first(world):
 
 
 def test_coverage_gaps_are_absolute_and_daily_metrics_unchanged(world):
-    from datetime import date
-
     world.stage("s1", T0, T0 + DAY)
     for t in range(0, 24 * 3600, 300):
         if not (HOUR <= t < 2 * HOUR):
             world.sample("s1", T0 + t)
     samples = world.archive.samples("exp-s1")
+    times = [s.captured_at for s in samples]
 
-    assert coverage_gaps(samples, T0, T0 + DAY, 600.0) == ((T0 + HOUR - 300 + 600, T0 + 2 * HOUR),)
+    assert coverage_gaps(times, T0, T0 + DAY, 600.0) == ((T0 + HOUR - 300 + 600, T0 + 2 * HOUR),)
     metrics = compute_daily_metrics(samples, date(2026, 1, 1), "UTC", 600.0, {})
     assert [(g.start_offset, g.end_offset) for g in metrics.gaps] == [(HOUR + 300, 2 * HOUR)]
+
+
+def _random_times(seed: int) -> list[float]:
+    rng = random.Random(seed)
+    return sorted(T0 + round(rng.uniform(0, DAY - 1), 3) for _ in range(rng.randrange(2, 300)))
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        [],
+        [T0],
+        [T0 + 3 * HOUR],
+        [T0 + HOUR, T0 + HOUR],  # two at one instant
+        [T0 + HOUR, T0 + HOUR + 600.0],  # exactly the allowed gap apart
+        [T0 + HOUR, T0 + HOUR + 600.001],
+        [T0 + DAY - 0.001],
+        *(_random_times(seed) for seed in range(20)),
+    ],
+)
+def test_coverage_gaps_are_exactly_those_of_the_daily_metrics(world, times):
+    for at in times:
+        world.sample("s1", at)
+    samples = world.archive.samples("exp-s1")
+
+    metrics = compute_daily_metrics(samples, date(2026, 1, 1), "UTC", 600.0, {})
+
+    expected = tuple((T0 + g.start_offset, T0 + g.end_offset) for g in metrics.gaps)
+    assert coverage_gaps(iter(times), T0, T0 + DAY, 600.0) == expected
 
 
 def test_recurring_counts_only_up_to_the_report_day(world):

@@ -31,13 +31,14 @@ Every change on this page takes effect when `serve` starts. Configuration fields
    `report_time` is `HH:MM` in 24-hour form. `report_timezone` is an IANA zone name. The defaults are `08:00` and `UTC`.
 3. Start `serve`.
 
-What happens then ([`runtime.py`](../../../src/growbridge/runtime.py), `_daily_report`, and [`observer/report.py`](../../../src/growbridge/observer/report.py)):
+What happens then ([`runtime_report.py`](../../../src/growbridge/runtime_report.py), `daily_report`, and [`observer/report.py`](../../../src/growbridge/observer/report.py)):
 
 - Once the local time has passed `report_time`, the report for yesterday's local date is made. It is made only while a stage governs the device: from the first stage start of a round until that round is delivered or aborted.
 - After downtime, every missed day is reported, oldest first, up to the seven most recent days.
 - The report has the time-weighted mean of each reading, the data coverage with its gaps, the protective actions and the manual interventions of that day, and a "Frozen readings" section that lists each period of that day in which a sensor kept reporting the same value (for example `temp stuck at 24 from 08:00 to 10:05`, or `(still frozen)` if it has not ended; `(no longer checked)` is added when the period ended because the sensor was taken off the check, not because the reading moved; `(close reason unrecorded)` marks a period closed before the reason was kept, which must not be read as a recovery), so you know which stretches of data are suspect. At most five periods are listed, periods that are still frozen first and then by start time; a last line `and N more (temp, co2)` names the sensors of the periods left out. Times are in the report timezone; a time outside that day also shows its date, and a time that cannot be shown reads "unknown time". No model writes any part of it. The runtime passes no ranges, crop observations or to-do items, so those parts are empty.
 - The report has a daily light integral (DLI) line only when the device measured PPFD that day. It is never estimated from the light's level. When PPFD was measured for only part of the day, the line says `partial sum` and for what share of the day; the unmeasured time adds nothing to the sum, so the true value can be higher. Frozen readings still count in the means and in the DLI: compare them with the "Frozen readings" section.
-- It is saved once per project and date in the table `observer_reports` of `observer.sqlite3`, and queued on every notification channel.
+- It is saved once per project and date in the table `observer_reports` of `observer.sqlite3`, and queued on every notification channel in the same step: either both happen or neither.
+- It is made in the background, so the protection rules and the pump limits go on meanwhile. A report that fails, or takes longer than 300 seconds in all, raises an alert of kind `tick_step` with the key `report` and is tried again after five minutes; the reports already made are kept, and the alert closes when the rest are made.
 
 An unknown zone name is not caught when the file is loaded. It shows up later as an alert of kind `tick_step` with the key `report`.
 
