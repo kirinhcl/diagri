@@ -1,0 +1,14 @@
+### Added
+
+- A warning when records of device actions could not be written to the archive, and one when the
+  archive refuses a record. They close by themselves once the records are there.
+- A data snapshot frozen while action records were missing names them in its manifest, and a
+  report based on it says so among its limitations.
+
+### Fixed
+
+- A record of a device action that does not reach the archive is written again until it does.
+  After each start the whole control ledger is compared with the archive, so records lost
+  earlier are added too.
+- While another program holds the archive database, device commands, the protection rules' and an
+  operator's pump-off among them, no longer wait for it.

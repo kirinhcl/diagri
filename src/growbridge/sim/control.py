@@ -215,6 +215,12 @@ class FakeControl:
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
 
+    async def catch_up_archive(self) -> None:
+        """Nothing to do: no action is ever archived here."""
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        return ()
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]:
         return self.unsettled
 

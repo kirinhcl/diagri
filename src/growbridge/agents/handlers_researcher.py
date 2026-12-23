@@ -273,8 +273,11 @@ def _may_freeze(deps: Deps, data: FreezeInput) -> tuple:
 
 async def _freeze(deps: Deps, data: FreezeInput) -> dict:
     """The files are written in a thread. ``admit`` checks everything again right before the
-    snapshot is registered: a refusal then leaves no snapshot behind."""
-    task, stage = _may_freeze(deps, data)
+    snapshot is registered: a refusal then leaves no snapshot behind. Action records the archive
+    lacks are written first; what it still lacks does not stop the freeze, the manifest names it."""
+    _may_freeze(deps, data)
+    await deps.control.catch_up_archive()
+    task, stage = _may_freeze(deps, data)  # again: other coroutines ran meanwhile
     (archive, experiment_id, *limits), keep = _window(deps, stage)
 
     def admit(directory: Path) -> None:
@@ -289,6 +292,7 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
         *limits,
         DEFAULT_MIN_COVERAGE,
         admit=admit,
+        missing=lambda: deps.control.unarchived_actions(experiment_id),
         measurement_filter=keep,
         schedule=_schedule(stage),
         measurement_grace=MEASUREMENT_GRACE_SECONDS,
@@ -309,6 +313,8 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
         "gap_count": len(shot.gaps),
         "verified": verified,
     }
+    if verified and (lacking := snapshots.actions_not_archived(archive, shot.id)):
+        body["actions_not_archived"] = len(lacking)
     if data.round_id is not None:
         body["round_state"] = _advance(deps, data.round_id, shot.id, whole)
     return body

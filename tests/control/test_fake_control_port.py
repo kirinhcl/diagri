@@ -16,6 +16,14 @@ async def test_fake_control_answers_the_pump_watchdog_methods():
     assert await control.pump_off() is True
 
 
+async def test_fake_control_has_no_action_records_to_archive():
+    control = FakeControl()
+
+    await control.catch_up_archive()
+
+    assert control.unarchived_actions("experiment-1") == ()
+
+
 async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():
     import pytest
 

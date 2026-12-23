@@ -331,7 +331,14 @@ class SampleSource(Protocol):
 class RecordSink(Protocol):
     def append_sample(self, record: SampleRecord) -> None: ...
 
-    def append_action(self, record: ActionRecord) -> None: ...
+    def append_action(self, record: ActionRecord) -> None:
+        """Store one state of an action. It raises at once when it cannot, and never waits for a
+        lock: the control service calls it right before it sends."""
+        ...
+
+    def last_action(self, request_id: str) -> ActionRecord | None:
+        """The state stored last for the request; None when there is none that can be read."""
+        ...
 
 
 class StagePort(Protocol):
@@ -480,6 +487,15 @@ class ControlPort(Protocol):
         ...
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...
+
+    async def catch_up_archive(self) -> None:
+        """Write the action records the archive still lacks, as far as it takes them now. Sends
+        nothing to the device; other coroutines may run meanwhile."""
+        ...
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        """The experiment's requests whose latest record is known to be missing in the archive."""
+        ...
 
     def unsettled_actions(self) -> tuple[ActionRecord, ...]: ...
 

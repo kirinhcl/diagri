@@ -2,7 +2,7 @@
 
 **日期：** 2026-12-22 · **状态：** 团队设计（T-0139） · **分支：** `fix/action-archive-retry`（从 `origin/main` 18ba0a8f 开）
 
-本设计按 PR #166（冻结快照移出事件循环）已合并来写。开发前先把含有 #166 的 `main` 合进本分支。
+本设计按 PR #166（冻结快照移出事件循环）已合并来写。开发时（2026-12-23）`main` 还多了 PR #180：“不等锁”的写法 `Database.transaction(wait=False)` 和 `is_busy` 已经有了，这里直接使用，不改 `archive/db.py`；样本归档也不再等锁。PR #170 的操作员关泵（`operator_pump_off`）走同一条抄写路径，也包括在内。
 
 ## 为什么
 
@@ -70,7 +70,7 @@
 
 日志只在第一次失败、转入 `refused` 和补齐时各记一次，不每秒刷屏。补写成功的请求编号写进控制事件 `actions_archived_late`，这样能查出哪些存档行是后来补的。
 
-**不等锁。** `Database.transaction(wait=True)` 加一个参数。`wait=False` 时，最外层的 `BEGIN IMMEDIATE` 期间把 `busy_timeout` 设为 0，随后恢复原值。`Archive.append_action` 改用 `wait=False`。实测此时锁冲突在 0.01 毫秒内返回。进程内的 `Database.lock` 仍要等，最多等 #166 的一小批样本编号（那份设计里测得中位数 3 毫秒）。
+**不等锁。** `Archive.append_action` 改用 PR #180 已有的 `Database.transaction(wait=False)`：别的连接占着写锁时立刻报错。实测此时锁冲突在 0.01 毫秒内返回。进程内的 `Database.lock` 仍要等，最多等 #166 的一小批样本编号（那份设计里测得中位数 3 毫秒）。
 
 **存档侧。** `Archive.last_action(request_id)` 返回最后一行，无法解析时当作没有。`actions` 表加索引 `(request_id, seq)`，作为 `STEPS` 的新一步追加。`RecordSink` 协议加上 `last_action`。
 
@@ -119,7 +119,7 @@
 - `src/growbridge/control/action_archive.py`（新）
 - `src/growbridge/control/service.py`：`_publish` 改为转交，加两个端口方法的转交，行数应基本不变，仍低于 800
 - `src/growbridge/control/ledger.py`：按 `rowid` 分批读动作
-- `src/growbridge/archive/db.py`、`src/growbridge/archive/store.py`、`src/growbridge/archive/snapshot.py`
+- `src/growbridge/archive/store.py`、`src/growbridge/archive/snapshot.py`
 - `src/growbridge/ports.py`、`src/growbridge/sim/control.py`
 - `src/growbridge/runtime.py`：只加一个导入和一个步骤，现有 795 行
 - `src/growbridge/runtime_mirror.py`、`src/growbridge/codes.py`
@@ -132,7 +132,6 @@
   - `tests/control/conftest.py`（`ListSink` 加 `last_action`）
   - `tests/control/test_fake_control_port.py`
   - `tests/archive/test_archive_store.py`
-  - `tests/archive/test_archive_db_wait.py`（新）
   - `tests/archive/test_archive_snapshot_prepare.py`
   - `tests/e2e/test_e2e_action_archive.py`（新）
   - `tests/agents/test_snapshot_freeze_rechecks.py`
@@ -158,7 +157,7 @@
 
 `tests/archive/`：
 
-11. 另一个连接握着写锁：`append_action` 立刻报错，之后其他事务的等待时间已恢复原值，嵌套深度归零。磁盘满（用 `max_page_count` 模拟）后，同一连接仍能继续写。
+11. 另一个连接握着写锁：`append_action` 立刻报错，放开后能写（等待时间的恢复和嵌套深度由 PR #180 的测试覆盖）；此时保护写入和操作员的关泵不等待就到达设备，记录之后补写一次。磁盘满（用 `max_page_count` 模拟）后，同一连接仍能继续写。
 12. `last_action` 取 `seq` 最大的一行；已有数据的库升级后有新索引。
 
 `tests/e2e/test_e2e_action_archive.py`（真实运行时）：
@@ -180,7 +179,7 @@
 ## 不做
 
 - 干预记录的重试。它的失败仍只告警，应另立任务。
-- 样本归档。它有自己的游标，失败后下个 tick 自动重来。它遇到锁时仍会让循环等最多 5 秒，这一点本设计没有改。
+- 样本归档。它有自己的游标，失败后下个 tick 自动重来；PR #180 之后它遇到锁也不再等。
 - 不给存档行加“补写”标记，也不改快照里 `actions.jsonl` 的排序。
 - 不提供手动补写的按钮或命令。
 

@@ -4,6 +4,7 @@ written, and the samples read line by line lead to the same findings as before."
 
 import asyncio
 import json
+import sqlite3
 import threading
 from types import SimpleNamespace
 
@@ -16,7 +17,17 @@ from growbridge.agents import handlers_report
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.db import Database
 from growbridge.archive.ids import json_lines
-from growbridge.archive.models import ManualMeasurement, SampleRecord, Treatment
+from growbridge.archive.models import (
+    ActionRecord,
+    ActionState,
+    Channel,
+    ManualMeasurement,
+    SampleRecord,
+    Treatment,
+)
+from growbridge.archive.store import Archive
+from growbridge.control.action_archive import ActionArchive
+from growbridge.control.ledger import Ledger
 from growbridge.ports import StageEvent, StageEventKind
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.sim.clock import START, FakeClock
@@ -218,6 +229,103 @@ async def test_a_correction_during_the_freeze_keeps_the_round_in_verification(en
 
     assert refused.reason == "snapshot_invalidated"
     assert env.workflow.round_state(env.round_id) is RoundState.DATA_VERIFICATION
+
+
+# --- action records the archive lacks at a freeze ------------------------------------------------
+
+
+class ArchivingControl(FakeControl):
+    """A fake control with a real ledger, whose copies go through a real ``ActionArchive``."""
+
+    def __init__(self, env):
+        super().__init__(env.clock)
+        self.ledger = Ledger(env.db)
+        self.action_archive = ActionArchive(self.ledger, env.archive, env.clock)
+
+    async def catch_up_archive(self) -> None:
+        await self.action_archive.catch_up()
+
+    def unarchived_actions(self, experiment_id):
+        return self.action_archive.unarchived(experiment_id)
+
+
+def _act(env, control, request_id: str, experiment_id=EXPERIMENT) -> None:
+    """An action of the stage that is in the ledger and not in the archive."""
+    done = ActionRecord(
+        request_id=request_id,
+        state=ActionState.CONFIRMED,
+        channel=Channel.LIGHT,
+        planned_level=70,
+        right_number=1,
+        right_kind="stage",
+        trigger="timed",
+        created_at=START + 1,
+        experiment_id=experiment_id,
+    )
+    control.ledger.insert_action(done, "print")
+
+
+def _refusing(monkeypatch, *request_ids: str) -> None:
+    real = Archive.append_action
+
+    def append(self, record):
+        if record.request_id in request_ids:
+            raise sqlite3.IntegrityError("constraint failed")
+        real(self, record)
+
+    monkeypatch.setattr(Archive, "append_action", append)
+
+
+async def _freeze(env, control, fields) -> tuple[dict, dict, list[str]]:
+    """What the tool answers, the manifest and the request ids of the frozen actions."""
+    deps = env.make_deps(control=control)
+    outcome = await env.invoke("researcher", "freeze_dataset", deps, **fields)
+    assert not outcome.is_error, outcome.content
+    body = json.loads(outcome.content)
+    folder = env.archive.root / "snapshots" / body["snapshot_id"]
+    rows = json_lines((folder / "actions.jsonl").read_text(encoding="utf-8"))
+    frozen = [json.loads(row)["request_id"] for row in rows if row]
+    return body, json.loads((folder / "manifest.json").read_text(encoding="utf-8")), frozen
+
+
+async def test_a_freeze_first_writes_the_action_records_that_wait(env):
+    fields, control = await _stage_to_freeze(env), ArchivingControl(env)
+    _act(env, control, "a-1")
+
+    body, manifest, frozen = await _freeze(env, control, fields)
+
+    assert frozen == ["a-1"]
+    assert "actions_not_archived" not in body and "actions_not_archived" not in manifest
+
+
+async def test_a_freeze_names_the_records_the_archive_refuses(env, monkeypatch):
+    fields, control = await _stage_to_freeze(env), ArchivingControl(env)
+    for request_id, owner in (("b", EXPERIMENT), ("a", EXPERIMENT), ("x", "another")):
+        _act(env, control, request_id, owner)
+    _act(env, control, "good")
+    _refusing(monkeypatch, "a", "b", "x")
+
+    body, manifest, frozen = await _freeze(env, control, fields)
+
+    assert frozen == ["good"]
+    assert manifest["actions_not_archived"] == ["a", "b"]
+    assert body["actions_not_archived"] == 2
+    assert await snapshots.verify_in_thread(env.archive, body["snapshot_id"])
+
+
+async def test_a_round_aborted_while_the_records_are_written_is_refused(env, monkeypatch):
+    fields, control = await _stage_to_freeze(env), ArchivingControl(env)
+
+    async def catch_up():
+        env.workflow.store.update_round(env.round_id, state=RoundState.ABORTED)
+
+    monkeypatch.setattr(control, "catch_up_archive", catch_up)
+    deps = env.make_deps(control=control)
+
+    refused = await env.refusal("researcher", "freeze_dataset", deps, **fields)
+
+    assert refused.reason == "round_wrong_phase"
+    assert _nothing_frozen(env)
 
 
 # --- publish_research_report --------------------------------------------------------------------

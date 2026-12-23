@@ -30,6 +30,7 @@ from growbridge.archive.models import (
     below_minimum,  # noqa: F401  # kept importable from here; its users moved to service_checks
 )
 from growbridge.control import refusals, rights
+from growbridge.control.action_archive import ActionArchive
 from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
@@ -79,8 +80,8 @@ class ControlService(RequestChecks, ActionSending):
         self.db = db
         self.clock = clock
         self.host_id = host_id
-        self.sink = sink
         self.ledger = Ledger(db)
+        self.action_archive = ActionArchive(self.ledger, sink, clock)
         self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
         self.gate = PriorityGate()
@@ -772,10 +773,10 @@ class ControlService(RequestChecks, ActionSending):
         return record
 
     def _publish(self, records: list[ActionRecord]) -> None:
-        if self.sink is None:
-            return
-        for record in records:
-            try:
-                self.sink.append_action(record)
-            except Exception:
-                log.exception("record sink rejected action %s", record.request_id)
+        self.action_archive.publish(records)
+
+    async def catch_up_archive(self) -> None:
+        await self.action_archive.catch_up()
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        return self.action_archive.unarchived(experiment_id)

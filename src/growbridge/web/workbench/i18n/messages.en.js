@@ -75,6 +75,14 @@ export default {
     "Another program is holding the archive database, and new readings have not reached the archive for over a minute. No reading is lost; they are added once it is free.",
   "msg.alert.samples_waiting.action":
     "If someone has the archive file open in another program on the server, close it. The alert closes once the readings are added; if it stays open, tell an administrator.",
+  "msg.alert.action_archive_waiting":
+    "{count} device action records could not be written to the archive in time. Device control is not affected; the system writes them again by itself.",
+  "msg.alert.action_archive_waiting.action":
+    "The alert closes once they are written. If it stays open, check the server's disk space and tell an administrator.",
+  "msg.alert.action_archive_refused":
+    "The archive refused {count} device action records. Device control is not affected, but the research data lacks them.",
+  "msg.alert.action_archive_refused.action":
+    "Send the technical details to an administrator. They are written again after a fix and a restart.",
   "msg.alert.intervention_mirror":
     "A manual intervention could not be copied to the archive.",
   "msg.alert.intervention_mirror.action":

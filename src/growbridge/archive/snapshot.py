@@ -30,6 +30,7 @@ from growbridge.vocab import Catalog, packaged_catalog
 
 MANIFEST = "manifest.json"
 CATALOG_FILE = "catalog.json"
+NOT_ARCHIVED = "actions_not_archived"  # in the manifest, only when there were any
 STOP_CHECK_ROWS = 1000  # how many rows a thread may still handle after its caller was cancelled
 SAMPLE_ID_BATCH = 2000  # sample ids per transaction: the most the loop waits for the archive
 
@@ -304,10 +305,16 @@ def _require_synced(clock: Clock) -> None:
 
 
 def _register(
-    archive: Archive, clock: Clock, request: _Request, directory: Path, prepared: _Prepared
+    archive: Archive,
+    clock: Clock,
+    request: _Request,
+    directory: Path,
+    prepared: _Prepared,
+    missing: Collection[str] = (),
 ) -> Snapshot:
     """Make the prepared files a snapshot, in one transaction. A measurement corrected since they
-    were read marks it invalid at once, as a correction right after a freeze does."""
+    were read marks it invalid at once, as a correction right after a freeze does. ``missing``:
+    the actions whose latest record the files may lack; the manifest names them."""
     _require_synced(clock)
     with archive.db.transaction():
         fields: dict[str, Any] = {
@@ -328,6 +335,8 @@ def _register(
         }
         if request.schedule is not None:  # the manual tasks are judged with the records of then
             extra["manual_tasks_judged_at"] = prepared.created_at
+        if missing:
+            extra[NOT_ARCHIVED] = sorted(missing)
         manifest = directory / MANIFEST
         manifest.write_text(canonical_json({**fields, **extra}), encoding="utf-8")
         snapshot = Snapshot(**fields, manifest_sha256=file_digest(manifest))
@@ -391,6 +400,7 @@ async def freeze_in_thread(
     end: float,
     *limits: Any,
     admit: Callable[[Path], None],
+    missing: Callable[[], Collection[str]] = tuple,
     **options: Any,
 ) -> Snapshot:
     """``freeze`` for coroutines, with the same arguments: the event loop keeps running.
@@ -398,9 +408,14 @@ async def freeze_in_thread(
     Other coroutines run meanwhile. ``admit(directory)`` is called on the loop when the files are
     ready, and nothing gives way between it and the registration: there the caller checks again
     whatever must still hold, and refuses by raising. Then, and when the call is cancelled or
-    anything fails, no snapshot is registered and its folder is removed."""
+    anything fails, no snapshot is registered and its folder is removed.
+
+    ``missing()`` gives the actions whose records the archive lacks now. It is asked before the
+    files are read and again at the registration, and the manifest names both answers: a record
+    written in between is in the archive by then, but not in the files."""
     _require_synced(clock)
     _check_window(start, end)
+    lacking = set(missing())
     request = _Request(experiment_id, start, end, *limits, **options)
     directory = _directory(archive, new_id("snap"))
     written = threading.Event()
@@ -419,7 +434,8 @@ async def freeze_in_thread(
         for batch in prepared.batches():  # a thread each: the loop gets its turn at the archive
             await asyncio.to_thread(archive.add_snapshot_samples, directory.name, batch)
         admit(directory)
-        return _register(archive, clock, request, directory, prepared)
+        lacking.update(missing())
+        return _register(archive, clock, request, directory, prepared, lacking)
     except BaseException:
         if written.is_set():
             _discard(directory)
@@ -635,6 +651,12 @@ def load(archive: Archive, snapshot_id: str) -> Snapshot:
     if found is None:
         raise KeyError(snapshot_id)
     return found
+
+
+def actions_not_archived(archive: Archive, snapshot_id: str) -> tuple[str, ...]:
+    """The actions the manifest says ``actions.jsonl`` may lack the latest record of."""
+    manifest = _directory(archive, snapshot_id) / MANIFEST
+    return tuple(json.loads(manifest.read_text(encoding="utf-8")).get(NOT_ARCHIVED, ()))
 
 
 def verify(archive: Archive, snapshot_id: str) -> bool:

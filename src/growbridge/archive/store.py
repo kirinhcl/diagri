@@ -81,6 +81,7 @@ STEPS = (
     "CREATE INDEX task_records_by_experiment ON task_records(experiment_id, due_at)",
     # The automatic checks made when a literature card was proposed, one row per card.
     "CREATE TABLE evidence_checks(card_id TEXT PRIMARY KEY, body TEXT NOT NULL)",
+    "CREATE INDEX actions_by_request ON actions(request_id, seq)",
 )
 
 SAMPLES_IN_WINDOW = (
@@ -360,13 +361,27 @@ class Archive:
     # --- actions -------------------------------------------------------------------------------
 
     def append_action(self, record: ActionRecord) -> None:
-        with self.db.transaction():
+        """Called before a device command goes out, so while another connection holds the write
+        lock it raises at once (``is_busy``); the control service writes the record later."""
+        with self.db.transaction(wait=False):
             self.db.execute(
                 "INSERT INTO actions(request_id, experiment_id, created_at, body)"
                 " VALUES(?, ?, ?, ?)",
                 (record.request_id, record.experiment_id, record.created_at, _body(record)),
             )
             self._touch()
+
+    def last_action(self, request_id: str) -> ActionRecord | None:
+        """The request's row stored last; None when there is none, or none that can be read."""
+        row = self.db.one(
+            "SELECT body FROM actions WHERE request_id = ? ORDER BY seq DESC LIMIT 1", (request_id,)
+        )
+        if row is None:
+            return None
+        try:
+            return ActionRecord.model_validate_json(row["body"])
+        except ValueError:
+            return None
 
     def actions_between(self, experiment_id: str, lo: float, hi: float) -> tuple[ActionRecord, ...]:
         """The experiment's actions created in ``[lo, hi)``, oldest first."""

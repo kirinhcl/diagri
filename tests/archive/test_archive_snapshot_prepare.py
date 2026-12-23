@@ -525,6 +525,41 @@ def test_the_archive_at_one_time_reads_through_that_connection(archive):
     assert len(archive.samples("exp-1")) == 2
 
 
+# --- action records known to be missing ---------------------------------------------------------
+
+
+async def test_the_manifest_names_what_was_missing_before_or_after_the_files_were_read(
+    archive, clock, pinned
+):
+    put(archive, 1)
+    missing = {"written-meanwhile", "both"}
+
+    def change():
+        missing.remove("written-meanwhile")
+        missing.add("late")
+
+    shot = await pinned.during(in_thread(archive, clock, missing=lambda: missing), change)
+
+    manifest = json.loads((folder(archive, shot.id) / "manifest.json").read_text())
+    assert manifest["actions_not_archived"] == ["both", "late", "written-meanwhile"]
+    assert snap.actions_not_archived(archive, shot.id) == ("both", "late", "written-meanwhile")
+    assert snap.verify(archive, shot.id)
+
+
+async def test_with_nothing_missing_the_manifest_is_as_it_always_was(archive, clock):
+    put(archive, 1)
+
+    before = await in_thread(archive, clock)
+    shot = await in_thread(archive, clock, missing=lambda: ())
+
+    first, second = (
+        json.loads((folder(archive, ident) / "manifest.json").read_text())
+        for ident in (before.id, shot.id)
+    )
+    assert first.keys() == second.keys() and "actions_not_archived" not in second
+    assert snap.actions_not_archived(archive, shot.id) == ()
+
+
 # --- long JSON-lines files ----------------------------------------------------------------------
 
 
