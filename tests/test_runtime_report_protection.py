@@ -89,13 +89,25 @@ async def test_one_confirmed_write_gives_one_line(world, running):
     assert await listed(running) == [LINE]
 
 
-async def test_two_writes_of_one_rule_give_two_lines(world, running):
+async def test_a_confirmed_level_corrected_after_a_change_is_counted_on_one_line(world, running):
     await overheat(world, running)
     world.sim.external_change("device", "light", mOnOff=1, mLevel=60)  # corrected at once
     await world.beat(running, 1)
 
     assert len({a.request_id for a in protection(running)}) == 2
-    assert await listed(running) == [LINE, LINE]
+    assert await listed(running) == [f"{LINE}, 2 writes, first at 00:59, last at 00:59"]
+
+
+async def test_a_write_repeated_without_success_gives_one_line_with_count_and_times(world, running):
+    world.sim.ignore_keys = {"light"}  # answered, but never applied
+    await overheat(world, running)
+    for _ in range(4):
+        await world.beat(running, 31)
+
+    assert len({a.request_id for a in protection(running)}) == 5
+    assert await listed(running) == [
+        f"{LINE} (not confirmed), 5 writes, first at 00:59, last at 01:01"
+    ]
 
 
 @pytest.mark.parametrize("fault", ["rejected", "not_sent"])
