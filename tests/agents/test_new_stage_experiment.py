@@ -103,18 +103,17 @@ def _new_stage(env) -> dict | None:
     return listed.get("new_stage")
 
 
-def _offer_as_submitted(env) -> bool:
-    """Whether a new stage is offered, once submitting one has given the same answer: under the
-    offered ids it is saved, and with no offer it is refused because the round is full."""
+def _offer_as_submitted(env) -> str:
+    """ "offered" once a new stage under the offered ids is saved; with no offer, the reason the
+    workflow gives for refusing one."""
     offer = _new_stage(env)
     if offer is None:
         with pytest.raises(Denied) as caught:
             _submit(env, env.round_id, "stage-beyond")
-        assert caught.value.reason == "round_stages_full"
-        return False
+        return caught.value.reason
     ids = {"id": offer["run_sheet_id"], "experiment_id": offer["experiment_id"]}
     _submit(env, env.round_id, offer["stage_id"], **ids)
-    return True
+    return "offered"
 
 
 async def _run(env) -> None:
@@ -210,4 +209,57 @@ async def test_a_new_stage_is_offered_exactly_while_submitting_one_is_accepted(
 
     offers = [_offer_as_submitted(env) for _ in range(places + 1)]
 
-    assert offers == [True] * places + [False]
+    assert offers == ["offered"] * places + ["round_stages_full"]
+
+
+async def _revoked(env) -> None:
+    _submit(env, env.round_id, "stage-1")
+    env.workflow.approve("stage-1", env.operator)
+    env.workflow.revoke_approval("stage-1", env.operator)
+
+
+async def _revoked_with_another_filed(env) -> None:
+    _submit(env, env.round_id, "stage-2")
+    await _revoked(env)
+
+
+async def _stopped_before_its_start(env) -> None:
+    _submit(env, env.round_id, "stage-1")
+    await env.workflow.stop_stage("stage-1", env.operator)
+
+
+async def _stopped_without_a_choice(env) -> None:
+    await _run(env)
+    await env.workflow.stop_stage("stage-1", env.operator)
+
+
+async def _sent_to_verification(env) -> None:
+    await _run(env)
+    await _stop_then(env, "verify")
+
+
+@pytest.mark.parametrize(
+    ("prepare", "state"),
+    [
+        (_revoked, RoundState.STAGE_REVIEW),
+        (_revoked_with_another_filed, RoundState.STAGE_REVIEW),
+        (_stopped_before_its_start, RoundState.STAGE_REVIEW),
+        (_stopped_without_a_choice, RoundState.STAGE_RUNNING),
+        (_run, RoundState.STAGE_RUNNING),
+        (_sent_to_verification, RoundState.DATA_VERIFICATION),
+    ],
+)
+async def test_no_new_stage_is_offered_while_the_round_accepts_no_run_sheet(env, prepare, state):
+    await prepare(env)
+
+    assert env.workflow.store.round(env.round_id).state is state
+    assert _offer_as_submitted(env) == "round_not_accepting_run_sheets"
+
+
+async def test_a_new_stage_is_offered_again_once_the_operator_has_chosen(env):
+    await _revoked(env)
+    assert _new_stage(env) is None
+
+    await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
+
+    assert _offer_as_submitted(env) == "offered"
