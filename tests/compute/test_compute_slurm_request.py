@@ -192,6 +192,8 @@ def test_slurm_request_cpu_hours_multiply_cpus_and_time():
         ("--mincpus=16", "--mincpus"),
         ("--hint=nomultithread", "--hint"),
         ("-B 2:4", "--extra-node-info"),
+        ("--nodes=1 --extra=2:8", "--extra cannot be checked against max_cpu_hours: Slurm 22.05"),
+        ("--extra note", "--extra cannot be checked"),
         ("--ntasks-per-core=1", "--ntasks-per-core"),
         ("--ntasks-per-gpu=2", "--ntasks-per-gpu"),
         ("--tres-per-task=cpu=4", "--tres-per-task"),
