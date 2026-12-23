@@ -2,6 +2,7 @@
 
 import csv
 import io
+from pathlib import Path
 
 import pytest
 
@@ -25,13 +26,20 @@ def _measurements(*rows: dict) -> bytes:
     return write_csv(table("measurements.csv"), rows)
 
 
+def _copy(folder: Path, data: bytes) -> bytes:
+    source, target = folder / "table.csv", folder / "copy.csv"
+    source.write_bytes(data)
+    spreadsheet_copy("measurements.csv", source, target)
+    return target.read_bytes()
+
+
 def _row(**fields) -> dict:
     return {"time": 1_800_000_000.0, "record_id": "m1", "experiment_id": "e", "round": 1, **fields}
 
 
-def test_text_cells_neutralised_numbers_untouched():
+def test_text_cells_neutralised_numbers_untouched(tmp_path):
     data = _measurements(_row(plant_id="=1+1", batch="-b", value=-3.5, method="@x"))
-    out = spreadsheet_copy("measurements.csv", data)
+    out = _copy(tmp_path, data)
     assert out.startswith(BOM)
     (row,) = csv.DictReader(io.StringIO(out[len(BOM) :].decode("utf-8"), newline=""))
     assert row["plant_id"] == "'=1+1"
@@ -41,9 +49,9 @@ def test_text_cells_neutralised_numbers_untouched():
     assert row["round"] == "1"
 
 
-def test_spreadsheet_copy_keeps_row_count_and_header():
+def test_spreadsheet_copy_keeps_row_count_and_header(tmp_path):
     data = _measurements(_row(record_id="a", plant_id="p\n2"), _row(record_id="b", position="+t"))
-    out = spreadsheet_copy("measurements.csv", data)
+    out = _copy(tmp_path, data)
     rows = list(csv.reader(io.StringIO(out[len(BOM) :].decode("utf-8"), newline="")))
     original = list(csv.reader(io.StringIO(data.decode("utf-8"), newline="")))
     assert rows[0] == original[0]

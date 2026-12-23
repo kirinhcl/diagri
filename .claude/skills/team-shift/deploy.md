@@ -35,11 +35,13 @@ This method has not yet run on the real machines. If no task has reached `deploy
 
 ## 2. Which machines
 
-- The Pi runs `python -m growbridge.remote_ble`, which loads the package's `__init__.py`, then `remote_ble.py`, `transport.py` and `protocol.py`. The Pi is in this deploy only if this prints something:
+- The Pi runs `python -m growbridge.remote_ble`, which loads the package's `__init__.py`, then `remote_ble.py`, `transport.py`, `archive/__init__.py`, `archive/ids.py` and `protocol.py` (`tests/team/test_deploy_pi_files.py` checks this list). The Pi is in this deploy only if this prints something:
 
   ```sh
-  git -C <main> diff --name-only <pi-previous> <sha> -- src/growbridge/__init__.py src/growbridge/remote_ble.py src/growbridge/transport.py src/growbridge/protocol.py pyproject.toml constraints-tested.txt
+  git -C <main> diff --name-only <pi-previous> <sha> -- src/growbridge/__init__.py src/growbridge/remote_ble.py src/growbridge/transport.py src/growbridge/archive/__init__.py src/growbridge/archive/ids.py src/growbridge/protocol.py pyproject.toml constraints-tested.txt
   ```
+
+  The list only decides whether the Pi is in the deploy. When it is, the Pi always gets the whole `src` folder (steps 3 and 4), never single files: these files import each other, and a new one beside an old one can keep the Pi's program from starting.
 
 - The server is in it if `git -C <main> diff --name-only <previous> <sha> -- src pyproject.toml constraints-tested.txt` prints something.
 - Order: **the Pi first, then the server** (an older edge would make the new server refuse every pump run with `edge_guard`).

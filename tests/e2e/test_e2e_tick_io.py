@@ -144,6 +144,32 @@ async def test_no_job_starts_once_the_background_is_closed():
     assert started == [] and not background.running("outbox")
 
 
+async def test_a_held_job_does_not_start_until_its_wait_is_over(monkeypatch):
+    background = Background()
+    started: list[str] = []
+
+    def job(name: str):
+        async def run() -> None:
+            started.append(name)
+
+        return run
+
+    loop = asyncio.get_running_loop()
+    began = now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    background.hold("report", 300.0)
+    assert background.start("report", job("report")) is False
+    assert background.start("outbox", job("outbox")) is True  # the others go on
+
+    now = began + 299.0
+    assert background.start("report", job("report")) is False
+    now = began + 300.0
+    assert background.start("report", job("report")) is True
+    monkeypatch.undo()
+    await background.settle()
+    assert started == ["outbox", "report"]
+
+
 async def test_a_job_past_its_limit_raises_the_tick_step_alert_and_a_later_success_clears_it(
     world, monkeypatch
 ):
