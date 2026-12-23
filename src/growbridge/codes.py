@@ -68,6 +68,9 @@ CODES: dict[str, dict[str, Code]] = {
         "tick_step": Code(("step",)),
         "source_rewound": Code(("top_rowid", "cursor")),
         "samples_waiting": Code(),
+        # error and request_ids are for the technical details, not placeholders
+        "action_archive_waiting": Code(("count", "error")),
+        "action_archive_refused": Code(("count", "request_ids", "error")),
         # intervention_kind is a name for the technical details, not a placeholder
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),
@@ -212,6 +215,7 @@ CODES: dict[str, dict[str, Code]] = {
     "compute_stuck": {
         "reconcile_wait": Code(("age_seconds",)),
         "not_refreshed": Code(("age_seconds",)),
+        "not_fetched": Code(("age_seconds",)),
         "error": Code(action=False),
     },
     "chat_end": {

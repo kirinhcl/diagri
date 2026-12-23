@@ -19,7 +19,8 @@ The package has two layers. The **bridge**, GrowBridge, is the original daemon: 
 | [`remote_ble.py`](../../../src/growbridge/remote_ble.py) | The BLE link through an edge computer over SSH: `SSHTransport` on the server side, and the helper the edge runs (`python -m growbridge.remote_ble`) with its pump-off guard. |
 | [`native/BLEHelper.swift`](../../../src/growbridge/native/BLEHelper.swift) | The helper process that `NativeTransport` starts to reach the radio on macOS. |
 | [`service.py`](../../../src/growbridge/service.py) | `Bridge`: the one owner of the BLE connection. Telemetry, requests and replies, the original controls and pump timing. |
-| [`store.py`](../../../src/growbridge/store.py) | `Store`: the original SQLite history of samples and operations. |
+| [`store.py`](../../../src/growbridge/store.py) | `Store`: the original SQLite history of samples and operations. Every write is one transaction, rolled back on any error. |
+| [`reading_queue.py`](../../../src/growbridge/reading_queue.py) | `ReadingQueue`: the readings that wait in memory, in the order received, until `Store` has committed them. |
 | [`api.py`](../../../src/growbridge/api.py) | `create_app`: the loopback HTTP API and the dashboard. It mounts the workbench router in DiAGRI mode. |
 | [`httperror.py`](../../../src/growbridge/httperror.py) | `CodedHTTPError`: a refusal of the root app that carries its code, reason and params next to the plain `detail`. |
 | [`body_limit.py`](../../../src/growbridge/body_limit.py) | `BodyLimit`: refuses a request body above `max_request_body_bytes` with 413 before any route runs. |
@@ -67,7 +68,7 @@ These top-level modules hold the services together, or sit next to them:
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | Whether `serve` starts the compute service, from the settings and the environment, and its input guard. |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | The two external heartbeats, both or none, built from the environment. |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`: the archive step of the tick. It copies new samples into the archive, and tries again on the next tick while the database is locked. |
-| [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`: the copy of each workflow intervention into the archive. |
+| [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`: the copy of each workflow intervention into the archive. `ActionCopies`: the tick step `actions`, which writes the action records the archive lacks and raises the alert `action_archive`. |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | The executor step of the tick, and one alert for a write that keeps being refused. |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`: makes the daily reports that are due as a background job of the tick, with the samples read in a thread, and saves each one together with its notifications. |
 | [`irrigation_run.py`](../../../src/growbridge/irrigation_run.py) | `run_planned_irrigation`: one planned irrigation runs the pump at most once and is recorded. A person's "start watering" and the automatic run both go through it. |
@@ -194,7 +195,7 @@ No channel has been tried against a real service. See [Status and known limitati
 ### A new compute backend
 
 - **File.** [`compute/backend.py`](../../../src/growbridge/compute/backend.py) holds the contract. Put the adapter next to [`compute/firecrest.py`](../../../src/growbridge/compute/firecrest.py).
-- **Contract.** The `ComputeBackend` protocol: `submit`, `find_by_name`, `status`, `fetch`, `cleanup`, `cancel` and `balance`. `submit` receives the job name `gb-<attempt_id>`, and `find_by_name` must find the job again by that name, so that a lost receipt is reconciled and not resubmitted. Raise `SubmitRejected` when the job was certainly not accepted and `BackendError` when the outcome is uncertain.
+- **Contract.** The `ComputeBackend` protocol: `submit`, `find_by_name`, `status`, `fetch`, `cleanup_by_name`, `cancel` and `balance`. `submit` receives the job name `gb-<attempt_id>`, and `find_by_name` must find the job again by that name, so that a lost receipt is reconciled and not resubmitted. `fetch` and `cleanup_by_name` receive the job name too, not the job id: they must work for a job that is no longer listed, and a cleanup that finds nothing left is a success. `status` receives the job id and must raise `JobNotListed` when it could read the list and the job is not in it; with any other error the attempt is shown as a failed call (`backend_error`), not as a job that is not listed (`outcome_unknown`). Raise `SubmitRejected` when the job was certainly not accepted and `BackendError` when the outcome is uncertain.
 - **Wiring.** `build_runtime` takes `compute_backend`, `compute_templates` and `compute_members`. `serve` passes them from `compute_options` in [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) only when the compute service is fully configured, and then installs the input guard that scope-checks every input the model names. A new backend is chosen there.
 - **Tests.** [`tests/compute/`](../../../tests/compute) drives `ComputeService` with `FakeBackend`. Test the adapter's own refusals as [`tests/compute/test_compute_firecrest.py`](../../../tests/compute/test_compute_firecrest.py) does.
 
@@ -227,7 +228,7 @@ Two backends exist: `SeatbeltSandbox` on macOS and `BubblewrapSandbox` on Linux.
 ### A new console page
 
 - **Files.** Add `pages/<name>.js` under [`web/workbench/`](../../../src/growbridge/web/workbench) and a route in `FLAT` or `WITH_ID` in `router.js`; `main.js` loads a page on its first visit. A page builds its elements with the helpers in `ui/dom.js` and sets text with `textContent`. Never use `innerHTML`: a test in `tests/web/` fails the build if a console script does.
-- **Texts.** Add every text to both `i18n/zh.js` and `i18n/en.js`; a test requires the same keys in both. A new denial code needs its two messages in `denials.js`.
+- **Texts.** Add every text in both languages to the matching catalog in `i18n/`, for example `stages.zh.js` and `stages.en.js` for the stage page or `admin.zh.js` and `admin.en.js` for the administration page. `zh.js` and `en.js` merge the catalogs and hold the texts that have none of their own; import a new catalog in both. A test requires the same keys in both languages. A new denial code needs its two messages in `denials.js`.
 - **Writes.** A page that writes goes through `api.js`, which sends the headers the server needs and asks for the password again once on `reauth_required`. After a control action, read the object again; do not update the screen by guessing the result.
 - **Tests.** Put the logic that can be tested without a browser in a module of its own and test it in `tests/web/` with `node --test`.
 

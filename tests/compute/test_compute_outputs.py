@@ -44,7 +44,7 @@ async def test_compute_outputs_over_the_limit_stop_the_fetch_and_show_as_stuck(e
 
     stored = row(env, attempt.id)
     assert stored["phase"] == "needs_review" and stored["error"].startswith(OUTPUT_LIMIT_MARK)
-    assert env.backend.cleaned == []  # the remote files stay until the operator decides
+    assert env.backend.cleaned_names == []  # the remote files stay until the operator decides
     (stuck,) = env.service.overview()["stuck"]
     assert stuck["attempt_id"] == attempt.id and OUTPUT_LIMIT_MARK in stuck["reason"]
 

@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test";
 import { enterFields } from "../../src/growbridge/web/workbench/pages/evidence.js";
 import { answerNextDialog, assertNoPendingDialogAnswers, openDialogs, resetDialogs } from "./support/dialogs.mjs";
 import { visibleText, visibleTextIncludingDetails } from "./support/leaks.mjs";
-import { renderPage, testCtx } from "./support/render-page.mjs";
+import { FIXTURES, renderPage, testCtx } from "./support/render-page.mjs";
 import { bindFormContext, formControls } from "../../src/growbridge/web/workbench/ui/forms.js";
 import { versionMismatch } from "../../src/growbridge/web/workbench/pages/round-analysis.js";
 import { stuckSentences } from "../../src/growbridge/web/workbench/pages/compute-stuck.js";
@@ -33,6 +33,36 @@ test("the analysis block says when the protocol's latest version is not the roun
 
 const walk = (node) => [node, ...[...(node.children || [])].flatMap(walk)];
 const NOW = 1796594627;
+
+// Sends the round page's choice form and confirms it: the dialog's text and what was posted.
+async function choose(choice, afterChoice, lang) {
+  const round = FIXTURES["round.json"];
+  const waiting = { ...round, state: "stage_running", awaiting_choice: round.stages[0].stage_id, after_choice: afterChoice };
+  const { element, ctx: page } = await renderPage("round", { roundId: round.round_id }, { lang, fixtures: { "round.json": waiting }, now: NOW });
+  const form = walk(element).find((el) => el.localName === "form" && walk(el).some((node) => node.localName === "option" && node.getAttribute("value") === "redo"));
+  formControls(form).set({ choice });
+  form.dispatchEvent(new Event("submit", { cancelable: true }));
+  await settle();
+  const text = openDialogs()[0].textContent;
+  answerNextDialog(true);
+  await settle();
+  await settle();
+  return { text, posted: page.api.calls.filter((call) => call.method === "POST").map((call) => call.body) };
+}
+
+test("a choice says which stage the next new run sheet is for, and names the stage it answers", async () => {
+  const stage_id = FIXTURES["round.json"].stages[0].stage_id;
+  const after = { redo: { stage_index: 1, phase: "vegetative" }, next: null };
+  const zh = await choose("redo", after, "zh");
+  assert.ok(zh.text.includes("下一份新运行单是：第 1 阶段 · vegetative。"), zh.text);
+  const en = await choose("redo", after, "en");
+  assert.ok(en.text.includes("The next new run sheet is for: Stage 1 · vegetative."), en.text);
+  assert.deepEqual(en.posted, [{ choice: "redo", stage_id }]);
+  for (const [choice, known] of [["next", after], ["verify", after], ["redo", null]]) {
+    const { text } = await choose(choice, known, "en");
+    assert.ok(!text.includes("The next new run sheet"), text);
+  }
+});
 const CARD = { id: "card_1a2b3c4d5e6f", source_class: "paper", citation: "Smith 2020", claim: "Blue light shortens lettuce", value: 12.5, unit: "cm", calibrated: false, source: "model:planner", added_at: NOW - 600, verified_by: null, verified_at: null, note: null };
 const cards = (rows) => ({ "evidence.json": { cards: rows } });
 

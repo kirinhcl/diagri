@@ -40,15 +40,15 @@ async def test_compute_reconcile_finds_job_by_name_without_resubmitting(env):
     assert reserved(env) == (10.0, 5.0)
 
 
-async def test_compute_reconcile_without_trace_releases_reservation(env):
+async def test_compute_reconcile_without_trace_keeps_the_reservation(env):
     env.backend.lose_receipt = True
     attempt = await submit(env)
     env.backend.forget_jobs()
 
     result = await env.service.reconcile(attempt.id)
 
-    assert result.task_state is TaskState.NEEDS_ATTENTION
-    assert reserved(env) == (0.0, 0.0)
+    assert result.task_state is TaskState.RECONCILE
+    assert reserved(env) == (10.0, 5.0)
 
 
 async def test_compute_rejected_submit_releases_reservation(env):
@@ -105,7 +105,7 @@ async def test_compute_fetch_verifies_then_cleans_remote(env):
 
     assert set(checksums) == {"result.csv"}
     assert (out / "result.csv").read_bytes() == b"a,b\n1,2\n"
-    assert env.backend.cleaned == [attempt.remote_job_id]
+    assert env.backend.cleaned_names == [attempt.job_name]
     done = await env.service.get_compute_job(attempt.id, "alice")
     assert done.task_state is TaskState.DONE
     assert done.checksums == checksums
@@ -120,7 +120,7 @@ async def test_compute_checksum_mismatch_keeps_remote_files(env):
     with pytest.raises(ArtifactMismatch):
         await env.service.fetch_compute_artifacts(attempt.id, "alice", env.tmp / "out")
 
-    assert env.backend.cleaned == []
+    assert env.backend.cleaned_names == []
     state = await env.service.get_compute_job(attempt.id, "alice")
     assert state.task_state is TaskState.NEEDS_REVIEW
 

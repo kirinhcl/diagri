@@ -87,6 +87,16 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "result can only be exploratory",
         "zh": "人工任务没有全部核对（数据在截止前冻结）：结果只能是探索性的",
     },
+    "actions_not_archived": {
+        "en": "Round {round}: {count} device action records were not in the archive when the data "
+        "was frozen, so the action record is incomplete",
+        "zh": "第 {round} 轮：冻结数据时有 {count} 条设备动作记录还没存档，动作记录不完整",
+    },
+    "actions_not_fully_compared": {
+        "en": "Round {round}: not all device action records could be compared with the archive "
+        "when the data was frozen, so more of them may be missing than is known",
+        "zh": "第 {round} 轮：冻结数据时，设备动作记录没能全部与存档核对，缺少的可能比已知的多",
+    },
 }
 
 

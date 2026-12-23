@@ -4,6 +4,8 @@
 and design-check recorder.
 """
 
+import logging
+
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import ResearchProtocol, RunSheet
 from growbridge.planning.measurement_tasks import check_measurement_tasks
@@ -14,8 +16,11 @@ from growbridge.vocab.curie import taxon_problems
 from growbridge.workflow import denials
 from growbridge.workflow.access import guard_project, guard_round, guard_sheet
 from growbridge.workflow.permissions import require_kind
+from growbridge.workflow.stage_places import place_of_new_stage
 from growbridge.workflow.states import STAGE_TERMINAL, RoundState, StageState
 from growbridge.workflow.store import RoundRow, StageRow
+
+log = logging.getLogger(__name__)
 
 S = StageState
 
@@ -152,6 +157,10 @@ class DesignSteps:
         if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:
             raise denials.run_sheet_version_in_use(sheet.id, sheet.version)
         self._check_stage_places(rnd)
+        place = place_of_new_stage(self.store, rnd)
+        if place is None:
+            text = "the records of round %s do not say which protocol stage %s stands for"
+            log.warning(text, rnd.id, sheet.stage_id)
         now = self.clock.now()
         self.store.put_run_sheet(sheet, rnd.id, now)
         self.store.add_stage(
@@ -166,6 +175,7 @@ class DesignSteps:
                 state=S.PENDING_REVIEW,
                 state_at=now,
                 recovery_number=self.control.recovery_number(),
+                protocol_stage=place,
             )
         )
 

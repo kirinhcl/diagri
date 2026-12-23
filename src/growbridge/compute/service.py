@@ -10,6 +10,10 @@ compute balance only; the backend exposes no storage balance. A backend that can
 balance (FirecREST) leaves it to an operator (``record_balance``); a missing balance is never read
 as zero or as unlimited. Usage a backend does not report is charged as the whole reservation.
 
+A job the cluster does not list has not failed: its attempt stays open and keeps its reservation.
+A job's remote directory is deleted in two cases only: its results were fetched, verified and
+recorded here first, or an operator settled the attempt.
+
 Inputs are references under ``input_root`` (``<snapshot id>/<path>``). The service resolves them to
 local paths and hands those to the backend, but only after ``input_guard(task_id, ref)`` has
 accepted each one; with a root and no guard, inputs are refused (fail closed).
@@ -17,8 +21,6 @@ accepted each one; with a root and no guard, inputs are refused (fail closed).
 
 import asyncio
 import json
-import math
-import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -28,17 +30,19 @@ from growbridge.archive.ids import file_digest, new_id
 from growbridge.archive.models import Model
 from growbridge.compute import refusals
 from growbridge.compute.backend import (
+    REMOTE_TERMINAL,
     BackendError,
     BackendUnavailable,
     ComputeBackend,
+    JobNotListed,
     JobTemplate,
     OutputTooLarge,
-    ParamSpec,
     RemoteJob,
     SubmitRejected,
 )
 from growbridge.compute.errors import CLEARED, Problem, coded, is_output_limit
-from growbridge.compute.overview import build_overview
+from growbridge.compute.overview import LEFTOVER_CODES, UNCONFIRMED, build_overview
+from growbridge.compute.params import require_amount, validate_inputs, validate_params
 from growbridge.compute.phases import (
     FETCHABLE,
     LIVE,
@@ -50,7 +54,6 @@ from growbridge.compute.phases import (
     TICK_EVERY_SECONDS,
     Phase,
 )
-from growbridge.ports import Denied
 from growbridge.workflow.states import TaskState
 
 REMOTE_PHASE = {
@@ -58,7 +61,11 @@ REMOTE_PHASE = {
     "failed": "failed", "cancelled": "cancelled",
 }  # fmt: skip
 BYTES_PER_GB = 10**9  # storage is reserved in decimal gigabytes
-MAX_TEXT_CHARS = 1000  # no text parameter is longer, whatever its template says
+NOT_LISTED = (
+    "outcome unknown: the job is not in the cluster's job list; it may have run or still be"
+    " running, so its reservation and its files are kept"
+)
+CANCEL_UNKNOWN = "cancel requested; the remote state is unknown"
 STEPS = [
     "CREATE TABLE compute_attempts(id TEXT PRIMARY KEY, task_id TEXT NOT NULL,"
     " submitter TEXT NOT NULL, csc_user TEXT NOT NULL, template_id TEXT NOT NULL,"
@@ -124,74 +131,6 @@ class Attempt(Model):
         return f"gb-{self.id}"
 
 
-def _check_text(name: str, spec: ParamSpec, value: str) -> None:
-    limit = min(spec.max_length or MAX_TEXT_CHARS, MAX_TEXT_CHARS)
-    if len(value) > limit:
-        raise refusals.param_too_long(name, limit)
-    if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise refusals.param_bad_characters(name)
-    if spec.pattern is not None and re.fullmatch(spec.pattern, value) is None:
-        raise refusals.param_bad_format(name)
-    if spec.choices is not None and value not in spec.choices:
-        raise refusals.param_not_in_choices(name, spec.choices)
-
-
-def _check_value(name: str, spec: ParamSpec, value: Any) -> Any:
-    ok = {
-        "int": isinstance(value, int) and not isinstance(value, bool),
-        "float": isinstance(value, int | float) and not isinstance(value, bool),
-        "str": isinstance(value, str),
-        "bool": isinstance(value, bool),
-    }[spec.kind]
-    if not ok:
-        raise refusals.param_wrong_type(name, spec.kind)
-    if spec.kind == "float" and not math.isfinite(value):
-        raise refusals.param_not_finite(name)
-    if spec.kind in ("int", "float") and (
-        (spec.minimum is not None and value < spec.minimum)
-        or (spec.maximum is not None and value > spec.maximum)
-    ):
-        raise refusals.param_out_of_range(name, spec.minimum, spec.maximum)
-    if spec.kind == "str":
-        _check_text(name, spec, value)
-    return value
-
-
-def template_problem(template: JobTemplate) -> str | None:
-    """Rules every template must meet, whatever the backend; ``None`` when it meets them."""
-    for name, spec in template.parameters.items():
-        if spec.kind == "str" and spec.choices is None and spec.pattern is None:
-            return f"parameter {name} is free text and must declare a pattern"
-        if spec.default is not None:
-            try:
-                _check_value(name, spec, spec.default)
-            except Denied as error:
-                return f"the default of parameter {name} is not valid: {error}"
-    return None
-
-
-def validate_params(template: JobTemplate, params: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the parameters with defaults filled in, or raise ``Denied("param")``."""
-    unknown = sorted(set(params) - set(template.parameters))
-    if unknown:
-        raise refusals.param_unknown_fields(unknown)
-    result: dict[str, Any] = {}
-    for name, spec in template.parameters.items():
-        if name in params:
-            result[name] = _check_value(name, spec, params[name])
-        elif spec.default is None:
-            raise refusals.param_required(name)
-        else:
-            result[name] = spec.default
-    return result
-
-
-def _require_amount(value: Any, what: str, field: str) -> None:
-    ok = isinstance(value, int | float) and not isinstance(value, bool)
-    if not ok or not math.isfinite(value) or value < 0:
-        raise refusals.param_negative_amount(field, what)
-
-
 def _limit_columns(error: OutputTooLarge) -> dict[str, str]:
     """The code and params of a refused fetch, from the numbers the backend measured: too many
     files is counted in files, every other limit in bytes."""
@@ -205,14 +144,6 @@ def _limit_columns(error: OutputTooLarge) -> dict[str, str]:
 def _describe(error: BaseException) -> str:
     """For a record kept on an attempt. A backend's own errors never carry a credential."""
     return f"{type(error).__name__}: {error}"[:300]
-
-
-def validate_inputs(inputs: Mapping[str, str]) -> dict[str, str]:
-    for name, path in inputs.items():
-        parts = Path(path).parts
-        if not path or Path(path).is_absolute() or ".." in parts:
-            raise refusals.param_bad_input_path(name)
-    return dict(inputs)
 
 
 class ComputeService:
@@ -242,7 +173,7 @@ class ComputeService:
     # -- budgets --------------------------------------------------------------------------
     def set_task_budget(self, task_id: str, cpu_hours: float, storage_gb: float) -> None:
         for field, value in (("cpu_hours", cpu_hours), ("storage_gb", storage_gb)):
-            _require_amount(value, "a task budget", field)
+            require_amount(value, "a task budget", field)
         self.db.execute(
             "INSERT INTO compute_task_budgets VALUES (?, ?, ?) ON CONFLICT(task_id)"
             " DO UPDATE SET cpu_hours = excluded.cpu_hours, storage_gb = excluded.storage_gb",
@@ -251,7 +182,7 @@ class ComputeService:
 
     def record_balance(self, cpu_hours: float, entered_by: str, note: str = "") -> None:
         """An operator's reading of the project's remaining cpu hours (appended, never edited)."""
-        _require_amount(cpu_hours, "a balance", "cpu_hours")
+        require_amount(cpu_hours, "a balance", "cpu_hours")
         self.db.execute(
             "INSERT INTO compute_balances(balance, recorded_at, entered_by, note)"
             " VALUES (?, ?, ?, ?)",
@@ -474,6 +405,7 @@ class ComputeService:
         attempt_id, now = new_id("att"), self.clock.now()
         root_id = parent.root_id if parent else attempt_id
         with self.db.transaction():
+            self._check_unresolved(task_id, template, params, inputs)
             if parent is not None:
                 self._check_retry_limit(root_id, template)
             self._check_caps(task_id, template)
@@ -490,6 +422,19 @@ class ComputeService:
                 ),
             )  # fmt: skip
         return self._load(attempt_id)
+
+    def _check_unresolved(
+        self, task_id: str, template: JobTemplate, params: dict[str, Any], inputs: dict[str, str]
+    ) -> None:
+        """Refuse exactly the work of an attempt that may have run: it would be computed twice."""
+        rows = self.db.query(
+            "SELECT id, params, inputs FROM compute_attempts WHERE phase = 'reconcile'"
+            " AND task_id = ? AND template_id = ? AND template_version = ? ORDER BY created_at, id",
+            (task_id, template.id, template.version),
+        )
+        for row in rows:
+            if (json.loads(row["params"]), json.loads(row["inputs"])) == (params, inputs):
+                raise refusals.attempt_unresolved(row["id"])
 
     def _check_retry_limit(self, root_id: str, template: JobTemplate) -> None:
         row = self.db.one(
@@ -553,10 +498,11 @@ class ComputeService:
         attempt = self._load(attempt_id)
         if attempt_id in self._inflight:
             return attempt
-        if attempt.phase in ("prepared", "reconcile"):
+        if attempt.phase in UNCONFIRMED:
             job = await self.backend.find_by_name(attempt.job_name)
-            if job is None:
-                await self._settle_unknown(attempt, "no remote job found by name")
+            if job is None:  # no evidence either way: it stays open, and is looked up again
+                self._update(attempt_id, UNCONFIRMED, unsettled=True, phase="reconcile",
+                             error=NOT_LISTED, **coded("outcome_unknown"))  # fmt: skip
             else:
                 self._apply_remote(attempt_id, job)
         elif attempt.phase in POLLED and attempt.remote_job_id:
@@ -579,7 +525,7 @@ class ComputeService:
         try:
             job = await self.backend.status(job_id)
         except Exception as error:  # noqa: BLE001  gone from the listing: the state is unknown
-            note = f"cancel requested; the remote state is unknown ({_describe(error)})"
+            note = f"{CANCEL_UNKNOWN} ({_describe(error)})"
             self._settle(attempt_id, "failed", None, note, unknown=True, remote_job_id=job_id,
                          **coded("cancel_unknown"))  # fmt: skip
             return
@@ -601,8 +547,12 @@ class ComputeService:
         for attempt_id in self._due():
             try:
                 await self.reconcile(attempt_id)
+            except JobNotListed:  # not a failure: it stays in its phase and is polled again
+                self._update(attempt_id, POLLED, unsettled=True, error=NOT_LISTED,
+                             **coded("outcome_unknown"))  # fmt: skip
             except Exception as error:  # noqa: BLE001  one bad attempt must not stop the rest
-                self._update(attempt_id, error=_describe(error), **coded("backend_error"))
+                self._update(attempt_id, unsettled=True, error=_describe(error),
+                             **coded("backend_error"))  # fmt: skip
 
     def _due(self) -> list[str]:
         now = self.clock.now()
@@ -614,21 +564,37 @@ class ComputeService:
         )
         return [row["id"] for row in rows]
 
-    async def _settle_unknown(self, attempt: Attempt, why: str) -> None:
-        """No job was found for an attempt that was submitted (or may have been): it may have
-        run, so it is charged its whole reservation; its files are cleaned up if possible."""
-        note = f"outcome unknown: {why}; charged the full reservation"
-        if self._settle(attempt.id, "failed", None, note, unknown=True,
-                        **coded("outcome_unknown")):  # fmt: skip
-            await self._remote_cleanup(attempt, cancel=False)
+    async def _cancel_remote(self, attempt: Attempt) -> None:
+        """Cancel the job, looked up by its name when its id is not known. A job that has ended or
+        is not listed leaves nothing to cancel; any other doubt raises."""
+        job_id = attempt.remote_job_id
+        if job_id is None:
+            found = await self.backend.find_by_name(attempt.job_name)
+            if found is not None and found.state not in REMOTE_TERMINAL:
+                await self.backend.cancel(found.job_id)
+            return
+        try:
+            await self.backend.cancel(job_id)
+        except Exception:
+            if not await self._nothing_to_cancel(job_id):
+                raise
 
-    async def _remote_cleanup(self, attempt: Attempt, cancel: bool) -> None:
-        """Best effort: stop the job and remove its directory; what fails is written down."""
+    async def _nothing_to_cancel(self, job_id: str) -> bool:
+        try:
+            return (await self.backend.status(job_id)).state in REMOTE_TERMINAL
+        except JobNotListed:
+            return True
+        except Exception:  # noqa: BLE001  not known: the cancel's own error is what is reported
+            return False
+
+    async def _remote_cleanup(self, attempt: Attempt, cancel: bool) -> bool:
+        """Best effort: stop the job and remove its directory; what fails is written down.
+        Returns whether nothing failed."""
         notes: list[str] = []
         columns: list[dict[str, str]] = []
-        if cancel and attempt.remote_job_id:
+        if cancel:
             try:
-                await self.backend.cancel(attempt.remote_job_id)
+                await self._cancel_remote(attempt)
             except Exception as error:  # noqa: BLE001
                 notes.append(f"remote cancel failed ({_describe(error)})")
                 columns.append(coded("cancel_failed"))
@@ -643,15 +609,31 @@ class ComputeService:
                 " ELSE error || '; ' || ? END, error_code = ?, error_params = '{}' WHERE id = ?",
                 ("; ".join(notes), "; ".join(notes), columns[0]["error_code"], attempt.id),
             )
+        return not notes
+
+    async def _clean_again(self, attempt: Attempt, actor: str, reason: str) -> Attempt:
+        """Repeat only the remote steps of a finished attempt that left something behind: its
+        phase, charge and checksums stay, and so do the first operator and reason."""
+        if attempt.settled_by is None:
+            self._update(attempt.id, settled_by=actor, settle_reason=reason)
+        else:
+            note = f"{attempt.error}; cleaned up again by an operator: {reason}"
+            self._update(attempt.id, error=note)
+        if await self._remote_cleanup(attempt, cancel=attempt.error_code == "cancel_failed"):
+            self._update(attempt.id, **coded("settled_by_operator"))
+        return self._load(attempt.id)
 
     async def settle_attempt(self, attempt_id: str, actor: str, reason: str) -> Attempt:
         """An operator ends an attempt nobody can recover (a job that is gone, a fetch that can
         never finish). A live attempt is charged its whole reservation, as its outcome is not
-        known; one whose usage is already charged keeps that charge. Who and why are recorded."""
+        known; one whose usage is already charged keeps that charge. Who and why are recorded.
+        On a finished attempt whose cleanup or cancel failed, only those steps are repeated."""
         reason = reason.strip()
         if not reason:
             raise refusals.param_required("reason", "a reason is required")
         attempt = self._load(attempt_id)
+        if attempt.phase in ("done", "failed") and attempt.error_code in LEFTOVER_CODES:
+            return await self._clean_again(attempt, actor, reason)
         who = {"settled_by": actor, "settle_reason": reason}
         note = f"settled by an operator: {reason}"
         settled_code = coded("settled_by_operator")
@@ -688,9 +670,16 @@ class ComputeService:
         if attempt.settled_by:  # the operator's decision is final; a submitter cannot reopen it
             message = "an operator settled this attempt: it is final"
             raise refusals.attempt_settled_by_operator(attempt_id, message)
+        # Half an output could pass for the whole: of a job that may still be writing, or of a
+        # failed one whose files are stored here already and may be partly deleted there.
+        if attempt.phase == "failed" and (
+            attempt.error.startswith(CANCEL_UNKNOWN) or attempt.error_code in LEFTOVER_CODES
+        ):
+            raise refusals.attempt_nothing_to_fetch(attempt_id, attempt.phase)
         limit = self._output_limit(attempt)
+        self._record_fetch(attempt_id)  # the wait for a fetch is counted from here again
         try:
-            reported = await self.backend.fetch(attempt.remote_job_id, out_dir, limit)
+            reported = await self.backend.fetch(attempt.job_name, out_dir, limit)
         except OutputTooLarge as error:  # visible (stuck) and final until an operator settles it
             self._record_fetch(
                 attempt_id, phase="needs_review", error=str(error), **_limit_columns(error)
@@ -707,18 +696,30 @@ class ComputeService:
                 attempt_id, phase=phase, error=said, **coded(problems[0].code, problems[0].params)
             )
             raise ArtifactMismatch(said)
-        await self.backend.cleanup(attempt.remote_job_id)
         phase = "failed" if attempt.phase == "failed" else "done"
-        recorded = self._record_fetch(
-            attempt_id, phase=phase, checksums=json.dumps(reported), **CLEARED
-        )
-        if not recorded and self._load(attempt_id).settled_by:  # not a parallel fetch's win
+        recorded = self._record_fetch(  # before anything is deleted on the cluster
+            attempt_id, phase=phase, checksums=json.dumps(reported),
+            error="the cleanup on the cluster is not confirmed", **coded("cleanup_failed"),
+        )  # fmt: skip
+        if recorded:
+            await self._clean_fetched(attempt, phase)
+        elif self._load(attempt_id).settled_by:  # not a parallel fetch's win
             await self._discard(
                 attempt_id, out_dir, reported
             )  # unrecorded files are not left behind
             message = "an operator settled this attempt during the fetch"
             raise refusals.attempt_settled_by_operator(attempt_id, message)
         return reported
+
+    async def _clean_fetched(self, attempt: Attempt, phase: str) -> None:
+        """Delete the remote directory of a recorded result. The attempt already says that the
+        cleanup failed; only a cleanup that worked clears that, so a stop in between leaves it."""
+        outcome = CLEARED
+        try:
+            await self.backend.cleanup_by_name(attempt.job_name)
+        except Exception as error:  # noqa: BLE001  the results are safe here: shown, not raised
+            outcome = {"error": f"cleanup failed ({_describe(error)})", **coded("cleanup_failed")}
+        self._update(attempt.id, (phase,), unsettled_by_hand=True, **outcome)
 
     @staticmethod
     async def _discard(attempt_id: str, out_dir: Path, reported: Mapping[str, str]) -> None:

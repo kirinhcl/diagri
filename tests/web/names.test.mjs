@@ -27,6 +27,16 @@ test("displayName uses names and numbers, never ids", () => {
   assert.equal(displayName(en, "researchTask", {}), "Unnamed task");
 });
 
+test("a stage filed again says which run sheet it is, and one without a recorded place is only a run sheet", () => {
+  const again = { stage_index: 1, phase: "vegetative", sheet_number: 3, attempt: 2 };
+  assert.equal(displayName(zh, "stage", again), "第 1 阶段 · vegetative（第 2 份运行单）");
+  assert.equal(displayName(en, "stage", again), "Stage 1 · vegetative (run sheet 2 of this stage)");
+  for (const attempt of [1, null]) assert.equal(displayName(en, "stage", { ...again, attempt }), "Stage 1 · vegetative");
+  const unknown = { stage_index: null, phase: null, sheet_number: 2, attempt: null };
+  assert.equal(displayName(zh, "stage", unknown), "本轮第 2 份运行单（阶段未记录）");
+  assert.equal(displayName(en, "stage", unknown), "Run sheet 2 of this round (stage not recorded)");
+});
+
 test("displayName names snapshots, manual tasks and attempts by time", () => {
   assert.equal(displayName(zh, "snapshot", { created_at: AT, complete: true }), "11月20日 08:05 的数据快照（完整）");
   assert.equal(displayName(zh, "snapshot", { created_at: AT, complete: false }), "11月20日 08:05 的数据快照（不完整）");

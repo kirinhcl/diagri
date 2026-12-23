@@ -15,6 +15,7 @@ from typing import Any
 from growbridge.archive.db import Database
 from growbridge.archive.models import STORED, Approval, ResearchProtocol, RunSheet
 from growbridge.ports import Denied
+from growbridge.workflow import stage_places
 from growbridge.workflow.states import ROUND_TERMINAL, STAGE_TERMINAL, RoundState, StageState
 from growbridge.workflow.store_plans import (  # noqa: F401 (re-exported for callers)
     Grant,
@@ -91,6 +92,9 @@ STEPS = (
     # when the service recorded an event; ``wf_events.at`` is when the reporter saw it. A side
     # table, so wf_events keeps the shape older code inserts into by position.
     "CREATE TABLE wf_event_arrivals(event_id TEXT PRIMARY KEY, recorded_at REAL NOT NULL)",
+    # which stage of the protocol each stage stands for; older ones only where it is provable
+    stage_places.ADD_COLUMN,
+    stage_places.FILL_PROVEN,
 )
 FINISHED_STATES = (StageState.ENDED, StageState.STOPPED)
 
@@ -371,7 +375,8 @@ class WorkflowStore:
 
     def update_stage(self, row: StageRow, **changes: Any) -> StageRow:
         """Compare-and-set on ``row.rev``: a stale caller gets ``Denied("state")``."""
-        sets, values = _assignments(changes, set(StageRow.model_fields) - {"stage_id", "rev"})
+        fixed = {"stage_id", "rev", "protocol_stage"}  # the place is written once, at filing
+        sets, values = _assignments(changes, set(StageRow.model_fields) - fixed)
         cursor = self.db.execute(
             f"UPDATE wf_stages SET {sets}, rev = rev + 1 WHERE stage_id = ? AND rev = ?",
             (*values, row.stage_id, row.rev),

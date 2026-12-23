@@ -21,8 +21,9 @@ from growbridge.planning.measurement_tasks import protocol_variables
 from growbridge.planning.treatment import allocated
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.listing import project_detail
-from growbridge.workflow.naming import protocol_name
-from growbridge.workflow.states import STAGE_TERMINAL, RoundState, StageState
+from growbridge.workflow.naming import protocol_name, stage_place
+from growbridge.workflow.stage_places import place_of_new_stage
+from growbridge.workflow.states import STAGE_TERMINAL, RoundState
 from growbridge.workflow.tasks import TaskBoard
 
 MAX_ROUNDS = 3
@@ -73,18 +74,34 @@ def _takes_new_stage(store: Any, round_id: str, stages: Any) -> bool:
     return waiting < max(store.stage_total(rnd), 1) - rnd.stages_done
 
 
+def _phases(protocol: Any) -> tuple[str, ...]:
+    return () if protocol is None else tuple(protocol.stages)
+
+
+def _listed_stage(stage: Any, phases: tuple[str, ...]) -> dict[str, Any]:
+    """A stage of the round and which stage of the protocol it stands for (None: not known)."""
+    place = stage_place(phases, stage.protocol_stage)
+    return {
+        "stage_id": stage.stage_id,
+        "state": stage.state.value,
+        "stage_index": place["stage_index"],
+        "stage_name": place["phase"],
+        "experiment_id": stage.experiment_id,
+        "run_sheet_id": stage.run_sheet_id,
+        "run_sheet_version": stage.run_sheet_version,
+    }
+
+
 def _new_stage(store: Any, row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
     """Ids for the next run sheet of a round that takes drafts. They are new by construction (the
     round id is unique, and the number counts the stopped stages too); the experiment is the first
     one the round's stages name that no other round has, and a fresh one when there is none. The
-    protocol stage is named only while no stage of the round has stopped: after that the records
-    do not say which one a run sheet stands for."""
+    protocol stage named is the one the workflow will store when the sheet is filed."""
     number = len(stages) + 1
-    names = tuple(protocol.stages) if protocol is not None else ()
-    stopped = any(stage.state is StageState.STOPPED for stage in stages)
+    place = place_of_new_stage(store, store.round(row["round_id"]))
     experiment = _own_experiment(store, row["round_id"], stages)
     return {
-        "stage_name": names[number - 1] if not stopped and number <= len(names) else None,
+        "stage_name": stage_place(_phases(protocol), place)["phase"],
         "run_sheet_id": f"sheet-{row['round_id']}-{number}",
         "run_sheet_version": 1,
         "stage_id": f"stage-{row['round_id']}-{number}",
@@ -106,16 +123,7 @@ def _round(workflow: Any, row: dict[str, Any], language: str) -> dict[str, Any]:
         "protocol_round": number,  # the protocol's allocation round this round runs
         "treatment": None if treatment is None else treatment.model_dump(mode="json"),
         "awaiting_choice": row["awaiting_choice"],
-        "stages": [
-            {
-                "stage_id": stage.stage_id,
-                "state": stage.state.value,
-                "experiment_id": stage.experiment_id,
-                "run_sheet_id": stage.run_sheet_id,
-                "run_sheet_version": stage.run_sheet_version,
-            }
-            for stage in stages
-        ],
+        "stages": [_listed_stage(stage, _phases(protocol)) for stage in stages],
     }
     if _takes_new_stage(workflow.store, row["round_id"], stages):
         out["new_stage"] = _new_stage(workflow.store, row, stages, protocol)

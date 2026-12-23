@@ -14,6 +14,10 @@ from .transport import make_transport
 
 log = logging.getLogger(__name__)
 
+PRUNE_SECONDS = 3600  # between two deletions of old readings
+PRUNE_RETRY_SECONDS = 300  # after one that failed
+SAVE_WAITING_SECONDS = 1.0  # of the pause before a reconnect; the shortest pause is as long
+
 
 class BridgeError(RuntimeError):
     pass
@@ -63,15 +67,13 @@ class Bridge:
         if message.get("pid") and message.get("uid"):
             self.identity = {key: message[key] for key in ("pid", "uid", "pcode") if key in message}
         method = message.get("method")
+        reading = False
         if message.get("code") == 200 and isinstance(message.get("data"), dict):
             if method == "getDevSta":
                 self.data = public_data(message["data"])
                 self.received_at = self.clock.now()
                 self.received_monotonic = self.clock.monotonic()
-                self.store.sample(self.data, self.received_at)
-                if time.monotonic() - self.last_prune > 3600:
-                    self.store.prune(self.settings.retention_days)
-                    self.last_prune = time.monotonic()
+                reading = True
             elif method == "getSysSta":
                 self.system = public_data(message["data"].get("sys", {}))
         future = self.pending.get((str(message.get("msgId")), method))
@@ -82,6 +84,47 @@ class Bridge:
                 future.set_exception(
                     BridgeError(f"Device rejected {method}: code {message.get('code')}")
                 )
+        # Only now the disk: the answer above may confirm a pump-off. Its command goes on after
+        # this returns, so it still finds the reading stored, unless the reading has to wait.
+        if reading:
+            self.store_reading()
+
+    def store_reading(self):
+        """Hand the newest reading to the store. Never raises: an error in ``packet`` ends the
+        device's session over SSH."""
+        try:
+            self.store.sample(self.data, self.received_at)
+        except Exception:
+            log.exception("a reading could not be handed to the store")
+        if self.store.waiting or time.monotonic() - self.last_prune <= PRUNE_SECONDS:
+            return
+        self.last_prune = time.monotonic()
+        try:
+            self.store.prune(self.settings.retention_days)
+        except Exception as error:
+            self.last_prune += PRUNE_RETRY_SECONDS - PRUNE_SECONDS
+            log.warning("old readings not deleted: %s: %s", type(error).__name__, error)
+
+    def save_waiting(self):
+        """Try again to store a batch of the readings that wait; False when that failed. Never
+        raises: it must not end a session."""
+        try:
+            return self.store.save_waiting()
+        except Exception:
+            log.exception("the waiting readings could not be stored")
+            return False
+
+    async def pause(self, delay):
+        """The wait before the next try to connect. A long queue is stored in its first second,
+        batch by batch with other tasks in between, so the reconnect comes no later."""
+        began = time.monotonic()
+        while (
+            self.store.waiting
+            and self.save_waiting()
+            and time.monotonic() - began < SAVE_WAITING_SECONDS
+        ):
+            await asyncio.sleep(0)
+        await asyncio.sleep(max(0, began + delay - time.monotonic()))
 
     async def start(self):
         self.task = asyncio.create_task(self.run())
@@ -89,6 +132,7 @@ class Bridge:
     async def run(self):
         delay = 1
         while True:
+            self.save_waiting()
             self.transport = self.transport_factory(self.settings)
             self.decoder = Decoder()
             self.identity = {}
@@ -109,6 +153,7 @@ class Bridge:
                     await asyncio.sleep(1)
                     if self.interlock:
                         await self.recover()
+                    self.save_waiting()
                 raise ConnectionError("BLE disconnected")
             except asyncio.CancelledError:
                 raise
@@ -123,7 +168,7 @@ class Bridge:
                     await self.transport.close()
                 except Exception:
                     log.warning("BLE close did not complete cleanly")
-            await asyncio.sleep(delay)
+            await self.pause(delay)
             delay = min(delay * 2, 30)
 
     async def stop(self):
