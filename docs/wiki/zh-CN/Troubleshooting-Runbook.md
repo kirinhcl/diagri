@@ -255,6 +255,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `runtime`，键 `write_host` | 这台机器不是登记的写入主机，BLE 不会打开。 | 见[启用 DiAGRI](Enable-DiAGRI.md)第 3 步，然后重启。 |
 | `run_health` | 消息里列出没通过的探测项：`growbridge_response`、`executor_evaluation`、`capture`、`archive_write`、`oldest_undelivered_alert`、`offsite_backup`。 | 按探测项去查：设备连接、守护进程、通知或备份。 |
 | `tick_step` | 每秒评估里的某一步报错，键就是那一步的名字。其他步骤照常执行。 | 看日志。这一步恢复正常后告警自动解除。 |
+| `samples_waiting`（键 `archive`） | 别的程序占着 `archive.sqlite3` 的写锁已满 60 秒，新样本还没进项目档案。样本仍在 `growbridge.sqlite3` 里，不会丢。警告级。样本归档和备份检查不等这把锁，所以不会拖住 tick 和水泵的关泵。 | 关掉服务器上打开着档案文件的其他程序。样本会在几个 tick 内补进档案，告警随后自动解除。满 600 秒后，`run_health` 也会点名 `archive_write`。 |
 | `pump_unexpected`（键 `pump`） | DiAGRI 没有灌溉时，水泵读回为开。正文写明关泵是否已确认。 | 严重。查水泵和面板：有人或者面板定时器把它打开了。正文若写“未确认”，联锁已设置，需要做现场检查。 |
 | `pump_unreadable`（键 `pump`） | 设备状态里读不出水泵插座，看门狗无法判断泵是否开着。警告。 | 查设备连接，以及状态里有没有插座这一块（可能是固件或格式不同）。能再读到状态时自动解决。锁存告警，见表格下方。 |
 | `pump_watchdog`（键 `step` 或 `intervention`） | `step`：看门狗自己出错。`intervention`：`unexpected_watering` 干预没能记下来（泵仍然被关掉了）。严重。 | 看日志。`step` 在一次读过水泵的步骤完成后解决；`intervention` 在之后有干预记录成功后解决。锁存告警，见表格下方。 |

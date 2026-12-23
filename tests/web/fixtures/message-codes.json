@@ -130,6 +130,10 @@
       ],
       "action": true
     },
+    "samples_waiting": {
+      "params": [],
+      "action": true
+    },
     "intervention_mirror": {
       "params": [
         "intervention_kind"

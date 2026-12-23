@@ -67,6 +67,7 @@ CODES: dict[str, dict[str, Code]] = {
         "not_write_host": Code(),
         "tick_step": Code(("step",)),
         "source_rewound": Code(("top_rowid", "cursor")),
+        "samples_waiting": Code(),
         # intervention_kind is a name for the technical details, not a placeholder
         "intervention_mirror": Code(("intervention_kind",)),
         "stage_waiting": Code(("stage_id", "entry_id", "state", "event", "detail")),

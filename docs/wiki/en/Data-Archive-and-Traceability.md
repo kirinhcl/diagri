@@ -12,7 +12,7 @@ The record types are frozen models in [`archive/models.py`](../../../src/growbri
 
 | Record | Model | Written by | Identifier |
 | --- | --- | --- | --- |
-| Sample | `SampleRecord` | The runtime's ingestion step, `Runtime._ingest` in [`runtime.py`](../../../src/growbridge/runtime.py), on every tick | `<device_id>:<rowid>` |
+| Sample | `SampleRecord` | The runtime's ingestion step, `SampleIngest.step` in [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py), on every tick | `<device_id>:<rowid>` |
 | Action | `ActionRecord` | The control service, through `RecordSink.append_action`. One row per state change | `request_id` |
 | Manual measurement | `ManualMeasurement` | An operator, with `POST /wb/measurements` in [`workbench/api.py`](../../../src/growbridge/workbench/api.py) | `id` |
 | Intervention | a table row, no model | The workflow service. `InterventionMirror` copies each one into the archive once | `intv_...` |
@@ -67,6 +67,7 @@ One limit: the rule lives in the `Archive` class. The database has no triggers, 
 The base daemon writes every reading to its own table, as it did before the rest of DiAGRI existed. The archive copies the rows from there. The BLE path stays as it was, and the copy can stop and resume at any point. The code is [`archive/source.py`](../../../src/growbridge/archive/source.py) and `Archive.ingest`.
 
 - **Cursor.** `LegacySampleSource.read_after` returns the rows whose `rowid` is above the archive's cursor. `ingest` stores a batch (500 rows, up to 10 batches per tick) and the new cursor in one transaction, so after a crash either both are there or neither. A replay adds nothing twice, because the record id is `<device_id>:<rowid>`.
+- **Locked archive.** While another program holds the archive's write lock, ingestion does not wait for it, because the protection rules and the pump's switch-off share its event loop. The rows stay in the legacy table and the next tick tries again; nothing is queued in memory, so a stop or a crash meanwhile loses nothing. After 60 seconds the warning `samples_waiting` opens; it closes at the first write that succeeds. Threads that write to the archive (a backup, a snapshot) let the event loop use the connection while they wait for the lock.
 - **Time.** The legacy table only has the receive time. `captured_at` is therefore empty and the archive orders samples by `received_at`. The legacy table also has no quality flag and does not tell planned sampling from a status query, so every ingested sample is `ok` and `planned`.
 - **Clock-unsynced samples.** The source notes when it first sees the clock unsynced and when it next sees it synced. Rows received in between get `clock_synced = false`. They are archived, but they do not count as trusted data (next section). A period that starts and ends while the process is down, or between two observations, is not seen.
 - **Protected history.** Once the runtime has started, `Store.prune` deletes a legacy row only if it is older than `retention_days` and already archived. It deletes nothing while the clock is unsynced, and never the newest row.

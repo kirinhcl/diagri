@@ -7,18 +7,30 @@ so a suspended transaction would absorb another coroutine's writes.
 
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "synchronous=FULL")
+BUSY_SECONDS = 5.0  # how long a write waits while another connection holds the file's write lock
+RETRY_SECONDS = 0.05  # between two tries of a thread that waits for it
+PRIMARY_CODE = 0xFF  # SQLite keeps the primary result code in the low byte of an extended one
+
+
+def is_busy(error: BaseException) -> bool:
+    """Whether another connection's lock caused ``error``; a full disk or an I/O error did not."""
+    code = getattr(error, "sqlite_errorcode", 0)
+    return code & PRIMARY_CODE == sqlite3.SQLITE_BUSY
 
 
 class Database:
     def __init__(self, path: Path | str):
         self.path = str(path)
-        self.connection = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        self.connection = sqlite3.connect(
+            self.path, timeout=BUSY_SECONDS, isolation_level=None, check_same_thread=False
+        )
         self.connection.row_factory = sqlite3.Row
         for pragma in PRAGMAS:
             self.connection.execute(f"PRAGMA {pragma}")
@@ -30,23 +42,36 @@ class Database:
         self.depth = 0
 
     def migrate(self, namespace: str, steps: Sequence[str]) -> None:
-        """Run each statement of ``steps`` once; a namespace only ever appends steps."""
+        """Run each statement of ``steps`` once; a namespace only ever appends steps. With nothing
+        left to run it only reads, so it needs no write lock."""
+        if self._steps_done(namespace).issuperset(range(len(steps))):
+            return
         with self.transaction():
-            rows = self.query("SELECT step FROM schema_steps WHERE namespace = ?", (namespace,))
-            done = {row["step"] for row in rows}
+            done = self._steps_done(namespace)  # again: another connection may have run them
             for index, statement in enumerate(steps):
                 if index in done:
                     continue
                 self.execute(statement)
                 self.execute("INSERT INTO schema_steps VALUES (?, ?)", (namespace, index))
 
+    def _steps_done(self, namespace: str) -> set[int]:
+        rows = self.query("SELECT step FROM schema_steps WHERE namespace = ?", (namespace,))
+        return {row["step"] for row in rows}
+
     @contextmanager
-    def transaction(self) -> Iterator[None]:
-        """Commit on exit, roll back on error; nested use rolls back only the inner block."""
+    def transaction(self, wait: bool = True) -> Iterator[None]:
+        """Commit on exit, roll back on error; nested use rolls back only the inner block.
+
+        While another connection holds the file's write lock, the outermost transaction waits up
+        to ``BUSY_SECONDS`` for it, and the event loop with it. ``wait=False`` raises at once
+        instead (``is_busy`` tells that error from others); nested use has the lock already."""
         with self.lock:
             savepoint = f"sp{self.depth}"
             outermost = self.depth == 0
-            self.connection.execute("BEGIN IMMEDIATE" if outermost else f"SAVEPOINT {savepoint}")
+            if outermost:
+                self._begin(wait)
+            else:
+                self.connection.execute(f"SAVEPOINT {savepoint}")
             self.depth += 1
             try:
                 yield
@@ -60,6 +85,34 @@ class Database:
                 raise
             self.depth -= 1
             self.connection.execute("COMMIT" if outermost else f"RELEASE {savepoint}")
+
+    def _begin(self, wait: bool) -> None:
+        if wait:
+            self.connection.execute("BEGIN IMMEDIATE")
+            return
+        self.connection.execute("PRAGMA busy_timeout = 0")
+        try:
+            self.connection.execute("BEGIN IMMEDIATE")
+        finally:
+            self.connection.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+
+    @contextmanager
+    def transaction_in_thread(self) -> Iterator[None]:
+        """``transaction`` for a worker thread, never for the event loop: while another connection
+        holds the file's write lock it tries again for up to ``BUSY_SECONDS``, and between two
+        tries it lets go of ``lock``, so the loop can use this connection meanwhile."""
+        deadline = time.monotonic() + BUSY_SECONDS
+        while True:
+            begun = False
+            try:
+                with self.transaction(wait=False):
+                    begun = True
+                    yield
+                return
+            except sqlite3.OperationalError as error:
+                if begun or not is_busy(error) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(RETRY_SECONDS)
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
         with self.lock:
