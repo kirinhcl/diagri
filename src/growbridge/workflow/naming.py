@@ -2,23 +2,27 @@
 
 A round is named by its project's name and its ``round_number``: its place, from 1, among the
 project's rounds of the same protocol (``WorkflowStore.round_number``). A stage is named by those,
-its ``stage_index`` (its place, from 1, among its round's stages in creation order) and the growth
-``phase`` the round's protocol version gives that place. A lookup that finds nothing answers None
-(a project or round that is gone, a protocol that is gone or lists fewer phases than the round has
-stages), never an error: a read must not fail for want of a name.
+its ``stage_index`` (the stage of the protocol it stands for, from 1, as the workflow stored it)
+and the growth ``phase`` the round's protocol version gives that place. ``sheet_number`` is its
+place among the round's run sheets in creation order, and ``attempt`` says which of the sheets for
+the same stage it is. A lookup that finds nothing answers None (a project or round that is gone, a
+protocol that is gone, a stage whose place was never recorded), never an error: a read must not
+fail for want of a name.
 
 A protocol is named as the workbench names it (``protocolName`` in ``web/workbench/ui/names.js``):
 an id the console made is "Protocol 3", one a person typed is called by that text.
 """
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from growbridge.ports import Denied
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.store import RoundRow, StageRow, WorkflowStore
 
-STAGE_NAME_KEYS = ("project_name", "round_number", "stage_index", "phase")
+PLACE_KEYS = ("stage_index", "phase", "sheet_number", "attempt")
+STAGE_NAME_KEYS = ("project_name", "round_number", *PLACE_KEYS)
 # The ids the protocol form and the guided setup make ("protocol-3-ab12cd": a number, then the
 # project id's last six characters) and the simulator's ("protocol-1"); the workbench's pattern.
 MADE_PROTOCOL_ID = re.compile(r"protocol-(\d+)(?:-.{1,6})?", re.ASCII)  # \d as JavaScript's
@@ -69,6 +73,19 @@ def stage_place(phases: tuple[str, ...], index: int | None) -> dict[str, Any]:
     return {"stage_index": index, "phase": phases[index - 1]}
 
 
+def sheet_places(phases: tuple[str, ...], stages: Sequence[StageRow]) -> list[dict[str, Any]]:
+    """The names under ``PLACE_KEYS`` of all of a round's stages, given in creation order. The
+    ``attempt`` is None when the stage's own place, or that of an earlier one, is not known."""
+    out = []
+    earlier: list[int | None] = []
+    for number, stage in enumerate(stages, start=1):
+        index = stage.protocol_stage
+        earlier.append(index)
+        attempt = None if None in earlier else earlier.count(index)
+        out.append({**stage_place(phases, index), "sheet_number": number, "attempt": attempt})
+    return out
+
+
 def stage_names(store: WorkflowStore, stage: StageRow) -> dict[str, Any]:
     """The names of a stage under ``STAGE_NAME_KEYS``."""
     try:
@@ -76,6 +93,7 @@ def stage_names(store: WorkflowStore, stage: StageRow) -> dict[str, Any]:
     except Denied:  # the round is gone: there is nothing to number the round or the stage by
         found = project_name(store, stage.project_id)
         return {**dict.fromkeys(STAGE_NAME_KEYS), "project_name": found}
-    order = [row.stage_id for row in store.stages_of_round(rnd.id)]
-    index = order.index(stage.stage_id) + 1 if stage.stage_id in order else None
-    return {**round_names(store, rnd.id), **stage_place(round_phases(store, rnd), index)}
+    stages = store.stages_of_round(rnd.id)
+    named = zip(stages, sheet_places(round_phases(store, rnd), stages), strict=True)
+    own = (names for row, names in named if row.stage_id == stage.stage_id)
+    return {**round_names(store, rnd.id), **next(own, dict.fromkeys(PLACE_KEYS))}

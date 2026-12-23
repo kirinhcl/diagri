@@ -130,6 +130,25 @@
       ],
       "action": true
     },
+    "samples_waiting": {
+      "params": [],
+      "action": true
+    },
+    "action_archive_waiting": {
+      "params": [
+        "count",
+        "error"
+      ],
+      "action": true
+    },
+    "action_archive_refused": {
+      "params": [
+        "count",
+        "request_ids",
+        "error"
+      ],
+      "action": true
+    },
     "intervention_mirror": {
       "params": [
         "intervention_kind"
@@ -1179,6 +1198,14 @@
       "of": "state"
     },
     "round_awaiting_choice": {
+      "params": [
+        "round_id",
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "round_choice_stage_changed": {
       "params": [
         "round_id",
         "stage_id"

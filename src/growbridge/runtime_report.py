@@ -77,7 +77,8 @@ async def report_text(runtime: Any, stage: StageRuntime, day: date) -> str:
         lambda stop: _read_samples(runtime.archive, stage, day, zone, windows, stop)
     )
     # every state of a request keeps its created_at: a write is on the day it was requested
-    protective = protection_lines(runtime.archive.actions_between(stage.experiment_id, start, end))
+    actions = runtime.archive.actions_between(stage.experiment_id, start, end)
+    protective = protection_lines(actions, zone)
     interventions = tuple(
         f"{item['kind']} ({item['operator'] or 'system'}) at "
         f"{datetime.fromtimestamp(item['at'], ZoneInfo(zone)):%H:%M}"

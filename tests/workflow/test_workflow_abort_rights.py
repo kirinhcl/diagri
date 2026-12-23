@@ -22,6 +22,7 @@ from growbridge.sim.clock import FakeClock
 from growbridge.sim.control import FakeControl, WritingFakeControl
 from growbridge.sim.fixtures import DEVICE
 from growbridge.workflow.idle import IdleCare
+from growbridge.workflow.operator_pump_off import OperatorPumpOff
 
 AWAITED = ("handover", "differences", "reconcile_unsettled")  # what the requests wait for
 IDLE = (RuleAction(channel=Channel.LIGHT, level=0),)
@@ -360,5 +361,11 @@ async def test_an_abort_leaves_a_hand_session_and_its_pump_off_alone(db, clock, 
 
     assert by_hand.round_state() == "aborted"
     assert by_hand.control.live(RightKind.HAND) == [session.right_number]
-    done = await hand_rig.hand.pump_off("gh-01", "off-1", alice)
-    assert done.state is ActionState.CONFIRMED and done.right_number == session.right_number
+    store, access = by_hand.svc.store, hand_rig.people.access
+    off = OperatorPumpOff(by_hand.control, store, clock, DEVICE, access, hand_rig.hand)
+    done = await off.press_in("gh-01", "off-1", alice)
+    assert done.state is ActionState.CONFIRMED and done.trigger == f"hand:{session.session_id}"
+    # The pump-off needs no right, so another write shows that the session's own still works.
+    light = await hand_rig.hand.set_level("gh-01", Channel.LIGHT, 40, "light-1", "", alice)
+    assert light.state is ActionState.CONFIRMED and light.right_number == session.right_number
+    assert by_hand.control.live(RightKind.HAND) == [session.right_number]

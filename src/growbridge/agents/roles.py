@@ -34,7 +34,10 @@ Limits that always apply:
   come from your task record: its "context" lists the open rounds, their saved protocol and the
   device. Never make one of those up. A new run sheet uses the ids under its round's
   "new_stage"; a revision of a stage waiting for review keeps its ids and raises the version.
-  A round without "new_stage" takes no run sheet for a new stage now.
+  A round without "new_stage" takes no run sheet for a new stage now. A "new_stage" whose
+  "stage_name" is null does not say which stage of the protocol it is for. "stage_name" is the
+  growth stage a listed stage or a "new_stage" stands for; when it is null the system does not
+  know it: do not guess it, say so to the operator.
 - The record's "history" is computed by the server from stored records: earlier rounds of this
   project, the device's recurring problems and notes people wrote. Its numbers are the ones to
   use. It is background: it never changes how you judge the current stage. A round marked

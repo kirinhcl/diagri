@@ -23,7 +23,9 @@ the documentation is silent (each one fails closed with a ``BackendError`` when 
   and ``cleanup`` then fail with "not listed" instead of guessing.
 
 The API reports no CPU or storage usage and has no billing balance: ``status`` returns no usage
-(the service then charges the attempt's whole reservation) and ``balance`` is unavailable.
+(the service then charges the attempt's whole reservation) and ``balance`` is unavailable. A
+template whose ``#SBATCH`` lines can use more than that reservation, or cannot be bounded, is
+therefore refused (``slurm_request`` says what is read and what only the cluster knows).
 
 Parameters reach the job only as environment variables (``DIAGRI_PARAM_<NAME>``, input locations
 as ``DIAGRI_INPUT_<NAME>``, results go to ``DIAGRI_OUTPUT_DIR``); they are never put into the
@@ -46,6 +48,7 @@ from growbridge.compute.backend import (
     RemoteJob,
     SubmitRejected,
 )
+from growbridge.compute.slurm_request import UnreadableRequest, read_request
 
 JOB_SETTINGS = ("FIRECREST_SYSTEM", "FIRECREST_ACCOUNT", "FIRECREST_WORKDIR")
 CREDENTIALS = (
@@ -62,9 +65,6 @@ JOB_NAME = re.compile(r"^gb-[A-Za-z0-9_-]{1,100}$")
 ENV_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,59}$")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 SCRIPT_NAMES_ITSELF = re.compile(r"^[ \t]*#SBATCH\b.*(--job-name|(?:\s|^)-J)", re.MULTILINE)
-SCRIPT_SETS_TIME = re.compile(
-    r"^[ \t]*#SBATCH\b.*(?:--time(?:[= \t]|$)|\s-t(?:[= \t]|\d|$))", re.MULTILINE
-)
 # One output file costs a download and a checksum call; this keeps a runaway job (or a template
 # that writes one file per sample) from turning a fetch into an unbounded number of API calls.
 MAX_OUTPUT_FILES = 1000
@@ -294,17 +294,29 @@ class FirecrestBackend:
     @classmethod
     def check_template(cls, template: JobTemplate) -> None:
         """Refuse at start-up what ``submit`` would refuse for every job of this template."""
-        cls._script("gb-check", template.script)
+        cls._script("gb-check", template)
         cls._environment("/check", dict.fromkeys(template.parameters, ""), [])
 
     @staticmethod
-    def _script(job_name: str, script: str) -> str:
+    def _script(job_name: str, template: JobTemplate) -> str:
+        script = template.script
         if not script.startswith("#!"):
             raise SubmitRejected("the template script must start with an interpreter line (#!)")
         if SCRIPT_NAMES_ITSELF.search(script):
             raise SubmitRejected("the template script must not set its own job name")
-        if not SCRIPT_SETS_TIME.search(script):
-            raise SubmitRejected("the template script must set a time limit (#SBATCH --time)")
+        try:
+            request = read_request(script)
+        except UnreadableRequest as error:
+            raise SubmitRejected(str(error)) from None
+        if request.names_job:
+            raise SubmitRejected("the template script must not set its own job name")
+        if request.cpu_hours > template.max_cpu_hours:
+            raise SubmitRejected(
+                f"the template script asks for up to {request.cpus} CPU(s) for {request.minutes} "
+                f"minutes, which is {request.cpu_hours:.10g} CPU hours, more than its "
+                f"max_cpu_hours of {template.max_cpu_hours:.10g}; lower the time limit or the "
+                "CPUs, or raise max_cpu_hours" + (f" ({request.hint})" if request.hint else "")
+            )
         first, _, rest = script.partition("\n")
         return f"{first}\n#SBATCH --job-name={job_name}\n{rest}"
 
@@ -365,7 +377,7 @@ class FirecrestBackend:
         """Rejections before the final call are ``SubmitRejected`` (nothing was submitted); a
         failed final call is a plain ``BackendError`` (the job may exist: reconcile by name)."""
         job_dir = self._job_dir(job_name, SubmitRejected)
-        script = self._script(job_name, template.script)
+        script = self._script(job_name, template)
         env = self._environment(job_dir, params, list(inputs))
         await self._send(job_dir, inputs)
         reply = await self._call(

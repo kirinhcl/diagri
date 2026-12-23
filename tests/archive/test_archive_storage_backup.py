@@ -1,5 +1,7 @@
 import json
+import sqlite3
 import threading
+import time
 from collections import namedtuple
 
 import pytest
@@ -198,6 +200,43 @@ def test_last_backup_is_none_before_and_latest_time_after(db, tmp_path, clock):
     second = backup.backup(db, tmp_path / "x.db", clock)
 
     assert backup.last_backup(db) == second
+
+
+def test_last_backup_needs_no_lock(db, tmp_path, clock):
+    saved = backup.backup(db, tmp_path / "x.db", clock)
+    blocker = sqlite3.connect(db.path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
+
+    assert backup.last_backup(db) == saved
+
+    assert time.monotonic() - started < 2.0  # waiting for the lock takes 5 s
+    blocker.close()
+
+
+def test_a_backup_waiting_to_note_its_time_keeps_no_reader_waiting(db, tmp_path, clock):
+    backup.last_backup(db)  # the table exists
+    blocker = sqlite3.connect(db.path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    target = tmp_path / "x.db"
+    times = []
+    thread = threading.Thread(target=lambda: times.append(backup.backup(db, target, clock)))
+    thread.start()
+    manifest = tmp_path / ("x.db" + backup.MANIFEST_SUFFIX)
+    deadline = time.monotonic() + 20
+    while not manifest.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)  # the copy is made; the thread waits for the lock now
+    started = time.monotonic()
+
+    assert backup.last_backup(db) is None
+
+    assert time.monotonic() - started < 2.0
+    assert thread.is_alive()
+    blocker.execute("ROLLBACK")
+    thread.join(20)
+    assert times == [backup.last_backup(db)]
+    blocker.close()
 
 
 def test_backup_refuses_inside_an_open_transaction(db, tmp_path, clock):

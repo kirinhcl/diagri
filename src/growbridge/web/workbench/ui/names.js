@@ -31,10 +31,15 @@ function timeOf(ctx, seconds) {
   return formatDateTime(seconds, ctx.me?.timezone ?? "UTC", ctx.lang, ctx.now ?? Date.now() / 1000);
 }
 
+// A stage by its place in the protocol; a stage filed again also says which of its run sheets this
+// is. One whose place is not recorded is only a run sheet of the round, never a guessed stage.
 function stageName(ctx, row) {
-  if (!has(row.stage_index)) return ctx.t("name.stage.unnamed");
+  if (!has(row.stage_index)) {
+    return has(row.sheet_number) ? ctx.t("name.stage.unrecorded", { n: row.sheet_number }) : ctx.t("name.stage.unnamed");
+  }
   const n = row.stage_index;
-  return has(row.phase) ? ctx.t("name.stage.phase", { n, phase: row.phase }) : ctx.t("name.stage", { n });
+  const name = has(row.phase) ? ctx.t("name.stage.phase", { n, phase: row.phase }) : ctx.t("name.stage", { n });
+  return row.attempt > 1 ? ctx.t("name.stage.again", { name, k: row.attempt }) : name;
 }
 
 function snapshotName(ctx, row) {

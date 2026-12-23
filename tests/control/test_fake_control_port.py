@@ -16,6 +16,15 @@ async def test_fake_control_answers_the_pump_watchdog_methods():
     assert await control.pump_off() is True
 
 
+async def test_fake_control_has_no_action_records_to_archive():
+    control = FakeControl()
+
+    await control.catch_up_archive()
+
+    assert control.unarchived_actions("experiment-1") == ()
+    assert control.actions_compared() is True
+
+
 async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():
     import pytest
 
@@ -35,6 +44,30 @@ async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():
     with pytest.raises(Denied) as refused:
         await control.irrigate(request, 1.0)
     assert refused.value.reason == "serve_stopping"
+
+
+async def test_writing_fake_control_switches_the_pump_off_without_a_right():
+    from growbridge.archive.models import ActionState, Channel
+    from growbridge.ports import PumpOffRequest
+    from growbridge.sim.control import WritingFakeControl
+
+    control = WritingFakeControl()
+    control.levels[Channel.PUMP] = 1
+
+    off = PumpOffRequest(request_id="off-1", operator="alice", trigger="operator")
+    record = await control.operator_pump_off(off)
+
+    assert record.state is ActionState.CONFIRMED and control.levels[Channel.PUMP] == 0
+    assert (record.right_number, record.operator) == (0, "alice")
+    assert control.receipt("off-1") == record and not control.interlocked()
+    assert control.operator_pressed_pump_off(record.created_at, record.created_at)
+    assert not control.operator_pressed_pump_off(record.created_at - 9, record.created_at - 1)
+    control.not_taken = True
+
+    failed = await control.operator_pump_off(off.model_copy(update={"request_id": "off-2"}))
+
+    assert failed.state is ActionState.FAILED
+    assert control.interlocked() and control.last_pump_off_id() == "off-2"
 
 
 async def test_writing_fake_control_writes_snapshots_and_restores():

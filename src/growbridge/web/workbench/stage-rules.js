@@ -12,8 +12,12 @@ const ACTIONS_BY_STATE = new Map([
   ["recovery_check", ["onsite_check"]],
 ]);
 
+// Switching the pump off is offered in every state, a finished or unknown one included: with one
+// operator there is no Greenhouses page to do it from, and the server needs no takeover for it.
+const ALWAYS = ["pump_off"];
+
 function actionsOf(stageState) {
-  return ACTIONS_BY_STATE.get(String(stageState)) || [];
+  return [...(ACTIONS_BY_STATE.get(String(stageState)) || []), ...ALWAYS];
 }
 
 // The actions to offer for this state on this entry, in display order (a fresh array).

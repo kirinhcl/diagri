@@ -65,6 +65,8 @@ export default {
   "msg.denial.round_not_in_review.action": "Wait until the round is back in stage review; a draft you no longer need can be stopped.",
   "msg.denial.round_awaiting_choice": "A stage was stopped, and this round is waiting for you to choose what comes next.",
   "msg.denial.round_awaiting_choice.action": "On the round page, first choose to redo the stage, go to the next one, go to data verification or abort.",
+  "msg.denial.round_choice_stage_changed": "The round now waits for your choice about another stopped stage than the one this page asked about.",
+  "msg.denial.round_choice_stage_changed.action": "Refresh the page, check which stage is waiting, then choose again.",
   "msg.denial.round_stage_live": "A stage of this round has not finished yet (state: {state}).",
   "msg.denial.round_stage_live.action": "Let that stage end or stop it, then continue.",
   "msg.denial.round_stages_full": "Every stage this round has left already has a run sheet.",

@@ -9,9 +9,9 @@ session or service identity, never from fields in model output.
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from growbridge.archive.models import (
     ActionRecord,
@@ -173,6 +173,24 @@ class ActionRequest(Model):
     outlet: int | None = None  # a power outlet switch: ``channel`` is what it powers, level 0/1
 
 
+class PumpOffRequest(Model):
+    """An operator's pump-off (``ControlPort.operator_pump_off``). It names no channel, level or
+    write right: there is nothing in it to choose but who, why and for which stage."""
+
+    request_id: str
+    operator: str
+    trigger: str  # how it was pressed: hand:<session>, manual or operator
+    stage_id: str | None = None
+    experiment_id: str | None = None
+
+    @field_validator("trigger")
+    @classmethod
+    def _not_the_systems(cls, trigger: str) -> str:
+        if trigger in get_args(PumpOffTrigger):  # these name the executor's own pump-offs
+            raise ValueError(f"{trigger} is a trigger of the system's own pump-off")
+        return trigger
+
+
 class Difference(Model):
     channel: Channel
     field: Literal["level", "mode"]
@@ -313,7 +331,14 @@ class SampleSource(Protocol):
 class RecordSink(Protocol):
     def append_sample(self, record: SampleRecord) -> None: ...
 
-    def append_action(self, record: ActionRecord) -> None: ...
+    def append_action(self, record: ActionRecord) -> None:
+        """Store one state of an action. It raises at once when it cannot, and never waits for a
+        lock: the control service calls it right before it sends."""
+        ...
+
+    def last_action(self, request_id: str) -> ActionRecord | None:
+        """The state stored last for the request; None when there is none that can be read."""
+        ...
 
 
 class StagePort(Protocol):
@@ -372,7 +397,8 @@ class ControlPort(Protocol):
 
     def last_pump_off_id(self) -> str | None:
         """The ``pump_off`` begun last, or the pump-off that ended unconfirmed since then, one
-        sent through ``submit`` included. A confirmed one through ``submit`` never shows here."""
+        sent through ``submit`` or ``operator_pump_off`` included. A confirmed one through
+        either of these never shows here."""
         ...
 
     def readings(self) -> tuple[Reading, ...]: ...
@@ -422,6 +448,28 @@ class ControlPort(Protocol):
         """Dedicated interlock path: switch the pump outlet off and read back."""
         ...
 
+    async def operator_pump_off(self, request: PumpOffRequest) -> ActionRecord:
+        """An operator's pump-off, in every state and without a write right; it writes nothing
+        else. Idempotent by ``request_id`` and operator. A confirmed one clears nothing and is no
+        evidence; one sent and not confirmed sets the interlock. ``Denied`` without a link, also
+        when controls are disabled, on another host or while starting up; without a link every
+        accepted irrigation is ended all the same."""
+        ...
+
+    def ended_by_pump_off(self, request_id: str) -> bool:
+        """Whether a pump-off command ended the accepted pump run ``request_id``, also one that
+        left no receipt (the edge then refused to guard it). Read from the ledger, so it holds
+        across a restart. Not for the interlock's or the watchdog's pump-off, nor a protection
+        write."""
+        ...
+
+    def operator_pressed_pump_off(self, start: float, end: float) -> bool:
+        """Whether an operator asked for ``operator_pump_off`` from ``start`` to ``end`` (server
+        time, both included). One without a link counts; one refused for controls disabled,
+        another host or a start-up not finished does not. Read from the ledger, so it holds
+        across a restart."""
+        ...
+
     async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
         """Pump-offs the edge sent on its own and reported since the last call, each recorded
         once as a control event ``edge_pump_off`` and returned once."""
@@ -439,6 +487,20 @@ class ControlPort(Protocol):
         ...
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...
+
+    async def catch_up_archive(self) -> None:
+        """Write the action records the archive still lacks, as far as it takes them now. Sends
+        nothing to the device; other coroutines may run meanwhile."""
+        ...
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        """The experiment's requests whose latest record is known to be missing in the archive.
+        All of them only once ``actions_compared``."""
+        ...
+
+    def actions_compared(self) -> bool:
+        """Whether every action was compared with the archive since the service started."""
+        ...
 
     def unsettled_actions(self) -> tuple[ActionRecord, ...]: ...
 

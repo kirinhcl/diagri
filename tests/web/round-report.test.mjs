@@ -552,7 +552,7 @@ test("the round choice starts on 'choose' and every choice is asked with its con
   formControls(form).set({ choice: "redo" });
   answerNextDialog(true);
   await submit();
-  assert.deepEqual(posts().map((call) => call.body), [{ choice: "redo" }]);
+  assert.deepEqual(posts().map((call) => call.body), [{ choice: "redo", stage_id: ROUND.stages[0].stage_id }]);
 });
 
 // --- the export button in the round's head -------------------------------------------------------

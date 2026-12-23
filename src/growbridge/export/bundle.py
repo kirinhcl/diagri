@@ -20,8 +20,8 @@ from growbridge.dataset.command import assemble_inputs
 from growbridge.dataset.croissant import croissant
 from growbridge.dataset.pseudonym import Pseudonymizer
 from growbridge.dataset.source import ExportRefused
-from growbridge.export.readiness import check_exportable, round_snapshots
-from growbridge.export.readme import RoundInfo, missing_text, purpose, round_readme
+from growbridge.export.readiness import StageLabel, check_exportable, round_snapshots
+from growbridge.export.readme import RoundInfo, missing_text, purpose, round_readme, stage_text
 from growbridge.export.report_md import report_markdown
 from growbridge.export.spreadsheet import spreadsheet_copy
 from growbridge.ports import Denied
@@ -77,8 +77,12 @@ def round_name(src: ExportSources, round_id: str, lang: str) -> str:
     return ROUND_NAME[lang].format(n=n, protocol_id=rnd.protocol_id)
 
 
-def _folder(stage: int, snap: Snapshot) -> str:
-    return f"stage-{stage}-{snap.id.removeprefix('snap_')[:8]}"
+def _folder(stage: StageLabel, snap: Snapshot) -> str:
+    """Named by the protocol's stage when it is recorded, else by the run sheet's number."""
+    short = snap.id.removeprefix("snap_")[:8]
+    if stage.stage_index is not None:
+        return f"stage-{stage.stage_index}-{short}"
+    return f"run-sheet-{stage.sheet_number or 'unknown'}-{short}"
 
 
 def _report(src: ExportSources, round_id: str, lang: str, parts: _Parts) -> dict | None:
@@ -151,7 +155,7 @@ def _check_holdouts(src: ExportSources, snaps: list[Snapshot], round_id: str) ->
             raise denials.export_holdout_conflict(round_id)
 
 
-def _data(src: ExportSources, stage: int, snap: Snapshot, info: dict, parts: _Parts) -> None:
+def _data(src: ExportSources, stage: StageLabel, snap: Snapshot, info: dict, parts: _Parts) -> None:
     """The tables of one snapshot, their spreadsheet copies and croissant.json. Only this
     snapshot's tables are on disk meanwhile; they are never held in memory."""
     folder, lang = _folder(stage, snap), info["lang"]
@@ -245,7 +249,8 @@ def _protocol(src: ExportSources, round_id: str, lang: str, parts: _Parts) -> No
 
 
 def _skipped_notes(found, lang: str) -> list[str]:
-    notes = [missing_text("stage_not_frozen", lang, stage=n) for n in found.unfrozen]
+    names = [stage_text(label, lang) for label in found.unfrozen]
+    notes = [missing_text("stage_not_frozen", lang, stage=name) for name in names]
     for snapshot_id, reason in found.skipped:
         why = missing_text(reason, lang)
         notes.append(missing_text("snapshot_skipped", lang, snapshot_id=snapshot_id, reason=why))
@@ -258,7 +263,7 @@ def _readme(src: ExportSources, round_id: str, info: dict, found, report, parts)
         project_name=info["project_name"],
         round_name=round_name(src, round_id, info["lang"]),
         round_state=src.workflow.store.round(round_id).state.value,
-        snapshots=[(n, s.id, s.coverage) for n, s in found.included],
+        snapshots=[(stage_text(n, info["lang"]), s.id, s.coverage) for n, s in found.included],
         label=None if report is None else report.get("label"),
         files=parts.files,
         missing=[*parts.missing, *_skipped_notes(found, info["lang"])],

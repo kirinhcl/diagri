@@ -63,7 +63,8 @@ def _write_manifest(target: Path, finished: float) -> None:
 
 
 def backup(db: Database, target: Path, clock: Clock) -> float:
-    """Copy the database to ``target`` and return the completion time (UTC seconds)."""
+    """Copy the database to ``target`` and return the completion time (UTC seconds). Call it in a
+    thread: the copy takes a while, and noting its time may wait for the write lock."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with db.lock:
@@ -81,13 +82,15 @@ def backup(db: Database, target: Path, clock: Clock) -> float:
     os.replace(partial, target)
     finished = clock.now()
     _write_manifest(target, finished)
-    db.migrate(NAMESPACE, STEPS)
-    db.execute("INSERT INTO backup_log VALUES (?)", (finished,))
+    with db.transaction_in_thread():
+        db.migrate(NAMESPACE, STEPS)
+        db.execute("INSERT INTO backup_log VALUES (?)", (finished,))
     return finished
 
 
 def last_backup(db: Database) -> float | None:
-    """Time of the most recent successful backup, or None if there never was one."""
+    """Time of the most recent successful backup, or None if there never was one. It only reads,
+    except until its table exists: then it still takes the write lock to create it."""
     db.migrate(NAMESPACE, STEPS)
     row = db.one("SELECT MAX(at) AS at FROM backup_log")
     return None if row is None or row["at"] is None else float(row["at"])

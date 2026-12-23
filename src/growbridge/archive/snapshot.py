@@ -30,6 +30,8 @@ from growbridge.vocab import Catalog, packaged_catalog
 
 MANIFEST = "manifest.json"
 CATALOG_FILE = "catalog.json"
+NOT_ARCHIVED = "actions_not_archived"  # in the manifest, only when there were any
+NOT_COMPARED = "actions_not_fully_compared"  # likewise: true, or not there
 STOP_CHECK_ROWS = 1000  # how many rows a thread may still handle after its caller was cancelled
 SAMPLE_ID_BATCH = 2000  # sample ids per transaction: the most the loop waits for the archive
 
@@ -251,17 +253,24 @@ def _discard(directory: Path) -> None:
 
 
 def _prepare(
-    archive: Archive, clock: Clock, request: _Request, directory: Path, stop: threading.Event
+    archive: Archive,
+    clock: Clock,
+    request: _Request,
+    directory: Path,
+    stop: threading.Event,
+    opened: Callable[[], None] = lambda: None,
 ) -> _Prepared:
     """Write every file but the manifest, all from one point in time; on an error, leave none.
 
     ``created_at`` is taken just before that point, never after it: a manual task is judged at
-    ``created_at``, and one recorded in between would count as missed though it was done."""
+    ``created_at``, and one recorded in between would count as missed though it was done.
+    ``opened()`` is called once that point is fixed."""
     created_at = clock.now()
     window = (request.experiment_id, request.start, request.end)
     limits = (request.expected_interval, request.max_gap)
     try:
         with archive.at_one_time() as view:
+            opened()
             directory.mkdir(parents=True)
             scan = _write_samples(view, directory, request, stop)
             coverage, gaps = coverage_of(scan.times, request.start, request.end, *limits)
@@ -304,10 +313,18 @@ def _require_synced(clock: Clock) -> None:
 
 
 def _register(
-    archive: Archive, clock: Clock, request: _Request, directory: Path, prepared: _Prepared
+    archive: Archive,
+    clock: Clock,
+    request: _Request,
+    directory: Path,
+    prepared: _Prepared,
+    missing: Collection[str] = (),
+    compared: bool = True,
 ) -> Snapshot:
     """Make the prepared files a snapshot, in one transaction. A measurement corrected since they
-    were read marks it invalid at once, as a correction right after a freeze does."""
+    were read marks it invalid at once, as a correction right after a freeze does. ``missing``:
+    the actions whose latest record the files may lack; the manifest names them, and says so when
+    not all were ``compared``."""
     _require_synced(clock)
     with archive.db.transaction():
         fields: dict[str, Any] = {
@@ -328,6 +345,10 @@ def _register(
         }
         if request.schedule is not None:  # the manual tasks are judged with the records of then
             extra["manual_tasks_judged_at"] = prepared.created_at
+        if missing:
+            extra[NOT_ARCHIVED] = sorted(missing)
+        if not compared:
+            extra[NOT_COMPARED] = True
         manifest = directory / MANIFEST
         manifest.write_text(canonical_json({**fields, **extra}), encoding="utf-8")
         snapshot = Snapshot(**fields, manifest_sha256=file_digest(manifest))
@@ -391,6 +412,8 @@ async def freeze_in_thread(
     end: float,
     *limits: Any,
     admit: Callable[[Path], None],
+    missing: Callable[[], Collection[str]] = tuple,
+    compared: Callable[[], bool] = lambda: True,
     **options: Any,
 ) -> Snapshot:
     """``freeze`` for coroutines, with the same arguments: the event loop keeps running.
@@ -398,15 +421,26 @@ async def freeze_in_thread(
     Other coroutines run meanwhile. ``admit(directory)`` is called on the loop when the files are
     ready, and nothing gives way between it and the registration: there the caller checks again
     whatever must still hold, and refuses by raising. Then, and when the call is cancelled or
-    anything fails, no snapshot is registered and its folder is removed."""
+    anything fails, no snapshot is registered and its folder is removed.
+
+    ``missing()`` gives the actions whose records the archive lacks now. It is asked, always on
+    the loop, before the files are read, right after their point in time is fixed, and at the
+    registration, and the manifest names every answer: a record written in between is in the
+    archive by then, but not in the files. ``compared()`` tells, at the first and the last of
+    these moments, whether ``missing()`` knows of all; if not, the manifest says so."""
     _require_synced(clock)
     _check_window(start, end)
+    lacking, whole = set(missing()), compared()
     request = _Request(experiment_id, start, end, *limits, **options)
     directory = _directory(archive, new_id("snap"))
     written = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def opened() -> None:  # called in the thread; the loop asks before it takes the result
+        loop.call_soon_threadsafe(lambda: lacking.update(missing()))
 
     def prepare(stop: threading.Event) -> _Prepared:
-        prepared = _prepare(archive, clock, request, directory, stop)
+        prepared = _prepare(archive, clock, request, directory, stop, opened)
         # Cancelled at this very moment: this thread sets ``written`` and then looks at ``stop``,
         # the coroutine sets ``stop`` and then looks at ``written``, so one of them removes it.
         written.set()
@@ -419,7 +453,9 @@ async def freeze_in_thread(
         for batch in prepared.batches():  # a thread each: the loop gets its turn at the archive
             await asyncio.to_thread(archive.add_snapshot_samples, directory.name, batch)
         admit(directory)
-        return _register(archive, clock, request, directory, prepared)
+        lacking.update(missing())
+        whole = compared() and whole
+        return _register(archive, clock, request, directory, prepared, lacking, whole)
     except BaseException:
         if written.is_set():
             _discard(directory)
@@ -635,6 +671,21 @@ def load(archive: Archive, snapshot_id: str) -> Snapshot:
     if found is None:
         raise KeyError(snapshot_id)
     return found
+
+
+def actions_not_archived(archive: Archive, snapshot_id: str) -> tuple[str, ...]:
+    """The actions the manifest says ``actions.jsonl`` may lack the latest record of."""
+    return tuple(_manifest(archive, snapshot_id).get(NOT_ARCHIVED, ()))
+
+
+def actions_compared(archive: Archive, snapshot_id: str) -> bool:
+    """False when the manifest says that more actions may be missing than it names."""
+    return not _manifest(archive, snapshot_id).get(NOT_COMPARED, False)
+
+
+def _manifest(archive: Archive, snapshot_id: str) -> dict[str, Any]:
+    manifest = _directory(archive, snapshot_id) / MANIFEST
+    return json.loads(manifest.read_text(encoding="utf-8"))
 
 
 def verify(archive: Archive, snapshot_id: str) -> bool:

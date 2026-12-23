@@ -16,9 +16,12 @@
       "stage_id": "stage-round_9d38ffa4ca3049948194e0b60315c650-1",
       "state": "ended",
       "stage_index": 1,
-      "phase": "vegetative"
+      "phase": "vegetative",
+      "sheet_number": 1,
+      "attempt": 1
     }
   ],
+  "after_choice": null,
   "export": {
     "ready": true,
     "reason": null

@@ -34,7 +34,7 @@ from growbridge.agents.tools import Tool
 from growbridge.archive.clock import Clock, SystemClock
 from growbridge.archive.db import Database
 from growbridge.archive.models import Channel, RuleAction, SamplingPlan
-from growbridge.archive.source import LegacySampleSource, SourceRewound, protect_history
+from growbridge.archive.source import LegacySampleSource, protect_history
 from growbridge.archive.storage import StorageGuard
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
@@ -71,7 +71,8 @@ from growbridge.runtime_background import JOB_LIMITS, Background, within
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
-from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_ingest import SampleIngest
+from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
 from growbridge.service import Bridge
@@ -92,8 +93,6 @@ DATABASES = ("control", "workflow", "archive", "observer", "compute", "agents")
 HOST_ID_FILE = "host_id"
 LINK_WAIT_SECONDS = 20.0  # real seconds start() waits for the device to identify itself
 LINK_POLL_SECONDS = 0.05
-INGEST_BATCH = 500
-INGEST_BATCHES_PER_TICK = 10
 OUTBOX_BASE_SECONDS = 30.0
 OUTBOX_CAP_SECONDS = 1800.0
 GIB = 1024**3
@@ -232,6 +231,8 @@ class Runtime:
     last_beat: tuple[float, bool] | None = None  # (monotonic, run health) of the last signal
     last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
+    ingest: SampleIngest = field(default_factory=SampleIngest)
+    action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
@@ -358,7 +359,7 @@ class Runtime:
         long read, so the tick starts it as a background job and goes on
         (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
-            ("archive", self._ingest),
+            ("archive", lambda: self.ingest.step(self)),
             ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
@@ -367,6 +368,7 @@ class Runtime:
             ("outbox", self._deliver),
             ("tasks", self._expire),
             ("compute", self._recover_compute),
+            ("actions", lambda: self.action_copies.step(self)),
             ("report", lambda: daily_report(self)),
             ("backup", self.backups.step),
             ("health", self._check_health),
@@ -443,26 +445,6 @@ class Runtime:
             self.outbox.queue_alert(alert.event_id, channel, alert.severity, alert.message)
 
     # --- the steps -----------------------------------------------------------------------------
-
-    def _ingest(self) -> None:
-        stage = self.workflow.active_stage()
-
-        def context(received_at: float) -> tuple[str | None, str | None]:
-            """A sample belongs to the stage only if it arrived once the stage had started."""
-            if stage is None or stage.started_at is None or received_at < stage.started_at:
-                return None, None
-            return stage.experiment_id, stage.stage_id
-
-        try:
-            for _ in range(INGEST_BATCHES_PER_TICK):
-                stored = self.archive.ingest(self.source, self._device, context, INGEST_BATCH)
-                if stored < INGEST_BATCH:
-                    return
-        except SourceRewound as error:
-            params = {"top_rowid": error.top_rowid, "cursor": error.cursor}
-            self._alert(
-                "source_rewound", "legacy_samples", str(error), code="source_rewound", params=params
-            )
 
     async def _follow_up(self) -> None:
         # every stage in recovery check, not only the active one: a stage that was waiting for

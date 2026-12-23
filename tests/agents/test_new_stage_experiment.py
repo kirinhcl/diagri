@@ -8,6 +8,7 @@ import pytest
 from dispatch_env import Env
 
 from growbridge.agents.context import project_context
+from growbridge.agents.roles import PLANNER
 from growbridge.archive.db import Database
 from growbridge.ports import Denied, StageEvent, StageEventKind
 from growbridge.sim.clock import FakeClock
@@ -103,18 +104,17 @@ def _new_stage(env) -> dict | None:
     return listed.get("new_stage")
 
 
-def _offer_as_submitted(env) -> bool:
-    """Whether a new stage is offered, once submitting one has given the same answer: under the
-    offered ids it is saved, and with no offer it is refused because the round is full."""
+def _offer_as_submitted(env) -> str:
+    """ "offered" once a new stage under the offered ids is saved; with no offer, the reason the
+    workflow gives for refusing one."""
     offer = _new_stage(env)
     if offer is None:
         with pytest.raises(Denied) as caught:
             _submit(env, env.round_id, "stage-beyond")
-        assert caught.value.reason == "round_stages_full"
-        return False
+        return caught.value.reason
     ids = {"id": offer["run_sheet_id"], "experiment_id": offer["experiment_id"]}
     _submit(env, env.round_id, offer["stage_id"], **ids)
-    return True
+    return "offered"
 
 
 async def _run(env) -> None:
@@ -210,4 +210,118 @@ async def test_a_new_stage_is_offered_exactly_while_submitting_one_is_accepted(
 
     offers = [_offer_as_submitted(env) for _ in range(places + 1)]
 
-    assert offers == [True] * places + [False]
+    assert offers == ["offered"] * places + ["round_stages_full"]
+
+
+async def _revoked(env) -> None:
+    _submit(env, env.round_id, "stage-1")
+    env.workflow.approve("stage-1", env.operator)
+    env.workflow.revoke_approval("stage-1", env.operator)
+
+
+async def _revoked_with_another_filed(env) -> None:
+    _submit(env, env.round_id, "stage-2")
+    await _revoked(env)
+
+
+async def _stopped_before_its_start(env) -> None:
+    _submit(env, env.round_id, "stage-1")
+    await env.workflow.stop_stage("stage-1", env.operator)
+
+
+async def _stopped_without_a_choice(env) -> None:
+    await _run(env)
+    await env.workflow.stop_stage("stage-1", env.operator)
+
+
+async def _sent_to_verification(env) -> None:
+    await _run(env)
+    await _stop_then(env, "verify")
+
+
+@pytest.mark.parametrize(
+    ("prepare", "state"),
+    [
+        (_revoked, RoundState.STAGE_REVIEW),
+        (_revoked_with_another_filed, RoundState.STAGE_REVIEW),
+        (_stopped_before_its_start, RoundState.STAGE_REVIEW),
+        (_stopped_without_a_choice, RoundState.STAGE_RUNNING),
+        (_run, RoundState.STAGE_RUNNING),
+        (_sent_to_verification, RoundState.DATA_VERIFICATION),
+    ],
+)
+async def test_no_new_stage_is_offered_while_the_round_accepts_no_run_sheet(env, prepare, state):
+    await prepare(env)
+
+    assert env.workflow.store.round(env.round_id).state is state
+    assert _offer_as_submitted(env) == "round_not_accepting_run_sheets"
+
+
+async def test_a_new_stage_is_offered_again_once_the_operator_has_chosen(env):
+    await _revoked(env)
+    assert _new_stage(env) is None
+
+    await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
+
+    assert _offer_as_submitted(env) == "offered"
+
+
+def _file_offered(env) -> str:
+    """File a new stage under the offered ids, which nothing has yet; its stage id."""
+    offer = _new_stage(env)
+    store = env.workflow.store
+    assert store.find_stage(offer["stage_id"]) is None
+    assert store.run_sheet_digest(offer["run_sheet_id"], offer["run_sheet_version"]) is None
+    assert _offer_as_submitted(env) == "offered"
+    return offer["stage_id"]
+
+
+@pytest.mark.parametrize("stages", [("vegetative",), ()])
+async def test_the_ids_offered_for_a_redone_stage_are_new_each_time(env, stages):
+    env.protocol = make_protocol(id="protocol-redone", project_id=env.project_id, stages=stages)
+    env.workflow.save_protocol(env.protocol, env.operator)
+    env.round_id = env.workflow.create_round(env.project_id, env.protocol.id, env.operator)
+
+    for _ in range(3):
+        await env.workflow.stop_stage(_file_offered(env), env.operator)
+        await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
+
+    _file_offered(env)
+
+
+# --- the name of the offered stage -------------------------------------------------------------
+
+
+def test_stages_filed_ahead_are_named_in_the_protocols_order(env):
+    names = []
+    for _ in env.protocol.stages:
+        names.append(_new_stage(env)["stage_name"])
+        _file_offered(env)
+
+    assert names == ["vegetative", "flowering", "ripening"]
+
+
+async def test_the_stage_after_an_ended_one_is_named(env):
+    await _ended(env)
+
+    assert _new_stage(env)["stage_name"] == "flowering"
+
+
+@pytest.mark.parametrize(
+    ("choice", "names"),
+    [("redo", ("vegetative", "flowering")), ("next", ("flowering", "ripening"))],
+)
+async def test_the_stage_is_named_after_a_stop_too(env, choice, names):
+    await _run(env)
+    await _stop_then(env, choice)
+    first = _new_stage(env)["stage_name"]
+
+    _file_offered(env)
+
+    assert (first, _new_stage(env)["stage_name"]) == names
+
+
+def test_the_models_are_told_what_a_missing_name_means():
+    text = " ".join(PLANNER.system.split())
+    assert '"new_stage" whose "stage_name" is null' in text
+    assert "do not guess it, say so to the operator" in text
