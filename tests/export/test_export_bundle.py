@@ -74,7 +74,7 @@ def test_report_json_digest_matches_archive(bench):
     assert hashlib.sha256(data).hexdigest() == artifact.sha256
 
 
-def test_data_tables_equal_cli_tables(bench):
+def test_data_tables_equal_cli_tables(bench, tmp_path):
     round_id, snap, _, _, _ = full_round(bench)
     zipped = opened(service(bench).round_zip(round_id, "en"))
     inputs = assemble_inputs(
@@ -90,8 +90,9 @@ def test_data_tables_equal_cli_tables(bench):
         catalog=bench.workflow.catalog,
     )
     stage = f"stage-1-{snap.id.removeprefix('snap_')[:8]}"
-    for name, data in dataset_tables(inputs).tables.items():
-        assert zipped.read(f"data/{stage}/{name}") == data, name
+    (tmp_path / "tables").mkdir()
+    for name, path in dataset_tables(inputs, tmp_path / "tables").tables.items():
+        assert zipped.read(f"data/{stage}/{name}") == path.read_bytes(), name
 
 
 def test_changed_report_file_is_left_out_with_a_note(bench):
@@ -239,15 +240,26 @@ def test_two_stage_round_exports_both_stages(bench):
         assert f"data/{stage}/measurements.csv" in names
 
 
-def test_failure_mid_pack_raises_and_closes_file(bench, monkeypatch):
+def test_failure_mid_pack_raises_and_leaves_no_file(bench, monkeypatch, tmp_path):
     round_id, _ = frozen_round(bench)
 
-    def broken(file, data):
+    def broken(file, source, target):
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(bundle, "spreadsheet_copy", broken)
+    spool = tmp_path / "spool"
     with pytest.raises(RuntimeError, match="disk full"):
-        service(bench).round_zip(round_id, "en")
+        ExportService(service(bench).sources, 10**9, tmp_dir=spool).round_zip(round_id, "en")
+    assert list(spool.iterdir()) == []
+
+
+def test_tables_a_killed_process_left_are_removed_by_the_next_export(bench, tmp_path):
+    round_id, _ = frozen_round(bench)
+    spool = tmp_path / "spool"
+    (spool / f"{bundle.TABLES_PREFIX}old").mkdir(parents=True)
+    (spool / f"{bundle.TABLES_PREFIX}old" / "sensor_readings.csv").write_text("left")
+    ExportService(service(bench).sources, 10**9, tmp_dir=spool).round_zip(round_id, "en")
+    assert list(spool.iterdir()) == []
 
 
 def test_cited_snapshot_of_another_round_is_named_in_the_readme(bench):
@@ -320,12 +332,12 @@ def test_exports_run_one_at_a_time(bench, monkeypatch):
     round_id, _ = frozen_round(bench)
     active, peak, real = [0], [0], bundle.spreadsheet_copy
 
-    def slow(file, data):
+    def slow(file, source, target):
         active[0] += 1
         peak[0] = max(peak[0], active[0])
         time.sleep(0.002)
         active[0] -= 1
-        return real(file, data)
+        return real(file, source, target)
 
     monkeypatch.setattr(bundle, "spreadsheet_copy", slow)
     exporter = service(bench)

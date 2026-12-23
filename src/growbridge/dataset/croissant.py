@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import csv
-import hashlib
-import io
 import json
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from growbridge.archive.ids import file_digest
 from growbridge.dataset.csvfmt import format_time
 from growbridge.dataset.schema import TABLES, Column, Table, table
 from growbridge.vocab.curie import context_prefixes
@@ -81,10 +81,14 @@ def context_entry(base: str) -> str | dict[str, Any]:
     return {"@id": base, "@prefix": True}
 
 
-def _curies_in_data(tables: Mapping[str, bytes]) -> list[str]:
-    rows = csv.DictReader(io.StringIO(tables["variables.csv"].decode("utf-8"), newline=""))
+def _variable_table(tables: Mapping[str, Path]) -> list[dict[str, str]]:
+    with open(tables["variables.csv"], encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _curies_in_data(tables: Mapping[str, Path]) -> list[str]:
     found: list[str] = []
-    for row in rows:
+    for row in _variable_table(tables):
         found.extend(row["refs"].split())
         if row["unit_uo"]:
             found.append(row["unit_uo"])
@@ -132,14 +136,14 @@ def _record_set(owner: Table) -> dict[str, Any]:
     }
 
 
-def _file_object(file: str, content: bytes) -> dict[str, Any]:
+def _file_object(file: str, path: Path) -> dict[str, Any]:
     return {
         "@type": "cr:FileObject",
         "@id": file,
         "name": file,
         "contentUrl": file,
         "encodingFormat": CSV,
-        "sha256": hashlib.sha256(content).hexdigest(),
+        "sha256": file_digest(path),
     }
 
 
@@ -147,15 +151,15 @@ def _property(name: str, value: object) -> dict[str, Any]:
     return {"@type": "sc:PropertyValue", "name": name, "value": value}
 
 
-def _local_variable_ids(tables: Mapping[str, bytes], inputs: ExportInputs) -> list[str]:
+def _local_variable_ids(tables: Mapping[str, Path], inputs: ExportInputs) -> list[str]:
     """The exported variables that only this deployment's catalog defines. ``local`` in
     variables.csv is computed from the same catalog, so the two always agree."""
-    rows = csv.DictReader(io.StringIO(tables["variables.csv"].decode("utf-8"), newline=""))
-    return sorted({row["variable_id"] for row in rows} & inputs.catalog.local_ids)
+    exported = {row["variable_id"] for row in _variable_table(tables)}
+    return sorted(exported & inputs.catalog.local_ids)
 
 
 def _properties(
-    tables: Mapping[str, bytes], inputs: ExportInputs, counts: Mapping[str, int]
+    tables: Mapping[str, Path], inputs: ExportInputs, counts: Mapping[str, int]
 ) -> list[dict[str, Any]]:
     snapshot = inputs.data.snapshot
     gaps = [[format_time(start), format_time(end)] for start, end in snapshot.gaps]
@@ -201,9 +205,9 @@ def _provenance(inputs: ExportInputs) -> dict[str, Any]:
 
 
 def croissant(
-    tables: Mapping[str, bytes], inputs: ExportInputs, counts: Mapping[str, int]
+    tables: Mapping[str, Path], inputs: ExportInputs, counts: Mapping[str, int]
 ) -> dict[str, Any]:
-    """The metadata document; ``tables`` maps each CSV file name to its exact bytes."""
+    """The metadata document; ``tables`` maps each CSV file name to the file as exported."""
     snapshot = inputs.data.snapshot
     protocol = inputs.protocol
     published = datetime.fromtimestamp(snapshot.created_at, UTC).date().isoformat()
