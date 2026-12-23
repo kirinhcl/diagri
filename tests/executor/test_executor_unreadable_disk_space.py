@@ -71,19 +71,22 @@ async def test_a_protection_pump_off_goes_out(rig):
     await rig.start(safety=make_safety(rules=(rule,)))
     rig.sim.set_sensor("humi", 95)
     await rig.pass_time(1)
+    sent = len(rig.written())
 
     await failed_tick(rig)
 
+    assert rig.written()[sent:] == [("O4", 0)]  # what the device received
     assert "protect:wet-pump-off" in [record.trigger for record in rig.sink.actions]
-    assert (await rig.levels())[Channel.PUMP] == 0
 
 
 async def test_the_interlock_pump_off_goes_out(rig):
     await rig.start()
     rig.control._set_interlock("irrigation-1")
+    sent = len(rig.written())
 
     await failed_tick(rig)
 
+    assert rig.written()[sent:] == [("O4", 0)]
     assert rig.control.receipt(rig.control.last_pump_off_id()).trigger == "interlock"
     assert not rig.control.interlocked()  # sent and confirmed
 
@@ -91,16 +94,17 @@ async def test_the_interlock_pump_off_goes_out(rig):
 async def test_a_care_write_goes_out_and_the_tick_completes(rig):
     await rig.start()
     await rig.svc.pause_stage(STAGE, rig.op, "test")
+    sent = len(rig.written())
 
-    report = await rig.tick()
+    await rig.tick()
 
-    assert len(report.writes) == 1
-    assert await light(rig) == 60
+    assert rig.written()[sent:] == [("light", 60)]
 
 
 async def test_an_idle_level_goes_out_without_a_stage(rig):
     await rig.svc.restore_care()
+    sent = len(rig.written())
 
     await rig.tick()
 
-    assert await light(rig) == 20
+    assert rig.written()[sent:] == [("light", 20)]

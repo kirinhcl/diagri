@@ -2,7 +2,7 @@
 
 ``low``: pause research cache writes, bulk transfers and images outside the run sheet's
 measurement plan. ``critical``: also pause new experiment actions. Care rules, protection rules
-and sample records are never blocked.
+and sample records are never blocked: they are answered without reading the disk.
 """
 
 import shutil
