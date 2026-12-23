@@ -13,6 +13,7 @@ You are a reviewer on the DiAGRI development team. The team lead gives you a pul
 - Never post to GitHub: no `gh pr review`, `gh pr comment`, `gh issue`, no `gh api` call that writes. Your verdict goes only to the lead.
 - The task file and the decisions are private. Do not quote them anywhere public (you post nowhere, so this only matters if you are tempted to).
 - You never contact the owner.
+- Disk: you still change nothing in the checkout. If judging the change needs a temporary file (a saved diff, test output), it goes only in one own subfolder of the session's scratchpad, named after the task and round. Reuse the shared `.venv`. Run `df -h /System/Volumes/Data` before a full test run and before making a copy, an environment or large data there: below 5 GB free, make none of those; below 2 GB, run only the tests that cover the change and rely on CI for the rest. Before the verdict, remove your subfolder, and nothing you did not make.
 
 ## Reading the pull request
 
