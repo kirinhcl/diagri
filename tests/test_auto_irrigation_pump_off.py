@@ -10,7 +10,7 @@ import pytest_asyncio
 from auto_irrigation_support import DUE, STAGE, STARTED, automatic, rig_factory, until
 
 from growbridge.archive.models import Channel
-from growbridge.auto_irrigation import AUTO_OPERATOR, STOPPED_BY_PUMP_OFF
+from growbridge.auto_irrigation import AUTO_OPERATOR, STOPPED_BY_PUMP_OFF, WINDOW_PASSED
 from growbridge.control import refusals
 from growbridge.control.priority_gate import NORMAL
 from growbridge.executor.freshness import AUTO_CHECK_SECONDS
@@ -257,6 +257,48 @@ async def test_one_pressed_between_two_checks_holds_across_a_restart(rig, monkey
 
     assert rig.pump_writes() == [0]
     assert_stopped_at_once(rig)
+
+
+# --- the window passes while the device is read --------------------------------------------------
+
+
+@pytest.mark.parametrize("refused_before", [False, True])
+@pytest.mark.parametrize("pressed", [True, False])
+async def test_nothing_starts_once_the_window_passed_during_the_device_read(
+    rig, monkeypatch, pressed, refused_before
+):
+    await rig.running(automatic())
+    if refused_before:
+        await refused_arm(rig, monkeypatch)
+    read = rig.control.read_state
+
+    async def slow_read():
+        state = await read()
+        rig.clock.advance(2)  # the window ends meanwhile
+        if pressed:
+            await rig.control.operator_pump_off(press())
+        return state
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.control, "read_state", slow_read)
+        await rig.at(DUE + ON_TIME_SECONDS - 1)
+    await long_after(rig)
+
+    assert rig.pump_writes() == ([0] if pressed else [])
+    (record,) = rig.records()
+    unpressed = "edge_guard_unavailable" if refused_before else WINDOW_PASSED
+    assert record.outcome == "not_run"
+    assert record.not_run_reason == (STOPPED_BY_PUMP_OFF if pressed else unpressed)
+    assert len(rig.missed()) == (0 if pressed else 1)  # a press is a person's choice
+
+
+async def test_a_run_may_still_start_at_the_very_end_of_the_window(rig):
+    await rig.running(automatic())
+    await rig.at(DUE + ON_TIME_SECONDS)
+    await long_after(rig)
+
+    assert rig.pump_writes() == [1, 0]
+    assert [record.outcome for record in rig.records()] == ["done"]
 
 
 # --- what it does not stop -----------------------------------------------------------------------

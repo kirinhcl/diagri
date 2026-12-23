@@ -33,9 +33,12 @@ it (``make_up_allowed`` does not extend it):
   control ledger, so it holds across a restart; a person may still run it. A press before the due
   time changes nothing, and a run that the interlock, the watchdog or a protection write ended is
   tried again.
+- No run starts once the window has passed, also when it passed while the device was read.
 - When the window has passed without a run, the system writes a ``not_run`` task record naming
-  that condition. Unless that condition is a deliberate state (``DELIBERATE``: an operator paused
-  the stage or took it over, or automatic irrigation is switched off), it then raises
+  that condition (``WINDOW_PASSED`` when none had failed, ``STOPPED_BY_PUMP_OFF`` when an operator
+  pressed "pump off" after the window, during that last read). Unless that condition is a
+  deliberate state (``DELIBERATE``: an operator paused the stage or took it over, or automatic
+  irrigation is switched off) or an operator's pump-off, it then raises
   ``auto_irrigation_missed`` (critical, scoped to the stage, keyed by the occurrence). Both happen
   once: the record makes the occurrence handled, across restarts too. The alert closes when a
   later record replaces the ``not_run`` one (a person made the watering up), and the observer
@@ -109,6 +112,8 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
 # not a condition that failed: the pump was switched off while the occurrence was due and before its
 # pump started, so the system does not start it again (a person may, where that is allowed)
 STOPPED_BY_PUMP_OFF = "pump_off_command"  # the task_end code of the same end
+# nor is this one: no check had failed when the window passed (the last device read took too long)
+WINDOW_PASSED = "window_passed"
 # states a person or the configuration chose: the not_run record says so, but no alert is raised
 # (an operator's pump-off is one too, see ``_deliberate``)
 DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled"})
@@ -243,7 +248,7 @@ class AutoIrrigation:
             elif stopped_by_pump_off(self._control, stage.stage_id, item):
                 self._not_run(stage, item, key, STOPPED_BY_PUMP_OFF)  # at once, not at the end
                 self._open.pop(key, None)
-            elif now > item.due_at + ON_TIME_SECONDS:
+            elif _window_passed(item, now):
                 self._settle(stage, item, key)
             elif key in self._open or not self._recovered(stage, item, key):
                 self._open.setdefault(key, _Open())
@@ -352,10 +357,15 @@ class AutoIrrigation:
     async def _water(
         self, stage: StageRuntime, item: Occurrence, trigger: str
     ) -> PlannedRun | None:
-        """The run, or None when "pump off" was pressed since the step looked (the device was read
-        meanwhile). Nothing is awaited between this look and the control service accepting the
-        run; a press after that ends the accepted run."""
+        """The run, or None when "pump off" was pressed or the on-time window passed since the step
+        looked (the device was read meanwhile). Nothing is awaited between this look and the
+        control service accepting the run; a press after that ends the accepted run."""
         if stopped_by_pump_off(self._control, stage.stage_id, item):
+            return None
+        now = self._clock.now()
+        if _window_passed(item, now):  # the next step records it as not run
+            if self._control.operator_pressed_pump_off(item.due_at, now):
+                self._open[_key(item)].failing = STOPPED_BY_PUMP_OFF  # pressed after the window
             return None
         return await run_planned_irrigation(
             self._control, self._archive, stage, item, AUTO_OPERATOR, self._clock, trigger=trigger
@@ -421,11 +431,12 @@ class AutoIrrigation:
 
     def _settle(self, stage: StageRuntime, item: Occurrence, key: Key) -> None:
         """The window has passed with no record: the run if there was one, otherwise not run,
-        named by the condition that failed last, when this process followed the occurrence."""
+        named by the condition that failed last (``WINDOW_PASSED`` when none had), when this
+        process followed the occurrence."""
         if not self._recovered(stage, item, key):
             watch = self._open.get(key)
-            if watch is not None and watch.failing is not None:
-                self._not_run(stage, item, key, watch.failing)
+            if watch is not None:
+                self._not_run(stage, item, key, watch.failing or WINDOW_PASSED)
         self._open.pop(key, None)
         self._looked.add(key)
 
@@ -449,6 +460,8 @@ class AutoIrrigation:
         why = (
             "did not run: a pump-off that no operator pressed ended it before its pump started"
             if stopped
+            else "did not run: its on-time window passed before a check of the device had ended"
+            if condition == WINDOW_PASSED
             else "did not run within its on-time window; the condition that failed last: "
             + condition
         )
@@ -483,6 +496,10 @@ class AutoIrrigation:
 
 def _key(item: Occurrence) -> Key:
     return manual_tasks.key(item.task_id, item.due_at)
+
+
+def _window_passed(item: Occurrence, now: float) -> bool:
+    return now > item.due_at + ON_TIME_SECONDS
 
 
 def _condition(refusal: Denied) -> str:

@@ -52,6 +52,7 @@ export default {
   // The same pump-off on the stage page and in the task list; kept here because zh.js is full.
   "stage.pumpOff.note": "阶段处于任何状态都可以用，不需要接管，也不改变阶段的状态：之后安排的浇水照常进行。要阻止它们，请暂停阶段。",
   "tasks.notRun.pump_off_command": "这次浇水开始之前水泵被关掉了，所以系统不会再启动它。",
+  "tasks.notRun.window_passed": "设备还没有检查完，两小时就过了。",
   "devices.pump.onSite": "运行水泵需要使用现场地址；关闭水泵在任何地址都可以。",
   "devices.pump.rest": "每次运行后水泵会休息 {seconds} 秒。",
   "devices.recent": "最近的写入",

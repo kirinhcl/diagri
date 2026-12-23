@@ -15,6 +15,8 @@
   off, also when it was still waiting for the connection, a reading or the next check, and after a
   restart. The system does not try it again and records it as not run; a person may still make it
   up where that is allowed. Watering scheduled for later still runs: pause the stage to prevent it.
+- An automatic watering no longer starts after its two-hour window when the window ends while the
+  device is being read. It is recorded as not run.
 - A "Pump off" that gets no answer no longer blocks the next press: after three seconds at most the
   next one is sent. The page says while a pump-off is being sent, and a late answer to an earlier
   press never replaces the result of a newer one.
