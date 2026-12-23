@@ -74,6 +74,7 @@
 - Telegram 只向登记的会话 ID 发消息，没有任何读取来信的代码。邮件使用 STARTTLS，只有设了 `GROWBRIDGE_SMTP_USER` 才登录。发件地址依次取 `GROWBRIDGE_SMTP_FROM`、用户名、`growbridge@localhost`。
 - 发出的消息有两类：告警，格式是 `[severity] message`；日报，发全文。每条告警发一次；之后每当它的严重程度高过已经发过的级别（例如从 `warning` 升到 `critical`），再发一次。以相同或更低的级别再次触发时不发消息，级别来回摆动时也一样；告警解除时也不发。如果较轻的那条还没有投递出去，较重的会取代它，并从头开始尝试投递。告警解除后再次触发，算一条新告警。
 - 渠道返回 `accepted`、`unknown` 或 `failed`。没有被接收的消息 30 秒后重试，之后间隔逐次加倍，最长 30 分钟，总共最多尝试 20 次（[`observer/outbox.py`](../../../src/growbridge/observer/outbox.py)）。这些数字是代码里的常量，不是配置项。所以结果为 `unknown` 时，同一条消息可能收到两次。结果存不下来时（例如磁盘满了），DiAGRI 会先记在内存里，直到能存为止：已被接收的消息不会重发，其余的仍按上面的间隔重试；只有 DiAGRI 在此期间重启，才可能再发一次。
+- 别的程序锁住 `observer.sqlite3` 期间，新的或变严重的告警排不进队列。它留在内存里，工作台上看得到；文件能写后存入并只发一次，用它达到过的最高级别，期间已经解除的也发。锁住之前排好的消息照常发出。崩溃，或者文件仍被锁着就停止服务，会丢掉还在内存里的告警。
 
 目前没有发送测试消息的命令。要确认投递是否正常，看 `GET /wb/alerts`：已配置渠道上的某条通知 900 秒还没投递出去时，`run_health` 告警里会点名 `oldest_undelivered_alert`。告警本身随时可以在这个路由读到，和有没有渠道无关。
 
@@ -123,6 +124,7 @@
 | `executor_evaluation` | 30 秒没有执行 Agent 的评估。 |
 | `capture` | `stale_seconds` 秒内没有样本；有阶段管着设备时，改用运行单的 `sampling.max_gap_seconds`。 |
 | `archive_write` | 600 秒没有写入项目档案。 |
+| `alert_write` | 告警有 600 秒存不进 `observer.sqlite3`，例如文件被别的程序锁住。 |
 | `oldest_undelivered_alert` | 已配置渠道上有通知 900 秒还没投递出去。 |
 | `offsite_backup` | 最近一次备份早于两个备份间隔。只有配了 `backup_dir` 才检查。 |
 

@@ -115,18 +115,17 @@ class Outbox:
     def queue_alert(self, event_id: str, channel: str, severity: Severity, message: str) -> bool:
         """Queue an alert, and again each time it is worse than the severity last queued for it;
         ``False`` when nothing was queued. The worse message takes the place of the earlier one,
-        so an undelivered milder text is never sent after it, and it gets all its attempts."""
+        so an undelivered milder text is never sent after it, and it gets all its attempts. With
+        nothing to queue it only reads: the tick asks again for every open alert, and a locked
+        file must not matter then."""
+        queued = self._text(event_id, channel)
+        if queued is not None and not self._worse(event_id, channel, severity, queued):
+            return False
         text = f"[{severity}] {message}"
         now = self.clock.now()
         with self.db.transaction():
             if self.queue_notification(event_id, channel, text):
                 return True
-            queued = _queued_severity(self._text(event_id, channel))
-            if queued is None:
-                self._warn_unreadable(event_id, channel)
-                return False
-            if SEVERITY_ORDER.index(severity) <= SEVERITY_ORDER.index(queued):
-                return False
             # nothing accepted yet: keep the age, so a channel that is down is still noticed
             self.db.execute(
                 "UPDATE observer_outbox SET text = ?, attempts = 0, next_at = ?, "
@@ -135,6 +134,14 @@ class Outbox:
                 (text, now, now, event_id, channel),
             )
         return True
+
+    def _worse(self, event_id: str, channel: str, severity: Severity, queued: str) -> bool:
+        """Whether ``severity`` is worse than the one the ``queued`` text opens with."""
+        reached = _queued_severity(queued)
+        if reached is None:
+            self._warn_unreadable(event_id, channel)
+            return False
+        return SEVERITY_ORDER.index(severity) > SEVERITY_ORDER.index(reached)
 
     def _warn_unreadable(self, event_id: str, channel: str) -> None:
         """Once per event and channel until a restart: the tick asks again for every open alert.

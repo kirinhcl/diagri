@@ -222,6 +222,33 @@ async def test_every_alert_is_stored_and_sent_once_after_the_lock(world, runtime
     assert rows == [("worse", 3, True), ("short", 1, False)]
 
 
+async def test_a_notification_queued_before_the_lock_goes_out_once(world, runtime, lock, waits):
+    """The outbox remembers an outcome it cannot record, and none of its writes waits either."""
+    for key in ("first", "second"):
+        runtime.alert("demo", key, key)
+    before = len(_sent(runtime))
+    release = lock()
+
+    for _ in range(3):
+        await world.beat(runtime)
+
+    assert sorted(_sent(runtime)[before:]) == ["[critical] first", "[critical] second"]
+    assert waits and set(waits) == {0}
+    release()
+    for _ in range(2):
+        await world.beat(runtime)
+    for text in ("[critical] first", "[critical] second"):
+        assert _sent(runtime).count(text) == 1
+    rows = runtime.outbox.db.query(
+        "SELECT o.status, COUNT(d.id) AS sends FROM observer_outbox o"
+        " JOIN observer_alerts a ON a.event_id = o.event_id"
+        " JOIN observer_deliveries d ON d.event_id = o.event_id"
+        " WHERE a.kind = 'demo' GROUP BY o.event_id"
+    )
+    assert [tuple(row) for row in rows] == [("accepted", 1), ("accepted", 1)]
+    assert runtime.failing == set()
+
+
 async def test_a_lock_of_ten_minutes_fails_the_run_health(world, runtime, lock, run_beats):
     assert run_beats.signals[-1] == "ping"
     earlier = len(_stored(runtime, "run_health"))  # before the first backup was made

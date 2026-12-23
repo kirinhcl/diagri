@@ -74,6 +74,7 @@ What the channels do:
 - Telegram posts to the registered chat ids and has no code that reads incoming messages. Email uses STARTTLS and logs in only when `GROWBRIDGE_SMTP_USER` is set. The sender address is `GROWBRIDGE_SMTP_FROM`, or the user, or `growbridge@localhost`.
 - Two kinds of message are sent: each alert as `[severity] message`, and each daily report as its full text. An alert is sent once, and once more each time it reaches a higher severity than was sent before (for example from `warning` to `critical`). Raising it again at the same or a lower severity sends nothing, also when it swings up and down, and neither does resolving it. If the milder message has not been delivered yet, the worse one replaces it and is tried from the start. An alert raised again after it was resolved is a new alert.
 - A channel reports `accepted`, `unknown` or `failed`. Anything not accepted is tried again after 30 seconds, then with a doubling delay up to 30 minutes, for at most 20 attempts in all ([`observer/outbox.py`](../../../src/growbridge/observer/outbox.py)). These numbers are constants in the code, not configuration. An `unknown` result can therefore give you the same message twice. When a result cannot be saved, for example because the disk is full, DiAGRI remembers it until it can be: an accepted message is not sent again and the others keep to the same delays, unless DiAGRI restarts in the meantime, which can send a message once more.
+- While another program holds `observer.sqlite3` locked, a new alert, or one that gets worse, cannot be queued. It waits in memory and shows on the workbench. Once the file is free it is stored and sent once, at the worst severity it reached, also when it was resolved in the meantime. Messages queued before the lock still go out. A crash, or a stop while the file is still locked, loses the alerts that wait in memory.
 
 There is no command that sends a test message. To check delivery, read `GET /wb/alerts`: the alert `run_health` names `oldest_undelivered_alert` when a notification on a configured channel has stayed undelivered for 900 seconds. Alerts themselves can always be read there, with or without a channel.
 
@@ -123,6 +124,7 @@ The run health itself is computed on every tick and is visible as the alert `run
 | `executor_evaluation` | No executor tick for 30 seconds. |
 | `capture` | No sample for `stale_seconds`, or for the run sheet's `sampling.max_gap_seconds` while a stage governs the device. |
 | `archive_write` | No write to the project archive for 600 seconds. |
+| `alert_write` | Alerts could not be stored in `observer.sqlite3` for 600 seconds, for example because another program holds the file locked. |
 | `oldest_undelivered_alert` | A notification on a configured channel has been undelivered for 900 seconds. |
 | `offsite_backup` | The last backup is older than two backup intervals. Checked only when `backup_dir` is set. |
 
