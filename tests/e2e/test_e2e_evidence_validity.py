@@ -16,6 +16,7 @@ from e2e_support import OPERATOR as DEVICE_OPERATOR
 from e2e_support import STAGE, light_schedule
 from test_e2e_agents import call, task
 
+from growbridge import runtime_report
 from growbridge.api import create_app
 from growbridge.archive.ids import file_digest
 from growbridge.archive.models import Artifact, Budget, EvidenceCard, Snapshot
@@ -205,14 +206,14 @@ def _the_next_submission_is_blocked(world, runtime, other_round, model) -> None:
     assert runtime.workflow.store.find_stage("stage-retry") is None
 
 
-def _the_running_stage_goes_on_and_the_report_says_so(world, runtime) -> None:
+async def _the_running_stage_goes_on_and_the_report_says_so(world, runtime) -> None:
     """Step 4: the stage that already runs on it goes on, and the daily report says what is
     stale."""
     flow = runtime.workflow
     assert flow.stage(STAGE).state is StageState.RUNNING
     zone = ZoneInfo(runtime.settings.report_timezone)
     today = datetime.fromtimestamp(world.clock.now(), zone).date()
-    text = runtime._report_text(flow.stage(STAGE), today)
+    text = await runtime_report.report_text(runtime, flow.stage(STAGE), today)
     assert "Evidence no longer valid:" in text
     assert "card handbook-h is superseded; use paper-p" in text
 
@@ -254,5 +255,5 @@ async def test_a_superseded_card_blocks_new_sheets_and_a_corrected_round_card_do
         world, runtime, client, pending, model
     )
     _the_next_submission_is_blocked(world, runtime, other_round, model)  # 3
-    _the_running_stage_goes_on_and_the_report_says_so(world, runtime)  # 4
+    await _the_running_stage_goes_on_and_the_report_says_so(world, runtime)  # 4
     await _a_corrected_round_card_blocks(world, runtime, client, model)  # 5

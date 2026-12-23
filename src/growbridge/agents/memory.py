@@ -12,11 +12,14 @@ import copy
 import json
 import logging
 from collections.abc import Callable, Collection
+from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from growbridge.agents.memory_rounds import round_summaries
 from growbridge.agents.memory_sources import MemorySources
+from growbridge.archive.snapshot import in_thread
+from growbridge.observer import episodes
 from growbridge.observer.episodes import DAY, EPISODE_DAYS, Episode, patterns, project_episodes
 
 log = logging.getLogger(__name__)
@@ -29,19 +32,53 @@ UNAVAILABLE = {"error": "history unavailable"}
 SHRUNK_REPORT = ("label", "conclusion", "invalid", "held_out", "unavailable")
 
 
-def build_history(src: MemorySources, project_id: str, skip_rounds: Collection[str]) -> dict:
+@dataclass(frozen=True)
+class HistoryGaps:
+    """The data gaps of a history, read beforehand, and the moment the history is as of."""
+
+    now: float
+    gaps: tuple[Episode, ...] | None  # None: they could not be read
+
+
+async def read_history_gaps(src: MemorySources, project_id: str) -> HistoryGaps:
+    """The one long read of a history, in a thread, for ``build_history``. A failure is logged and
+    makes the history unavailable; it never stops the task."""
+    now = src.clock.now()
     try:
-        return trim(_history(src, project_id, skip_rounds))
+        store = src.workflow.store
+        windows = episodes.stage_windows(store, project_id, now)
+        wanted = episodes.gap_windows(store, windows, now - EPISODE_DAYS * DAY, now)
+        read = await in_thread(lambda stop: episodes.read_gaps(src.archive, wanted, stop))
+        return HistoryGaps(now, read)
+    except Exception:
+        log.exception("the data gaps of project %s could not be read", project_id)
+        return HistoryGaps(now, None)
+
+
+def build_history(
+    src: MemorySources,
+    project_id: str,
+    skip_rounds: Collection[str],
+    read: HistoryGaps | None = None,
+) -> dict:
+    """``read`` comes from ``read_history_gaps``. Without it the samples are read here, which
+    takes too long for the event loop of a running service: only a replay and tests do that."""
+    if read is not None and read.gaps is None:
+        return dict(UNAVAILABLE)
+    try:
+        return trim(_history(src, project_id, skip_rounds, read))
     except Exception:  # background only: the task goes on without it
         log.exception("the history of project %s could not be built", project_id)
         return dict(UNAVAILABLE)
 
 
-def _history(src: MemorySources, project_id: str, skip: Collection[str]) -> dict:
-    now = src.clock.now()
+def _history(
+    src: MemorySources, project_id: str, skip: Collection[str], read: HistoryGaps | None
+) -> dict:
+    now = src.clock.now() if read is None else read.now
     since = now - EPISODE_DAYS * DAY
-    store = src.workflow.store
-    found = project_episodes(store, src.archive, src.book, project_id, since, now, src.multi_user)
+    reads = (src.workflow.store, src.archive, src.book, project_id, since, now, src.multi_user)
+    found = project_episodes(*reads, gaps=None if read is None else read.gaps)
     newest = sorted(found, key=lambda e: e.start, reverse=True)[:MAX_EPISODES]
     return {
         "rounds": round_summaries(src, project_id, skip),

@@ -32,7 +32,7 @@
 
 | 包 | 负责什么 |
 | --- | --- |
-| [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
+| [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线；找数据缺口时只读取样本的时间。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
 | [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。 |
 | [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。 |
 | [`executor/`](../../../src/growbridge/executor) | `ExecutorEngine`：按已批准的运行单逐拍执行的确定性程序。规则求值在 `rules.py`，时钟是否可信和连接中断的处理在 `outage.py`。 |
@@ -62,12 +62,13 @@
 | [`runtime_access.py`](../../../src/growbridge/runtime_access.py) | 多用户规则：温室锁和访问检查，只在 `multi_user` 打开时构造。 |
 | [`runtime_alerts.py`](../../../src/growbridge/runtime_alerts.py)、[`runtime_waiting.py`](../../../src/growbridge/runtime_waiting.py) | 运行时针对阶段和研究任务发出的告警：阶段在等人处理，任务超过了期限。 |
 | [`runtime_auto.py`](../../../src/growbridge/runtime_auto.py) | 每拍调用的 `auto_step`：`AutoResume` 在稳定一段时间后自行结束暂停，它还驱动自动浇水和边缘端关泵的记录。 |
-| [`runtime_background.py`](../../../src/growbridge/runtime_background.py) | `Background`：要等远程服务的每拍步骤作为后台任务运行，同名的任务同一时间最多一个。 |
+| [`runtime_background.py`](../../../src/growbridge/runtime_background.py) | `Background`：要等远程服务或长时间读取的每拍步骤作为后台任务运行，同名的任务同一时间最多一个。`hold` 让失败的任务隔一段时间才再启动。 |
 | [`runtime_backup.py`](../../../src/growbridge/runtime_backup.py) | `Backups`：按计划对各个数据库做在线备份。 |
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
+| [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |
 | [`irrigation_run.py`](../../../src/growbridge/irrigation_run.py) | `run_planned_irrigation`：一次计划浇水最多开一次水泵，并留下记录。人点"开始浇水"和自动浇水都走这里。 |
 | [`auto_irrigation.py`](../../../src/growbridge/auto_irrigation.py) | `AutoIrrigation`：标为自动的计划浇水，在两个开关都打开时按时运行。 |
 | [`edge_pump_off.py`](../../../src/growbridge/edge_pump_off.py) | `EdgePumpOffs`：边缘端自己发出的关泵指令会在阶段记录里改动什么。 |
@@ -144,7 +145,7 @@ flowchart TD
 | [`workflow/access.py`](../../../src/growbridge/workflow/access.py)、[`workflow/naming.py`](../../../src/growbridge/workflow/naming.py) | `observer/alerts.py` 里的 `Alert`；`research/notes.py` 里的 `TEXT_LANGUAGE` | 访问规则决定操作员能看到哪些告警。名称在缺少所需语言时退回纯文本字段所用的语言。 |
 | [`observer/service.py`](../../../src/growbridge/observer/service.py) | `control/service.py` 里的 `ControlService`，`archive/store.py` 里的 `Archive` | `build_observer` 接收真实的控制服务和项目档案，把控制服务的读数交给观察者，把它的安全配置、灯所在的插座和项目档案交给观察者的各个监视器。 |
 | [`observer/frozen_watch.py`](../../../src/growbridge/observer/frozen_watch.py)、[`observer/light_watch.py`](../../../src/growbridge/observer/light_watch.py)、[`observer/stage_checks.py`](../../../src/growbridge/observer/stage_checks.py) | `archive/store.py` 里的 `Archive`；`stage_checks.py` 还导入 `archive/snapshot.py` 里的 `outside_window`，以及 `planning/` 里的 `manual_tasks` 和 `window.py` | 这些监视器直接操作项目档案：冻结时段和传感器历史、灯光历史、任务记录和测量。阶段检查复用规划包的任务时间表和数据时间窗。 |
-| [`observer/episodes.py`](../../../src/growbridge/observer/episodes.py) | `workflow/store.py` 里的 `FINISHED_STATES` | 已结束阶段的片段在阶段结束时结束。 |
+| [`observer/episodes.py`](../../../src/growbridge/observer/episodes.py) | `workflow/store.py` 里的 `FINISHED_STATES`；`archive/` 里的 `readings.py` 和 `until_stopped` | 已结束阶段的片段在阶段结束时结束。数据缺口由样本的时间算出，在线程里读取，调用方不在了就停下。 |
 | [`executor/watchdog.py`](../../../src/growbridge/executor/watchdog.py) | `observer/alerts.py` 里的 `AlertHook` 和 `Severity` | 意外开泵的看门狗通过运行时设置的钩子发出告警，钩子和严重程度用观察者的类型标注。 |
 | [`planning/evidence_validity.py`](../../../src/growbridge/planning/evidence_validity.py) | `archive/store.py` 里的 `Archive`，以及 `archive/evidence_book.py`、`evidence_ledger.py` 和 `evidence_status.py` | 这个模块除了纯函数检查，还有几个包装函数，从项目档案里读出被引用的证据卡片、它们的状态和来源。 |
 | `planning/`（`evidence_validity.py`、`measurement_tasks.py`、`requirements.py`、`treatment.py`、`validate.py`） | `vocab/` 里的 `Catalog`，以及 `packaged_catalog` 和 `Variable` | 这些检查要在变量目录里查变量。 |

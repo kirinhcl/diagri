@@ -1,9 +1,11 @@
-"""Read archived samples, of one experiment or all, in time buckets, counting the flagged ones."""
+"""Read archived samples, of one experiment or all, in time buckets, counting the flagged ones; or
+only the times of those that count toward coverage."""
 
 from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Iterator
 
 from growbridge.archive.db import Database
 from growbridge.archive.snapshot import in_thread
@@ -30,6 +32,15 @@ ORDER BY s.at
 """
 _PICKED = _BUCKETS.format(where="experiment_id = ? AND")
 _RECENT = _BUCKETS.format(where="")  # every sample, in a stage or not (index samples_by_time)
+
+# The samples ``observer.metrics._counts`` accepts, by time only: no body leaves SQLite.
+_COUNTABLE = """
+SELECT at FROM samples WHERE experiment_id = ? AND at >= ? AND at < ?
+AND json_extract(body, '$.clock_synced') = 1
+AND COALESCE(json_extract(body, '$.quality'), 'ok') = 'ok'
+AND COALESCE(json_extract(body, '$.source'), 'planned') = 'planned'
+ORDER BY at
+"""
 
 
 def bucketed_samples(
@@ -64,6 +75,15 @@ async def bucketed_samples_in_thread(
             return bucketed_samples(view.db, experiment_id, start, end, points)
 
     return await in_thread(read)
+
+
+def countable_times(db: Database, experiment_id: str, start: float, end: float) -> Iterator[float]:
+    """When each sample of ``[start, end)`` that counts toward coverage was taken, oldest first:
+    planned, stamped by a synchronised clock and "ok" (a field the body lacks has the model's
+    default). Only on the view ``Archive.at_one_time`` gives: nothing locks the connection between
+    two rows."""
+    for row in db.execute(_COUNTABLE, (experiment_id, start, end)):
+        yield row["at"]
 
 
 def _result(samples: list[dict], window: dict, total: int, flagged_total: int) -> dict:
