@@ -2,5 +2,5 @@
 
 - The planning model is no longer offered a new stage while a round waits for the operator's choice
   after a stop or a withdrawn approval. Until now it could draft one, and the run sheet was refused.
-- When a stopped stage is redone, the planning model is told the name of that stage. Until now it was
-  given the name of the protocol's next stage, or none.
+- Once a stage of a round has been stopped, the planning model is no longer given a protocol stage name
+  for the round's next run sheet. Until now the name could be that of the wrong stage.

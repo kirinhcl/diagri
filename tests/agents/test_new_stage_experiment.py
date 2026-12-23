@@ -8,6 +8,7 @@ import pytest
 from dispatch_env import Env
 
 from growbridge.agents.context import project_context
+from growbridge.agents.roles import PLANNER
 from growbridge.archive.db import Database
 from growbridge.ports import Denied, StageEvent, StageEventKind
 from growbridge.sim.clock import FakeClock
@@ -263,3 +264,60 @@ async def test_a_new_stage_is_offered_again_once_the_operator_has_chosen(env):
     await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
 
     assert _offer_as_submitted(env) == "offered"
+
+
+def _file_offered(env) -> str:
+    """File a new stage under the offered ids, which nothing has yet; its stage id."""
+    offer = _new_stage(env)
+    store = env.workflow.store
+    assert store.find_stage(offer["stage_id"]) is None
+    assert store.run_sheet_digest(offer["run_sheet_id"], offer["run_sheet_version"]) is None
+    assert _offer_as_submitted(env) == "offered"
+    return offer["stage_id"]
+
+
+@pytest.mark.parametrize("stages", [("vegetative",), ()])
+async def test_the_ids_offered_for_a_redone_stage_are_new_each_time(env, stages):
+    env.protocol = make_protocol(id="protocol-redone", project_id=env.project_id, stages=stages)
+    env.workflow.save_protocol(env.protocol, env.operator)
+    env.round_id = env.workflow.create_round(env.project_id, env.protocol.id, env.operator)
+
+    for _ in range(3):
+        await env.workflow.stop_stage(_file_offered(env), env.operator)
+        await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
+
+    _file_offered(env)
+
+
+# --- the name of the offered stage -------------------------------------------------------------
+
+
+def test_stages_filed_ahead_are_named_in_the_protocols_order(env):
+    names = []
+    for _ in env.protocol.stages:
+        names.append(_new_stage(env)["stage_name"])
+        _file_offered(env)
+
+    assert names == ["vegetative", "flowering", "ripening"]
+
+
+async def test_the_stage_after_an_ended_one_is_named(env):
+    await _ended(env)
+
+    assert _new_stage(env)["stage_name"] == "flowering"
+
+
+@pytest.mark.parametrize("choice", ["redo", "next"])
+async def test_no_name_is_given_once_a_stage_of_the_round_has_stopped(env, choice):
+    """The records do not say which protocol stage a run sheet filed after a stop stands for."""
+    await _run(env)
+    await _stop_then(env, choice)
+    assert _new_stage(env)["stage_name"] is None
+
+    _file_offered(env)
+
+    assert _new_stage(env)["stage_name"] is None
+
+
+def test_the_models_are_told_what_a_missing_name_means():
+    assert '"new_stage" whose "stage_name" is null' in " ".join(PLANNER.system.split())
