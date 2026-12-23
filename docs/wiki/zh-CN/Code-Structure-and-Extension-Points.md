@@ -195,7 +195,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 新增计算后端
 
 - **文件。** 契约在 [`compute/backend.py`](../../../src/growbridge/compute/backend.py)。新的适配器放在 [`compute/firecrest.py`](../../../src/growbridge/compute/firecrest.py) 旁边。
-- **契约。** `ComputeBackend` 协议：`submit`、`find_by_name`、`status`、`fetch`、`cleanup`、`cancel` 和 `balance`。`submit` 收到的作业名是 `gb-<attempt_id>`，`find_by_name` 必须能凭这个名字把作业找回来。这样回执丢失时可以对账，而不是重新提交。作业肯定没被接受时抛 `SubmitRejected`，结果不确定时抛 `BackendError`。
+- **契约。** `ComputeBackend` 协议：`submit`、`find_by_name`、`status`、`fetch`、`cleanup_by_name`、`cancel` 和 `balance`。`submit` 收到的作业名是 `gb-<attempt_id>`，`find_by_name` 必须能凭这个名字把作业找回来。这样回执丢失时可以对账，而不是重新提交。`fetch` 和 `cleanup_by_name` 收到的也是作业名，不是作业编号：作业不再被列出时它们也必须能用，清理时发现已经没有东西可删也算成功。`status` 收到作业编号；列表读到了、但里面没有这个作业时，必须抛 `JobNotListed`，换成别的错误，这次尝试就会显示为调用失败（`backend_error`），而不是作业不在列表里（`outcome_unknown`）。作业肯定没被接受时抛 `SubmitRejected`，结果不确定时抛 `BackendError`。
 - **装配。** `build_runtime` 有 `compute_backend`、`compute_templates` 和 `compute_members` 三个参数。只有计算服务配置齐全时，`serve` 才通过 [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) 里的 `compute_options` 传入它们，并装上输入检查，对模型指定的每个输入做范围检查。新增后端就在那里选择。
 - **测试。** [`tests/compute/`](../../../tests/compute) 用 `FakeBackend` 驱动 `ComputeService`。适配器自身的拒绝逻辑，照 [`tests/compute/test_compute_firecrest.py`](../../../tests/compute/test_compute_firecrest.py) 的方式测。
 

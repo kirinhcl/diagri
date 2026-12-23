@@ -9,6 +9,7 @@ from typing import Any
 from growbridge.compute.backend import (
     BackendError,
     BackendUnavailable,
+    JobNotListed,
     JobTemplate,
     OutputTooLarge,
     RemoteJob,
@@ -23,7 +24,6 @@ class FakeBackend:
         self.jobs: dict[str, RemoteJob] = {}
         self.submit_calls: list[str] = []
         self.submit_inputs: list[dict[str, str]] = []
-        self.cleaned: list[str] = []
         self.cleaned_names: list[str] = []
         self.fail_cleanup = False
         self.fetch_limits: list[int] = []  # the max_bytes each fetch was given
@@ -108,10 +108,10 @@ class FakeBackend:
         if snapshot is not None:
             return snapshot
         if job_id not in self.jobs:
-            raise BackendError(f"unknown job {job_id}")
+            raise JobNotListed(f"unknown job {job_id}")
         return self.jobs[job_id]
 
-    async def fetch(self, job_id: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
+    async def fetch(self, job_name: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
         self.fetch_limits.append(max_bytes)
         total = sum(len(content) for content in self.artifacts.values())
         if total > max_bytes:
@@ -128,9 +128,6 @@ class FakeBackend:
             real = hashlib.sha256(content).hexdigest()
             sums[name] = WRONG_CHECKSUM if self.wrong_checksums else real
         return sums
-
-    async def cleanup(self, job_id: str) -> None:
-        self.cleaned.append(job_id)
 
     async def cleanup_by_name(self, job_name: str) -> None:
         if self.fail_cleanup:

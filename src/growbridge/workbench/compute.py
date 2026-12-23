@@ -79,7 +79,8 @@ def add_compute_routes(
 
     @router.post("/compute/attempts/{attempt_id}/settle")
     async def settle(attempt_id: PathId, body: SettleIn, actor: Fresh):
-        """End an attempt nobody can recover, charged as unknown (see ``settle_attempt``)."""
+        """End an attempt nobody can recover, charged as unknown, and delete its directory on the
+        cluster; on a finished one that left something there, only clean up again."""
         admin_only(access, actor)
         attempt = await compute.settle_attempt(attempt_id, actor.id, body.reason)
         return {

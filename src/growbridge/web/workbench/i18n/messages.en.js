@@ -430,7 +430,10 @@ export default {
     "You can wait a little longer, or settle it if you are sure nothing will come back.",
   "msg.compute_stuck.not_refreshed": "This computation has not been refreshed for {age_seconds}.",
   "msg.compute_stuck.not_refreshed.action":
-    "Check the cluster scheduler; if the job is no longer there, settle it.",
+    "Check the job on the cluster. If it is gone, take the results you need from its directory first, then settle it.",
+  "msg.compute_stuck.not_fetched": "The computation finished, but its results have not been fetched for {age_seconds}.",
+  "msg.compute_stuck.not_fetched.action":
+    "Large files may still be on their way. Otherwise have the researcher fetch them again by the attempt's id, or settle it if they are not needed.",
   "msg.compute_stuck.error": "This computation hit an error (the specific error is on the next line).",
   "msg.compute_error.submit_rejected": "The cluster refused the submission.",
   "msg.compute_error.submit_rejected.action": "Check the job settings, then try again.",
@@ -444,12 +447,14 @@ export default {
   "msg.compute_error.cancelled_no_job": "Cancelled; the cluster has no such job.",
   "msg.compute_error.cancel_unknown": "Cancelling was requested, but the job's state on the cluster is not known.",
   "msg.compute_error.cancel_unknown.action": "Look again in a while.",
-  "msg.compute_error.outcome_unknown": "The outcome is not known, so the whole reservation was charged.",
-  "msg.compute_error.outcome_unknown.action": "If you need the real usage, look at the job on the cluster.",
+  "msg.compute_error.outcome_unknown":
+    "The cluster's job list does not show this job. It may have run, or still be running; the quota stays reserved and all its files on the cluster are kept.",
+  "msg.compute_error.outcome_unknown.action":
+    "Find out on the cluster what became of the job and take the results you need, then settle it; settling deletes its directory on the cluster.",
   "msg.compute_error.cancel_failed": "Cancelling the job on the cluster failed.",
-  "msg.compute_error.cancel_failed.action": "Ask an administrator to deal with it.",
+  "msg.compute_error.cancel_failed.action": "Clean it up again.",
   "msg.compute_error.cleanup_failed": "Cleaning up on the cluster failed.",
-  "msg.compute_error.cleanup_failed.action": "Ask an administrator to deal with it.",
+  "msg.compute_error.cleanup_failed.action": "Clean it up again.",
   "msg.compute_error.settled_by_operator": "An operator settled this attempt.",
   "msg.compute_error.output_limit": "The outputs go over the limit ({bytes} against {limit}).",
   "msg.compute_error.output_limit.action": "Settle it; it is charged as unknown use.",

@@ -241,6 +241,7 @@ _register(
 )
 _register(
     "state",
+    ("attempt_unresolved", ("attempt_id",)),
     ("attempt_already_final", ("attempt_id", "phase")),
     ("attempt_settled_by_operator", ("attempt_id",)),
     ("attempt_not_cancellable", ("attempt_id", "phase")),

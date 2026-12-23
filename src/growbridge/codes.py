@@ -215,6 +215,7 @@ CODES: dict[str, dict[str, Code]] = {
     "compute_stuck": {
         "reconcile_wait": Code(("age_seconds",)),
         "not_refreshed": Code(("age_seconds",)),
+        "not_fetched": Code(("age_seconds",)),
         "error": Code(action=False),
     },
     "chat_end": {

@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from growbridge.compute.backend import JobTemplate, ParamSpec
-from growbridge.compute.service import MAX_TEXT_CHARS, validate_params
+from growbridge.compute.params import MAX_TEXT_CHARS, validate_params
 from growbridge.ports import Denied
 
 
