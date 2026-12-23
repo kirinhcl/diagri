@@ -125,6 +125,37 @@
 | `result_changing` | 参数名的列表，每个都必须存在。重试时改了其中之一，就开始新的分析版本。 |
 | `max_retries` | 默认 2。 |
 
+### Slurm 请求不能超过 `max_cpu_hours`
+
+一次尝试按 `max_cpu_hours` 计账，所以作业可能用得更多的模板，在 `serve` 启动时就被拒绝，提交时还会再查一次（[`compute/slurm_request.py`](../../../src/growbridge/compute/slurm_request.py)）。检查的办法是把运行时限乘以 `#SBATCH` 行最多能要到的 CPU 数：
+
+- `#SBATCH` 行只有写在第一条命令之前、并且 `#` 前面什么都没有时才算；其他的 `#SBATCH` 行 `sbatch` 会跳过。同一个选项写了多次，以最后一次为准。
+- `sbatch` 还会从以 `#PBS` 或 `#BSUB` 开头的行读取选项，写在第一条命令之后也会读，并且会覆盖 `#SBATCH` 行。脚本里任何位置有这样的行，都会被拒绝。第一条命令之前有 `#SLURM` 行的脚本也会被拒绝，因为 `sbatch` 把它当作 `#SBATCH` 来读。如果注释要以这几个词开头，请在 `#` 后面加一个空格。
+- 脚本必须写 `--time`。Slurm 会把运行时限向上取整到分钟。
+- CPU 数由 `--nodes`（范围取最大值）、`--ntasks`、`--ntasks-per-node`、`--cpus-per-task` 和 `--gpus` 得出。一个都没写时是 1 个 CPU。没写 `--nodes` 时，`--gpus` 按每个 GPU 最多一个节点计算。用 GPU 的作业必须写 `--cpus-per-task`。`--gpus-per-task` 必须和 `--ntasks` 一起写，但不能和 `--gpus-per-node` 或 `--gres` 里的 GPU 一起写；这时请改用 `--ntasks-per-node`。
+- 光看脚本无法确定用量上限的选项会被拒绝，并指出选项名：`--array`、`--requeue`、`--exclusive`、`--reboot`、`--core-spec`、`--thread-spec`、`--nodelist`、`--nodefile`、`--spread-job`、`--mincpus`、`--cpus-per-gpu`、`--gpus-per-socket`、`--ntasks-per-gpu`、`--ntasks-per-core`、`--ntasks-per-socket`、`--tres-per-task`、`--hint`、`--extra-node-info`、`--sockets-per-node`、`--cores-per-socket`、`--threads-per-core`、`--distribution=arbitrary`、`--dependency=expand`、`--constraint` 或 `--prefer` 里的节点数，以及异构作业。检查不认识的选项和缩写的选项名也会被拒绝。
+- 影响用量的选项只接受下表里的写法。Slurm 还能读懂别的写法，但有些写法的实际含义比看上去要多（`--nodes=1-0` 表示没有上限），所以其他的值一律拒绝，拒绝信息会写明接受的写法。
+
+| 选项 | 接受的写法 |
+|---|---|
+| `--nodes` | 一个数，或从小到大的范围：`2`、`1-4`。 |
+| `--ntasks`、`--ntasks-per-node`（或 `--tasks-per-node`）、`--cpus-per-task` | 一个数：`4`。 |
+| `--gpus`、`--gpus-per-node`、`--gpus-per-task` | 一个数，或一种 GPU 型号加一个数：`4`、`a100:4`。 |
+| `--gres`（要 GPU 时） | `gpu:4` 或 `gpu:a100:4`，同一个值里不能再写别的。如果作业还要用 `--gres` 申请其他资源，GPU 请改用 `--gpus-per-node` 来写。 |
+| `--mem`、`--mem-per-cpu`、`--mem-per-gpu` | 一个数，后面可以带 `K`、`M`、`G` 或 `T`：`16G`。 |
+| `--time`、`--time-min` | 分钟数、`分:秒`、`时:分:秒`、`天-时`、`天-时:分` 或 `天-时:分:秒`。天数最多四位，其他各段最多五位。不能是 `0`，因为 `0` 表示不限时。 |
+
+表里的数都是大于 0 的整数，最多九位，不带正负号，不带上面没列出的单位，也不以 0 开头。只有时间的各段可以是 0，或以 0 开头。GPU 型号以字母开头，只能包含字母、数字和 `_`。
+
+只有集群才知道的情况不在检查之内，设 `max_cpu_hours` 时请留出余量：
+
+- GPU 用量：`max_cpu_hours` 只算 CPU 小时，DiAGRI 不把 GPU 换算成计费单位。
+- 整节点：有的分区不管脚本要多少，都按整个节点分配和计费。CSC 的文档说 Roihu 的 `medium` 和 `large` 就是这样；在这些分区上，请写明要节点的全部 CPU。分区还可能规定最少节点数，Slurm 可能把较小的作业提高到这个数。
+- 内存：内存要得多，可能按更多的 CPU 计费，也可能让 Slurm 增加 CPU。CPU 数还可能向上取整到整个核心。
+- 重跑：节点出故障后，或作业被更优先的作业抢占后，集群可能让它重新运行；写上 `#SBATCH --no-requeue` 可以避免这两种情况。
+- 超时：集群可能允许作业超过时限继续运行（Slurm 配置里的 `OverTimeLimit`）。
+- 脚本自己再提交的作业。
+
 ## `load` 做哪些检查
 
 每个需要读配置的命令都会调用 `load`。CLI 不捕获这些错误，命令会带着回溯信息退出。
