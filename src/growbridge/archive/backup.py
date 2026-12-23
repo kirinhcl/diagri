@@ -89,7 +89,8 @@ def backup(db: Database, target: Path, clock: Clock) -> float:
 
 
 def last_backup(db: Database) -> float | None:
-    """Time of the most recent successful backup, or None if there never was one."""
+    """Time of the most recent successful backup, or None if there never was one. It only reads,
+    except until its table exists: then it still takes the write lock to create it."""
     db.migrate(NAMESPACE, STEPS)
     row = db.one("SELECT MAX(at) AS at FROM backup_log")
     return None if row is None or row["at"] is None else float(row["at"])

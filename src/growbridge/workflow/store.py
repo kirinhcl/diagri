@@ -466,12 +466,13 @@ class WorkflowStore:
         )
         return None if row is None else self._stage_row(row)
 
-    def last_started_before(self, at: float) -> StageRow | None:
-        """The stage that had started last at the moment ``at``, whatever became of it since."""
+    def last_started_before(self, device_id: str, at: float) -> StageRow | None:
+        """The device's stage that had started last at the moment ``at``, whatever became of it
+        since."""
         row = self.db.one(
-            "SELECT * FROM wf_stages WHERE started_at <= ?"
+            "SELECT * FROM wf_stages WHERE device_id = ? AND started_at <= ?"
             " ORDER BY started_at DESC, rowid DESC LIMIT 1",
-            (at,),
+            (device_id, at),
         )
         return None if row is None else self._stage_row(row)
 

@@ -94,21 +94,40 @@ async def test_a_released_greenhouse_still_has_no_active_stage(world):
 
 async def test_the_stage_started_last_before_a_moment(world):
     store = world.svc.store
-    assert store.last_started_before(world.clock.now()) is None
     await world.running()
-    first = store.stage("stage-1").started_at
+    device, first = store.stage("stage-1").device_id, store.stage("stage-1").started_at
     await world.svc.abort_round(world.round_id, world.op)
     world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
     await world.pending("stage-2")  # designed, not started: never an answer
-    assert store.last_started_before(first + 1000).stage_id == "stage-1"
+    assert store.last_started_before(device, first + 1000).stage_id == "stage-1"
     second = first + 60
     store.update_stage(store.stage("stage-2"), state="running", started_at=second)
 
-    assert store.last_started_before(first - 0.001) is None
-    assert store.last_started_before(first).stage_id == "stage-1"
-    between = store.last_started_before(second - 0.001)
+    assert store.last_started_before(device, first - 0.001) is None
+    assert store.last_started_before(device, first).stage_id == "stage-1"
+    between = store.last_started_before(device, second - 0.001)
     assert (between.stage_id, between.state.value) == ("stage-1", "stopped")
-    assert store.last_started_before(second).stage_id == "stage-2"
+    assert store.last_started_before(device, second).stage_id == "stage-2"
+
+
+async def test_a_stage_of_another_device_never_started_last(world):
+    store = world.svc.store
+    await world.running()
+    stage = store.stage("stage-1")
+    assert store.last_started_before("another device", stage.started_at + 1) is None
+
+    await world.svc.abort_round(world.round_id, world.op)
+    world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
+    await world.pending("stage-2")
+    store.update_stage(
+        store.stage("stage-2"),
+        state="running",
+        device_id="another device",
+        started_at=stage.started_at + 60,
+    )
+
+    found = store.last_started_before(stage.device_id, stage.started_at + 100)
+    assert found.stage_id == "stage-1"
 
 
 # --- what a person can still do ----------------------------------------------------------------

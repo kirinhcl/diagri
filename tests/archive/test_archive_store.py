@@ -1,5 +1,6 @@
 import shutil
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -160,6 +161,24 @@ def test_ingest_does_not_wait_for_a_lock_and_stores_everything_afterwards(archiv
     assert archive.ingest(source, "d", context) == 3
     assert [s.id for s in archive.samples("exp-1")] == [f"d:{i}" for i in range(1, 6)]
     assert archive.cursor("d") == 5
+
+
+def test_a_thread_noting_snapshot_samples_keeps_no_reader_waiting(archive):
+    blocker = sqlite3.connect(archive.db.path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    thread = threading.Thread(target=archive.add_snapshot_samples, args=("snap-1", ["d:1", "d:2"]))
+    thread.start()
+    time.sleep(0.2)  # the thread waits for the lock now
+    started = time.monotonic()
+
+    assert archive.cursor("d") == 0
+
+    assert time.monotonic() - started < 2.0  # waiting for the lock takes 5 s
+    assert thread.is_alive()
+    blocker.close()
+    thread.join(20)
+    noted = archive.db.query("SELECT * FROM snapshot_records")
+    assert [tuple(row) for row in noted] == [("snap-1", "d:1"), ("snap-1", "d:2")]
 
 
 def test_a_crash_while_a_batch_is_written_leaves_none_of_it(archive, tmp_path, clock, monkeypatch):
