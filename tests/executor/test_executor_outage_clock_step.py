@@ -126,6 +126,35 @@ async def test_the_clock_steps_out_and_back_between_two_ticks(rig, monkeypatch):
     await assert_counts(rig)
 
 
+@pytest.mark.parametrize("corrected", ["during the outage", "after the outage", "by a new sync"])
+async def test_a_stage_first_seen_later_than_the_size_of_the_step(rig, monkeypatch, corrected):
+    """Its start time is no longer in the future when a tick first reads the stage, so only the
+    ticks that saw the step tell that it came from a wrong clock."""
+    step = 400
+    await rig.start(stages=TWO_STAGES)
+    await rig.tick()
+    with stage_unread(rig, monkeypatch):
+        rig.clock.jump(step)
+        await next_stage(rig)
+        rig.clock.advance(1)
+        rig.sim.connected = False
+        await failed_tick(rig)
+        if corrected == "during the outage":
+            rig.clock.jump(-step)
+        rig.clock.advance(200)
+        rig.sim.connected = True
+        await rig.refresh()
+        await failed_tick(rig)
+        if corrected == "after the outage":
+            rig.clock.jump(-step)
+    rig.clock.advance(500)
+    await rig.refresh()
+    if corrected == "by a new sync":
+        await sync_lost_and_back(rig, monkeypatch)
+
+    await assert_counts(rig)
+
+
 async def test_a_step_too_small_to_notice_does_not_make_the_outage_older(rig, monkeypatch):
     """The clock steps 4 s, a stage starts on it, and the link is back 2 s after that."""
     await rig.start(stages=TWO_STAGES)
