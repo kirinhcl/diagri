@@ -4,7 +4,8 @@ The step runs on the event loop beside the protection rules and the pump's switc
 waits for the archive's write lock: while another program holds it, the samples stay where they
 were received and the next tick tries again. Those rows and the archive's cursor are the only
 queue, so a stop or a crash meanwhile loses nothing and stores nothing twice. A lock that lasts
-raises a warning.
+raises a warning. Which device and stage a sample belongs to was stored with its row when it was
+received; the step only copies it.
 """
 
 import logging
@@ -14,7 +15,8 @@ from typing import Any
 
 from growbridge.archive.db import is_busy
 from growbridge.archive.source import SourceRewound
-from growbridge.ports import RawSample, StageRuntime
+from growbridge.ports import RawSample
+from growbridge.workflow.store import WorkflowStore
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,16 @@ MESSAGE = (
 )
 
 
+def stage_under_way(stages: WorkflowStore, device_id: str) -> tuple[str | None, str | None]:
+    """(experiment, stage) that a reading of the device received at this moment belongs to: from
+    the moment a stage's start is stored until its round is delivered or aborted. The bridge asks
+    for every reading, and stores the answer with it; no clock takes part."""
+    stage = stages.active()
+    if stage is None or stage.device_id != device_id:
+        return None, None
+    return stage.experiment_id, stage.stage_id
+
+
 class SampleIngest:
     """The step and what it remembers between ticks."""
 
@@ -39,11 +51,10 @@ class SampleIngest:
         """Archive what was received since the last tick, up to a limit. A lock on the archive
         ends the step without an error; any other failure is the tick's to report."""
         stored_any, locked = False, False
-        stage = runtime.workflow.active_stage()  # once, before the archive is read or written
         try:
             for _ in range(BATCHES_PER_TICK):
-                batch = runtime.source.read_after(runtime.archive.cursor(runtime._device), BATCH)
-                stored = self._store(runtime, batch, stage)
+                batch = runtime.source.read_after(runtime.archive.cursor(), BATCH)
+                stored = self._store(runtime, batch)
                 locked = stored is None
                 if locked:
                     break
@@ -62,18 +73,11 @@ class SampleIngest:
             self._locked(runtime)
 
     @staticmethod
-    def _store(runtime: Any, batch: Sequence[RawSample], stage: StageRuntime | None) -> int | None:
+    def _store(runtime: Any, batch: Sequence[RawSample]) -> int | None:
         """New records stored, or None while another program holds the archive's lock. What the
         batch needs from other databases is read by now, so no other lock is taken for that one."""
-
-        def context(received_at: float) -> tuple[str | None, str | None]:
-            """A sample belongs to the stage only if it arrived once the stage had started."""
-            if stage is None or stage.started_at is None or received_at < stage.started_at:
-                return None, None
-            return stage.experiment_id, stage.stage_id
-
         try:
-            return runtime.archive.ingest(ReadBatch(batch), runtime._device, context, BATCH)
+            return runtime.archive.ingest(ReadBatch(batch), runtime._device, BATCH)
         except sqlite3.OperationalError as error:
             if not is_busy(error):
                 raise

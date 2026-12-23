@@ -4,6 +4,8 @@ import time
 import pytest
 
 from growbridge.archive.source import LegacySampleSource, SourceRewound, protect_history
+from growbridge.ports import UNKNOWN_DEVICE
+from growbridge.reading_queue import RowOwner
 from growbridge.sim.clock import START
 from growbridge.store import Store
 
@@ -42,6 +44,26 @@ def test_legacy_source_reads_rows_after_cursor_in_order(store, clock):
     assert first[0].captured_at is None
     assert first[0].data == {"t": 3}
     assert source.read_after(3, 10) == []
+
+
+def test_each_row_comes_with_the_owner_stored_with_it(store, clock):
+    store.sample({"n": 1}, START, RowOwner("A", True, "exp-1", "veg"))
+    store.sample({"n": 2}, START, RowOwner("A", True))  # no stage was under way
+    store.sample({"n": 3}, START, RowOwner("B", False))  # the stage could not be read
+    insert(store, 0)  # a row from before owners were stored
+    insert(store, 0)
+    # left behind by an earlier row of that number: received at another time
+    store.db.execute("INSERT INTO sample_owners VALUES(5, ?, 'B', 1, 'exp-9', 'x')", (START - 1,))
+
+    rows = LegacySampleSource(store, clock).read_after(0, 10)
+
+    assert [(r.cursor, r.device_id, r.experiment_id, r.stage_id) for r in rows] == [
+        (1, "A", "exp-1", "veg"),
+        (2, "A", None, None),
+        (3, "B", None, None),
+        (4, UNKNOWN_DEVICE, None, None),
+        (5, UNKNOWN_DEVICE, None, None),
+    ]
 
 
 def test_rows_received_during_a_seen_unsynced_period_are_labelled_unsynced(store, clock):

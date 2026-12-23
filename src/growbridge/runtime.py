@@ -71,7 +71,7 @@ from growbridge.runtime_background import JOB_LIMITS, Background, within
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
-from growbridge.runtime_ingest import SampleIngest
+from growbridge.runtime_ingest import SampleIngest, stage_under_way
 from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
@@ -241,7 +241,7 @@ class Runtime:
     # --- life cycle ----------------------------------------------------------------------------
 
     async def start(self) -> None:
-        protect_history(self.bridge.store, lambda: self.archive.cursor(self._device), self.clock)
+        protect_history(self.bridge.store, self.archive.cursor, self.clock)
         self.runner.settle_interrupted()  # a run the last process left open cannot be running
         if self.backups.directory is None:
             message = "No backup_dir is configured: the databases are not being backed up"
@@ -572,6 +572,7 @@ def build_runtime(
         ),
         on_intervention=mirror,
     )
+    bridge.stage_now = lambda: stage_under_way(flow.store, settings.device)
     flow.idle_care = IdleCare(flow.store, control, settings.device, settings.local_idle())
     parts = build_access(settings, dbs["workflow"], clock, flow, control)
     storage = StorageGuard(data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage)

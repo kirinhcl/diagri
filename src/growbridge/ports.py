@@ -209,8 +209,14 @@ class Finding(Model):
     rules: tuple[str, ...] = ()
 
 
+UNKNOWN_DEVICE = "unknown"  # of a sample whose device was not stored with it
+
+
 class RawSample(Model):
     cursor: int  # position in the source; ingestion resumes after the last stored cursor
+    device_id: str = UNKNOWN_DEVICE
+    experiment_id: str | None = None  # of the stage under way when it was received
+    stage_id: str | None = None
     received_at: float
     captured_at: float | None = None
     mono: float | None = None

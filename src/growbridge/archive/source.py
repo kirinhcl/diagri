@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable, Sequence
 
 from growbridge.archive.clock import Clock
-from growbridge.ports import RawSample
+from growbridge.ports import UNKNOWN_DEVICE, RawSample
 from growbridge.store import Store
 
 
@@ -22,6 +22,9 @@ class SourceRewound(RuntimeError):
 
 class LegacySampleSource:
     """``SampleSource`` over ``Store.samples``; the cursor is the row's ``rowid``.
+
+    Each row comes with the device and the stage stored when it was received (``sample_owners``);
+    a row without them, as from before that table, has an unknown device and no stage.
 
     The legacy store only keeps the receive time, so ``captured_at`` stays empty (the archive
     then marks the time as a receive time). Rows are labelled unsynced when they were received
@@ -57,17 +60,23 @@ class LegacySampleSource:
         if top < cursor:
             raise SourceRewound(top, cursor)
         rows = self.store.db.execute(
-            "SELECT rowid, at, data FROM samples WHERE rowid > ? ORDER BY rowid LIMIT ?",
+            # the time too: an owner left behind for a row number that is used again is not its own
+            "SELECT s.rowid, s.at, s.data, o.device_id, o.experiment_id, o.stage_id"
+            " FROM samples s LEFT JOIN sample_owners o ON o.sample = s.rowid AND o.at = s.at"
+            " WHERE s.rowid > ? ORDER BY s.rowid LIMIT ?",
             (cursor, limit),
         ).fetchall()
         return [
             RawSample(
                 cursor=rowid,
+                device_id=UNKNOWN_DEVICE if device_id is None else device_id,
+                experiment_id=experiment_id,
+                stage_id=stage_id,
                 received_at=at,
                 clock_synced=self._synced_at(at),
                 data=json.loads(data),
             )
-            for rowid, at, data in rows
+            for rowid, at, data, device_id, experiment_id, stage_id in rows
         ]
 
 

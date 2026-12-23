@@ -21,7 +21,7 @@
 
 ## 3. 收到时记什么
 
-`Bridge.packet` 收到 `getDevSta` 时，在写读数的同一处、没有 `await`，先问归属，再把读数和归属放在**同一个事务**里写入。
+`Bridge.packet` 收到 `getDevSta` 时，先把应答交给等它的命令，随后在同一次调用里、没有 `await`，问一次归属，放进不可变的 `Reading.owner`，和读数一起排队。`Store` 把两者放在**同一个事务**里写入；晚写时也不再问。
 
 - **设备**：`bridge.settings.device`，即这条连接所用的设备号。
 - **阶段**：新属性 `Bridge.stage_now`，一个返回 `(experiment_id, stage_id)` 的函数，默认 `None`。`build_runtime` 建好工作流后接上，方式与 `may_open` 相同；连接在这之后才打开。
@@ -31,7 +31,7 @@
 
 一处细小差别：开始时间在交接写入权之前取，阶段在交接之后才生效。这中间收到的读数，现在归新阶段，以后归收到时仍有效的阶段（通常是没有）。
 
-**读不到阶段时**（函数抛错，或没有接上函数，如只开桥接模式）：读数和设备照写，阶段记为“未知”，不沿用上一次的值，也不在归档时补猜。异常不得传出 `packet`，因为后面还要把应答交给等待它的命令，关泵确认也靠它。连续读不到只在开始和恢复时各写一行日志。不加新告警：执行器同一秒也读这个阶段，读不到时已有 `tick_step` 告警。
+**读不到阶段时**（函数抛错，或没有接上函数，如只开桥接模式）：读数和设备照写，阶段记为“未知”，不沿用上一次的值，也不在归档时补猜。异常不得传出 `packet`，否则经 SSH 的会话会结束。连续读不到只在开始和恢复时各写一行日志。不加新告警：执行器同一秒也读这个阶段，读不到时已有 `tick_step` 告警。
 
 ## 4. 采集库的表
 
@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS sample_owners(
 - **迁移**：打开时 `CREATE TABLE IF NOT EXISTS`，不改旧行，不扫描，瞬间完成。
 - **旧行**：没有对应的归属行，设备和阶段都是未知。换回旧程序期间写的行也一样。
 - **读取**：`LEFT JOIN`，要求行号**和** `at` 都相同。行号万一被重用，对不上的归属作废，算未知。
-- **写入**：`Store.sample(data, at, owner=None)`。两次插入用 `with self.db:`，任何一句失败就一起回滚，不留下打开的事务。归属用 `INSERT OR REPLACE`，盖掉行号相同的残留。`owner=None` 时不写归属。
+- **写入**：`Store.sample(data, at, owner=None)`。读数先排队，`save_waiting` 在一个 `_transaction`（`BEGIN IMMEDIATE`）里写一批：插入读数，用得到的行号插入归属。任何一句失败就一起回滚，读数继续等，下一次两者一起写入。`owner=None` 时不写归属。
+- **归属不会卡住队列**：归属用 `INSERT OR REPLACE`，盖掉行号相同的残留，所以没有主键冲突；`RowOwner` 在建立时就检查类型和文字编码，数据库会拒绝的归属根本建不出来，也就进不了队列。
 - **清理**：`prune` 删完样本后，在同一个事务里删掉行号小于最小样本行号的归属行；`samples` 为空时全删。查询走主键，不扫全表。
 
 **谁读写这个文件。** 只有运行服务的那台机器（服务器）上的 DiAGRI 进程：`Store`、归档步骤和 `/history` 接口。复制数据目录的工具会复制它，但不解释内容。树莓派上的 `remote_ble.py` 不打开它，也不导入 `Store`。所以**只需部署服务器，不动树莓派**。
@@ -106,13 +107,14 @@ CREATE TABLE IF NOT EXISTS sample_owners(
 
 ## 7. 对“采集库被锁会丢读数”（T-0255）的影响
 
-**略微容易。** 归属在写库之前就取好，是一个不可变的值，以后无论怎样补写，把它和读数、收到时间一起带着即可，不需要事后推断。约束有一条：补写必须用收到时的归属，不能在写入时重新问。本设计不解决该问题：采集库被锁时，那条读数仍会丢，与现在相同。
+T-0255 已先合并（PR #193）：写不进的读数在内存里按次序等。归属随读数一起等，补写时用收到时的归属，不重新问。所以等待期间换阶段、时钟回拨或停机后换设备，都不影响归属。以后把等待的读数落盘时，备用文件也要带上归属。
 
 ## 8. 要改的文件（开发的认领）
 
 源码：
 
-- `src/growbridge/store.py`（新表、`RowOwner`、`sample`、`prune`）
+- `src/growbridge/reading_queue.py`（`RowOwner`、`Reading.owner`）
+- `src/growbridge/store.py`（新表、`sample`、写一批的事务、`prune`）
 - `src/growbridge/service.py`（`Bridge.stage_now` 和 `packet`）
 - `src/growbridge/ports.py`（`RawSample`）
 - `src/growbridge/archive/source.py`
@@ -142,7 +144,7 @@ CREATE TABLE IF NOT EXISTS sample_owners(
 `tests/test_sample_owner.py`：
 
 1. 打开有旧行的旧库：表建好，旧行和行号不变；再打开一次也不出错。
-2. 读数和归属一起写入。第二句失败时两者都没有，连接不在事务里，下一条能写。
+2. 读数和归属一起写入。任何一句失败时两者都没有，连接不在事务里，读数继续等，下一次两者一起写入。
 3. 旧程序的 `INSERT INTO samples VALUES(?,?)` 在新库上仍成功，该行归属未知。
 4. `prune` 一起删归属，未归档的行和归属都留下；表清空后重用的行号不会得到旧归属。
 5. `stage_now` 抛错或没有接上：读数照存，`stage_known` 为 0，等待这条应答的 `request` 照常得到结果。
@@ -177,7 +179,7 @@ CREATE TABLE IF NOT EXISTS sample_owners(
 ## 11. 不做
 
 - 不改存档里已经归错或没有归属的旧样本。
-- 不处理采集库被锁时丢读数（T-0255）。
+- 不改等待中的读数在崩溃时会丢这一点（T-0255 的后续）。
 - 不改备份范围，`growbridge.sqlite3` 仍不在备份里。因此，用备份恢复了存档、采集表却是空的，会报 `source_rewound`，新行要等行号超过进度才归档。同一设备现在就是这样；改动后，同时换了设备也会这样。
 
 ## 12. 决定

@@ -7,6 +7,7 @@ clock may be set back. The queue touches no file; ``Store`` writes it and says h
 import logging
 import time
 from collections import deque
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
 from typing import NamedTuple
@@ -17,9 +18,32 @@ MAX_WAITING = 50_000  # about 75 MB; at one reading a second, 14 hours
 PRIMARY_CODE = 0xFF  # the low byte of SQLite's extended result codes
 
 
+@dataclass(frozen=True)
+class RowOwner:
+    """The device a reading came from, and the stage under way when it was received. One that the
+    database would refuse cannot be made: it would hold up every reading behind it."""
+
+    device_id: str
+    stage_known: bool  # False: the stage could not be read then; True without one: there was none
+    experiment_id: str | None = None
+    stage_id: str | None = None
+
+    def __post_init__(self) -> None:
+        names = (self.experiment_id, self.stage_id)
+        if not isinstance(self.stage_known, bool):
+            raise TypeError("stage_known must be a bool")
+        for value in (self.device_id, *(name for name in names if name is not None)):
+            if not isinstance(value, str):
+                raise TypeError(f"an owner is named by text, not {type(value).__name__}")
+            value.encode()  # raises for what SQLite cannot store
+        if not self.stage_known and names != (None, None):
+            raise ValueError("an unknown stage has no name")
+
+
 class Reading(NamedTuple):
     at: float  # when it was received, however long it waits
     data: str  # JSON, made when it was received
+    owner: RowOwner | None = None  # as it was when received; never asked for again
 
 
 class ReadingQueue:

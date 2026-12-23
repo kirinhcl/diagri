@@ -22,20 +22,48 @@ from growbridge.archive.store import STEPS, Archive
 from growbridge.sim.clock import START
 
 
-def context(received_at):
-    return ("exp-1", "veg")
+def cursors(archive) -> dict[str, int]:
+    rows = archive.db.query("SELECT device_id, cursor FROM ingest_cursor")
+    return {row["device_id"]: row["cursor"] for row in rows}
 
 
-def test_ingest_attributes_each_sample_by_its_own_received_time(archive):
-    source = ListSource([raw(1, START), raw(2, START + 100)])
+def test_ingest_gives_each_sample_to_the_device_and_stage_of_its_own_row(archive):
+    """One batch, from three devices; the clock was set back in between."""
+    source = ListSource(
+        [
+            raw(1, START, "a", "exp-1", "veg"),
+            raw(2, START + 100, "b", "exp-2", "bloom"),
+            raw(3, START - 50, "a", None, None),
+            raw(4, START - 40, "unknown", None, None),
+            raw(5, START - 30, "a", "exp-1", "veg"),
+        ]
+    )
 
-    def by_time(received_at):
-        return ("exp-1", "a") if received_at < START + 50 else ("exp-2", "b")
+    assert archive.ingest(source, "a") == 5
 
-    archive.ingest(source, "d", by_time)
+    rows = archive.db.query("SELECT id, body FROM samples ORDER BY rowid")
+    records = [SampleRecord.model_validate_json(row["body"]) for row in rows]
+    assert [(r.id, r.device_id, r.experiment_id, r.stage_id) for r in records] == [
+        ("a:1", "a", "exp-1", "veg"),
+        ("b:2", "b", "exp-2", "bloom"),
+        ("a:3", "a", None, None),
+        ("unknown:4", "unknown", None, None),
+        ("a:5", "a", "exp-1", "veg"),
+    ]
+    assert archive.ingest(source, "b") == 0
 
-    assert [(s.id, s.stage_id) for s in archive.samples("exp-1")] == [("d:1", "a")]
-    assert [(s.id, s.stage_id) for s in archive.samples("exp-2")] == [("d:2", "b")]
+
+def test_progress_is_the_furthest_of_all_devices_and_noted_for_each_in_use(archive):
+    """Before, each device had a progress of its own, and read the other's rows as its own."""
+    archive.db.execute("INSERT INTO ingest_cursor VALUES('a', 2), ('b', 4), ('old', 1)")
+    source = ListSource([raw(i, START + i, "b" if i < 6 else "c") for i in range(1, 7)])
+    assert archive.cursor() == 4
+
+    assert archive.ingest(source, "a") == 2
+
+    assert [s.id for s in archive.samples("exp-1")] == ["b:5", "c:6"]
+    assert cursors(archive) == {"a": 6, "b": 6, "c": 6, "old": 1}
+    assert archive.cursor() == 6
 
 
 def sample(id="d:1", at=START, **fields):
@@ -97,39 +125,39 @@ def snapshot(id="snap-1"):
     )
 
 
-def test_ingest_stores_records_with_stable_ids_and_context(archive):
+def test_ingest_stores_records_with_stable_ids(archive):
     source = ListSource([raw(1, START), raw(2, START + 10)])
 
-    assert archive.ingest(source, "d", context) == 2
+    assert archive.ingest(source, "d") == 2
 
     stored = archive.samples("exp-1")
     assert [s.id for s in stored] == ["d:1", "d:2"]
     assert stored[0].stage_id == "veg"
-    assert archive.cursor("d") == 2
+    assert archive.cursor() == 2
 
 
 def test_ingest_resumes_after_restart_without_loss_or_duplicates(db, tmp_path, clock):
     source = ListSource([raw(i, START + i) for i in range(1, 6)])
     first = Archive(db, tmp_path / "a", clock)
-    assert first.ingest(source, "d", context, limit=3) == 3
+    assert first.ingest(source, "d", limit=3) == 3
 
     restarted = Archive(db, tmp_path / "a", clock)
-    assert restarted.cursor("d") == 3
-    assert restarted.ingest(source, "d", context, limit=3) == 2
+    assert restarted.cursor() == 3
+    assert restarted.ingest(source, "d", limit=3) == 2
 
     assert [s.id for s in restarted.samples("exp-1")] == [f"d:{i}" for i in range(1, 6)]
-    assert restarted.ingest(source, "d", context) == 0
+    assert restarted.ingest(source, "d") == 0
 
 
 def test_ingest_replay_of_stored_records_is_deduplicated(archive):
     source = ListSource([raw(1, START), raw(2, START + 1)])
-    archive.ingest(source, "d", context)
+    archive.ingest(source, "d")
     archive.db.execute("UPDATE ingest_cursor SET cursor = 0")  # progress record lost
 
-    assert archive.ingest(source, "d", context) == 0
+    assert archive.ingest(source, "d") == 0
 
     assert len(archive.samples("exp-1")) == 2
-    assert archive.cursor("d") == 2
+    assert archive.cursor() == 2
 
 
 def test_ingest_failure_keeps_records_and_cursor_together(archive):
@@ -137,30 +165,30 @@ def test_ingest_failure_keeps_records_and_cursor_together(archive):
     source = ListSource([raw(1, START), raw(2, START + 1)])
 
     with pytest.raises(ValueError):
-        archive.ingest(source, "d", context)
+        archive.ingest(source, "d")
 
-    assert archive.cursor("d") == 0
+    assert archive.cursor() == 0
     assert [s.id for s in archive.samples("exp-1")] == ["d:2"]
 
 
 def test_ingest_does_not_wait_for_a_lock_and_stores_everything_afterwards(archive):
     source = ListSource([raw(i, START + i) for i in range(1, 6)])
-    archive.ingest(source, "d", context, limit=2)
+    archive.ingest(source, "d", limit=2)
     blocker = sqlite3.connect(archive.db.path, isolation_level=None)
     blocker.execute("BEGIN IMMEDIATE")
     started = time.monotonic()
 
     with pytest.raises(sqlite3.OperationalError) as caught:
-        archive.ingest(source, "d", context)
+        archive.ingest(source, "d")
 
     assert time.monotonic() - started < 2.0  # waiting for the lock takes 5 s
     assert is_busy(caught.value)
-    assert archive.cursor("d") == 2
+    assert archive.cursor() == 2
     assert [s.id for s in archive.samples("exp-1")] == ["d:1", "d:2"]
     blocker.close()
-    assert archive.ingest(source, "d", context) == 3
+    assert archive.ingest(source, "d") == 3
     assert [s.id for s in archive.samples("exp-1")] == [f"d:{i}" for i in range(1, 6)]
-    assert archive.cursor("d") == 5
+    assert archive.cursor() == 5
 
 
 def test_a_thread_noting_snapshot_samples_keeps_no_reader_waiting(archive):
@@ -171,7 +199,7 @@ def test_a_thread_noting_snapshot_samples_keeps_no_reader_waiting(archive):
     time.sleep(0.2)  # the thread waits for the lock now
     started = time.monotonic()
 
-    assert archive.cursor("d") == 0
+    assert archive.cursor() == 0
 
     assert time.monotonic() - started < 2.0  # waiting for the lock takes 5 s
     assert thread.is_alive()
@@ -184,7 +212,7 @@ def test_a_thread_noting_snapshot_samples_keeps_no_reader_waiting(archive):
 def test_a_crash_while_a_batch_is_written_leaves_none_of_it(archive, tmp_path, clock, monkeypatch):
     """The files as a crash would leave them, copied before the batch is committed."""
     source = ListSource([raw(i, START + i) for i in range(1, 6)])
-    archive.ingest(source, "d", context, limit=2)
+    archive.ingest(source, "d", limit=2)
     crashed = tmp_path / "crashed.db"
 
     def copy_the_files():
@@ -192,14 +220,14 @@ def test_a_crash_while_a_batch_is_written_leaves_none_of_it(archive, tmp_path, c
             shutil.copy(archive.db.path + suffix, str(crashed) + suffix)
 
     monkeypatch.setattr(archive, "_touch", copy_the_files)
-    archive.ingest(source, "d", context)
+    archive.ingest(source, "d")
 
     db = Database(crashed)
     try:
         restarted = Archive(db, tmp_path / "b", clock)
-        assert restarted.cursor("d") == 2
+        assert restarted.cursor() == 2
         assert [s.id for s in restarted.samples("exp-1")] == ["d:1", "d:2"]
-        assert restarted.ingest(source, "d", context) == 3
+        assert restarted.ingest(source, "d") == 3
         assert [s.id for s in restarted.samples("exp-1")] == [f"d:{i}" for i in range(1, 6)]
     finally:
         db.close()

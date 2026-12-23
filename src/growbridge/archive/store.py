@@ -6,7 +6,7 @@ a record that other results depend on is flagged ("依赖失效") rather than ch
 
 import copy
 import json
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -188,54 +188,50 @@ class Archive:
             self._insert_once("samples", record.id, record, extra)
             self._touch()
 
-    def cursor(self, device_id: str) -> int:
-        row = self.db.one("SELECT cursor FROM ingest_cursor WHERE device_id = ?", (device_id,))
-        return int(row["cursor"]) if row else 0
+    def cursor(self) -> int:
+        """The last row of the source that is archived, whichever device it came from. The table
+        has a line for each device; each was archived without a gap up to its own."""
+        row = self.db.one("SELECT MAX(cursor) AS top FROM ingest_cursor")
+        return 0 if row is None or row["top"] is None else int(row["top"])
 
-    def ingest(
-        self,
-        source: SampleSource,
-        device_id: str,
-        context: Callable[[float], tuple[str | None, str | None]],
-        limit: int = 500,
-    ) -> int:
+    def ingest(self, source: SampleSource, device_id: str, limit: int = 500) -> int:
         """Store the next batch and its progress in one transaction; returns new records.
 
-        ``context(received_at)`` names the experiment and stage a sample belongs to; it is asked
-        for every sample, so a backlog is attributed by when its rows arrived, not by now.
+        Every sample goes to the device and the stage its own row names; nothing is worked out
+        here. ``device_id`` is the device in use: its progress is noted, like that of each device
+        in the batch, so that a program that asks for one device's progress goes on from here.
         While another connection holds the write lock it raises at once (``is_busy``) and stores
         nothing: the rows stay in the source, and the next call takes them from the cursor.
         """
-        batch = list(source.read_after(self.cursor(device_id), limit))
+        batch = list(source.read_after(self.cursor(), limit))
         if not batch:
             return 0
-        records = []
-        for item in batch:
-            experiment_id, stage_id = context(item.received_at)
-            records.append(
-                SampleRecord(
-                    id=f"{device_id}:{item.cursor}",
-                    experiment_id=experiment_id,
-                    stage_id=stage_id,
-                    device_id=device_id,
-                    captured_at=item.captured_at,
-                    received_at=item.received_at,
-                    clock_synced=item.clock_synced,
-                    source=item.source,
-                    data=item.data,
-                )
+        records = [
+            SampleRecord(
+                id=f"{item.device_id}:{item.cursor}",
+                experiment_id=item.experiment_id,
+                stage_id=item.stage_id,
+                device_id=item.device_id,
+                captured_at=item.captured_at,
+                received_at=item.received_at,
+                clock_synced=item.clock_synced,
+                source=item.source,
+                data=item.data,
             )
+            for item in batch
+        ]
         stored = 0
         with self.db.transaction(wait=False):
             for record in records:
                 extra = {"experiment_id": record.experiment_id, "at": _sample_time(record)}
                 stored += self._insert_once("samples", record.id, record, extra)
             top = max(item.cursor for item in batch)
-            self.db.execute(
-                "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
-                " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
-                (device_id, top),
-            )
+            for device in sorted({device_id, *(item.device_id for item in batch)}):
+                self.db.execute(
+                    "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
+                    " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
+                    (device, top),
+                )
             if stored:
                 self._touch()
         return stored
