@@ -43,6 +43,8 @@ class StorageGuard:
     def allows(self, kind: str) -> bool:
         if kind not in KNOWN_KINDS:
             raise ValueError(f"unknown storage use {kind!r}")
+        if kind in ALWAYS_ALLOWED:
+            return True  # without reading the disk: a failed read must not hold these back
         level = self.level()
         if level == "critical":
             return kind not in BLOCKED_WHEN_CRITICAL
