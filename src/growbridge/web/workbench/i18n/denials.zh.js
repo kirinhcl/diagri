@@ -301,6 +301,8 @@ export default {
   "msg.denial.attempt_settled_by_operator.action": "请刷新页面查看结算记录；需要重算的话请新建一次尝试。",
   "msg.denial.attempt_not_cancellable": "这次计算尝试处于“{phase}”阶段，不能取消。",
   "msg.denial.attempt_not_cancellable.action": "请刷新页面查看它现在的阶段。",
+  "msg.denial.attempt_fetch_running": "这次计算尝试的结果正在取回。",
+  "msg.denial.attempt_fetch_running.action": "等这次取回结束，再看这次尝试。",
   "msg.denial.attempt_nothing_to_fetch": "这次计算尝试处于“{phase}”阶段，没有可取回的输出。",
   "msg.denial.attempt_nothing_to_fetch.action": "请刷新页面确认它现在的阶段；只有已结束并留有输出的尝试才能取回。",
   "msg.denial.attempt_outputs_over_limit": "这次尝试的输出超过了存储上限，无法自动取回。",

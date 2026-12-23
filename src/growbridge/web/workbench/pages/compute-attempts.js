@@ -22,8 +22,10 @@ const isFinished = (row) => row.phase === "done" || row.phase === "failed";
 
 function settleLines(ctx, row, reason) {
   const names = { attempt: displayName(ctx, "attempt", row), task: taskLabel(ctx, row.task_id) };
+  // The results of a "done" attempt are stored here; a failed one's files may exist only there.
+  const unfetched = row.phase === "failed" ? [ctx.t("compute.settleDeletes")] : [];
   const what = isFinished(row)
-    ? [ctx.t("compute.cleanAgainWhat", names)]
+    ? [ctx.t("compute.cleanAgainWhat", names), ...unfetched]
     : [ctx.t("compute.settleWhat", names), ctx.t("compute.settleDeletes"), ctx.t("compute.settleCharge")];
   return [...what, ctx.t("compute.settleReason", { reason })];
 }

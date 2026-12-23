@@ -245,6 +245,7 @@ _register(
     ("attempt_already_final", ("attempt_id", "phase")),
     ("attempt_settled_by_operator", ("attempt_id",)),
     ("attempt_not_cancellable", ("attempt_id", "phase")),
+    ("attempt_fetch_running", ("attempt_id",)),
     ("attempt_nothing_to_fetch", ("attempt_id", "phase")),
     ("attempt_outputs_over_limit", ("attempt_id",)),
     ("attempt_no_storage_limit", ("attempt_id", "template_id")),

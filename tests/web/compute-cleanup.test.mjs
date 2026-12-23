@@ -43,6 +43,28 @@ for (const lang of ["en", "zh"]) {
     answerNextDialog(false);
   });
 
+  for (const why of [
+    { reason_code: "not_fetched", reason_params: { age_seconds: 4000 } },
+    { reason_code: "error", reason_params: {}, error_code: "cancel_unknown", error_params: {} },
+    { reason_code: "error", reason_params: {}, error_code: "orphan_not_cancelled", error_params: {} },
+  ]) {
+    test(`cleaning up a failed attempt says that unfetched files are deleted (${lang}, ${why.error_code ?? why.reason_code})`, async () => {
+      const { t } = testCtx({ lang });
+      const { attempt_id, task_id, since } = rowOf("done");
+      const { button, dialog } = await clickSettle(lang, { attempt_id, task_id, since, phase: "failed", reason: "x", ...why });
+      assert.equal(button.textContent, t("compute.cleanAgain"));
+      assert.ok(dialog.includes(t("compute.settleDeletes")));
+      assert.ok(!dialog.includes(t("compute.settleCharge")));
+      answerNextDialog(false);
+    });
+  }
+
+  test(`the advice on unfetched results names the button of either row (${lang})`, () => {
+    const { t } = testCtx({ lang });
+    const advice = t("msg.compute_stuck.not_fetched.action");
+    for (const label of [t("compute.settle"), t("compute.cleanAgain")]) assert.ok(advice.includes(label), label);
+  });
+
   test(`a finished attempt offers another cleanup and speaks of no charge (${lang})`, async () => {
     const { t } = testCtx({ lang });
     const row = rowOf("done");

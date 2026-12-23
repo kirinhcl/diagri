@@ -216,9 +216,10 @@ async def test_compute_operator_cannot_settle_what_is_already_final(env, phase_s
         await env.service.fetch_compute_artifacts(attempt.id, "alice", tmp_path / "out")
     elif phase_setup == "cancelled":
         await env.service.cancel(attempt.id, "alice")
-    else:
+    else:  # failed, and its files were fetched: nothing of it is left on the cluster
         env.backend.finish(attempt.remote_job_id, ok=False)
         await env.service.get_compute_job(attempt.id, "alice")
+        await env.service.fetch_compute_artifacts(attempt.id, "alice", tmp_path / "out")
 
     with pytest.raises(Denied) as info:
         await env.service.settle_attempt(attempt.id, "carol", "why not")
