@@ -68,6 +68,7 @@
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案；数据库被锁时下个 tick 再试。 |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。 |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。`ActionCopies`：tick 的 `actions` 步骤，补写档案缺少的动作记录，并发出告警 `action_archive`。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |

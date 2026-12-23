@@ -309,6 +309,7 @@ export default {
   "probe.executor_evaluation": "执行器在评估",
   "probe.capture": "数据采集",
   "probe.archive_write": "存档写入",
+  "probe.alert_write": "告警写入",
   "probe.oldest_undelivered_alert": "告警发送",
   "probe.offsite_backup": "异地备份",
   "heartbeat.host": "主机",
