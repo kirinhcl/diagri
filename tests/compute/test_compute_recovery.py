@@ -56,7 +56,7 @@ async def test_compute_tick_reconciles_a_lost_receipt_without_any_model_action(e
     assert len(env.backend.submit_calls) == 1  # found by name, never resubmitted
 
 
-async def test_compute_tick_settles_a_crashed_prepared_attempt_at_the_full_reservation(env):
+async def test_compute_tick_keeps_a_crashed_prepared_attempt_open_and_reserved(env):
     template = env.service.templates["segment"]
     crashed = env.service._reserve(  # reserved, then the process died before it submitted
         "t1", "alice", "csc_alice", template, {"epochs": 3}, {"images": "s1/images"}
@@ -66,8 +66,8 @@ async def test_compute_tick_settles_a_crashed_prepared_attempt_at_the_full_reser
     await env.service.tick()
 
     row = usage(env, crashed.id)
-    assert row["phase"] == "failed" and row["reserved_cpu"] == 0.0
-    assert (row["used_cpu"], row["used_storage"]) == (10.0, 5.0)  # unknown outcome: full charge
+    assert row["phase"] == "reconcile" and row["reserved_cpu"] == 10.0
+    assert (row["used_cpu"], row["used_storage"]) == (0.0, 0.0)  # charged only once it is settled
     assert "unknown" in row["error"]
 
 
@@ -139,33 +139,7 @@ async def test_compute_tick_goes_on_after_one_attempt_fails_and_records_why(env)
     assert failing["phase"] == "queued" and "scheduler unreachable" in failing["error"]
 
 
-# --- reconcile of a job that is not there -----------------------------------------------------
-
-
-async def test_compute_reconcile_without_a_trace_charges_the_full_reservation_and_cleans_up(env):
-    env.backend.lose_receipt = True
-    attempt = await submit(env)
-    env.backend.forget_jobs()  # it finished and dropped out of the listing, or never existed
-
-    result = await env.service.reconcile(attempt.id)
-
-    row = usage(env, attempt.id)
-    assert result.task_state is TaskState.NEEDS_ATTENTION
-    assert (row["used_cpu"], row["used_storage"]) == (10.0, 5.0)
-    assert row["reserved_cpu"] == 0.0 and "unknown" in row["error"]
-    assert env.backend.cleaned_names == [attempt.job_name]
-
-
-async def test_compute_reconcile_survives_a_cleanup_that_fails(env):
-    env.backend.lose_receipt = True
-    attempt = await submit(env)
-    env.backend.forget_jobs()
-    env.backend.fail_cleanup = True
-
-    await env.service.reconcile(attempt.id)
-
-    row = usage(env, attempt.id)
-    assert row["phase"] == "failed" and "cleanup" in row["error"]  # said, not raised
+# (a job that no listing shows: test_compute_unlisted.py)
 
 
 # --- cancel --------------------------------------------------------------------------------------

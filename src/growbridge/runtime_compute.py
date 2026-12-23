@@ -28,7 +28,8 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
 from growbridge.compute.backend import BackendUnavailable, JobTemplate, SubmitRejected
 from growbridge.compute.firecrest import ENV_VARIABLES, FirecrestBackend
-from growbridge.compute.service import ComputeService, template_problem
+from growbridge.compute.params import template_problem
+from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
 from growbridge.ports import Denied
 

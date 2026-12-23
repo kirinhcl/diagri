@@ -61,6 +61,20 @@ def test_unknown_kind_is_rejected(tmp_path):
         guard(tmp_path, 5000).allows("mystery")
 
 
+def test_unreadable_disk_never_holds_back_what_is_always_allowed(tmp_path):
+    def unreadable(_):
+        raise OSError("disk space not readable")
+
+    g = StorageGuard(tmp_path, LOW, CRITICAL, usage=unreadable)
+
+    assert all(g.allows(kind) for kind in ALWAYS)
+    for kind in (*GATED_LOW, "experiment_action"):
+        with pytest.raises(OSError, match="not readable"):
+            g.allows(kind)
+    with pytest.raises(ValueError):
+        g.allows("mystery")
+
+
 def test_default_usage_reads_the_real_disk(tmp_path):
     assert StorageGuard(tmp_path, 1, 1).level() == "ok"
 
