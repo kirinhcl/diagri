@@ -293,6 +293,8 @@ export default {
   "msg.denial.template_not_found.action": "请从模板列表里重新选一个再提交。",
   "msg.denial.template_version_unregistered": "这次尝试用的模板版本已经不在了。",
   "msg.denial.template_version_unregistered.action": "请改用现有的模板版本重新提交一次新任务。",
+  "msg.denial.attempt_unresolved": "之前有一次内容完全相同的计算尝试，结果还不清楚：它可能还在运行，也可能已经算完。",
+  "msg.denial.attempt_unresolved.action": "等集群上查到那次尝试，或请管理员在计算页面了结它。",
   "msg.denial.attempt_already_final": "这次计算尝试已经结束（阶段：{phase}），不能再结算。",
   "msg.denial.attempt_already_final.action": "请刷新页面查看它的最终结果。",
   "msg.denial.attempt_settled_by_operator": "这次计算尝试已由操作员结算，结果不会再变。",

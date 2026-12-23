@@ -30,6 +30,12 @@ from growbridge.archive.models import (
     below_minimum,  # noqa: F401  # kept importable from here; its users moved to service_checks
 )
 from growbridge.control import refusals, rights
+from growbridge.control.action_archive import (
+    LOST_RECEIPT,
+    VOID_RECOVERY_CHANGED,
+    VOID_RESTART,
+    ActionArchive,
+)
 from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
@@ -79,8 +85,8 @@ class ControlService(RequestChecks, ActionSending):
         self.db = db
         self.clock = clock
         self.host_id = host_id
-        self.sink = sink
         self.ledger = Ledger(db)
+        self.action_archive = ActionArchive(self.ledger, sink, clock)
         self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
         self.gate = PriorityGate()
@@ -142,7 +148,7 @@ class ControlService(RequestChecks, ActionSending):
             number = self.ledger.recovery() + 1
             self.ledger.set_meta(META_RECOVERY, str(number))
             self.ledger.revoke_all(now)
-            voided = self._void_queued("recovery number changed", code="void_recovery_changed")
+            voided = self._void_queued("recovery number changed", code=VOID_RECOVERY_CHANGED)
             self.ledger.set_flag(FLAG_TRANSPORT_STOPPED, False)
             self.ledger.event("recovery_bump", {"number": number, "reason": reason}, now)
         self._publish(voided)
@@ -309,11 +315,11 @@ class ControlService(RequestChecks, ActionSending):
         note = "process stopped before the receipt was stored; not replayed"
         changed = []
         for record in self.ledger.actions_in(ActionState.MAYBE_SENT):
-            update = {"state": ActionState.UNKNOWN, "error": note, "error_code": "lost_receipt"}
+            update = {"state": ActionState.UNKNOWN, "error": note, "error_code": LOST_RECEIPT}
             changed.append(record.model_copy(update=update))
             self.ledger.update_action(changed[-1])
         changed.extend(
-            self._void_queued("process stopped before the action was sent", code="void_restart")
+            self._void_queued("process stopped before the action was sent", code=VOID_RESTART)
         )
         return changed
 
@@ -772,10 +778,13 @@ class ControlService(RequestChecks, ActionSending):
         return record
 
     def _publish(self, records: list[ActionRecord]) -> None:
-        if self.sink is None:
-            return
-        for record in records:
-            try:
-                self.sink.append_action(record)
-            except Exception:
-                log.exception("record sink rejected action %s", record.request_id)
+        self.action_archive.publish(records)
+
+    async def catch_up_archive(self) -> None:
+        await self.action_archive.catch_up()
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        return self.action_archive.unarchived(experiment_id)
+
+    def actions_compared(self) -> bool:
+        return self.action_archive.checked

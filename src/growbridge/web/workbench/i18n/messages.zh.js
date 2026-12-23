@@ -58,6 +58,14 @@ export default {
     "存档数据库被别的程序占用，新的采样数据已超过 1 分钟没能写进存档。数据没有丢，恢复后会自动补上。",
   "msg.alert.samples_waiting.action":
     "如果有人在用其他软件打开服务器上的存档文件，请先关掉。补齐后告警自动关闭；一直不关就通知管理员。",
+  "msg.alert.action_archive_waiting":
+    "有 {count} 条设备动作记录没能及时写进存档。设备控制不受影响，系统会自动补写。",
+  "msg.alert.action_archive_waiting.action":
+    "补齐后告警自动关闭。如果一直不关，请检查服务器的磁盘空间，并通知管理员。",
+  "msg.alert.action_archive_refused":
+    "存档拒收了 {count} 条设备动作记录。设备控制不受影响，但研究数据里缺这几条。",
+  "msg.alert.action_archive_refused.action":
+    "请把技术详情发给管理员。修好并重启服务后会自动补写。",
   "msg.alert.intervention_mirror": "有一次人工干预没能复制到存档。",
   "msg.alert.intervention_mirror.action":
     "请告诉管理员；如果服务器日志显示这次干预丢失了，请重新录入。",
@@ -355,7 +363,9 @@ export default {
   "msg.compute_stuck.reconcile_wait": "集群还没有确认这次计算是否提交成功，已等了{age_seconds}，仍在核对。",
   "msg.compute_stuck.reconcile_wait.action": "可以再等一等；确定不会有结果时再结算。",
   "msg.compute_stuck.not_refreshed": "这次计算已有{age_seconds}没有刷新。",
-  "msg.compute_stuck.not_refreshed.action": "检查集群调度；任务已经不在了就结算。",
+  "msg.compute_stuck.not_refreshed.action": "在集群上查清这个任务；它已经不在了的话，先从它的目录里取走需要的结果，再了结它。",
+  "msg.compute_stuck.not_fetched": "结果算完后已有{age_seconds}没有取回。",
+  "msg.compute_stuck.not_fetched.action": "大文件可能还在传输；否则让研究员按尝试编号重新取回，不需要了就了结它。",
   "msg.compute_stuck.error": "这次计算出错了（具体错误见下一行）。",
   "msg.compute_error.submit_rejected": "集群拒绝了提交。",
   "msg.compute_error.submit_rejected.action": "检查任务设置后重试。",
@@ -369,12 +379,14 @@ export default {
   "msg.compute_error.cancelled_no_job": "已取消；集群上没有找到这个任务。",
   "msg.compute_error.cancel_unknown": "已请求取消，但集群上这个任务的状态不明。",
   "msg.compute_error.cancel_unknown.action": "稍后再看。",
-  "msg.compute_error.outcome_unknown": "结果不明，已按整笔预留计费。",
-  "msg.compute_error.outcome_unknown.action": "需要真实用量的话，到集群上看这个任务。",
+  "msg.compute_error.outcome_unknown":
+    "集群的任务列表里没有这个任务。它可能运行过，也可能还在运行；预留的额度继续占用，集群上的文件都保留着。",
+  "msg.compute_error.outcome_unknown.action":
+    "在集群上查清这个任务，取走需要的结果，再了结它；了结会删除它在集群上的目录。",
   "msg.compute_error.cancel_failed": "取消集群上的任务失败了。",
-  "msg.compute_error.cancel_failed.action": "请管理员处理。",
+  "msg.compute_error.cancel_failed.action": "对它再清理一次。",
   "msg.compute_error.cleanup_failed": "清理集群上的文件失败了。",
-  "msg.compute_error.cleanup_failed.action": "请管理员处理。",
+  "msg.compute_error.cleanup_failed.action": "对它再清理一次。",
   "msg.compute_error.settled_by_operator": "已由操作员结算。",
   "msg.compute_error.output_limit": "输出超过了上限（{bytes}，上限 {limit}）。",
   "msg.compute_error.output_limit.action": "结算它；按未知用量计费。",
