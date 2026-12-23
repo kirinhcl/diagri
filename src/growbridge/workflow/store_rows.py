@@ -33,6 +33,7 @@ class StageRow(Model):
     recovery_number: int
     rev: int = 0
     care_released: bool = False  # a greenhouse release took this stage's care away for good
+    protocol_stage: int | None = None  # its place in the protocol, from 1; None: not known
 
 
 class RoundRow(Model):

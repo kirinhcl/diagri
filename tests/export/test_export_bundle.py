@@ -24,6 +24,7 @@ from growbridge.export import bundle
 from growbridge.export.service import ExportService, ExportSources, slug
 from growbridge.ports import Denied
 from growbridge.sim.clock import START
+from growbridge.workflow.states import StageState
 
 KEY = b"k" * 32
 
@@ -310,7 +311,42 @@ def test_an_unfrozen_stage_is_named_in_the_readme(bench):
     bench.pending("stage-2")
     started(bench, "stage-2", START + 100)
     text = readme(opened(service(bench).round_zip(round_id, "en")))
-    assert "Stage 2 started but has no complete, checked snapshot" in text
+    name = "Stage 2 · flowering (run sheet 2 of the round)"
+    assert f"{name} started but has no complete, checked snapshot" in text
+
+
+def redone_round(bench, experiment: str = "experiment-stage-2"):
+    """The first stage stopped after its freeze and was done again; the round, both snapshots."""
+    seed_stages(bench, 2)
+    round_id, first = frozen_round(bench)
+    store = bench.workflow.store
+    store.update_stage(store.stage("stage-1"), state=StageState.STOPPED)
+    bench.pending("stage-2")
+    store.update_stage(store.stage("stage-2"), experiment_id=experiment)
+    started(bench, "stage-2", START + 100)
+    rows = [measurement(number=2, experiment=experiment)]
+    return round_id, first, snapshot_of(bench, rows, experiment=experiment, start=START + 100)
+
+
+@pytest.mark.parametrize("experiment", ["experiment-stage-1", "experiment-stage-2"])
+def test_a_redone_stage_is_exported_as_the_same_stage(bench, experiment):
+    round_id, *snaps = redone_round(bench, experiment)
+    zipped = opened(service(bench).round_zip(round_id, "en"))
+    text = readme(zipped)
+    for sheet, snap in enumerate(snaps, start=1):
+        folder = f"stage-1-{snap.id.removeprefix('snap_')[:8]}"
+        assert f"data/{folder}/measurements.csv" in zipped.namelist()
+        assert f"Stage 1 · vegetative (run sheet {sheet} of the round): `{snap.id}`" in text
+
+
+def test_a_stage_that_was_not_recorded_is_exported_as_its_run_sheet(bench):
+    round_id, _, second = redone_round(bench)
+    db = bench.workflow.store.db
+    db.execute("UPDATE wf_stages SET protocol_stage = NULL WHERE stage_id = 'stage-2'")
+    zipped = opened(service(bench).round_zip(round_id, "en"))
+    folder = f"run-sheet-2-{second.id.removeprefix('snap_')[:8]}"
+    assert f"data/{folder}/measurements.csv" in zipped.namelist()
+    assert f"Run sheet 2 of the round (stage not recorded): `{second.id}`" in readme(zipped)
 
 
 def test_readme_is_written_last(bench):

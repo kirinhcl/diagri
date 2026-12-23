@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from growbridge.dataset.schema import TABLES, Table
+from growbridge.export.readiness import StageLabel
 
 MISSING: dict[str, dict[str, str]] = {
     "en": {
@@ -29,7 +30,7 @@ MISSING: dict[str, dict[str, str]] = {
         "output_not_saved": "Run {run_id} ran before DiAGRI kept the full printed output, so its "
         "`stdout.txt` and `stderr.txt` are absent.",
         "snapshot_skipped": "Snapshot {snapshot_id} was left out: {reason}",
-        "stage_not_frozen": "Stage {stage} started but has no complete, checked snapshot, so "
+        "stage_not_frozen": "{stage} started but has no complete, checked snapshot, so "
         "none of its data is here.",
         "snapshot_not_complete": "its sensor coverage was below the protocol's minimum when it "
         "was frozen.",
@@ -54,8 +55,7 @@ MISSING: dict[str, dict[str, str]] = {
         "output_not_saved": "运行 {run_id} 发生在 DiAGRI 开始保存完整打印输出之前，所以没有 "
         "`stdout.txt` 和 `stderr.txt`。",
         "snapshot_skipped": "快照 {snapshot_id} 没有放进来：{reason}",
-        "stage_not_frozen": "第 {stage} 阶段已经开始，但没有完整并校验通过的快照，"
-        "所以这里没有它的数据。",
+        "stage_not_frozen": "{stage}已经开始，但没有完整并校验通过的快照，所以这里没有它的数据。",
         "snapshot_not_complete": "冻结时它的传感器覆盖率低于方案要求的最低值。",
         "newer_freeze_not_used": "它是某个阶段后来又冻结的一份，而这一轮的报告和分析"
         "用的是之前那份快照，导出的是之前那份。",
@@ -103,7 +103,12 @@ TEXT: dict[str, dict[str, str]] = {
         "state": "Round state",
         "label": "Report label",
         "snapshots": "Frozen snapshots",
-        "snapshot_line": "stage {stage}: `{snapshot_id}`, sensor coverage {coverage:.0%}",
+        "snapshot_line": "{stage}: `{snapshot_id}`, sensor coverage {coverage:.0%}",
+        "stage": "Stage {n}",
+        "stage_phase": "Stage {n} · {phase}",
+        "stage_sheet": "{stage} (run sheet {sheet} of the round)",
+        "stage_unrecorded": "Run sheet {sheet} of the round (stage not recorded)",
+        "stage_unknown": "A stage that was not recorded",
         "contents": "What is in this package",
         "path": "Path",
         "purpose": "What it is for",
@@ -143,7 +148,12 @@ TEXT: dict[str, dict[str, str]] = {
         "state": "轮次状态",
         "label": "报告结论等级",
         "snapshots": "冻结的快照",
-        "snapshot_line": "第 {stage} 阶段：`{snapshot_id}`，传感器覆盖率 {coverage:.0%}",
+        "snapshot_line": "{stage}：`{snapshot_id}`，传感器覆盖率 {coverage:.0%}",
+        "stage": "第 {n} 阶段",
+        "stage_phase": "第 {n} 阶段 · {phase}",
+        "stage_sheet": "{stage}（本轮第 {sheet} 份运行单）",
+        "stage_unrecorded": "本轮第 {sheet} 份运行单（阶段未记录）",
+        "stage_unknown": "未记录的阶段",
         "contents": "压缩包里有什么",
         "path": "路径",
         "purpose": "用途",
@@ -180,7 +190,7 @@ class RoundInfo:
     project_name: str
     round_name: str
     round_state: str
-    snapshots: list[tuple[int, str, float]]  # (stage number, snapshot id, coverage)
+    snapshots: list[tuple[str, str, float]]  # (stage_text, snapshot id, coverage)
     label: str | None
     files: list[tuple[str, str]]  # (path in the zip, what it is for)
     missing: list[str]  # sentences from missing_text
@@ -202,6 +212,19 @@ def missing_text(key: str, lang: str, /, **params: object) -> str:
 
 def purpose(key: str, lang: str) -> str:
     return PURPOSE[lang][key]
+
+
+def stage_text(label: StageLabel, lang: str) -> str:
+    """The protocol's stage and the run sheet, or that the stage was not recorded."""
+    t = TEXT[lang]
+    if label.stage_index is None:
+        key = "stage_unknown" if label.sheet_number is None else "stage_unrecorded"
+        return t[key].format(sheet=label.sheet_number)
+    phase = " ".join((label.phase or "").split())  # one line, whatever the protocol says
+    stage = t["stage_phase" if phase else "stage"].format(n=label.stage_index, phase=phase)
+    if label.sheet_number is None:
+        return stage
+    return t["stage_sheet"].format(stage=stage, sheet=label.sheet_number)
 
 
 def _cell(text: object) -> str:
