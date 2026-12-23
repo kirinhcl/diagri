@@ -169,7 +169,14 @@ async def test_round_from_goal_to_delivered_through_http_routes_only(world, site
     view = await get(client, f"/wb/rounds/{round_id}")
     assert view["state"] == "stage_review"
     assert view["stages"] == [
-        {"stage_id": STAGE, "state": "pending_review", "stage_index": 1, "phase": "vegetative"}
+        {
+            "stage_id": STAGE,
+            "state": "pending_review",
+            "stage_index": 1,
+            "phase": "vegetative",
+            "sheet_number": 1,
+            "attempt": 1,
+        }
     ]
     assert device_writes(world) == []
 
