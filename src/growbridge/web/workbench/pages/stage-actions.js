@@ -4,7 +4,7 @@ import { ApiError } from "../api.js";
 import { belowMinimum, minimumOf } from "../capabilities.js";
 import { labelOr } from "../i18n.js";
 import { claimIntent, intentKey, settleIntent, settleOnFinal } from "../intents.js";
-import { answerLost, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
+import { answerLost, newRequestId, pollReceipt, RECEIPT_LIMIT_MS } from "../receipts.js";
 import { approveBody, availableActions, heldByEntry, sheetCheck } from "../stage-rules.js";
 import { confirmAction } from "../ui/dialog.js";
 import { h } from "../ui/dom.js";
@@ -14,6 +14,7 @@ import { confirmOrCancel, errorLines, formControls, simpleForm } from "../ui/for
 import { messageParts, messageView } from "../messages.js";
 import { displayName } from "../ui/names.js";
 import { formatDuration, levelText, shortDigest } from "../format.js";
+import { answeredOrOverdue, pumpOffLines } from "./greenhouse-devices.js";
 import { differenceText } from "./stage-diff.js";
 import { runSheetForm } from "./run-sheet-form.js";
 import { irrigationPrompt } from "./stage-tasks.js";
@@ -352,27 +353,31 @@ function levelField(ctx, rangeNow, minimumNow) {
   return { name: "level", label: ctx.t("stage.manual.level"), type: "number", step: 1, required: true, parse };
 }
 
-// Switching the pump off asks first; the write's own receipt line and one refresh say the rest.
-function pumpOffButton(env) {
-  const { ctx, stage } = env;
+// Switching the pump off, in every state and without a takeover. It asks first; what came of it goes
+// to the log, which outlives a redraw of the controls. Every press is a new request, never the id of
+// one whose answer was lost: that id would only fetch the earlier result and switch nothing off.
+// A request without an answer holds the button for a few seconds only. Each press has its own entry
+// in the log, the latest on top, so a late answer never replaces a newer one.
+function pumpOffGroup(env) {
+  const { ctx } = env;
   const label = ctx.t("stage.manual.pumpOff");
-  const box = errorBox();
   const button = h("button", { class: "button button-quiet", attrs: { type: "button" }, text: label });
   button.addEventListener("click", async () => {
-    box.hidden = true;
     const ask = { title: ctx.t("stage.manual.pumpOff.title"), lines: [ctx.t("stage.manual.pumpOff.line")], confirmLabel: label };
     if (!(await confirmAction(ctx.t, ask))) return;
     button.disabled = true;
+    const show = env.log.follow(manualHeading(ctx, "pump", 0), [h("p", { text: ctx.t("devices.pump.sending") })]);
+    const sent = ctx.api.post("/pump/off", { request_id: newRequestId() }, { action: label });
+    const answered = sent.then((record) => ({ record }), (error) => ({ error })).then((outcome) => show(pumpOffLines(ctx, outcome)));
     try {
-      const body = { stage_id: stage.stage_id, level: 0, note: "" };
-      await deviceWrite(env, { action: "manual:pump", channel: "pump", path: "/manual/pump", body, heading: manualHeading(ctx, "pump", 0), label });
-    } catch (error) {
-      await refused(env, box, error);
+      await answeredOrOverdue(answered);
     } finally {
       button.disabled = false;
     }
+    await answered;
+    await env.onChanged();
   });
-  return h("div", { class: "action" }, button, box);
+  return group("pump_off", label, note(ctx.t("stage.pumpOff.note")), h("div", { class: "action" }, button));
 }
 
 export function manualGroup(env) {
@@ -413,7 +418,7 @@ export function manualGroup(env) {
     hint.hidden = !range;
   };
   inputNamed(form, "channel").addEventListener("change", follow);
-  return group("manual", title, note(ctx.t("stage.manual.ranges")), form, hint, pumpOffButton(env));
+  return group("manual", title, note(ctx.t("stage.manual.ranges")), form, hint);
 }
 
 // Off the on-site entry the button stays visible but disabled, with the reason beside it.
@@ -499,16 +504,17 @@ const BUILDERS = {
   irrigation: (env) => irrigationGroup(env, true),
   handback: handbackGroup,
   onsite_check: onsiteGroup,
+  pump_off: pumpOffGroup,
 };
 
 // env = { ctx, stage, review (null when unread), roundId, log, onChanged }
 export function actionsView(env) {
   const { ctx, stage } = env;
   const entry = ctx.me && ctx.me.entry;
-  const offered = availableActions(stage.state, entry).map((action) => BUILDERS[action](env));
+  const actions = availableActions(stage.state, entry);
   const held = heldByEntry(stage.state, entry).map(() => irrigationGroup(env, false));
-  if (!offered.length && !held.length) return note(ctx.t("stage.noControls"));
-  return h("div", { class: "stage-actions" }, offered, held);
+  const none = actions.every((action) => action === "pump_off") && !held.length ? note(ctx.t("stage.noControls")) : null;
+  return h("div", { class: "stage-actions" }, none, actions.map((action) => BUILDERS[action](env)), held);
 }
 
 // --- what came of the operator's writes: kept while the controls above are redrawn --------------
@@ -587,7 +593,13 @@ export function activityLog(ctx, life) {
     list.prepend(item.element);
     return item;
   };
-  const add = (heading, lines) => push(logItem(ctx, heading, null)).show(null, lines);
+  // An entry whose lines are replaced later: returns what replaces them.
+  const follow = (heading, lines) => {
+    const item = push(logItem(ctx, heading, null));
+    item.show(null, lines);
+    return (after) => item.show(null, after);
+  };
+  const add = (heading, lines) => void follow(heading, lines);
   // lost: no readable answer came for this write; it is followed under its request id all the same.
   const track = (heading, record, { lost = false, resent = false, channel, onDone = () => {} } = {}) => {
     const item = push(logItem(ctx, heading, record));
@@ -605,5 +617,5 @@ export function activityLog(ctx, life) {
       .catch((error) => show("unsettled", outcomeLines(ctx, { outcome: "unsettled", record, error }, channel)));
     settleOnFinal(followed, onDone);
   };
-  return { element, add, track };
+  return { element, add, follow, track };
 }

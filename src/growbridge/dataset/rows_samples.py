@@ -48,9 +48,9 @@ def _leaves(data: Mapping[str, Any], prefix: str = "") -> list[tuple[str, Any]]:
 
 def _is_stuck(key: str, at: float, catalog: Catalog, frozen: Sequence[Mapping[str, Any]]) -> bool:
     return any(
-        catalog.same(period["sensor"], key)
-        and period["first_at"] <= at
+        period["first_at"] <= at
         and (period["last_at"] is None or at <= period["last_at"])
+        and catalog.same(period["sensor"], key)
         for period in frozen
     )
 

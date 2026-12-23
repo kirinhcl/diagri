@@ -11,6 +11,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from growbridge.archive.models import Snapshot
 from growbridge.archive.store import Archive
@@ -33,6 +34,7 @@ from growbridge.workflow.service import WorkflowService
 
 LICENCE = "Not released: internal export from DiAGRI"
 ROUND_NAME = {"en": "Round {n} of {protocol_id}", "zh": "{protocol_id} 第 {n} 轮"}
+TABLES_PREFIX = "tables-"  # of the temporary folder that holds one snapshot's tables
 Entry = tuple[str, "bytes | Path"]
 
 
@@ -56,6 +58,7 @@ class _Parts:
 
     add: Sink
     prefix: str = ""
+    tmp_dir: Path | None = None  # where tables wait for the zip; None: the system default
     files: list[tuple[str, str]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
 
@@ -149,21 +152,23 @@ def _check_holdouts(src: ExportSources, snaps: list[Snapshot], round_id: str) ->
 
 
 def _data(src: ExportSources, stage: int, snap: Snapshot, info: dict, parts: _Parts) -> None:
-    """The tables of one snapshot, their spreadsheet copies and croissant.json, written as
-    soon as they are built so only one snapshot's tables are held at a time."""
+    """The tables of one snapshot, their spreadsheet copies and croissant.json. Only this
+    snapshot's tables are on disk meanwhile; they are never held in memory."""
     folder, lang = _folder(stage, snap), info["lang"]
-    try:
-        inputs = _inputs(src, snap, info["project_name"])
-        built = dataset_tables(inputs)
-    except ExportRefused as refused:
-        parts.missing.append(missing_text("dataset_refused", lang, detail=str(refused)))
-        return
-    if built.counts["withheld_at_export"] > 0:  # checked before writing; never reached
-        raise denials.export_holdout_conflict(info["round_id"])
-    for name, data in built.tables.items():
-        sheet = spreadsheet_copy(name, data)
-        parts.put([(f"data/{folder}/{name}", data), (f"spreadsheet/{folder}/{name}", sheet)])
-    _croissant(inputs, built, folder, lang, parts)
+    with TemporaryDirectory(prefix=TABLES_PREFIX, dir=parts.tmp_dir) as made:
+        try:
+            inputs = _inputs(src, snap, info["project_name"])
+            built = dataset_tables(inputs, Path(made))
+        except ExportRefused as refused:
+            parts.missing.append(missing_text("dataset_refused", lang, detail=str(refused)))
+            return
+        if built.counts["withheld_at_export"] > 0:  # checked before writing; never reached
+            raise denials.export_holdout_conflict(info["round_id"])
+        sheet = Path(made) / "spreadsheet"
+        for name, path in built.tables.items():
+            spreadsheet_copy(name, path, sheet)
+            parts.put([(f"data/{folder}/{name}", path), (f"spreadsheet/{folder}/{name}", sheet)])
+        _croissant(inputs, built, folder, lang, parts)
     parts.files += [(f"data/{folder}/", purpose("data", lang))]
     parts.files += [(f"spreadsheet/{folder}/", purpose("spreadsheet", lang))]
 
@@ -262,9 +267,15 @@ def _readme(src: ExportSources, round_id: str, info: dict, found, report, parts)
 
 
 def write_round(
-    src: ExportSources, round_id: str, lang: str, add: Sink, prefix: str = ""
+    src: ExportSources,
+    round_id: str,
+    lang: str,
+    add: Sink,
+    prefix: str = "",
+    tmp_dir: Path | None = None,
 ) -> str | None:
     """Write one round's files through ``add``, the README last; the report's label.
+    ``add`` takes in each file at once: a file in ``tmp_dir`` is gone afterwards.
 
     Every refusal of the whole round comes before the first file is written."""
     check_exportable(src.workflow.store, src.archive, round_id)
@@ -274,7 +285,8 @@ def write_round(
     project_id = src.workflow.store.round(round_id).project_id
     info = {"lang": lang, "round_id": round_id, "project_id": project_id}
     info["project_name"] = project_name(src, project_id)
-    parts = _Parts(add=add, prefix=prefix, files=[("README.md", purpose("readme", lang))])
+    files = [("README.md", purpose("readme", lang))]
+    parts = _Parts(add=add, prefix=prefix, tmp_dir=tmp_dir, files=files)
     report = _report(src, round_id, lang, parts)
     _protocol(src, round_id, lang, parts)
     for stage, snap in found.included:
