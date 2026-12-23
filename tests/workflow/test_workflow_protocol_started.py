@@ -33,6 +33,7 @@ async def test_another_version_or_another_protocol_is_not_affected(world):
 
 
 async def test_experiments_under_a_protocol_version_are_listed_once_each(world):
+    await world.design(("vegetative", "flowering"))
     await world.approved("stage-1")
     await world.pending("stage-2")
 

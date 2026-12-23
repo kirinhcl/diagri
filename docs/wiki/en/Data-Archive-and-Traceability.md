@@ -87,6 +87,13 @@ An analysis must run on data that cannot move under it. `freeze()` in [`archive/
 5. **Measure coverage by time, not by rows.** Two neighbouring trusted samples no further apart than the allowed gap cover the time between them. After a longer silence the earlier sample is credited one sampling interval and the rest is listed as a gap. A snapshot is `complete` when coverage is at least 0.9 (`DEFAULT_MIN_COVERAGE`).
 6. **Write the manifest.** `manifest.json` holds the id, experiment, version, window, `measurement_grace_seconds`, coverage, `complete`, the gaps, `min_coverage`, `measurements_excluded`, `manual_tasks_judged_at` (when the snapshot holds manual tasks), and `files`: the SHA-256 of each file, computed by `file_digest`. The archive stores a `Snapshot` row with the same list and with `manifest_sha256`, the digest of the manifest file itself.
 
+A long stage takes many seconds to write, so `freeze_dataset` does it in two steps and the executor tick keeps running:
+
+- **Prepare, in a thread.** The records are read in one read transaction on a read-only connection of its own, so all files show the archive at the same moment and nothing else waits. Every file but the manifest is written. The ids of the samples are then noted in the archive in small batches.
+- **Register, on the event loop.** The task, the round and the holdout registry are checked again. Then one transaction gives the snapshot its version, writes the manifest and stores the `Snapshot` row. A measurement that was corrected while the files were being written marks the snapshot invalid at once.
+
+Until it is registered there is no snapshot. A freeze that is refused, fails or is cancelled removes its folder. A crash can leave a folder and some sample ids behind; nothing lists or uses them.
+
 Freezing again never changes an existing snapshot. It writes a new folder with the next version number.
 
 Coverage example, checked with `coverage_of`: a one-hour window, a sample every 60 seconds, an allowed gap of 120 seconds, and no samples between minute 25 and minute 35. The silence is credited 60 seconds, the gap is 540 seconds, coverage is 3060 / 3600 = 0.85, and the snapshot is marked incomplete.

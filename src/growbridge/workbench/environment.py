@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import Channel, Ownership
-from growbridge.archive.readings import bucketed_samples
+from growbridge.archive.readings import bucketed_samples_in_thread
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook
 from growbridge.outlets import with_powered_light
@@ -218,7 +218,8 @@ def add_environment_routes(
         for alert in (a for a in open_alerts if view.sees_alert(a)):
             severities[alert.severity] = severities.get(alert.severity, 0) + 1
         since = view.since(now - window)
-        return {
+        # all but the trends is read before the thread starts, so the answer is as at ``now``
+        answer = {
             "now": now,
             "device_id": device_id,
             "clock_synced": clock.synced,
@@ -230,7 +231,7 @@ def add_environment_routes(
             "level_ranges": {c.value: list(r) for c, r in caps.level_ranges.items()},
             "min_running_levels": _minimums(caps),
             "alerts": severities,
-            "readings": powered_readings(
-                bucketed_samples(archive.db, None, since, now, points), caps.light_power_outlet
-            ),
         }
+        found = await bucketed_samples_in_thread(archive, None, since, now, points)
+        EnvironmentView(access, actor, workflow)  # refuses a caller who lost the greenhouse since
+        return {**answer, "readings": powered_readings(found, caps.light_power_outlet)}

@@ -67,8 +67,12 @@ from growbridge.workflow.service_design import (  # noqa: F401  # re-exported fr
     MODEL_DRAFTER,
     DesignSteps,
 )
-from growbridge.workflow.service_rounds import Choice, RoundSteps  # noqa: F401  # Choice re-exported
-from growbridge.workflow.states import (  # noqa: F401  # ROUND_TERMINAL: kept importable
+from growbridge.workflow.service_rounds import (  # noqa: F401  # Choice re-exported
+    Choice,
+    RoundSteps,
+    withdraw,
+)
+from growbridge.workflow.states import (
     ROUND_TERMINAL,
     STAGE_TERMINAL,
     RoundState,
@@ -208,6 +212,7 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             return self._runtime(stage)
         if stage.state is not S.PENDING_REVIEW:
             raise denials.stage_not_startable(stage)
+        self._require_round_open(stage.round_id)
         sheet = self._sheet(stage)
         self._check_approval(stage, sheet)
         self._check_startable(stage, sheet)
@@ -223,9 +228,25 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             reason="next stage starts",
             round_effect="started",
             extra=lambda _row: self._release_care(holders),
+            check=lambda: self._check_still_free(stage),
         )
-        with self.idle_care.held_back() if self.idle_care else nullcontext():
-            return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
+        try:
+            with self.idle_care.held_back() if self.idle_care else nullcontext():
+                return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
+        except BaseException:  # a cancelled request too
+            self._drop_dead_care(holders)
+            raise
+
+    def _check_still_free(self, stage: StageRow) -> None:
+        """In the transaction of a start: its hand-overs waited, and the round may have moved on
+        or a stage of another round started. A paused or recovering one holds no stage right, so
+        the control service does not refuse the second. Only a start makes a stage live."""
+        self._require_round_open(stage.round_id)
+        self._require_device_free(stage)
+
+    def _require_device_free(self, stage: StageRow) -> None:
+        if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
+            raise denials.device_busy(stage, other)
 
     def _check_controls(self, sheet: RunSheet) -> None:
         if needs_device_writes(sheet) and not self.control.controls_enabled():
@@ -247,8 +268,7 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             raise denials.safety_conflict(stage.stage_id, [f.message for f in found])
         if self.control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
-        if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
-            raise denials.device_busy(stage, other)
+        self._require_device_free(stage)
 
     async def _check_returnable(
         self, stage: StageRow, sheet: RunSheet, actor: Actor | None, renew: bool = False
@@ -295,6 +315,14 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
         for holder in holders:
             self.store.update_stage(self.store.stage(holder.stage_id), care_right=None)
 
+    def _drop_dead_care(self, holders: tuple[StageRow, ...]) -> None:
+        """After a start that did not happen: forget the care rights it had already handed back,
+        so the next ``restore_care`` issues care again. A right that is still valid stays."""
+        for holder in holders:
+            right = self.control.right(holder.care_right)
+            if right is None or right.revoked_at is not None:
+                self.store.drop_care(holder.stage_id, holder.care_right)
+
     async def pause_stage(self, stage_id: str, actor: Actor, reason: str) -> StageRuntime:
         require_kind(actor, ("operator", "observer"))
         stage = self.store.stage(stage_id)
@@ -325,7 +353,11 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
 
     def auto_resume_reason_for(self, stage_id: str) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
-        since the stage stopped running (it arrived while the stage could not act on it)."""
+        since the stage stopped running (it arrived while the stage could not act on it), and
+        None in a finished round, where only a person resumes."""
+        rnd = self.store.round(self.store.stage(stage_id).round_id)
+        if rnd.state in ROUND_TERMINAL:
+            return None
         return self._outage_reason(stage_id, auto_resume_reason)
 
     def pause_cause_for(self, stage_id: str) -> str | None:
@@ -710,8 +742,8 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             updated = self._commit(stage, plan, event, numbers)
         except Exception:
             self._unsent.clear()
-            for number in numbers.values():  # rights issued for a change that was not saved
-                await self.control.handover(number, "state change rolled back")
+            # rights issued for a change that was not saved
+            await withdraw(self.control, numbers.values(), "state change rolled back")
             raise
         self._hand_on_interventions()
         return updated
@@ -736,6 +768,8 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
         if plan.state is not fresh.state:
             changes["state_at"] = now
         with self.db.transaction():
+            if plan.check is not None:
+                plan.check()
             if event is not None:
                 args = (event.event_id, fresh.stage_id, fresh.round_id, event.kind.value, event.at)
                 self.store.record_event(*args, "applied", self.clock.now())
