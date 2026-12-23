@@ -39,9 +39,11 @@ from growbridge.workbench.scope import project_read, project_write, stage_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.design_checks import check_json
-from growbridge.workflow.naming import round_names, round_phases, stage_place
+from growbridge.workflow.naming import round_names, round_phases, sheet_places, stage_place
 from growbridge.workflow.service import Choice, WorkflowService
+from growbridge.workflow.stage_places import places_after_choice
 from growbridge.workflow.states import StageState
+from growbridge.workflow.store import RoundRow, WorkflowStore
 from growbridge.workflow.tasks import TaskBoard
 
 GOAL_ROLE = "orchestrator"  # the single entry point for a goal (architecture §4)
@@ -107,6 +109,7 @@ class GoalIn(Body):
 
 class ChoiceIn(Body):
     choice: Choice
+    stage_id: Ident | None = None  # the stopped stage the operator was asked about
 
 
 # --- answers -----------------------------------------------------------------------------------
@@ -123,9 +126,21 @@ def round_json(workflow: WorkflowService, round_id: str) -> dict:
         **round_names(store, round_id),
         "stage_total": store.stage_total(rnd),
         "stages": [
-            {"stage_id": row.stage_id, "state": row.state.value, **stage_place(phases, index)}
-            for index, row in enumerate(stages, start=1)
+            {"stage_id": row.stage_id, "state": row.state.value, **names}
+            for row, names in zip(stages, sheet_places(phases, stages), strict=True)
         ],
+        "after_choice": _after_choice(store, rnd, phases),
+    }
+
+
+def _after_choice(store: WorkflowStore, rnd: RoundRow, phases: tuple[str, ...]) -> dict | None:
+    """While the round waits for the choice after a stop: the protocol stage the next new run
+    sheet would be for after a redo and after going on; None for one that is not open or known."""
+    if rnd.awaiting_choice is None:
+        return None
+    return {
+        choice: None if place is None else stage_place(phases, place)
+        for choice, place in places_after_choice(store, rnd).items()
     }
 
 
@@ -404,7 +419,7 @@ def _steering_routes(
 
     @router.post("/rounds/{round_id}/choice")
     async def choose_after_stop(round_id: PathId, body: ChoiceIn, actor: Operator):
-        state = await workflow.choose_after_stop(round_id, body.choice, actor)
+        state = await workflow.choose_after_stop(round_id, body.choice, actor, body.stage_id)
         return {"round_id": round_id, "state": state.value}
 
     @router.post("/rounds/{round_id}/abort")

@@ -7,6 +7,7 @@ the moment of export, and re-hashes the round's snapshot.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from growbridge.archive import snapshot as snapshots
@@ -14,6 +15,7 @@ from growbridge.archive.models import Model, Snapshot
 from growbridge.archive.store import Archive
 from growbridge.ports import Denied
 from growbridge.workflow import denials
+from growbridge.workflow.naming import round_phases, sheet_places
 from growbridge.workflow.store import StageRow, WorkflowStore
 
 
@@ -23,10 +25,19 @@ class ExportState(Model):
 
 
 @dataclass(frozen=True)
+class StageLabel:
+    """Which stage of the protocol a run sheet stands for, as the export names it."""
+
+    stage_index: int | None = None  # its place in the protocol, from 1; None: not recorded
+    phase: str | None = None  # the protocol's name for that place
+    sheet_number: int | None = None  # which run sheet of the round, from 1; None: not certain
+
+
+@dataclass(frozen=True)
 class RoundSnapshots:
-    included: tuple[tuple[int, Snapshot], ...]  # (stage number from 1, snapshot), stage order
+    included: tuple[tuple[StageLabel, Snapshot], ...]  # in the order of the run sheets
     skipped: tuple[tuple[str, str], ...]  # (snapshot id, reason) of freezes left out
-    unfrozen: tuple[int, ...] = ()  # started stages with no complete, sound freeze
+    unfrozen: tuple[StageLabel, ...] = ()  # started stages with no complete, sound freeze
 
 
 def export_state(store: WorkflowStore, archive: Archive | None, round_id: str) -> ExportState:
@@ -126,30 +137,42 @@ def _left_out(archive: Archive, snap: Snapshot, chosen: Snapshot | None) -> str 
 
 
 def round_snapshots(store: WorkflowStore, archive: Archive, round_id: str) -> RoundSnapshots:
-    own = store.round(round_id).snapshot_id
-    included: list[tuple[int, Snapshot]] = []
+    rnd = store.round(round_id)
+    included: list[tuple[StageLabel, Snapshot]] = []
     skipped: list[tuple[str, str]] = []
-    unfrozen: list[int] = []
+    unfrozen: list[StageLabel] = []
     stages = store.stages_of_round(round_id)
-    for number, stage in enumerate(stages, start=1):
+    labels = _labels(round_phases(store, rnd), stages)
+    for label, stage in zip(labels, stages, strict=True):
         if stage.started_at is None:
             continue
-        snap, left_out = _pick(archive, stage, own)
+        snap, left_out = _pick(archive, stage, rnd.snapshot_id)
         skipped.extend(left_out)
         if snap is None:
-            unfrozen.append(number)
+            unfrozen.append(label)
         else:
-            included.append((number, snap))
-    _add_own(archive, own, stages, included)
+            included.append((label, snap))
+    own = archive.snapshot(rnd.snapshot_id) if rnd.snapshot_id else None
+    if own is not None and own.id not in {s.id for _, s in included}:
+        # always exported, under its experiment's stage when no window matched it
+        pairs = zip(labels, stages, strict=True)
+        mine = [label for label, stage in pairs if stage.experiment_id == own.experiment_id]
+        included.append((_common_label(mine), own))
+        included.sort(key=lambda pair: pair[0].sheet_number or len(stages) + 1)
     return RoundSnapshots(tuple(included), tuple(skipped), tuple(unfrozen))
 
 
-def _add_own(archive: Archive, own: str | None, stages, included: list) -> None:
-    """The round's snapshot is always exported, under its experiment's stage when no window
-    matched it."""
-    found = archive.snapshot(own) if own else None
-    if found is None or found.id in {s.id for _, s in included}:
-        return
-    numbers = [n for n, st in enumerate(stages, start=1) if st.experiment_id == found.experiment_id]
-    included.append((numbers[0] if numbers else len(stages) or 1, found))
-    included.sort(key=lambda pair: pair[0])
+def _labels(phases: tuple[str, ...], stages: Sequence[StageRow]) -> list[StageLabel]:
+    return [
+        StageLabel(names["stage_index"], names["phase"], names["sheet_number"])
+        for names in sheet_places(phases, stages)
+    ]
+
+
+def _common_label(labels: Sequence[StageLabel]) -> StageLabel:
+    """What the run sheets of one experiment have in common: the only one's label, or the stage
+    they all stand for; never one of several stages, picked by its order."""
+    if len(labels) == 1:
+        return labels[0]
+    stages = {(label.stage_index, label.phase) for label in labels}
+    return StageLabel(*stages.pop()) if len(stages) == 1 else StageLabel()

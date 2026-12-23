@@ -54,7 +54,9 @@ export function abortLines(ctx, round) {
 function choicePrompt(ctx, round, choice) {
   if (choice === "abort") return { title: ctx.t("round.abortTitle"), lines: abortLines(ctx, round), confirmLabel: ctx.t("round.abort") };
   const label = ctx.t(`round.choice.${choice}`);
-  return { title: label, lines: [ctx.t(`round.choice.${choice}.line`)], confirmLabel: label };
+  const following = round.after_choice?.[choice]; // the stage the next new run sheet is for, when the server knows it
+  const line = following ? ctx.t("round.choice.following", { stage: displayName(ctx, "stage", following) }) : null;
+  return { title: label, lines: [ctx.t(`round.choice.${choice}.line`), line].filter(Boolean), confirmLabel: label };
 }
 
 // Only shown while a stopped stage waits for the operator; the options are the server's choices.
@@ -64,7 +66,7 @@ function choiceForm(ctx, round) {
   const field = { name: "choice", label: ctx.t("round.choiceLabel"), type: "select", options, required: true };
   const onSubmit = async ({ choice }) => {
     await confirmOrCancel(ctx, choicePrompt(ctx, round, choice));
-    await ctx.api.post(`/rounds/${encodeURIComponent(round.round_id)}/choice`, { choice }, { action: submitLabel });
+    await ctx.api.post(`/rounds/${encodeURIComponent(round.round_id)}/choice`, { choice, stage_id: round.awaiting_choice }, { action: submitLabel });
     afterWrite(ctx, ctx.t("round.chosen", { choice: ctx.t(`round.choice.${choice}`) }));
   };
   const form = simpleForm({ fields: [field], submitLabel, onSubmit, draftKey: `choice:${round.round_id}`, ctx });

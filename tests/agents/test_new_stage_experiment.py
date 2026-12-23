@@ -307,17 +307,21 @@ async def test_the_stage_after_an_ended_one_is_named(env):
     assert _new_stage(env)["stage_name"] == "flowering"
 
 
-@pytest.mark.parametrize("choice", ["redo", "next"])
-async def test_no_name_is_given_once_a_stage_of_the_round_has_stopped(env, choice):
-    """The records do not say which protocol stage a run sheet filed after a stop stands for."""
+@pytest.mark.parametrize(
+    ("choice", "names"),
+    [("redo", ("vegetative", "flowering")), ("next", ("flowering", "ripening"))],
+)
+async def test_the_stage_is_named_after_a_stop_too(env, choice, names):
     await _run(env)
     await _stop_then(env, choice)
-    assert _new_stage(env)["stage_name"] is None
+    first = _new_stage(env)["stage_name"]
 
     _file_offered(env)
 
-    assert _new_stage(env)["stage_name"] is None
+    assert (first, _new_stage(env)["stage_name"]) == names
 
 
 def test_the_models_are_told_what_a_missing_name_means():
-    assert '"new_stage" whose "stage_name" is null' in " ".join(PLANNER.system.split())
+    text = " ".join(PLANNER.system.split())
+    assert '"new_stage" whose "stage_name" is null' in text
+    assert "do not guess it, say so to the operator" in text
