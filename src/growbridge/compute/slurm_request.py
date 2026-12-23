@@ -78,7 +78,7 @@ OPTIONAL_VALUE = frozenset("get-user-env nice no-kill oom-kill-step propagate".s
 WITH_VALUE = frozenset(
     "account acctg-freq batch bb bbf begin chdir cluster-constraint clusters comment constraint "
     "container container-id cpu-freq cpus-per-task deadline delay-boot dependency distribution "
-    "error exclude export export-file extra gpu-bind gpu-freq gpus gpus-per-node gpus-per-task "
+    "error exclude export export-file gpu-bind gpu-freq gpus gpus-per-node gpus-per-task "
     "gres gres-flags input job-name kill-on-invalid-dep licenses mail-type mail-user mcs-label "
     "mem mem-bind mem-per-cpu mem-per-gpu nodes ntasks ntasks-per-node open-mode output partition "
     "prefer priority profile qos reservation signal switches tasks-per-node time time-min tmp "
@@ -103,6 +103,7 @@ UNBOUNDED = {
     "mincpus": "use --ntasks-per-node and --cpus-per-task",
     "ntasks-per-core": _SITE,
     "ntasks-per-socket": _SITE,
+    "extra": "Slurm 22.05 and older read it as --extra-node-info, which can add tasks; remove it",
     "extra-node-info": _SITE,
     "sockets-per-node": _SITE,
     "cores-per-socket": _SITE,

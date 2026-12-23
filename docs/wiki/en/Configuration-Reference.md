@@ -133,7 +133,7 @@ An attempt is charged `max_cpu_hours`, so a template whose job could use more is
 - `sbatch` also reads options from lines that start with `#PBS` or `#BSUB`, even after the first command, and they override the `#SBATCH` lines. A script with such a line anywhere is refused. So is one with a `#SLURM` line before the first command, which `sbatch` reads like `#SBATCH`. Write a comment that begins with one of these words with a space after the `#`.
 - The script must set `--time`. Slurm rounds it up to whole minutes.
 - The CPUs follow from `--nodes` (the most of a range), `--ntasks`, `--ntasks-per-node`, `--cpus-per-task` and `--gpus`. Without any of them it is 1 CPU. Without `--nodes`, `--gpus` counts as up to one node per GPU. A job with GPUs must set `--cpus-per-task`. `--gpus-per-task` needs `--ntasks`, and is refused next to `--gpus-per-node` or GPUs in `--gres`; use `--ntasks-per-node` there.
-- Options whose cost the script does not bound are refused by name: `--array`, `--requeue`, `--exclusive`, `--reboot`, `--core-spec`, `--thread-spec`, `--nodelist`, `--nodefile`, `--spread-job`, `--mincpus`, `--cpus-per-gpu`, `--gpus-per-socket`, `--ntasks-per-gpu`, `--ntasks-per-core`, `--ntasks-per-socket`, `--tres-per-task`, `--hint`, `--extra-node-info`, `--sockets-per-node`, `--cores-per-socket`, `--threads-per-core`, `--distribution=arbitrary`, `--dependency=expand`, node counts in `--constraint` or `--prefer`, and heterogeneous jobs. An option the check does not know, or an abbreviated name, is refused too.
+- Options whose cost the script does not bound are refused by name: `--array`, `--requeue`, `--exclusive`, `--reboot`, `--core-spec`, `--thread-spec`, `--nodelist`, `--nodefile`, `--spread-job`, `--mincpus`, `--cpus-per-gpu`, `--gpus-per-socket`, `--ntasks-per-gpu`, `--ntasks-per-core`, `--ntasks-per-socket`, `--tres-per-task`, `--hint`, `--extra` (Slurm 22.05 and older read it as `--extra-node-info`), `--extra-node-info`, `--sockets-per-node`, `--cores-per-socket`, `--threads-per-core`, `--distribution=arbitrary`, `--dependency=expand`, node counts in `--constraint` or `--prefer`, and heterogeneous jobs. An option the check does not know, or an abbreviated name, is refused too.
 - An option that affects the cost is accepted only in the forms below. Slurm reads more forms, some as more than they seem to say (`--nodes=1-0` has no upper limit), so any other value is refused, and the message names the accepted form.
 
 | Option | Accepted forms |
@@ -154,7 +154,8 @@ What only the cluster knows is not checked, so set `max_cpu_hours` with room for
 - Memory: a large memory request can be billed as more CPUs, or make Slurm add CPUs. CPUs can also be rounded up to whole cores.
 - Reruns: a cluster can start a job again after a node failure, or after stopping it for a more important job (preemption); `#SBATCH --no-requeue` prevents both.
 - Extra time: a cluster can let jobs run past their time limit (`OverTimeLimit` in its Slurm configuration).
-- Jobs that the script itself submits.
+- Submit settings on the cluster: `SBATCH_*` environment variables set there override the `#SBATCH` lines, and submit plugins can change what a job asks for.
+- Jobs that the script itself submits, and a job that requeues itself (`scontrol requeue`).
 
 ## What `load` checks
 
