@@ -209,7 +209,7 @@ Each PR gets fresh reviewers that never saw the developer's reasoning. Reviews a
 1. Decisions: from each agent report's `## 决定`, record those a later task could contradict (behavior users or devices can see, data formats and APIs, safety rulings, conventions, and everything the owner answered). `python3 scripts/team_record.py new-decision --title "<short>" --area <area> --source "<T>, PR #<N>"` prints `D-NNNN`; fill its `## 背景`, `## 决定`, `## 理由` and `## 错了的代价` sections with Edit (the file in `<root>/decisions/` whose name `ls <root>/decisions | grep '^D-NNNN'` prints); `## 背景` is the task and the situation that called for the choice. A decision that replaces an older one gets `--supersedes <old D-id>`. Then `python3 scripts/team_record.py update <T> --decisions <every D-id of the task> --shift <shift id>`. Specs and plans stay where they are: link them, do not copy them.
 2. `python3 scripts/team_record.py board`.
 3. `python3 scripts/team_record.py validate`. Copy every line it prints into the report, and fix in the record what you can now.
-4. Scratch files: once no agent runs, remove what this shift and its agents made in this session's scratchpad, and nothing of another session. If scratch folders of older team shifts take much space (more than about 5 GB together), never delete them unasked: add one question to `asks.md`, unless one is open, saying in plain Chinese how much space they take and suggesting to clear them. Then asks and the owner: below.
+4. Scratch files: once no agent runs, remove what this shift and its agents made in this session's scratchpad, and nothing of another session. If scratch folders of older team shifts take much space (more than about 5 GB together), never delete them unasked: name the folders and their size in plain Chinese in the report's `## 给负责人` (item 5). They are no reason for a question in `asks.md` or a notification. Then asks and the owner: below.
 5. Write the report `<root>/shifts/<shift id>.md` (format below).
 6. First check again that `<root>` is its own repository on branch `record` (the two commands of step 1 item 2: `git -C <root> rev-parse --show-toplevel` prints `<root>`, `git -C <root> branch --show-current` prints `record`). If not, commit and push nothing (a commit would land in the public main checkout): write it in the report and go on to item 7. Otherwise `git -C <root> add -A && git -C <root> commit -m "chore: shift <shift id>"`, then `git -C <root> push`. If the push fails or a hook blocks it, do not rephrase it: append the error to the report, commit again, and leave it for the next shift.
 7. `python3 scripts/team_record.py lock release --session <lock session>`.
@@ -220,7 +220,7 @@ The owner is not a software developer. Only three kinds of question ever go to t
 
 1. a new wish that truly conflicts with another, where only the owner can judge (for example which experiment matters more);
 2. anything that reaches a real device: every deploy;
-3. facts only the owner knows: experiment design, plants, tents, funding, collaborators, and whether older scratch folders on their Mac may go (step 9 item 4).
+3. facts only the owner knows: experiment design, plants, tents, funding, collaborators.
 
 Never a technical question: decide it yourself and record a decision. Every message is plain Chinese without code terms, about what changes in the greenhouse or on the workbench, never about files, and each question carries the team's suggested answer.
 
