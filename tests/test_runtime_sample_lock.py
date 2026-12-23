@@ -24,7 +24,7 @@ from growbridge.sim.clock import FakeClock
 
 QUICK_SECONDS = 2.0  # not having waited for the lock, which takes 5 s; it is milliseconds
 TEST_SECONDS = 30.0
-SHORT_WAIT = 0.1  # for tests whose other writes (action records, interventions) still wait
+SHORT_WAIT = 0.1  # for tests whose other writes (interventions, say) still wait
 PUMP_SECONDS = 1.5
 KIND, KEY = runtime_ingest.KIND, runtime_ingest.KEY
 

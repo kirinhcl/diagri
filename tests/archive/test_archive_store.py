@@ -18,7 +18,7 @@ from growbridge.archive.models import (
     SampleRecord,
     Snapshot,
 )
-from growbridge.archive.store import Archive
+from growbridge.archive.store import STEPS, Archive
 from growbridge.sim.clock import START
 
 
@@ -238,6 +238,62 @@ def test_every_action_state_change_appends_a_row(archive):
     states = [a.state for a in archive.actions("exp-1")]
     assert states == [ActionState.PENDING, ActionState.MAYBE_SENT, ActionState.CONFIRMED]
     assert len(archive.actions()) == 4
+
+
+def test_the_last_action_is_the_row_stored_last(archive):
+    assert archive.last_action("r1") is None
+    archive.append_action(action(ActionState.PENDING))
+    archive.append_action(action(ActionState.CONFIRMED))
+    archive.append_action(action(request_id="r2"))
+
+    assert archive.last_action("r1") == action(ActionState.CONFIRMED)
+
+    archive.db.execute("UPDATE actions SET body = '{}' WHERE seq = 2")
+    assert archive.last_action("r1") is None  # one that cannot be read counts as missing
+
+
+def test_an_action_record_does_not_wait_for_a_locked_archive(archive):
+    blocker = sqlite3.connect(archive.db.path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
+    try:
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            archive.append_action(action())
+        assert is_busy(caught.value) and time.monotonic() - started < 2.0
+    finally:
+        blocker.close()
+    archive.append_action(action())
+    assert len(archive.actions()) == 1
+
+
+def test_a_full_disk_leaves_the_connection_usable(archive):
+    pages = archive.db.one("PRAGMA page_count")[0]
+    archive.db.execute(f"PRAGMA max_page_count = {pages}")
+    with pytest.raises(sqlite3.OperationalError):
+        for index in range(1000):
+            archive.append_action(action(request_id=f"full-{index}", error="x" * 2000))
+    stored = len(archive.actions())
+    assert archive.db.depth == 0
+    archive.db.execute(f"PRAGMA max_page_count = {pages + 1000}")
+
+    archive.append_action(action(request_id="after"))
+
+    assert len(archive.actions()) == stored + 1
+
+
+def test_an_archive_from_before_the_action_index_gets_it(archive, clock):
+    archive.append_action(action())
+    archive.db.execute("DROP INDEX actions_by_request")
+    step = next(index for index, text in enumerate(STEPS) if "actions_by_request" in text)
+    archive.db.execute("DELETE FROM schema_steps WHERE namespace = 'archive' AND step = ?", (step,))
+
+    again = Archive(archive.db, archive.root, clock)
+
+    plan = again.db.query(
+        "EXPLAIN QUERY PLAN SELECT body FROM actions WHERE request_id = 'r1' ORDER BY seq DESC"
+    )
+    assert "actions_by_request" in plan[0]["detail"]
+    assert again.last_action("r1") == action()
 
 
 def test_correction_is_a_new_record_and_original_is_unchanged(archive):
