@@ -30,11 +30,11 @@ from growbridge.archive.models import (
     below_minimum,  # noqa: F401  # kept importable from here; its users moved to service_checks
 )
 from growbridge.control import refusals, rights
+from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
     FLAG_INTERLOCK,
     FLAG_TRANSPORT_STOPPED,
-    META_LAST_IRRIGATION,
     META_RECOVERY,
     Ledger,
     pump_off_clearance,
@@ -81,6 +81,7 @@ class ControlService(RequestChecks, ActionSending):
         self.host_id = host_id
         self.sink = sink
         self.ledger = Ledger(db)
+        self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
         self.gate = PriorityGate()
         self.guard = PumpGuard(bridge, self.ledger, clock)  # the edge's pump-off (design 6.3)
@@ -288,6 +289,7 @@ class ControlService(RequestChecks, ActionSending):
     async def startup(self) -> None:
         self.ready = False  # ordinary writes stay blocked until everything below is done
         self._stopping = False  # a new start: pump runs may start again once it is done
+        self.cooldown.recall()  # from here on a clock step no longer changes the wait
         now = self.clock.now()
         with self.db.transaction():
             self.ledger.revoke_all(now)
@@ -627,7 +629,7 @@ class ControlService(RequestChecks, ActionSending):
                     return self._void_ended(record, run)
                 self._recheck(record, request, starts_pump=True, planned=planned)
                 now = self.clock.now()
-                self.ledger.set_meta(META_LAST_IRRIGATION, str(now))
+                self.cooldown.start(now)
                 cycle = self._cycle = run.ended
                 self._cycle_ended = None
                 update = {"state": ActionState.MAYBE_SENT, "sent_at": now}
