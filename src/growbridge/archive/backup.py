@@ -63,7 +63,8 @@ def _write_manifest(target: Path, finished: float) -> None:
 
 
 def backup(db: Database, target: Path, clock: Clock) -> float:
-    """Copy the database to ``target`` and return the completion time (UTC seconds)."""
+    """Copy the database to ``target`` and return the completion time (UTC seconds). Call it in a
+    thread: the copy takes a while, and noting its time may wait for the write lock."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     with db.lock:
@@ -81,8 +82,9 @@ def backup(db: Database, target: Path, clock: Clock) -> float:
     os.replace(partial, target)
     finished = clock.now()
     _write_manifest(target, finished)
-    db.migrate(NAMESPACE, STEPS)
-    db.execute("INSERT INTO backup_log VALUES (?)", (finished,))
+    with db.transaction_in_thread():
+        db.migrate(NAMESPACE, STEPS)
+        db.execute("INSERT INTO backup_log VALUES (?)", (finished,))
     return finished
 
 

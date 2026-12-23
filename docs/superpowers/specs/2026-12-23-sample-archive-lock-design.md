@@ -24,6 +24,17 @@
 - **备份检查每个 tick 都要写锁。** `last_backup()` 每次先调用 `migrate()`，后者无条件开写事务。`backup` 和 `health` 各查一次六个库。
 - **线程等锁时握着 `Database.lock`。** 备份记完成时间、冻结快照登记样本编号都在线程里用主连接写。它们等 SQLite 锁时，循环连读都要排队。
 
+### 改后重测
+
+同一台电脑，Python 3.14，锁住期间改后跑 30 个 tick，改前跑 3 个：
+
+| 情况 | 改前 | 改后 |
+| --- | --- | --- |
+| 最慢的 tick，没配置备份 | 5.5 秒 | 0.003 秒 |
+| 最慢的 tick，配置了备份 | 16.2 秒 | 0.003 秒 |
+| 2 秒的开泵计时，没有备份 / 有备份 | 7.0 / 17.6 秒 | 2.0 / 2.0 秒 |
+| 本进程的线程在等锁，循环读存档 | 5.3 秒 | 不到 1 毫秒 |
+
 ### 谁会占着写锁
 
 合成存档，10 万条样本，284 MB：
@@ -67,7 +78,7 @@
 
 ### 4.3 新文件 `runtime_ingest.py`
 
-`Runtime._ingest` 移过来，成为 `SampleIngest.step(runtime)`。`runtime.py` 现有 795 行，上限 800，会因此变短。步骤仍在 tick 的第一位、同步执行，每个 tick 最多 10 批，每批 500 条。
+`Runtime._ingest` 移过来，成为 `SampleIngest.step(runtime)`，`runtime.py` 因此变短。步骤仍在 tick 的第一位、同步执行，每个 tick 最多 10 批，每批 500 条。
 
 - **锁着（`is_busy`）：** 本 tick 不再试，步骤正常结束，记下从什么时候开始等。只在开始等和恢复时各写一行日志。
 - **其他错误：** 照旧抛出，由 tick 发 `tick_step` 告警。
@@ -107,7 +118,7 @@
 | 情况 | 结果 |
 | --- | --- |
 | 锁很久 | 内存里最多一批 500 条，用完即弃。样本留在磁盘上的采集表里；清理旧数据时只删已归档的行，所以不会删掉等着的 |
-| 放锁 | 每个 tick 补 5,000 条，约 0.1 秒。每 6 秒一条时，积压一天是 14,400 条，三个 tick 补完 |
+| 放锁 | 每个 tick 补 5,000 条，实测 0.2 到 0.3 秒。每 6 秒一条时，积压一天是 14,400 条，三个 tick 补完 |
 | 停机 | 不做最后尝试，不占停机时间。下次启动从游标继续 |
 | 写入时崩溃 | 样本和游标要么都在，要么都不在，重启后接着写 |
 | 重启后 | 编号是设备加采集表行号，重复写入也不会多一条 |
@@ -134,7 +145,7 @@
 
 开发顺序：
 
-1. **T-0238**（最近 7 天样本移出循环，`perf/recent-samples-off-loop`）先合并。它会从 `runtime.py` 移走报告的代码。与本设计只在 `runtime.py` 和几页文档上相邻，没有共用机制。
+1. **T-0238**（最近 7 天样本移出循环，`perf/recent-samples-off-loop`）已合并。它从 `runtime.py` 移走了报告的代码。与本设计只在 `runtime.py` 和几页文档上相邻，没有共用机制。
 2. **本设计。**
 3. **T-0139**（动作记录补写，`fix/action-archive-retry`）。它原本也要给 `transaction` 加 `wait=False`，语义相同：由本设计先做，它直接使用，不再认领 `archive/db.py` 和 `tests/archive/test_archive_db_wait.py`。
 
@@ -166,6 +177,7 @@
 - `tests/test_runtime_sample_lock.py`（新）
 - `tests/web/fixtures/known-codes.json`
 - `tests/web/fixtures/message-codes.json`（由 `scripts/export_message_codes.py` 生成）
+- `tests/workbench/test_message_codes.py`（登记的告警代码总数，43 改为 44）
 
 文档，中英文同一次提交：
 

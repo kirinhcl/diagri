@@ -268,6 +268,7 @@ export default {
   "alert.kind.pump_watchdog": "水泵看门狗故障",
   "alert.kind.run_health": "运行健康异常",
   "alert.kind.runtime": "运行环境问题",
+  "alert.kind.samples_waiting": "采样数据等待存档",
   "alert.kind.source_rewound": "数据源回退",
   "alert.kind.stage_checks": "阶段检查故障",
   "alert.kind.stage_waiting": "阶段等待处理",

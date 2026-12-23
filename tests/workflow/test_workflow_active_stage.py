@@ -89,6 +89,28 @@ async def test_a_released_greenhouse_still_has_no_active_stage(world):
     assert world.svc.active_stage(include_released=True).stage_id == "stage-1"
 
 
+# --- which stage had started last at some moment ------------------------------------------------
+
+
+async def test_the_stage_started_last_before_a_moment(world):
+    store = world.svc.store
+    assert store.last_started_before(world.clock.now()) is None
+    await world.running()
+    first = store.stage("stage-1").started_at
+    await world.svc.abort_round(world.round_id, world.op)
+    world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
+    await world.pending("stage-2")  # designed, not started: never an answer
+    assert store.last_started_before(first + 1000).stage_id == "stage-1"
+    second = first + 60
+    store.update_stage(store.stage("stage-2"), state="running", started_at=second)
+
+    assert store.last_started_before(first - 0.001) is None
+    assert store.last_started_before(first).stage_id == "stage-1"
+    between = store.last_started_before(second - 0.001)
+    assert (between.stage_id, between.state.value) == ("stage-1", "stopped")
+    assert store.last_started_before(second).stage_id == "stage-2"
+
+
 # --- what a person can still do ----------------------------------------------------------------
 
 
