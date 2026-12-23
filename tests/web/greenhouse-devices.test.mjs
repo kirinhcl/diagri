@@ -503,8 +503,14 @@ test("only own greenhouses this installation drives get the panel", async () => 
 test("every devices.* key exists in both catalogs and the panel uses no other", () => {
   const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((found) => found[1]).sort();
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  // the pump-off's texts on the stage page and in the task list are kept beside the panel's own
+  const elsewhere = ["stage.pumpOff.note", "tasks.notRun.pump_off_command"];
+  for (const key of elsewhere) {
+    assert.ok(en[key] && testCtx({ lang: "en" }).t(key) === en[key], key);
+    assert.ok(zh[key] && testCtx({ lang: "zh" }).t(key) === zh[key], key);
+  }
   for (const [key, text] of Object.entries(en)) {
-    assert.ok(key.startsWith("devices."), key);
+    assert.ok(key.startsWith("devices.") || elsewhere.includes(key), key);
     assert.ok(text.trim() && zh[key].trim(), key);
     assert.deepEqual(placeholders(zh[key]), placeholders(text), key);
   }
