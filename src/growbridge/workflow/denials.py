@@ -110,6 +110,19 @@ def round_not_accepting_run_sheets(rnd: RoundRow) -> Denied:
     )
 
 
+def round_stages_full(round_id: str, stage_total: int, waiting: Sequence[str]) -> Denied:
+    """``waiting``: the stages that have not finished. Models read only the message, so it says
+    what to do instead."""
+    change = f"; to change one, file a higher version for the same stage id: {', '.join(waiting)}"
+    return Denied(
+        "state",
+        f"round {round_id} already has a run sheet for every stage it has left"
+        f" ({stage_total} in the protocol){change if waiting else ': every stage is done'}",
+        reason="round_stages_full",
+        params={"round_id": round_id, "stage_total": stage_total},
+    )
+
+
 def run_sheet_mismatch(run_sheet_id: str, record_kind: str, message: str) -> Denied:
     return Denied(
         "state",
@@ -125,6 +138,17 @@ def not_this_project(project_id: str, experiment_id: str) -> Denied:
         f"experiment {experiment_id} belongs to another project",
         reason="not_this_project",
         params={"project_id": project_id},
+    )
+
+
+def experiment_of_another_round(experiment_id: str, round_id: str) -> Denied:
+    """``round_id`` is the round that has the experiment. Models read only the message."""
+    return Denied(
+        "state",
+        f"experiment {experiment_id} already belongs to round {round_id}: an experiment runs in"
+        " one round only, so give this run sheet a new experiment id",
+        reason="experiment_of_another_round",
+        params={"experiment_id": experiment_id, "round_id": round_id},
     )
 
 
@@ -420,6 +444,36 @@ def round_already_ended(round_id: str, state: str) -> Denied:
         f"round is already {state}",
         reason="round_already_ended",
         params={"round_id": round_id, "state": state},
+    )
+
+
+def round_not_in_review(round_id: str, state: str) -> Denied:
+    return Denied(
+        "state",
+        f"round is {state}; a stage is approved and started only in stage_review",
+        reason="round_not_in_review",
+        params={"round_id": round_id, "state": state},
+    )
+
+
+def round_awaiting_choice(round_id: str, stage_id: str) -> Denied:
+    """``stage_id`` is the stopped stage the operator has to choose about."""
+    return Denied(
+        "state",
+        f"stage {stage_id} stopped and round {round_id} waits for the operator's choice",
+        reason="round_awaiting_choice",
+        params={"round_id": round_id, "stage_id": stage_id},
+    )
+
+
+def round_stage_live(stage: StageRow) -> Denied:
+    """``stage`` is the live stage the round has to wait for."""
+    return Denied(
+        "state",
+        f"stage {stage.stage_id} of round {stage.round_id} is still {stage.state.value};"
+        " it has to end or be stopped first",
+        reason="round_stage_live",
+        params={"round_id": stage.round_id, **_stage(stage)},
     )
 
 

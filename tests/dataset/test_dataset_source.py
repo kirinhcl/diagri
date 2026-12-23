@@ -1,7 +1,16 @@
 import pytest
+from dataset_support import EXPERIMENT, build_fixture, read_rows
 
 from growbridge.archive import snapshot as snap
-from growbridge.archive.models import ManualMeasurement, SampleRecord
+from growbridge.archive.models import (
+    ActionRecord,
+    ActionState,
+    Channel,
+    ManualMeasurement,
+    RightKind,
+    SampleRecord,
+)
+from growbridge.dataset.build import build_dataset
 from growbridge.dataset.source import ExportRefused, SnapshotData, read_snapshot
 from growbridge.sim.clock import START
 from growbridge.vocab import packaged_catalog
@@ -46,11 +55,59 @@ def test_reads_a_frozen_snapshot(archive, frozen):
 
     assert isinstance(data, SnapshotData)
     assert data.snapshot.id == frozen.id
-    assert len(data.samples) == 10 and data.samples_untrusted == ()
+    assert [s.id for s in data.samples] == [f"d:{i}" for i in range(10)]
+    assert list(data.samples_untrusted) == []
     assert [m.id for m in data.measurements] == ["m1"]
     assert data.catalog_record["version"] == packaged_catalog().version  # what freeze recorded
     assert data.manifest["files"] == frozen.files
     assert data.frozen_periods == () and data.interventions == ()
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u2029", "\u0085"], ids=ascii)
+def test_text_holding_a_unicode_line_separator_is_read_and_exported_whole(
+    archive, clock, monkeypatch, char
+):
+    text = f"before{char}after"
+    archive.add_measurement(
+        ManualMeasurement(
+            id="m-separator",
+            experiment_id=EXPERIMENT,
+            batch="batch-1",
+            plant_id=text,
+            layout_version="layout-1",
+            measured_at=START + 100,
+            position="tent-1",
+            method="top-view image",
+            metric="canopy_area_growth",
+            value=1.5,
+            unit="cm2/d",
+            operator="Bo Chen",
+        )
+    )
+    archive.append_action(
+        ActionRecord(
+            request_id="req-separator",
+            state=ActionState.FAILED,
+            channel=Channel.LIGHT,
+            planned_level=40,
+            right_number=1,
+            right_kind=RightKind.MANUAL,
+            trigger="manual",
+            created_at=START + 100,
+            experiment_id=EXPERIMENT,
+            error=text,
+        )
+    )
+    archive.record_intervention(EXPERIMENT, None, "pruning", {"note": text}, None)
+
+    inputs = build_fixture(archive, clock, monkeypatch)  # freezes and reads the snapshot back
+
+    data = inputs.data
+    assert text in {m.plant_id for m in data.measurements}
+    assert text in {a.error for a in data.actions}
+    assert text in {i["detail"].get("note") for i in data.interventions}
+    exported = read_rows(build_dataset(inputs)["measurements.csv"])
+    assert text in {row["plant_id"] for row in exported}
 
 
 def test_unknown_snapshot_is_refused(archive):

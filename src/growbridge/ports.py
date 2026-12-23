@@ -81,6 +81,8 @@ class PumpReading(Model):
     on: bool | None
     at: float  # wall time the status was received
     mono: float  # monotonic time the status was received; 0.0 before the first status
+    # which link it came over, compared with ``is``: a link made again is another one. None: unknown
+    link: Any = Field(default=None, exclude=True, repr=False)
 
 
 PumpOffTrigger = Literal["interlock", "watchdog"]
@@ -368,7 +370,10 @@ class ControlPort(Protocol):
         """Monotonic time the last irrigation's pump-off finished, or None."""
         ...
 
-    def last_pump_off_id(self) -> str | None: ...
+    def last_pump_off_id(self) -> str | None:
+        """The ``pump_off`` begun last, or the pump-off that ended unconfirmed since then, one
+        sent through ``submit`` included. A confirmed one through ``submit`` never shows here."""
+        ...
 
     def readings(self) -> tuple[Reading, ...]: ...
 

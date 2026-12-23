@@ -32,6 +32,8 @@ _register(
     ("protocol_version_exists", ("protocol_id", "version")),
     ("round_not_accepting_run_sheets", ("round_id", "state")),
     ("run_sheet_mismatch", ("run_sheet_id", "record_kind")),
+    # round_id: the round that already has the experiment
+    ("experiment_of_another_round", ("experiment_id", "round_id")),
     ("run_sheet_needs_switch", _STAGE),
     ("run_sheet_version_conflict", ("run_sheet_id", "version")),
     ("run_sheet_too_old", ("run_sheet_id", "version", "current_version")),
@@ -53,6 +55,10 @@ _register(
     ("no_choice_pending", ("round_id",)),
     ("no_next_stage", ("round_id",)),
     ("round_already_ended", ("round_id", "state")),
+    ("round_not_in_review", ("round_id", "state")),
+    ("round_awaiting_choice", ("round_id", "stage_id")),  # stage_id: the stopped stage
+    ("round_stage_live", ("round_id", "stage_id", "state")),  # the live stage and its state
+    ("round_stages_full", ("round_id", "stage_total")),
 )
 _register("state", ("unknown_choice", ("choice",)), action=False)
 _register("param", ("protocol_variables_invalid", ("protocol_id", "version")))

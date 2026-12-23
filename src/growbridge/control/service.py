@@ -30,11 +30,11 @@ from growbridge.archive.models import (
     below_minimum,  # noqa: F401  # kept importable from here; its users moved to service_checks
 )
 from growbridge.control import refusals, rights
+from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
     FLAG_INTERLOCK,
     FLAG_TRANSPORT_STOPPED,
-    META_LAST_IRRIGATION,
     META_RECOVERY,
     Ledger,
     pump_off_clearance,
@@ -42,6 +42,7 @@ from growbridge.control.ledger import (
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
 from growbridge.control.pump_run import PumpRun, release, void_update
+from growbridge.control.sending import ActionSending
 from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
@@ -65,7 +66,7 @@ log = logging.getLogger(__name__)
 PUMP_OFF_TRIES = 2
 
 
-class ControlService(RequestChecks):
+class ControlService(RequestChecks, ActionSending):
     def __init__(
         self,
         bridge: Bridge,
@@ -80,6 +81,7 @@ class ControlService(RequestChecks):
         self.host_id = host_id
         self.sink = sink
         self.ledger = Ledger(db)
+        self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
         self.gate = PriorityGate()
         self.guard = PumpGuard(bridge, self.ledger, clock)  # the edge's pump-off (design 6.3)
@@ -106,6 +108,7 @@ class ControlService(RequestChecks):
             on=self.device.pump_on(self.bridge.data),
             at=self.bridge.received_at,
             mono=self.bridge.received_monotonic,
+            link=self.bridge.decoder,  # the bridge makes a new one for every link
         )
 
     def last_cycle_end(self) -> float | None:
@@ -286,6 +289,7 @@ class ControlService(RequestChecks):
     async def startup(self) -> None:
         self.ready = False  # ordinary writes stay blocked until everything below is done
         self._stopping = False  # a new start: pump runs may start again once it is done
+        self.cooldown.recall()  # from here on a clock step no longer changes the wait
         now = self.clock.now()
         with self.db.transaction():
             self.ledger.revoke_all(now)
@@ -545,27 +549,6 @@ class ControlService(RequestChecks):
             await next(iter(self._runs.values())).over.wait()
             await asyncio.sleep(0)  # a run left in _runs after its over never blocks the loop
 
-    async def _send(self, record: ActionRecord) -> ActionRecord:
-        update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
-        sent = self._save(record.model_copy(update=update))
-        return self._settle(sent, await self._write(sent.channel, sent.planned_level, sent.outlet))
-
-    async def _write(self, channel: Channel, level: int, outlet: int | None = None) -> Outcome:
-        if outlet is not None:  # a power outlet switched by hand
-            return await guarded(self.device.write_outlet(channel, outlet, level == 1))
-        return await guarded(self.device.write(channel, level))
-
-    def _settle(self, record: ActionRecord, outcome: Outcome) -> ActionRecord:
-        update: dict[str, Any] = {
-            "state": outcome.state,
-            "error": outcome.error,
-            "error_code": outcome.error_code,
-            "error_params": dict(outcome.error_params),
-        }
-        if outcome.state is ActionState.CONFIRMED:
-            update.update(confirmed_at=self.clock.now(), confirmed_level=record.planned_level)
-        return self._save(record.model_copy(update=update))
-
     # --- pump (7.6, 7.8) ----------------------------------------------------------------------
 
     def _end_cycle(
@@ -646,7 +629,7 @@ class ControlService(RequestChecks):
                     return self._void_ended(record, run)
                 self._recheck(record, request, starts_pump=True, planned=planned)
                 now = self.clock.now()
-                self.ledger.set_meta(META_LAST_IRRIGATION, str(now))
+                self.cooldown.start(now)
                 cycle = self._cycle = run.ended
                 self._cycle_ended = None
                 update = {"state": ActionState.MAYBE_SENT, "sent_at": now}
@@ -726,6 +709,7 @@ class ControlService(RequestChecks):
         detail = {"confirmed": confirmed, "trigger": trigger, "request_id": record.request_id}
         self.ledger.event("pump_off", detail, self.clock.now())
         if not confirmed:
+            self._last_pump_off_id = record.request_id  # also over a later one, confirmed before it
             self._set_interlock(record.request_id)
             return False
         if self.transport_stopped():

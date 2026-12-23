@@ -13,10 +13,8 @@ current stage, the idle levels instead (design 2026-11-24), aligned like care ru
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timedelta
+from collections.abc import Callable, Mapping, Sequence
 from typing import Literal, NamedTuple
-from zoneinfo import ZoneInfo
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import (
@@ -24,12 +22,13 @@ from growbridge.archive.models import (
     ActionState,
     Channel,
     Model,
+    RightKind,
     RuleAction,
     RunSheet,
-    TimedAction,
 )
 from growbridge.executor.freshness import newest_valid, readings_fresh
-from growbridge.executor.outage import ClockTrust, LinkWatch, Outage, outage_reasons
+from growbridge.executor.interlock import InterlockPumpOff
+from growbridge.executor.outage import ClockTrust, LinkWatch, Outage, outage_reasons, total_seconds
 from growbridge.executor.rules import (
     Decision,
     RuleState,
@@ -37,6 +36,7 @@ from growbridge.executor.rules import (
     evaluate_protection,
     resolve,
 )
+from growbridge.executor.schedule import care_steps, due_action, slot_day
 from growbridge.executor.watchdog import PumpWatchdog
 from growbridge.ports import (
     ActionRequest,
@@ -113,37 +113,16 @@ class _Tick:
         self.refusals: list[WriteRefusal] = []
         self.written: list[tuple[str | None, Channel]] = []
         self.gap: float | None = None
+        self.unread = False  # the stage could not be read: ``stage`` is None, but not "no stage"
+        self.failed: Exception | None = None
 
-
-def due_action(
-    actions: Iterable[TimedAction], channel: Channel, minute: int
-) -> tuple[TimedAction, int]:
-    """The action in force at ``minute`` of the day and how many days back it was due."""
-    ordered = sorted((a for a in actions if a.channel is channel), key=lambda a: a.minute)
-    due = [action for action in ordered if action.minute <= minute]
-    return (due[-1], 0) if due else (ordered[-1], 1)
-
-
-def care_steps(sheet: RunSheet) -> list[TimedAction]:
-    """Every care step with its care rule's id in front of its own, ``<care id>/<step id>``.
-
-    A step id is unique only within its care rule, and the id goes into the write's cause and so
-    into its request id: two care rules with an ``on`` step on one channel at one level would
-    otherwise share a request id on a day, and the second write would be filed as a retry of the
-    first. Planning names a care step the same way in its findings."""
-    return [
-        step.model_copy(update={"id": f"{rule.id}/{step.id}"})
-        for rule in sheet.care_rules
-        for step in rule.schedule
-    ]
+    def fail(self, message: str, error: Exception) -> None:
+        """Log a failure and keep the first: it is raised once the protection rules have run."""
+        log.exception(message)
+        self.failed = self.failed or error
 
 
 log = logging.getLogger(__name__)
-
-
-def slot_day(sheet: RunSheet, at: float, days_back: int) -> str:
-    local = datetime.fromtimestamp(at, ZoneInfo(sheet.timezone))
-    return (local.date() - timedelta(days=days_back)).isoformat()
 
 
 class ExecutorEngine:
@@ -163,8 +142,9 @@ class ExecutorEngine:
         self._trust = ClockTrust(clock)
         # stages the clock anomaly paused -> the stage right they were paused under
         self._clock_paused: dict[str, int | None] = {}
-        self._link = LinkWatch()
+        self._link = LinkWatch(self._trust)
         self.watchdog = PumpWatchdog(control, stages, clock)
+        self._pump_off = InterlockPumpOff(control, clock)
         self._lock = asyncio.Lock()
         self._beat: float | None = None
         self._gaps: tuple[float, ...] = ()
@@ -177,6 +157,7 @@ class ExecutorEngine:
         self._phase: tuple[object, ...] | None = None
         self._phase_mono = 0.0
         self._sent: frozenset[str] = frozenset()  # event ids already reported in this phase
+        self._max_gap = DEFAULT_MAX_GAP_SECONDS  # as of the last tick that read the stage
 
     def heartbeat(self) -> float | None:
         """Monotonic time at which the last tick completed; ``None`` before the first."""
@@ -203,12 +184,24 @@ class ExecutorEngine:
             )
 
     async def _tick(self, tick: _Tick) -> None:
-        stage = self.stages.active_stage()
-        self._clock_checked(stage)
-        self._trust.observe()
-        now, mono = self._trust.now(), self.clock.monotonic()
-        self._enter_phase(stage, mono)
-        online = self.control.connected()
+        stage, now, mono, online = None, None, self.clock.monotonic(), False
+        try:
+            stage = self.stages.active_stage()
+            self._clock_checked(stage)
+            self._trust.observe()  # not without the stage: a new clock step must outlast the check
+            now = self._trust.now()
+            self._enter_phase(stage, mono)
+            sampling = stage.run_sheet.sampling if stage else None
+            self._max_gap = sampling.max_gap_seconds if sampling else DEFAULT_MAX_GAP_SECONDS
+        except Exception as error:  # unknown: the last phase, its baseline and events stay
+            tick.fail("the stage could not be read; only pump-off and protection run", error)
+            stage, tick.unread = None, True
+        link = None
+        try:
+            online = link = self.control.connected()
+        except Exception as error:  # unknown: nothing is sent over it, and it is no outage
+            tick.fail("the link state could not be read", error)
+        self._link.observe(link, mono, stage)  # also when this tick fails
         await self._interlock(tick, stage)  # 1
         if online:
             try:
@@ -218,11 +211,12 @@ class ExecutorEngine:
                 self.watchdog.step_failed(error)
         if online:
             await self._protect(tick, stage, mono)  # 2
-        outage = self._link.observe(online, mono, now)
+        if tick.failed is not None:  # no stage, care or idle write; the runtime alerts on it
+            raise tick.failed
+        if self._link.ended and await self._after_outage(tick, stage, online, now, mono):  # 3
+            return
         if stage is None:
             await self._idle(tick, online)
-            return
-        if outage is not None and await self._after_outage(tick, stage, outage, now):  # 3
             return
         if await self._transport_unconfirmed(tick, stage):
             pass  # no stage or care writes until the old write path is confirmed stopped
@@ -291,14 +285,20 @@ class ExecutorEngine:
     # --- 1. interlock -------------------------------------------------------------------------
 
     async def _interlock(self, tick: _Tick, stage: StageRuntime | None) -> None:
-        if not self.control.interlocked():
-            return
+        """The pump-off, and the stage's report when it was not confirmed. A failure is kept, not
+        raised, so that the protection rules run before the tick fails."""
+        unconfirmed = False  # none sent, or the interlock not readable: says nothing
         try:
-            confirmed = await self.control.pump_off()
-        except Denied:
-            confirmed = False
-        if not confirmed and stage is not None:
-            await self._report(tick, stage, Kind.PUMP_OFF_UNCONFIRMED, "interlock")
+            if self._pump_off.due():
+                unconfirmed = True  # also when the call raises
+                unconfirmed = not await self._pump_off.send()
+        except Exception as error:
+            tick.fail("the interlock step failed; the next tick tries again", error)
+        if unconfirmed and stage is not None:
+            try:
+                await self._report(tick, stage, Kind.PUMP_OFF_UNCONFIRMED, "interlock")
+            except Exception as error:
+                tick.fail("the unconfirmed pump-off could not be reported to the stage", error)
 
     # --- 2. protection ------------------------------------------------------------------------
 
@@ -307,13 +307,17 @@ class ExecutorEngine:
         if safety is None or right is None:
             return
         readings = {reading.sensor: reading for reading in self.control.readings()}
-        gap = stage.run_sheet.sampling.max_gap_seconds if stage else DEFAULT_MAX_GAP_SECONDS
+        # with the stage unread, the longer limit: a shorter one could restart a rule's timer
+        gap = max(self._max_gap, DEFAULT_MAX_GAP_SECONDS) if tick.unread else self._max_gap
         for rule in safety.rules:
-            old = self._protection.get(rule.id, RuleState())
-            decision = evaluate_protection(rule, readings.get(rule.sensor), old, mono, gap)
-            self._protection = {**self._protection, rule.id: decision.state}
-            if decision.action is not None:
-                await self._hold_protection(tick, stage, right, rule.id, decision, mono)
+            try:
+                old = self._protection.get(rule.id, RuleState())
+                decision = evaluate_protection(rule, readings.get(rule.sensor), old, mono, gap)
+                self._protection = {**self._protection, rule.id: decision.state}
+                if decision.action is not None:
+                    await self._hold_protection(tick, stage, right, rule.id, decision, mono)
+            except Exception as error:  # one rule never holds back the others
+                tick.fail(f"protection rule {rule.id} failed", error)
         held = {
             (rule.action.channel, rule.action.level)
             for rule in safety.rules
@@ -392,23 +396,40 @@ class ExecutorEngine:
     # --- 3. link accounting -------------------------------------------------------------------
 
     async def _after_outage(
-        self, tick: _Tick, stage: StageRuntime, outage: Outage, now: float | None
+        self, tick: _Tick, stage: StageRuntime | None, online: bool, now: float | None, mono: float
     ) -> bool:
-        """Record the gap; report and return True when the outage affects the running stage."""
-        tick.gap = outage.seconds
-        if stage.state is not StageState.RUNNING:
-            self._gaps = (*self._gaps, outage.seconds)
-            return False
+        """Handle every finished outage since the last good tick: one report, and True, when they
+        affect the running stage, else each is a gap. If this fails, the next tick tries again;
+        with the link down again a running stage waits for it, to compare the device."""
+        affected: tuple[Outage, ...] = ()
+        if stage is not None and stage.state is StageState.RUNNING:
+            if not online:
+                return False
+            mine = self._link.ended_during(stage)
+            if mine and await self._report_outages(tick, stage, mine, now, mono):
+                affected = mine
+        gaps = (outage.seconds for outage in self._link.ended if outage not in affected)
+        self._gaps = (*self._gaps, *gaps)
+        tick.gap = total_seconds(self._link.settle())
+        return bool(affected)
+
+    async def _report_outages(
+        self,
+        tick: _Tick,
+        stage: StageRuntime,
+        outages: Sequence[Outage],
+        now: float | None,
+        mono: float,
+    ) -> bool:
         unsettled = bool(self.control.unsettled_actions())
         found = await self._differences()
         differs = found is None or bool(found)  # an unreadable state is not "no difference"
-        reasons = outage_reasons(stage.run_sheet, outage, now, unsettled, differs)
+        reasons = outage_reasons(stage.run_sheet, outages, now, mono, unsettled, differs)
         if not reasons:
-            self._gaps = (*self._gaps, outage.seconds)
             return False
-        detail = {"reasons": list(reasons), "seconds": outage.seconds}
+        detail = {"reasons": list(reasons), "seconds": total_seconds(outages)}
         detail["state_unreadable"] = found is None
-        await self._report(tick, stage, Kind.DISCONNECT_AFFECTS, f"{outage.start_mono}", detail)
+        await self._report(tick, stage, Kind.DISCONNECT_AFFECTS, f"{outages[0].start_mono}", detail)
         return True
 
     async def _differences(self) -> tuple[Difference, ...] | None:
@@ -715,17 +736,28 @@ class ExecutorEngine:
     async def _note_outcome(
         self, tick: _Tick, stage: StageRuntime | None, action: RuleAction, record: ActionRecord
     ) -> None:
-        """Baseline a confirmed level; count failed readbacks and give up after a few."""
+        """Baseline a confirmed level; count failed readbacks and give up after a few. A failed
+        protection write the stage could not be told of is not counted, so the next is reported."""
         channel = action.channel
+        if channel is Channel.PUMP and record.state is not ActionState.CONFIRMED:
+            self._pump_off.forget()  # a pump-off just failed: the interlock's goes out next tick
         if record.state is ActionState.CONFIRMED and record.confirmed_level == action.level:
             self._applied = {**self._applied, channel: action.level}
             self._failed = {k: v for k, v in self._failed.items() if k is not channel}
         elif record.state is ActionState.FAILED:
             count = self._failed.get(channel, 0) + 1
-            self._failed = {**self._failed, channel: count}
+            if tick.unread and count >= MAX_FAILED_WRITES:
+                return
+            before, self._failed = self._failed, {**self._failed, channel: count}
             if count >= MAX_FAILED_WRITES and stage is not None:
                 detail = {"channel": channel.value, "level": action.level, "failed": count}
-                await self._report(tick, stage, Kind.EXTERNAL_CHANGE, "stuck", detail)
+                try:
+                    await self._report(tick, stage, Kind.EXTERNAL_CHANGE, "stuck", detail)
+                except Exception as error:
+                    if record.right_kind is not RightKind.PROTECTION:
+                        raise
+                    self._failed = before
+                    tick.fail("a channel that takes no write could not be reported", error)
 
     def _free_id(self, base: str) -> tuple[str, str | None]:
         """The first unused id for this target, derived from the ledger, not from memory.

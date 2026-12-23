@@ -153,7 +153,7 @@ If any experiment of the project already has a manual measurement of a held-out 
 
 ## 2. The plan arrives for review
 
-The planner checks its run sheet with `validate_run_sheet` and files it with `save_plan_draft`. A run sheet with a blocking finding is not saved. A saved one creates the stage in `pending_review` and moves the round to `stage_review`. Nothing has been written to the device.
+The planner checks its run sheet with `validate_run_sheet` and files it with `save_plan_draft`. A run sheet with a blocking finding is not saved. Neither is one for a new stage when every stage the round has left already has a run sheet; to change one, a higher version is filed for the same stage. A saved one creates the stage in `pending_review` and moves the round to `stage_review`. Nothing has been written to the device.
 
 A model role outside the daemon, or an operator, can file a run sheet over HTTP instead:
 
@@ -235,7 +235,7 @@ You should get the approval record, with `operator`, `run_sheet_version`, `run_s
 | --- | --- |
 | `reauth_required` | Send `POST /wb/reauth`, then approve again. |
 | `approval_invalid` | The run sheet has blocking findings. A new version has to be filed. |
-| `state` | The stage is not in `pending_review`. Read its state. |
+| `state` | The stage is not in `pending_review`, or the round is not in `stage_review` or waits for your choice after a stop. A later stage is approved once the one before it has ended. |
 
 A new version of the run sheet filed after your approval voids the approval.
 
@@ -252,7 +252,7 @@ You should get `"state": "running"` with a `right_number` and, when the run shee
 | `approval_invalid` | There is no valid approval, or the run sheet, the device capabilities or the recovery number changed since. Approve again. |
 | `safety_conflict` | A protection rule acts on a channel the run sheet leaves to the device. The run sheet or the safety configuration has to change. |
 | `interlock` | Pump-off is unconfirmed. See the [Troubleshooting runbook](Troubleshooting-Runbook.md). |
-| `state` | Another stage on this device is still live or being checked. |
+| `state` | Another stage on this device is still live or being checked, or the round is not in `stage_review` or waits for your choice after a stop. |
 
 ## 5. The stage runs
 
@@ -321,10 +321,12 @@ POST /wb/rounds/ROUND_ID/choice
 
 | `choice` | What happens | Round state after |
 | --- | --- | --- |
-| `redo` | The stage is done again: a new run sheet can be filed. | `stage_review` |
+| `redo` | The stage is done again: a new run sheet can be filed. Refused with `state` once every stage of the round is done. | `stage_review` |
 | `next` | The stopped stage counts as done, and the run sheet of the protocol's next stage can be filed. Refused with `state` when the protocol has no stage left. | `stage_review` |
 | `verify` | The round goes on to data verification with the data collected so far. | `data_verification` |
 | `abort` | The same as aborting the round. | `aborted` |
+
+While another stage of the round is still running, paused, taken over or being checked (you withdrew a later stage's draft, for example), `redo`, `next` and `verify` are refused with `state`: let that stage end or stop it, then choose. For the same reason the round's data is not frozen and its report is not published while one of its stages is live.
 
 To abort a round that is not `delivered` or `aborted` yet, with or without a stopped stage:
 

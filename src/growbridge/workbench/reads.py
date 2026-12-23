@@ -8,16 +8,18 @@ A stage's readings are reused for 15 s per (stage, points, stage state), so the 
 does not scan the whole stage window every time.
 """
 
+import asyncio
 import copy
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Annotated, Any
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, Depends, Query
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.readings import DEFAULT_POINTS, MAX_POINTS, bucketed_samples
+from growbridge.archive.readings import DEFAULT_POINTS, MAX_POINTS, bucketed_samples_in_thread
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.export.readiness import export_state
@@ -275,7 +277,10 @@ class ReadingsCache:
     """A stage's readings per key (stage, points and the stage state the answer depends on), reused
     for ``seconds`` of the injected monotonic clock: the stage page asks every 15 s, and each answer
     scans the whole stage window. At most ``size`` answers are kept; the one used least recently
-    goes first. Callers get a copy, so none can change the shared entry."""
+    goes first. Callers get a copy, so none can change the shared entry.
+
+    Callers of one key take turns, so pages that ask at once share one read. When a read fails or
+    its caller is cancelled, nothing is kept and the next in turn reads for itself."""
 
     def __init__(
         self, clock: Clock, seconds: float = READINGS_CACHE_SECONDS, size: int = READINGS_CACHE_SIZE
@@ -284,22 +289,28 @@ class ReadingsCache:
         self.seconds = seconds
         self.size = size
         self._entries: OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]] = OrderedDict()
+        # a lock lives only while a caller holds or awaits it
+        self._turns: WeakValueDictionary[tuple[Any, ...], asyncio.Lock] = WeakValueDictionary()
 
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(self, key: tuple[Any, ...], compute: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        now = self.clock.monotonic()
-        kept = self._entries.get(key)
-        if kept is not None and now - kept[0] < self.seconds:
+    async def get(
+        self, key: tuple[Any, ...], compute: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> dict[str, Any]:
+        turn = self._turns.setdefault(key, asyncio.Lock())
+        async with turn:
+            now = self.clock.monotonic()
+            kept = self._entries.get(key)
+            if kept is not None and now - kept[0] < self.seconds:
+                self._entries.move_to_end(key)
+                return copy.deepcopy(kept[1])
+            value = await compute()
+            self._entries[key] = (now, value)
             self._entries.move_to_end(key)
-            return copy.deepcopy(kept[1])
-        value = compute()
-        self._entries[key] = (now, value)
-        self._entries.move_to_end(key)
-        while len(self._entries) > self.size:
-            self._entries.popitem(last=False)
-        return copy.deepcopy(value)
+            while len(self._entries) > self.size:
+                self._entries.popitem(last=False)
+            return copy.deepcopy(value)
 
 
 def _empty_readings() -> dict[str, Any]:
@@ -452,13 +463,18 @@ def _stage_read_routes(
         started_at = row.started_at
         end = row.state_at if row.state in FINISHED_STAGES else clock.now()
 
-        def compute() -> dict[str, Any]:
-            found = bucketed_samples(archive.db, row.experiment_id, started_at, end, points)
+        async def compute() -> dict[str, Any]:
+            window = (row.experiment_id, started_at, end, points)
+            found = await bucketed_samples_in_thread(archive, *window)
             outlet = None if control is None else control.capabilities().light_power_outlet
             return powered_readings(found, outlet)
 
+        # The key holds all that the window depends on: an answer read while the stage changed
+        # state stays under the old state, and the next request reads the new window.
         key = (stage_id, points, row.state, row.state_at, started_at, row.experiment_id)
-        return cache.get(key, compute)
+        answer = await cache.get(key, compute)
+        _visible(stage_id, actor)  # the stage may have been hidden from the caller meanwhile
+        return answer
 
     @router.get("/stages/{stage_id}/measurements")
     async def measurements(stage_id: PathId, actor: Operator):

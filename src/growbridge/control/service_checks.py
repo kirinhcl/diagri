@@ -14,7 +14,6 @@ from growbridge.archive.models import (
     below_minimum,
 )
 from growbridge.control import refusals, rights
-from growbridge.control.ledger import META_LAST_IRRIGATION
 from growbridge.ports import ActionRequest, Denied
 
 
@@ -28,12 +27,13 @@ class RequestChecks:
             raise refusals.irrigation_wrong_request()
 
     def _check_cooldown(self) -> None:
-        last = self.ledger.meta(META_LAST_IRRIGATION)
         cooldown = self.bridge.settings.pump_cooldown_seconds
         if self._cycle is not None:
             raise refusals.irrigation_running(self.device_id)
-        if last and self.clock.now() - float(last) < cooldown:
-            raise refusals.irrigation_too_soon(cooldown, float(last), self.clock.now())
+        elapsed = self.cooldown.elapsed()
+        if elapsed is not None and elapsed < cooldown:
+            now = self.clock.now()  # the start as the wall clock reads now: ready_at stays true
+            raise refusals.irrigation_too_soon(cooldown, now - elapsed, now)
 
     def _known(self, request_id: str, fingerprint: str) -> ActionRecord | None:
         found = self.ledger.action(request_id)
@@ -70,8 +70,9 @@ class RequestChecks:
             self._check_minimum(request)
         if not starts_pump:
             rights.check_pump_not_started(request)
-        self._check_gate_state(right.kind, request.channel)
-        self._check_link(right.kind)
+        persons_off = not restoring and rights.persons_pump_off(right.kind, request)
+        self._check_gate_state(right.kind, request.channel, persons_off)
+        self._check_link(right.kind, persons_off)
         return right
 
     def _check_minimum(self, request: ActionRequest) -> None:
@@ -83,11 +84,13 @@ class RequestChecks:
         if below_minimum(request.level, minimum):
             raise refusals.level_below_minimum(request.channel.value, request.level, minimum)
 
-    def _check_gate_state(self, kind: RightKind, channel: Channel) -> None:
+    def _check_gate_state(self, kind: RightKind, channel: Channel, persons_off: bool) -> None:
         if kind is RightKind.PROTECTION:
             return
         if not self.ready:
             raise refusals.still_starting()
+        if persons_off:  # stopping water waits for none of the conditions below
+            return
         care = kind is RightKind.CARE and channel is not Channel.PUMP  # runs on in an interlock
         if self.interlocked() and not (care and self.transport_stopped()):
             raise refusals.pump_unconfirmed(self.device_id)
@@ -97,10 +100,11 @@ class RequestChecks:
         if unsettled:
             raise refusals.unknown_result(len(unsettled))
 
-    def _check_link(self, kind: RightKind) -> None:
+    def _check_link(self, kind: RightKind, persons_off: bool) -> None:
         if not self.bridge.connected:
             raise refusals.no_live_link(self.device_id)
-        health = self.bridge.health() if kind in rights.ORDINARY_KINDS else None
+        needs_fresh = kind in rights.ORDINARY_KINDS and not persons_off
+        health = self.bridge.health() if needs_fresh else None
         if health is not None and health["stale"]:
             raise refusals.stale(self.device_id, health["age_seconds"])
 

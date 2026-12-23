@@ -244,15 +244,20 @@ def test_bad_out_is_refused(world, tmp_path, where):
 
 
 def test_experiment_in_two_rounds_is_refused(world, tmp_path):
+    """The workflow refuses the second round's sheet now, but rows stored before that rule remain:
+    stage 2 is submitted under another experiment, then given the first one in the database."""
     service, operator = world.service, world.operator
     second = service.create_round(world.project_id, PROTOCOL.id, operator)
     sheet = make_run_sheet(
         id="sheet-2",
         project_id=world.project_id,
-        experiment_id=EXPERIMENT,
+        experiment_id="experiment-other",
         stage_id="stage-2",
     )
     service.submit_run_sheet(second, sheet, operator)
+    service.db.execute(
+        "UPDATE wf_stages SET experiment_id = ? WHERE stage_id = 'stage-2'", (EXPERIMENT,)
+    )
     with pytest.raises(ExportRefused, match="round"):
         run(world, tmp_path / "out")
     assert not (tmp_path / "out").exists()
@@ -386,7 +391,7 @@ def test_a_lock_while_reading_is_refused_as_busy(world, tmp_path, monkeypatch, e
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("where", ["_lag", "read_snapshot", "build_dataset"])
+@pytest.mark.parametrize("where", ["_lag", "read_snapshot", "write_dataset"])
 @pytest.mark.parametrize(
     "error",
     [

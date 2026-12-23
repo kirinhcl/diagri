@@ -153,7 +153,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 
 ## 2. 计划送审
 
-计划 Agent 先用 `validate_run_sheet` 检查运行单，再用 `save_plan_draft` 提交。带有阻断性问题的运行单不会被保存。保存成功后，阶段以 `pending_review` 状态建立，轮次进入 `stage_review`。到这里为止，设备上没有发生任何写入。
+计划 Agent 先用 `validate_run_sheet` 检查运行单，再用 `save_plan_draft` 提交。带有阻断性问题的运行单不会被保存。这一轮剩下的每个阶段都已经有运行单时，新阶段的运行单也不会被保存；要修改，就给原来的阶段提交更高版本。保存成功后，阶段以 `pending_review` 状态建立，轮次进入 `stage_review`。到这里为止，设备上没有发生任何写入。
 
 守护进程之外的模型角色，或者操作员本人，也可以经 HTTP 提交运行单：
 
@@ -235,7 +235,7 @@ POST /wb/stages/STAGE_ID/approve
 | --- | --- |
 | `reauth_required` | 先发 `POST /wb/reauth`，再批准一次。 |
 | `approval_invalid` | 运行单有阻断性问题，需要提交新版本。 |
-| `state` | 阶段不在 `pending_review`。先读一下它的状态。 |
+| `state` | 阶段不在 `pending_review`；或者轮次不在 `stage_review`，或在停止之后等你选择。后一个阶段要等前一个阶段结束后再批准。 |
 
 批准之后如果又提交了运行单的新版本，原来的审批作废。
 
@@ -252,7 +252,7 @@ POST /wb/stages/STAGE_ID/start
 | `approval_invalid` | 没有有效的审批，或者批准之后运行单、设备能力或恢复编号变了。重新批准。 |
 | `safety_conflict` | 某条保护规则要动的通道，在运行单里是设备自管的。需要改运行单或安全配置。 |
 | `interlock` | 关泵未确认。见[故障处理手册](Troubleshooting-Runbook.md)。 |
-| `state` | 这台设备上还有别的阶段没结束，或者正在核对。 |
+| `state` | 这台设备上还有别的阶段没结束，或者正在核对；或者轮次不在 `stage_review`，或在停止之后等你选择。 |
 
 ## 5. 阶段执行
 
@@ -321,10 +321,12 @@ POST /wb/rounds/ROUND_ID/choice
 
 | `choice` | 结果 | 之后的轮次状态 |
 | --- | --- | --- |
-| `redo` | 这个阶段重做：可以提交新的运行单。 | `stage_review` |
+| `redo` | 这个阶段重做：可以提交新的运行单。各阶段都已完成时被拒绝，拒绝码 `state`。 | `stage_review` |
 | `next` | 被停止的阶段算作完成，可以提交协议里下一个阶段的运行单。协议里没有后续阶段时被拒绝，拒绝码 `state`。 | `stage_review` |
 | `verify` | 用已经采到的数据进入数据核验。 | `data_verification` |
 | `abort` | 等同于中止轮次。 | `aborted` |
+
+如果这一轮还有另一个阶段在执行、暂停、人工接管或核对（例如你撤回了后一个阶段的草稿），`redo`、`next` 和 `verify` 会以 `state` 被拒绝：先让那个阶段结束或停止它，再选择。同样，这一轮还有阶段没有结束时，不会冻结它的数据，也不会发布它的报告。
 
 轮次只要还不是 `delivered` 或 `aborted`，不管有没有被停止的阶段，都可以中止：
 

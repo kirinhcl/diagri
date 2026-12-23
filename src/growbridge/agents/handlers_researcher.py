@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from pathlib import Path
 
 from pydantic import Field
 
@@ -24,7 +25,12 @@ from growbridge.agents.handlers_common import (
     unavailable,
 )
 from growbridge.agents.handlers_evidence import query_evidence_tool
-from growbridge.agents.handlers_report import PublishInput, own_task, publish
+from growbridge.agents.handlers_report import (
+    PublishInput,
+    own_task,
+    publish,
+    refuse_invalidated,
+)
 from growbridge.agents.tools import Tool
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.ids import new_id
@@ -32,6 +38,7 @@ from growbridge.compute import refusals as compute_refusals
 from growbridge.planning import manual_tasks
 from growbridge.planning.window import MEASUREMENT_GRACE_SECONDS
 from growbridge.ports import Denied
+from growbridge.research.holdout import refuse_holdout_rows
 from growbridge.workflow.states import RoundState
 
 ROLE = "researcher"
@@ -87,23 +94,26 @@ class AttemptInput(ToolInput):
 
 
 async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
-    """Binding, scope and snapshot checks run on the event loop; only the sandbox is threaded.
+    """Binding and scope checks run on the event loop; hashing and the sandbox are threaded.
 
-    ``sandbox.run`` blocks for up to ``MAX_TIMEOUT_SECONDS``. ``serve`` runs the executor tick
-    and the model roles in one event loop, so running it inline would stop the protection rules
-    and the pump interlock: safety must never wait for a model.
+    ``sandbox.run`` blocks for up to ``MAX_TIMEOUT_SECONDS``, and hashing a large snapshot takes
+    a while too. ``serve`` runs the executor tick and the model roles in one event loop, so
+    running either inline would stop the protection rules and the pump interlock: safety must
+    never wait for a model.
     """
     task = own_task(deps, data.task_id)
     scoped_snapshot(deps, task, data.snapshot_id)  # before anything is mounted or read
     if deps.sandbox is None:
         unavailable("sandbox")
-    if not snapshots.verify(deps.archive, data.snapshot_id):
+    if not await snapshots.verify_in_thread(deps.archive, data.snapshot_id):
         raise Denied(
             "snapshot_incomplete",
             f"snapshot {data.snapshot_id} fails verification",
             reason="snapshot_fails_verification",
             params={"snapshot_id": data.snapshot_id},
         )
+    # again: a holdout may have been registered during the hash
+    scoped_snapshot(deps, own_task(deps, data.task_id), data.snapshot_id)
     run_id = new_id("local")
     out_dir = deps.work_root / "local" / run_id / "out"
     out_dir.mkdir(parents=True)
@@ -203,14 +213,18 @@ def _manual_summary(deps: Deps, stage) -> dict:
     return {"planned": len(items), "by_kind": counts, "judged": judged, "not_done_in_time": missed}
 
 
-def _inspect(deps: Deps, data: InspectInput) -> dict:
+async def _inspect(deps: Deps, data: InspectInput) -> dict:
     _, stage = _started_stage(deps, data.task_id, data.stage_id)
-    return stage_preview(deps, stage)
+    return await stage_preview(deps, stage)
 
 
-def stage_preview(deps: Deps, stage) -> dict:
-    """What a freeze of the started stage would hold now; the caller has checked the scope."""
-    (archive, experiment_id, *limits), keep = _window(deps, stage)
+async def stage_preview(deps: Deps, stage) -> dict:
+    """What a freeze of the started stage would hold now; the caller has checked the scope. The
+    samples are read in a thread; the few other records after it, on the event loop, so the
+    held-out outcomes are the ones registered by then."""
+    (archive, experiment_id, *limits), _ = _window(deps, stage)
+    samples = await snapshots.sample_summary_in_thread(archive, experiment_id, *limits)
+    _, keep = _window(deps, stage)
     summary = snapshots.preview(
         archive,
         experiment_id,
@@ -219,6 +233,7 @@ def stage_preview(deps: Deps, stage) -> dict:
         measurement_filter=keep,
         measurement_grace=MEASUREMENT_GRACE_SECONDS,
         catalog=deps.workflow.catalog,
+        samples=samples,
     )
     start, end = limits[0], limits[1]
     left_out = snapshots.outside_window(
@@ -248,24 +263,43 @@ def stage_preview(deps: Deps, stage) -> dict:
     }
 
 
-def _freeze(deps: Deps, data: FreezeInput) -> dict:
+def _may_freeze(deps: Deps, data: FreezeInput) -> tuple:
+    """The task and its started stage, when the round given is still in data verification."""
     task, stage = _started_stage(deps, data.task_id, data.stage_id)
     if data.round_id is not None:
         require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
+    return task, stage
+
+
+async def _freeze(deps: Deps, data: FreezeInput) -> dict:
+    """The files are written in a thread. ``admit`` checks everything again right before the
+    snapshot is registered: a refusal then leaves no snapshot behind."""
+    task, stage = _may_freeze(deps, data)
     (archive, experiment_id, *limits), keep = _window(deps, stage)
-    shot = snapshots.freeze(
+
+    def admit(directory: Path) -> None:
+        now, _ = _may_freeze(deps, data)
+        rows = directory / "measurements.jsonl"
+        refuse_holdout_rows(deps.holdout, now.project_id, directory.name, rows)
+
+    shot = await snapshots.freeze_in_thread(
         archive,
         experiment_id,
         deps.clock,
         *limits,
         DEFAULT_MIN_COVERAGE,
+        admit=admit,
         measurement_filter=keep,
         schedule=_schedule(stage),
         measurement_grace=MEASUREMENT_GRACE_SECONDS,
         declared=deps.workflow.store.declared_variables(experiment_id),
         catalog=deps.workflow.catalog,
     )
-    verified = snapshots.verify(deps.archive, shot.id)
+    verified = await snapshots.verify_in_thread(deps.archive, shot.id)
+    whole = shot.complete and verified
+    if data.round_id is not None and whole:  # again: other coroutines ran during the hash
+        require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
+        refuse_invalidated(deps, shot.id)
     body = {
         "snapshot_id": shot.id,
         "experiment_id": shot.experiment_id,
@@ -276,7 +310,7 @@ def _freeze(deps: Deps, data: FreezeInput) -> dict:
         "verified": verified,
     }
     if data.round_id is not None:
-        body["round_state"] = _advance(deps, data.round_id, shot.id, shot.complete and verified)
+        body["round_state"] = _advance(deps, data.round_id, shot.id, whole)
     return body
 
 

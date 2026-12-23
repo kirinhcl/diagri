@@ -250,30 +250,37 @@ def test_the_operator_stage_names_when_it_reached_its_state(bench, operator):
     assert operator.get("/wb/stages/stage-1").json()["state_at"] == 200.0
 
 
-def test_the_cache_hands_out_copies_that_cannot_change_the_shared_entry():
+def _answers(value):
+    async def read():
+        return value
+
+    return read
+
+
+async def test_the_cache_hands_out_copies_that_cannot_change_the_shared_entry():
     cache = ReadingsCache(FakeClock(), seconds=15.0, size=2)
-    first = cache.get(("s1",), lambda: {"samples": [1]})
+    first = await cache.get(("s1",), _answers({"samples": [1]}))
     first["samples"].append(99)
-    second = cache.get(("s1",), lambda: {"samples": ["recomputed"]})
+    second = await cache.get(("s1",), _answers({"samples": ["read again"]}))
     second["samples"].append(100)
 
-    assert cache.get(("s1",), lambda: {}) == {"samples": [1]}
+    assert await cache.get(("s1",), _answers({})) == {"samples": [1]}
 
 
-def test_the_readings_cache_holds_a_bounded_number_of_entries():
+async def test_the_readings_cache_holds_a_bounded_number_of_entries():
     clock = FakeClock()
     cache = ReadingsCache(clock, seconds=15.0, size=2)
     computed = []
 
     def compute(key):
-        def run():
+        async def run():
             computed.append(key)
             return {"key": key}
 
         return run
 
     for key in (("s1", 600), ("s2", 600), ("s1", 600), ("s3", 600), ("s1", 600), ("s2", 600)):
-        cache.get(key, compute(key))
+        await cache.get(key, compute(key))
     assert computed == [("s1", 600), ("s2", 600), ("s3", 600), ("s2", 600)]
     assert len(cache) == 2
 

@@ -20,13 +20,16 @@ model.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterator, Sequence
 from datetime import datetime
 from statistics import median
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
+from growbridge.archive import readings
 from growbridge.archive.models import Model
+from growbridge.archive.snapshot import until_stopped
 from growbridge.observer.metrics import coverage_gaps
 from growbridge.workflow.store import FINISHED_STATES
 
@@ -88,14 +91,19 @@ def project_episodes(
     now: float,
     hide_values: bool,
     windows: Sequence[Window] | None = None,
+    gaps: Sequence[Episode] | None = None,
 ) -> list[Episode]:
-    """Episodes of ``[since, now]`` in ``windows`` (default: the project's stage windows)."""
+    """Episodes of ``[since, now]`` in ``windows`` (default: the project's stage windows).
+    ``gaps`` are the data gaps of the same period, which a coroutine reads beforehand in a thread
+    (``read_gaps``); without them they are read here."""
     if windows is None:
         windows = stage_windows(store, project_id, now)
+    if gaps is None:
+        gaps = read_gaps(archive, gap_windows(store, windows, since, now))
     found = [
         *_protection(archive, windows, since, now),
         *_frozen(archive, book, windows, since, now, hide_values),
-        *_gaps(store, archive, windows, since, now),
+        *gaps,
     ]
     return sorted(found, key=lambda e: e.start)
 
@@ -183,20 +191,50 @@ def _notes(book: Any, period: dict, now: float, closed: bool) -> tuple[str, ...]
 # --- gaps ----------------------------------------------------------------------------------------
 
 
-def _gaps(
-    store: Any, archive: Any, windows: Sequence[Window], since: float, now: float
-) -> list[Episode]:
+class GapWindow(NamedTuple):
+    """One stretch of a stage to look for data gaps in: all a thread needs to read it."""
+
+    experiment_id: str
+    start: float
+    end: float
+    max_gap: float  # seconds a sample holds, from the stage's run sheet
+
+
+def gap_windows(
+    store: Any, windows: Sequence[Window], since: float, now: float
+) -> tuple[GapWindow, ...]:
+    """What ``read_gaps`` has to read for ``[since, now]``; quick, from the workflow store."""
     found = []
     for a, b, stage in windows:
         if b < since:
             continue  # ended before the period looked at: its samples are not read
-        lo, hi = max(a, since), min(b, now)
         sheet = store.run_sheet(stage.run_sheet_id, stage.run_sheet_version)
-        samples = archive.samples(stage.experiment_id, lo, hi)
-        for start, end in coverage_gaps(samples, lo, hi, sheet.sampling.max_gap_seconds):
+        lo, hi = max(a, since), min(b, now)
+        found.append(GapWindow(stage.experiment_id, lo, hi, sheet.sampling.max_gap_seconds))
+    return tuple(found)
+
+
+def gaps_in(view: Any, windows: Sequence[GapWindow], stop: threading.Event) -> tuple[Episode, ...]:
+    """The data gaps of ``windows``, read from the view ``Archive.at_one_time`` gives, only the
+    samples' times. It takes a while for a long period: a coroutine runs it in a thread."""
+    found = []
+    for window in windows:
+        lo, hi = window.start, window.end
+        times = readings.countable_times(view.db, window.experiment_id, lo, hi)
+        for start, end in coverage_gaps(until_stopped(times, stop), lo, hi, window.max_gap):
             if end - start >= GAP_MIN_SECONDS:
                 found.append(_episode("data_gap", "samples", start, end, {}))
-    return found
+    return tuple(found)
+
+
+def read_gaps(
+    archive: Any, windows: Sequence[GapWindow], stop: threading.Event | None = None
+) -> tuple[Episode, ...]:
+    """``gaps_in`` on a view of its own, in any thread; given up soon after ``stop`` is set."""
+    if not windows:
+        return ()
+    with archive.at_one_time() as view:
+        return gaps_in(view, windows, stop or threading.Event())
 
 
 # --- patterns ------------------------------------------------------------------------------------
@@ -268,20 +306,34 @@ def recurring_lines(found: Sequence[Pattern]) -> tuple[str, ...]:
 
 
 def recurring_for_report(
-    store: Any, archive: Any, book: Any, project_id: str, end: float, timezone: str
+    store: Any,
+    archive: Any,
+    book: Any,
+    project_id: str,
+    end: float,
+    timezone: str,
+    gaps: Sequence[Episode] | None = None,
 ) -> tuple[str, ...]:
-    """The recurring problems a daily report ending at ``end`` lists, as known at ``end``."""
+    """The recurring problems a daily report ending at ``end`` lists, as known at ``end``.
+    ``gaps`` as in ``project_episodes``."""
     since = end - EPISODE_DAYS * DAY
-    found = project_episodes(store, archive, book, project_id, since, end, hide_values=False)
+    reads = (store, archive, book, project_id, since, end)
+    found = project_episodes(*reads, hide_values=False, gaps=gaps)
     return recurring_lines(patterns(found, end, timezone))
 
 
-def report_recurring(runtime: Any, stage: Any, end: float, timezone: str) -> tuple[str, ...]:
+def report_recurring(
+    runtime: Any,
+    stage: Any,
+    end: float,
+    timezone: str,
+    gaps: Sequence[Episode] | None = None,
+) -> tuple[str, ...]:
     """``recurring_for_report`` for the daily report of ``stage``'s project; a failure here is
     logged and leaves the section out, never the report."""
     try:
         reads = (runtime.workflow.store, runtime.archive, runtime.book)
-        return recurring_for_report(*reads, stage.project_id, end, timezone)
+        return recurring_for_report(*reads, stage.project_id, end, timezone, gaps)
     except Exception:
         log.exception("the recurring section of the daily report could not be built")
         return ()

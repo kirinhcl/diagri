@@ -252,3 +252,26 @@ def test_a_queued_text_without_a_severity_is_never_replaced(rig):
     rig.outbox.queue_notification("e1", "telegram", "plain text")
 
     assert rig.outbox.queue_alert("e1", "telegram", "critical", "stuck") is False
+
+
+def test_a_queued_text_without_a_severity_is_logged_once_and_never_quoted(rig, caplog):
+    for channel in ("telegram", "email"):
+        rig.outbox.queue_notification("e1", channel, "plain text")
+
+    for _ in range(3):  # the tick asks again for as long as the alert is open
+        for channel in ("telegram", "email"):
+            rig.outbox.queue_alert("e1", channel, "critical", "stuck")
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    for message, channel in zip(warnings, ("telegram", "email"), strict=True):
+        assert "e1" in message and channel in message
+        assert "plain text" not in message and "stuck" not in message
+
+
+async def test_an_alert_with_a_readable_severity_logs_no_warning(rig, caplog):
+    for severity in ("warning", "warning", "critical", "info"):
+        rig.raise_(severity)
+        await rig.beat()
+
+    assert [r for r in caplog.records if r.levelname == "WARNING"] == []

@@ -53,6 +53,13 @@ stateDiagram-v2
 
 阶段被停止，并不会直接推动轮次。它只是把轮次标记为「等待操作员选择」，在选择做出之前不能再提交运行单（[`workflow/store.py`](../../../src/growbridge/workflow/store.py) 的 `round_effect`）。原因是：停下来之后，已有的数据还值不值得分析，只有人能判断。
 
+**轮次和没有结束的阶段。** 阶段处于 `running`、`paused`、`manual` 或 `recovery_check` 时，算作进行中；因重启而进入 `recovery_check` 的草稿不算。
+
+- `approve` 和 `start_stage` 只在轮次是 `stage_review` 且没有等待选择时放行。两者都在保存变更的事务里再看一次轮次，因为启动在这之前要等待设备。启动这时还会再查一次，这台设备上没有任何轮次的其他阶段在进行。对启动来说，这台设备上另一个阶段的草稿如果因重启而处于 `recovery_check`，虽然不算进行中，也算占用设备：草稿核对完之前，启动被拒绝。在这个事务里被拒绝的启动会交还新发的权，上一个阶段的养护在下一次 tick 重新发放。
+- 有阶段在进行时，轮次不越过它：`redo`、`next`、`verify` 被拒绝；针对这一轮的 `freeze_dataset` 和 `publish_research_report` 在创建任何东西之前就被拒绝（仍然到达的标记记为 `dropped`）；另一个阶段退回待审时，轮次停在原处。系统不会替操作员停止阶段。停止阶段和中止轮次不因此被拒绝。中止会先交还这一轮的所有写入权，包括已在途中的启动或续跑在此期间保存的权。
+- 一轮剩下几个阶段，就收几份运行单：未结束的阶段数达到协议的阶段数减去 `stages_done` 时，新阶段被拒绝。已停止的阶段不计，给待审阶段提交新版本不受限制。各阶段都已完成时，`redo` 被拒绝。
+- 执行器管理进行中的阶段，不论它的轮次是什么状态（`WorkflowStore.active`）。旧版本留下的数据里，这样的阶段可能属于已结束的轮次：人可以续跑、接管、交还、换运行单或停止它，但系统不会自己恢复它。已结束的阶段和待审的阶段不会因此回来，所以轮次交付后养护照旧停止。
+
 ## 阶段
 
 ```mermaid
@@ -92,7 +99,7 @@ stateDiagram-v2
 | --- | --- | --- |
 | 新建 → `pending_review` | `submit_run_sheet` 创建阶段 | 操作员、工作流身份或模型角色 |
 | 保持 `pending_review` | `approve` 记下一条审批；提交更高版本的运行单会让旧审批作废 | `approve`：重新认证过的操作员（登录后 8 小时内都算） |
-| `pending_review` → `running` | `start_stage`：审批有效，没有安全配置冲突，关泵联锁未生效，这台设备上没有其他进行中的阶段 | 操作员或工作流身份 |
+| `pending_review` → `running` | `start_stage`：轮次是 `stage_review` 且没有等待选择，审批有效，没有安全配置冲突，关泵联锁未生效，这台设备上没有其他进行中的阶段 | 操作员或工作流身份 |
 | `running` → `paused` | `pause_stage` | 操作员或观察身份 |
 | `running` → `paused` | `DISCONNECT_AFFECTS`、`READINGS_STALE`、`EXTERNAL_CHANGE`、`CLOCK_ANOMALY`、`RESULT_UNKNOWN`、`RULE_PAUSE`、`ALERT_PAUSE` | 执行 Agent 的事件；`ALERT_PAUSE` 来自观察与通知 Agent |
 | `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未知的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要重新认证，登录期间都算）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
@@ -171,7 +178,7 @@ stateDiagram-v2
 事件的投递是「至少一次」。执行 Agent 可能在下一次 tick 再报同一个事实，工具调用可能重试，中间进程还可能重启。所以每个事件都有 `event_id`，并且这个编号和它引起的状态变化写在同一个事务里。
 
 - **阶段事件。** `report` 遇到见过的编号直接忽略。否则，编号和新状态一起写入 `wf_events`。两次上报撞在一起时，后一次的插入会失败，它的整个事务随之回滚。对当前状态不适用的事件，记为 `dropped`。
-- **轮次事件。** `mark_round` 只在轮次处于预期状态时推进，每个编号只推进一次。编号的形式是 `snapshot_frozen:<轮次>:<快照>` 和 `report_published:<轮次>:<产物>`。
+- **轮次事件。** `mark_round` 只在轮次处于预期状态、且没有进行中的阶段时推进，每个编号只推进一次。编号的形式是 `snapshot_frozen:<轮次>:<快照>` 和 `report_published:<轮次>:<产物>`。
 - **任务事件。** 编号已经用过时，`TaskBoard.transition` 原样返回任务。每个 `trigger_event_id` 只创建一个任务。
 
 [`tests/workflow/test_workflow_events.py`](../../../tests/workflow/test_workflow_events.py) 里有个例子：一个 `RULE_PAUSE` 事件让阶段暂停，操作员续跑，同一个事件又来了一次。阶段保持 `running`，历史里只有一条 `rule_pause` 记录。
@@ -194,7 +201,7 @@ stateDiagram-v2
 
 ## 自动恢复
 
-只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_event_arrivals.recorded_at` 计），同样会阻止自动恢复。
+只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_event_arrivals.recorded_at` 计），同样会阻止自动恢复。轮次是 `delivered` 或 `aborted` 时，任何暂停都不会自己结束。
 
 由 `pump_off_unconfirmed` 引起的恢复，只有两样证据都成立时才算，原因记为 `pump_off_cleared`（`ControlPort.pump_off_clearance`，从控制账本读出）：阶段进入恢复之后，联锁路径读回水泵已关，且联锁现在未生效；边缘设备报告它发出了设下这次联锁的那次浇水的关泵命令（`sent` 恰为真、不是 `after_confirmed_off`、服务器收到的时间在这次联锁之后；从不使用边缘设备自己的时钟）。这次联锁是阶段进入恢复之前最近设下的那一次，而且在那之前不能已被解除：它之后第一条能解除联锁的事件必须就是那次读回。`recovery_exit` 记录证据：`clearance`（`edge_confirmed` 或 `readback_only`）以及 `pump_off_request_id`、`pump_off_at`、`run_request_id`、`edge_received_at`、`edge_off_at`。运行时在恢复核对之后才收下边缘设备的报告，所以链路恢复的那个 tick 里，设备一致的阶段通常只凭读回离开（`readback_only`）。这样的暂停每次考虑自动恢复时都重新看一次证据：运行时每 30 秒问一次，直到边缘设备的报告算数（此时算作 `pump_off_cleared`，`auto_resume` 这一行记下恢复时依据的证据）、暂停结束或到了最长等待。报告缺失、读不出、没发出或属于别的浇水，暂停就留给人处理；没有边缘设备关泵守护的部署也是如此。对这样的暂停，在最近一次 `recovery_exit` 之前被丢弃的 `result_unknown` 不阻止自动恢复：执行器报出关泵未确认的同一个 tick，还会按阶段当时的样子报出这次浇水结果未知，而那次退出已经确认没有结果未知的动作。其他被丢弃的暂停信号照旧阻止。
 
