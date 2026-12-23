@@ -366,13 +366,13 @@ class ExecutorEngine(WritesAndReports):
         """Handle every finished outage since the last good tick: one report, and True, when they
         affect the running stage, else each is a gap. If this fails, the next tick tries again;
         with the link down again a running stage waits for it, to compare the device."""
-        affected: tuple[Outage, ...] = ()
+        affected: frozenset[Outage] = frozenset()
         if stage is not None and stage.state is StageState.RUNNING:
             if not online:
                 return False
             mine = self._link.ended_during(stage)
             if mine and await self._report_outages(tick, stage, mine, now, mono):
-                affected = mine
+                affected = frozenset(mine)
         gaps = (outage.seconds for outage in self._link.ended if outage not in affected)
         self._gaps = (*self._gaps, *gaps)
         tick.gap = total_seconds(self._link.settle())

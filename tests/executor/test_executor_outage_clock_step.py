@@ -156,3 +156,23 @@ async def test_a_sync_loss_long_before_the_first_stage_does_not_make_it_count(ri
     await rig.start()
 
     await assert_older(rig, STAGE)
+
+
+async def test_older_outages_are_gaps_next_to_those_that_pause_the_stage(rig, monkeypatch):
+    await rig.start(stages=TWO_STAGES)
+    await rig.tick()
+    with stage_unread(rig, monkeypatch):
+        for seconds in (40, 30, 40):
+            await failed_outage(rig, seconds)
+        await rig.pass_time(10)
+        await next_stage(rig)
+        for seconds in (200, 40):
+            await failed_outage(rig, seconds)
+
+    report = await rig.tick()
+
+    assert report.reported == (AFFECTS,)
+    assert report.gap_seconds == pytest.approx(350)
+    assert rig.engine.gaps == (pytest.approx(40), pytest.approx(30), pytest.approx(40))
+    events = [row for row in rig.svc.history("stage-2") if row["event"] == AFFECTS.value]
+    assert [row["detail"]["seconds"] for row in events] == [pytest.approx(240)]
