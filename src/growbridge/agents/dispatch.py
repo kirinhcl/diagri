@@ -244,7 +244,10 @@ class Dispatcher:
         context = self.context
         if self.prepare is not None:
             waiting = self._runnable(task_id)
-            if waiting is None or _has_claim(self.db, waiting.trigger_event_id):
+            if waiting is None:
+                return None
+            if _has_claim(self.db, waiting.trigger_event_id):
+                self._start_deadline(waiting)  # never run again here: it must be able to expire
                 return None
             context = await self.prepare(waiting)
         task = self._claim(task_id)

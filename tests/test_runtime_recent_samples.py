@@ -29,6 +29,7 @@ from growbridge.archive.models import (
 from growbridge.config import Settings
 from growbridge.observer import episodes
 from growbridge.observer.metrics import day_bounds
+from growbridge.ports import ActionRequest
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.llm import ScriptedClient, text_reply
 
@@ -165,6 +166,14 @@ def _protect(runtime, at: float) -> None:
     )
 
 
+def _pump_writes(world) -> list[int]:
+    return [
+        command["params"]["O4"]["mOnOff"]
+        for command in world.sim.commands
+        if command["method"] == "setConfigField" and "O4" in command["params"]
+    ]
+
+
 async def _until_entered(held, running=lambda: True) -> None:
     async with asyncio.timeout(TEST_SECONDS):
         while not held.entered.is_set() and running():
@@ -222,14 +231,42 @@ async def test_a_watering_ends_on_time_while_the_report_reads(world, runtime, ho
     world.sim.commands.clear()
     await asyncio.wait_for(runtime.bridge.pump(PUMP_SECONDS), TEST_SECONDS)
 
-    written = [
-        command["params"]["O4"]["mOnOff"]
-        for command in world.sim.commands
-        if command["method"] == "setConfigField" and "O4" in command["params"]
-    ]
-    assert written == [1, 0]
+    assert _pump_writes(world) == [1, 0]
     assert not held.release.is_set()
     await _released(runtime, held)
+
+
+async def test_a_planned_irrigation_ends_on_time_while_the_report_reads(world, runtime, hold):
+    """The same through the control service, the path an experiment's irrigation takes."""
+    held = hold(runtime_report, "compute_daily_metrics")
+    world.clock.advance(DAY_SECONDS)
+    await _report_held(runtime, held)
+    stage = runtime.workflow.stage(STAGE)
+    request = ActionRequest(
+        request_id="planned-0001",
+        right_number=stage.right_number,
+        channel=Channel.PUMP,
+        level=1,
+        trigger="planned irrigation water",
+        experiment_id=stage.experiment_id,
+        stage_id=STAGE,
+        operator="op-1",
+    )
+
+    world.sim.commands.clear()
+    record = await asyncio.wait_for(
+        runtime.control.irrigate(request, PUMP_SECONDS, planned=True), TEST_SECONDS
+    )
+
+    assert record.state is ActionState.CONFIRMED and record.ended_early is None
+    assert _pump_writes(world) == [1, 0]
+    assert not held.release.is_set()
+    await _released(runtime, held)
+
+
+def test_only_steps_that_write_no_device_run_in_the_background():
+    """The tick awaits every other step; adding a name here needs a safety review."""
+    assert set(runtime_background.JOB_LIMITS) == {"outbox", "compute", "report", "heartbeat"}
 
 
 async def test_a_stop_during_the_read_saves_nothing_and_the_next_start_reports(
@@ -349,7 +386,7 @@ async def test_a_report_past_its_time_limit_is_given_up_and_waits(
     world, runtime, hold, monkeypatch
 ):
     held = hold(runtime_report, "compute_daily_metrics")
-    monkeypatch.setitem(runtime_background.JOB_LIMITS, "report", 0.05)
+    monkeypatch.setitem(runtime_background.JOB_LIMITS, "report", 0.5)
     world.clock.advance(DAY_SECONDS)
     await _report_held(runtime, held)
 
