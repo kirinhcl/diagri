@@ -15,6 +15,7 @@ from test_control_interlock import PUMP_SECONDS, interlock, irrigate
 from test_control_pump_off_voids_waiting import hold_gate, pump_writes, wait_until
 
 from growbridge.archive.models import ActionState, Channel, RightKind, RuleAction
+from growbridge.control.device import Outcome
 from growbridge.control.service import PUMP_OFF_TRIES
 from growbridge.ports import ActionRequest, Denied, RightScope
 from growbridge.sim.fixtures import make_safety
@@ -472,6 +473,123 @@ async def test_one_cancelled_before_it_is_sent_is_not_the_last_pump_off(rig):
 
     assert rig.service.last_pump_off_id() is None
     assert pump_writes(rig) == []
+
+
+# --- 9: one that is not confirmed sets the interlock, so the executor repeats the pump-off -------
+
+FAULTS = pytest.mark.parametrize(
+    "fault",
+    [{"fail_off": True}, {"reject_keys": {"O4"}}, {"lose_replies": True}],
+    ids=["fail-off", "reject", "lose-replies"],
+)
+
+
+def break_device(rig, fault) -> None:
+    for name, value in fault.items():
+        setattr(rig.sim, name, value)
+
+
+def interlock_events(rig) -> list[str]:
+    return [event["request_id"] for event in rig.service.ledger.events("interlock")]
+
+
+@FAULTS
+@pytest.mark.parametrize("kind", PERSONS)
+async def test_an_unconfirmed_one_sets_the_interlock(rig, grant, kind, fault):
+    break_device(rig, fault)
+
+    record = await rig.service.submit(rig.request(grant(kind), Channel.PUMP, 0, "off"))
+
+    assert record.state is not ActionState.CONFIRMED
+    assert rig.service.interlocked() is True
+    assert interlock_events(rig) == ["off"]
+
+
+@pytest.mark.parametrize("kind", PERSONS)
+async def test_a_confirmed_one_sets_no_interlock(rig, grant, kind):
+    record = await rig.service.submit(rig.request(grant(kind), Channel.PUMP, 0, "off"))
+
+    assert record.state is ActionState.CONFIRMED
+    assert rig.service.interlocked() is False and interlock_events(rig) == []
+
+
+@pytest.mark.parametrize("kind", PERSONS)
+async def test_one_cancelled_while_it_is_sent_sets_the_interlock(rig, grant, kind):
+    begun = asyncio.Event()
+
+    async def hangs(command):
+        begun.set()
+        await asyncio.Event().wait()
+
+    number = grant(kind)
+    rig.bridge.request_timeout = 30  # only the cancel ends the write
+    rig.sim.send = hangs
+    off = asyncio.create_task(rig.service.submit(rig.request(number, Channel.PUMP, 0, "off")))
+    await wait_until(begun.is_set)
+    assert rig.service.interlocked() is False
+    off.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await off
+
+    assert rig.service.interlocked() is True and interlock_events(rig) == ["off"]
+
+
+async def test_one_that_was_never_sent_sets_no_interlock(rig):
+    number = rig.manual_right()
+    free, holder = await hold_gate(rig)
+    off = asyncio.create_task(rig.service.submit(rig.request(number, Channel.PUMP, 0, "off")))
+    await wait_until(lambda: rig.service.receipt("off") is not None)
+    off.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await off
+    free.set()
+    await holder
+
+    assert rig.service.interlocked() is False
+
+
+async def test_one_that_ends_unknown_after_the_interlock_was_cleared_sets_it_again(rig):
+    """The executor's pump-off is confirmed and clears the interlock while a person's is sent."""
+    await interlock(rig)
+    number = rig.manual_right()
+    begun, release = asyncio.Event(), asyncio.Event()
+
+    async def first_is_lost(channel, level):
+        if begun.is_set():
+            return Outcome(ActionState.CONFIRMED)
+        begun.set()
+        await release.wait()
+        return Outcome(ActionState.UNKNOWN, "no reply", error_code="pump_off_unconfirmed")
+
+    rig.service.device.write = first_is_lost
+    off = asyncio.create_task(rig.service.submit(rig.request(number, Channel.PUMP, 0, "off")))
+    await wait_until(begun.is_set)
+    assert await rig.service.pump_off() is True
+    assert rig.service.interlocked() is False
+    release.set()
+
+    assert (await off).state is ActionState.UNKNOWN
+    assert rig.service.interlocked() is True
+    assert interlock_events(rig)[-1] == "off"
+
+
+@FAULTS
+@pytest.mark.parametrize("kind", [RightKind.STAGE, RightKind.CARE, RightKind.TEST])
+async def test_an_unconfirmed_pump_off_of_another_right_sets_no_interlock(rig, grant, kind, fault):
+    number = grant(kind)
+    break_device(rig, fault)
+
+    record = await rig.service.submit(rig.request(number, Channel.PUMP, 0, "off"))
+
+    assert record.state is not ActionState.CONFIRMED
+    assert rig.service.last_pump_off_id() == "off"
+    assert rig.service.interlocked() is False
+
+
+async def test_a_persons_unconfirmed_light_write_sets_no_interlock(rig):
+    await unknown_result(rig)
+
+    assert rig.service.interlocked() is False
 
 
 async def test_an_unconfirmed_write_on_another_channel_is_no_pump_off(rig):

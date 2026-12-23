@@ -302,7 +302,7 @@ export default {
   "stage.pausedAt": "Paused at",
   "stage.endPending": "The end condition is reached; the end actions are being confirmed.",
   "stage.controls": "Controls",
-  "stage.noControls": "No control applies to a stage in this state.",
+  "stage.noControls": "No other control applies to a stage in this state.",
   "stage.log": "Results of your actions",
   "stage.actionDone": "{action}: done.",
   "stage.readings": "Environment",

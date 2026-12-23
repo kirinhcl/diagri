@@ -19,6 +19,8 @@ CASES = [
     ("protection:p", "protection:p", False, False),
     ("interlock", "interlock", False, False),
     ("watchdog", "watchdog", False, False),
+    ("operator", "operator", False, False),
+    ("operator: free text", "other", False, True),
     ("rule: free text", "other", False, True),
     ("manualish", "other", False, True),
     ("planned irrigation", "other", False, True),
