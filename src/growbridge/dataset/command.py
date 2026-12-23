@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import io
 import json
 import secrets
 import shutil
@@ -18,7 +17,7 @@ from growbridge.archive.clock import SystemClock
 from growbridge.archive.db import Database
 from growbridge.archive.models import ManualMeasurement, ResearchProtocol
 from growbridge.archive.store import Archive
-from growbridge.dataset.build import COUNT_NAMES, METADATA_FILE, ExportInputs, build_dataset
+from growbridge.dataset.build import COUNT_NAMES, METADATA_FILE, ExportInputs, write_dataset
 from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
 from growbridge.dataset.schema import TABLES
 from growbridge.dataset.source import ExportRefused, SnapshotData, read_snapshot
@@ -146,28 +145,33 @@ def _corrected_after_freeze(
     )
 
 
-def _row_counts(files: Mapping[str, bytes]) -> dict[str, int]:
+def _row_count(path: Path) -> int:
+    with open(path, encoding="utf-8", newline="") as handle:
+        return sum(1 for _ in csv.reader(handle)) - 1
+
+
+def _row_counts(folder: Path) -> dict[str, int]:
     """Data rows of each table, read back from the CSV so quoted newlines count once."""
-    text = {t.file: files[t.file].decode("utf-8") for t in TABLES}
-    return {file: len(list(csv.reader(io.StringIO(t, newline="")))) - 1 for file, t in text.items()}
+    return {t.file: _row_count(folder / t.file) for t in TABLES}
 
 
-def _counts(files: Mapping[str, bytes]) -> dict[str, int]:
-    metadata = json.loads(files[METADATA_FILE])
+def _counts(folder: Path) -> dict[str, int]:
+    metadata = json.loads((folder / METADATA_FILE).read_text(encoding="utf-8"))
     values = {p["name"]: p["value"] for p in metadata["additionalProperty"]}
     return {name: int(values[name]) for name in COUNT_NAMES}
 
 
-def _write(files: Mapping[str, bytes], out: Path) -> None:
+def _write(inputs: ExportInputs, out: Path) -> ExportSummary:
     partial = out.parent / f".{out.name}.partial-{secrets.token_hex(4)}"
     try:
         partial.mkdir()
-        for name, content in files.items():
-            (partial / name).write_bytes(content)
+        write_dataset(inputs, partial)
+        summary = ExportSummary(out=out, rows=_row_counts(partial), counts=_counts(partial))
         partial.rename(out)
     except BaseException:
         shutil.rmtree(partial, ignore_errors=True)
         raise
+    return summary
 
 
 def _opened(stack: ExitStack, path: Path) -> Database:
@@ -264,10 +268,8 @@ def export_dataset(
     try:
         with ExitStack() as stack:
             dbs = {name: _opened(stack, data_dir / f"{name}.sqlite3") for name in DATABASES}
-            files = build_dataset(_inputs(data_dir, snapshot_id, dbs, extra))
+            return _write(_inputs(data_dir, snapshot_id, dbs, extra), out)
     except sqlite3.ProgrammingError:
         raise  # a fault in growbridge, not in the data directory
     except sqlite3.DatabaseError as error:
         raise _refusal(error) from error
-    _write(files, out)
-    return ExportSummary(out=out, rows=_row_counts(files), counts=_counts(files))

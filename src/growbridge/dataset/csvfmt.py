@@ -7,6 +7,7 @@ import io
 import math
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from typing import TextIO
 
 from growbridge.dataset.schema import DataType, Table
 
@@ -31,21 +32,31 @@ def format_cell(value: object, data_type: DataType) -> str:
     return repr(value) if isinstance(value, float) else str(value)
 
 
+class TableWriter:
+    """Writes a table to ``out``, a text stream that translates no newlines: the header, then
+    each batch of rows sorted. A table given in several batches needs them in its own order."""
+
+    def __init__(self, table: Table, out: TextIO) -> None:
+        self._table = table
+        self._known = {column.name for column in table.columns}
+        self._writer = csv.writer(out, lineterminator="\n")
+        self._writer.writerow([column.name for column in table.columns])
+
+    def _order(self, row: Mapping[str, object]) -> list[tuple[bool, object]]:
+        return [(row.get(key) is not None, row.get(key)) for key in self._table.sort_key]
+
+    def write(self, rows: Iterable[Mapping[str, object]]) -> None:
+        batch = list(rows)
+        for row in batch:
+            unknown = set(row) - self._known
+            if unknown:
+                raise ValueError(f"{self._table.file}: unknown columns {sorted(unknown)}")
+        columns = self._table.columns
+        for row in sorted(batch, key=self._order):
+            self._writer.writerow(format_cell(row.get(c.name), c.data_type) for c in columns)
+
+
 def write_csv(table: Table, rows: Iterable[Mapping[str, object]]) -> bytes:
-    names = [column.name for column in table.columns]
-    known = set(names)
-    materialised = list(rows)
-    for row in materialised:
-        unknown = set(row) - known
-        if unknown:
-            raise ValueError(f"{table.file}: unknown columns {sorted(unknown)}")
-
-    def order(row: Mapping[str, object]) -> list[tuple[bool, object]]:
-        return [(row.get(key) is not None, row.get(key)) for key in table.sort_key]
-
     out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(names)
-    for row in sorted(materialised, key=order):
-        writer.writerow(format_cell(row.get(c.name), c.data_type) for c in table.columns)
+    TableWriter(table, out).write(rows)
     return out.getvalue().encode("utf-8")
