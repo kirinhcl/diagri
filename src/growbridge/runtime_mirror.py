@@ -1,8 +1,10 @@
-"""The copy of each workflow intervention into the archive (split out of ``runtime``)."""
+"""What the runtime copies into the archive (split out of ``runtime``): each workflow intervention,
+and the tick step that writes the action records whose copy failed and tells of them."""
 
 import hashlib
 import json
 import logging
+from typing import Any
 
 from growbridge.archive.db import Database
 from growbridge.archive.store import Archive
@@ -56,3 +58,59 @@ class InterventionMirror:
                 item["operator"],
             )
             self.db.execute("INSERT INTO intervention_mirror VALUES (?, ?)", (key, record_id))
+
+
+ACTION_KIND = "action_archive"
+WAITING, REFUSED = "waiting", "refused"  # the keys of its alerts; the codes are kind_key
+MAX_NAMED = 20  # request ids an alert names
+ACTION_MESSAGES = {
+    WAITING: "{count} device action records could not be written to the archive in time. Device "
+    "control is not affected; the system writes them again by itself.",
+    REFUSED: "The archive refused {count} device action records. Device control is not affected, "
+    "but the research data lacks them.",
+}
+
+
+class ActionCopies:
+    """The tick step that completes the archive's action records (``control/action_archive.py``),
+    and its alerts: one for copies that failed, one for records the archive refuses. Both close
+    only once the whole ledger was checked, so a restart does not close what still holds."""
+
+    def __init__(self) -> None:
+        # what each alert last said; None: closed; no entry: unknown, the last process may have
+        # left one open
+        self.told: dict[str, dict[str, Any] | None] = {}
+
+    def step(self, runtime: Any) -> None:
+        copies = runtime.control.action_archive
+        try:
+            copies.step()
+        finally:  # also when the ledger could not be read: a failed copy is told all the same
+            late = copies.missed | (copies.waiting.keys() if copies.stuck else set())
+            if self._tell(runtime, WAITING, len(late), {"error": copies.error}):
+                copies.missed.clear()
+                if copies.checked and not copies.waiting:
+                    self._close(runtime, WAITING)
+            if copies.refused:
+                named = sorted(copies.refused)[:MAX_NAMED]
+                facts = {"request_ids": named, "error": copies.refused[named[0]].error}
+                self._tell(runtime, REFUSED, len(copies.refused), facts)
+            elif copies.checked:
+                self._close(runtime, REFUSED)
+
+    def _tell(self, runtime: Any, key: str, count: int, facts: dict[str, Any]) -> bool:
+        """Raise the alert when it has something new to say. False when it could not be stored;
+        the next tick tries again."""
+        params = {"count": count, **facts}
+        if count == 0 or self.told.get(key) == params:
+            return True
+        # ``_alert``, since ``alert`` does not tell whether it was stored
+        message, code = ACTION_MESSAGES[key].format(count=count), f"{ACTION_KIND}_{key}"
+        stored = runtime._alert(ACTION_KIND, key, message, "warning", code=code, params=params)
+        if stored:
+            self.told[key] = params
+        return stored
+
+    def _close(self, runtime: Any, key: str) -> None:
+        if self.told.get(key, {}) is not None and runtime.resolve_alert(ACTION_KIND, key):
+            self.told[key] = None

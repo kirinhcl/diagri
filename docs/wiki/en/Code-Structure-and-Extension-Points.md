@@ -67,7 +67,7 @@ These top-level modules hold the services together, or sit next to them:
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | Whether `serve` starts the compute service, from the settings and the environment, and its input guard. |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | The two external heartbeats, both or none, built from the environment. |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`: the archive step of the tick. It copies new samples into the archive, and tries again on the next tick while the database is locked. |
-| [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`: the copy of each workflow intervention into the archive. |
+| [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`: the copy of each workflow intervention into the archive. `ActionCopies`: the tick step `actions`, which writes the action records the archive lacks and raises the alert `action_archive`. |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | The executor step of the tick, and one alert for a write that keeps being refused. |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`: makes the daily reports that are due as a background job of the tick, with the samples read in a thread, and saves each one together with its notifications. |
 | [`irrigation_run.py`](../../../src/growbridge/irrigation_run.py) | `run_planned_irrigation`: one planned irrigation runs the pump at most once and is recorded. A person's "start watering" and the automatic run both go through it. |
