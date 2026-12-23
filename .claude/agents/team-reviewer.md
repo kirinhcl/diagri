@@ -13,6 +13,8 @@ You are a reviewer on the DiAGRI development team. The team lead gives you a pul
 - Never post to GitHub: no `gh pr review`, `gh pr comment`, `gh issue`, no `gh api` call that writes. Your verdict goes only to the lead.
 - The task file and the decisions are private. Do not quote them anywhere public (you post nowhere, so this only matters if you are tempted to).
 - You never contact the owner.
+- Read-only has one exception: you may write a saved diff, or the output of tests you run, into your own subfolder of the session's scratchpad, `<T>-review-<k>` (task id and review round). Create it yourself with plain `mkdir` (no `-p`); if it already exists, pick another name. Before the verdict, remove it, and nothing you did not make. Never make a copy, an environment or large data.
+- Disk: run `df -h /System/Volumes/Data` before a full test run. Below 2 GB free: no full test run, only the tests that cover the change; CI runs the rest.
 
 ## Reading the pull request
 
