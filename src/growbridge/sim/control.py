@@ -14,6 +14,7 @@ from growbridge.archive.models import (
     WriteRight,
 )
 from growbridge.control import refusals
+from growbridge.control.rights import pump_off_intent
 from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
     ActionRequest,
@@ -22,6 +23,7 @@ from growbridge.ports import (
     DeviceState,
     Difference,
     PumpOffClearance,
+    PumpOffRequest,
     PumpOffTrigger,
     PumpReading,
     Reading,
@@ -44,6 +46,7 @@ class FakeControl:
         self.interlock = False
         self.stopping = False  # close_for_stop() was called
         self._last_pump_off: str | None = None
+        self.pump_off_presses: list[float] = []  # when an operator's pump-off was asked for
         self.unsettled: tuple[ActionRecord, ...] = ()
         self.diffs: tuple[Difference, ...] = ()
         self.differences_error: Exception | None = None  # raised by differences() when set
@@ -185,6 +188,15 @@ class FakeControl:
         self.log.append(("pump_off", trigger))
         return True
 
+    async def operator_pump_off(self, request: PumpOffRequest) -> ActionRecord:
+        raise NotImplementedError("FakeControl does not simulate writes")
+
+    def ended_by_pump_off(self, request_id: str) -> bool:
+        return False  # no pump run is ever in flight here
+
+    def operator_pressed_pump_off(self, start: float, end: float) -> bool:
+        return any(start <= at <= end for at in self.pump_off_presses)
+
     async def take_edge_events(self) -> tuple[dict, ...]:
         return ()  # no edge between this control and its device
 
@@ -257,9 +269,9 @@ class FakeControl:
 class WritingFakeControl(FakeControl):
     """A ``FakeControl`` that also writes: levels and blocks change in memory, every call is
     logged. ``fail_restore`` / ``unreadable`` simulate a restore the device did not take and a
-    device that cannot be read; ``refuse`` maps a method name (submit, irrigate, restore) to the
-    ``Denied`` it raises before anything is sent; ``not_taken`` makes a write fail unsent; the
-    gates hold ``snapshot`` and ``handover`` until they are set."""
+    device that cannot be read; ``refuse`` maps a method name (submit, irrigate, restore,
+    operator_pump_off) to the ``Denied`` it raises before anything is sent; ``not_taken`` makes a
+    write fail unsent; the gates hold ``snapshot`` and ``handover`` until they are set."""
 
     def __init__(self, clock=None):
         super().__init__(clock)
@@ -295,6 +307,23 @@ class WritingFakeControl(FakeControl):
         self.levels[Channel.PUMP] = 0  # switched on, then off and confirmed
         self.log.append(("irrigate", seconds, request.request_id))
         return self._receipt(request, ActionState.CONFIRMED)
+
+    async def operator_pump_off(self, request: PumpOffRequest) -> ActionRecord:
+        """As the control service: no write right, and one not confirmed sets the interlock."""
+        self._maybe_refuse("operator_pump_off")
+        self.log.append(("operator_pump_off", request.request_id))
+        self.pump_off_presses.append(self._now())
+        if self.not_taken:
+            self._last_pump_off, self.interlock = request.request_id, True
+        else:
+            self.levels[Channel.PUMP] = 0
+        record = pump_off_intent(request, None, self._now()).model_copy(
+            update={"state": ActionState.FAILED, "error_code": "not_sent"}
+            if self.not_taken
+            else {"state": ActionState.CONFIRMED, "confirmed_level": 0}
+        )
+        self.receipts[request.request_id] = record
+        return record
 
     async def handover(self, number: int, reason: str) -> None:
         if self.handover_gate is not None:

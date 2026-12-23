@@ -1,5 +1,7 @@
 """Timed actions, feedback rules, channel ownership and the pump (spec 7.2, 7.4)."""
 
+from pathlib import Path
+
 from growbridge.archive.models import (
     Channel,
     ChannelPlan,
@@ -140,8 +142,9 @@ async def test_executor_has_no_way_to_start_the_pump(rig):
 
     assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
     assert not rig.sim.on_event.is_set()
-    with open(engine.__file__) as source:
-        assert "irrigate" not in source.read()
+    sources = sorted(Path(engine.__file__).parent.rglob("*.py"))
+    assert Path(engine.__file__) in sources
+    assert [path.name for path in sources if "irrigate" in path.read_text("utf-8")] == []
 
 
 async def test_executor_does_nothing_without_an_active_stage(rig):
