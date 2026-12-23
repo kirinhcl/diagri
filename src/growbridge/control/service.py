@@ -30,7 +30,12 @@ from growbridge.archive.models import (
     below_minimum,  # noqa: F401  # kept importable from here; its users moved to service_checks
 )
 from growbridge.control import refusals, rights
-from growbridge.control.action_archive import ActionArchive
+from growbridge.control.action_archive import (
+    LOST_RECEIPT,
+    VOID_RECOVERY_CHANGED,
+    VOID_RESTART,
+    ActionArchive,
+)
 from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
@@ -143,7 +148,7 @@ class ControlService(RequestChecks, ActionSending):
             number = self.ledger.recovery() + 1
             self.ledger.set_meta(META_RECOVERY, str(number))
             self.ledger.revoke_all(now)
-            voided = self._void_queued("recovery number changed", code="void_recovery_changed")
+            voided = self._void_queued("recovery number changed", code=VOID_RECOVERY_CHANGED)
             self.ledger.set_flag(FLAG_TRANSPORT_STOPPED, False)
             self.ledger.event("recovery_bump", {"number": number, "reason": reason}, now)
         self._publish(voided)
@@ -310,11 +315,11 @@ class ControlService(RequestChecks, ActionSending):
         note = "process stopped before the receipt was stored; not replayed"
         changed = []
         for record in self.ledger.actions_in(ActionState.MAYBE_SENT):
-            update = {"state": ActionState.UNKNOWN, "error": note, "error_code": "lost_receipt"}
+            update = {"state": ActionState.UNKNOWN, "error": note, "error_code": LOST_RECEIPT}
             changed.append(record.model_copy(update=update))
             self.ledger.update_action(changed[-1])
         changed.extend(
-            self._void_queued("process stopped before the action was sent", code="void_restart")
+            self._void_queued("process stopped before the action was sent", code=VOID_RESTART)
         )
         return changed
 

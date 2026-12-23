@@ -253,17 +253,24 @@ def _discard(directory: Path) -> None:
 
 
 def _prepare(
-    archive: Archive, clock: Clock, request: _Request, directory: Path, stop: threading.Event
+    archive: Archive,
+    clock: Clock,
+    request: _Request,
+    directory: Path,
+    stop: threading.Event,
+    opened: Callable[[], None] = lambda: None,
 ) -> _Prepared:
     """Write every file but the manifest, all from one point in time; on an error, leave none.
 
     ``created_at`` is taken just before that point, never after it: a manual task is judged at
-    ``created_at``, and one recorded in between would count as missed though it was done."""
+    ``created_at``, and one recorded in between would count as missed though it was done.
+    ``opened()`` is called once that point is fixed."""
     created_at = clock.now()
     window = (request.experiment_id, request.start, request.end)
     limits = (request.expected_interval, request.max_gap)
     try:
         with archive.at_one_time() as view:
+            opened()
             directory.mkdir(parents=True)
             scan = _write_samples(view, directory, request, stop)
             coverage, gaps = coverage_of(scan.times, request.start, request.end, *limits)
@@ -416,19 +423,24 @@ async def freeze_in_thread(
     whatever must still hold, and refuses by raising. Then, and when the call is cancelled or
     anything fails, no snapshot is registered and its folder is removed.
 
-    ``missing()`` gives the actions whose records the archive lacks now. It is asked before the
-    files are read and again at the registration, and the manifest names both answers: a record
-    written in between is in the archive by then, but not in the files. ``compared()`` tells, at
-    the same two moments, whether ``missing()`` knows of all; if not, the manifest says so."""
+    ``missing()`` gives the actions whose records the archive lacks now. It is asked, always on
+    the loop, before the files are read, right after their point in time is fixed, and at the
+    registration, and the manifest names every answer: a record written in between is in the
+    archive by then, but not in the files. ``compared()`` tells, at the first and the last of
+    these moments, whether ``missing()`` knows of all; if not, the manifest says so."""
     _require_synced(clock)
     _check_window(start, end)
     lacking, whole = set(missing()), compared()
     request = _Request(experiment_id, start, end, *limits, **options)
     directory = _directory(archive, new_id("snap"))
     written = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def opened() -> None:  # called in the thread; the loop asks before it takes the result
+        loop.call_soon_threadsafe(lambda: lacking.update(missing()))
 
     def prepare(stop: threading.Event) -> _Prepared:
-        prepared = _prepare(archive, clock, request, directory, stop)
+        prepared = _prepare(archive, clock, request, directory, stop, opened)
         # Cancelled at this very moment: this thread sets ``written`` and then looks at ``stop``,
         # the coroutine sets ``stop`` and then looks at ``written``, so one of them removes it.
         written.set()

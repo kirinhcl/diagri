@@ -546,6 +546,21 @@ async def test_the_manifest_names_what_was_missing_before_or_after_the_files_wer
     assert snap.verify(archive, shot.id)
 
 
+async def test_the_manifest_names_what_was_missing_only_as_the_files_were_read(
+    archive, clock, pinned
+):
+    """The copy failed after the first question and was made good before the last one."""
+    put(archive, 1)
+    missing = set()
+
+    shot = await pinned.during(
+        in_thread(archive, clock, lambda directory: missing.clear(), missing=lambda: missing),
+        lambda: missing.add("in-between"),
+    )
+
+    assert snap.actions_not_archived(archive, shot.id) == ("in-between",)
+
+
 async def test_with_nothing_missing_the_manifest_is_as_it_always_was(archive, clock):
     put(archive, 1)
 

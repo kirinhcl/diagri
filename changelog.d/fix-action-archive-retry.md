@@ -12,6 +12,7 @@
   After each start the whole control ledger is compared with the archive, so records lost
   earlier are added too.
 - After a restore from an older backup, an action that the archive has as confirmed is no longer
-  followed there by a record that says it was never sent or that its result is unknown.
+  followed there by a record that says it was never sent or that its result is unknown, also
+  when that unknown result is settled later. A watering keeps the time it really ran.
 - While another program holds the archive database, device commands, the protection rules' and an
   operator's pump-off among them, no longer wait for it.

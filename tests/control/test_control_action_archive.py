@@ -451,9 +451,14 @@ async def test_without_a_restore_a_start_archives_what_it_closes(rig, sink, earl
     assert sink.states("a") == [early.value, closed]
 
 
-@pytest.mark.parametrize("waits", [False, True])
+WAITS = pytest.mark.parametrize("waits", [False, True])
+SETTLED_BY = pytest.mark.parametrize("settled_by", ["pump_off", "reconcile", "onsite_check"])
+PATHS = pytest.mark.parametrize("path", ["direct", "waiting", "next process"])
+
+
+@WAITS
 async def test_a_result_settled_later_still_reaches_the_archive(rig, sink, waits):
-    _restored(rig, sink, ActionState.MAYBE_SENT)
+    _restored(rig, sink, ActionState.MAYBE_SENT, ActionState.UNKNOWN)
     await rig.service.startup()
     sink.down = DOWN if waits else None
 
@@ -465,15 +470,94 @@ async def test_a_result_settled_later_still_reaches_the_archive(rig, sink, waits
     assert sink.last_action("a").settled_at is not None
 
 
-@pytest.mark.parametrize("waits", [False, True])
-def test_a_result_that_arrives_after_a_start_closed_its_action_is_archived(rig, sink, waits):
-    """A start in the same process closes a write still on its way; its answer comes afterwards."""
-    store(rig, record("a"))
-    sink.actions.append(record("a", ActionState.UNKNOWN, error_code="lost_receipt"))
-    copy = keeper(rig, sink)
-    if waits:
-        copy.waiting["a"] = "experiment-1"
+async def _settled(rig, sink, settled_by, path, *archived, early=ActionState.MAYBE_SENT) -> list:
+    """The archive's rows of "a" after a start on a restored ledger, which holds it as ``early``,
+    and its settlement. ``archived`` are the rows from before the restore, as (state, fields)."""
+    pump = {"channel": Channel.PUMP, "planned_level": 1} if settled_by == "pump_off" else {}
+    lost = {"error_code": "lost_receipt"} if early is ActionState.UNKNOWN else {}
+    store(rig, record("a", early, **pump, **lost), record("other"))
+    sink.actions += [record("a", state, **pump, **fields) for state, fields in archived]
+    if path == "waiting":
+        sink.down = DOWN
+        rig.service.action_archive.publish([record("other")])
+    elif path == "next process":  # it stopped before it copied anything
+        rig.service = service_with(rig, None)
+
+    await rig.service.startup()
+    if settled_by == "pump_off":
+        assert await rig.service.pump_off()
+    elif settled_by == "reconcile":
+        assert await rig.service.reconcile_unsettled() == ()
     else:
+        await rig.service.onsite_check("alice", "looked at it")
+    sink.down = None
+    if path == "next process":
+        rig.service = service_with(rig, sink)
+    while rig.service.action_archive.step():
+        pass
+
+    held = rig.service.receipt("a")
+    assert held.state is ActionState.UNKNOWN and held.settled_at is not None
+    assert rig.service.unarchived_actions("experiment-1") == ()
+    keeper(rig, sink).step()  # the check of yet another process changes nothing
+    return [item for item in sink.actions if item.request_id == "a"]
+
+
+@PATHS
+@SETTLED_BY
+@pytest.mark.parametrize("early", [ActionState.MAYBE_SENT, ActionState.UNKNOWN])
+@pytest.mark.parametrize("final", [ActionState.CONFIRMED, ActionState.FAILED])
+async def test_a_settled_unknown_never_covers_an_archived_known_end(
+    rig, sink, settled_by, path, early, final
+):
+    known = (final, {"ran_seconds": 4.2})
+    rows = await _settled(
+        rig, sink, settled_by, path, (ActionState.MAYBE_SENT, {}), known, early=early
+    )
+
+    assert [row.state for row in rows] == [ActionState.MAYBE_SENT, final]
+    assert rows[-1].ran_seconds == 4.2
+
+
+@PATHS
+@SETTLED_BY
+@pytest.mark.parametrize("last", [*SENT_STATES, ActionState.UNKNOWN])
+async def test_a_settled_unknown_follows_an_archived_open_end(rig, sink, settled_by, path, last):
+    rows = await _settled(rig, sink, settled_by, path, (last, {}))
+
+    assert rows[-1] == rig.service.receipt("a")
+
+
+async def test_settling_reads_the_archive_only_after_the_device_write(rig, sink, monkeypatch):
+    store(rig, record("a", ActionState.MAYBE_SENT, channel=Channel.PUMP, planned_level=1))
+    await rig.service.startup()
+    rig.sim.commands.clear()
+    reads = []
+
+    def last_action(request_id):
+        reads.append((request_id, len(rig.writes())))
+
+    monkeypatch.setattr(sink, "last_action", last_action)
+
+    assert await rig.service.pump_off()
+
+    assert reads == [("a", 1)]  # none for the pump-off's own records
+
+
+@pytest.mark.parametrize("settled_at", [None, 2000.0])
+@PATHS
+def test_a_result_that_arrives_after_a_start_closed_its_action_is_archived(
+    rig, sink, path, settled_at
+):
+    """A start in the same process closes a write still on its way; its answer comes afterwards,
+    even after the action was settled. What is known then follows what was not."""
+    store(rig, record("a"))
+    closed = {"error_code": "lost_receipt", "settled_at": settled_at}
+    sink.actions.append(record("a", ActionState.UNKNOWN, **closed))
+    copy = keeper(rig, sink)
+    if path == "waiting":
+        copy.waiting["a"] = "experiment-1"
+    elif path == "direct":
         copy.publish([record("a")])
 
     copy.step()
@@ -551,6 +635,17 @@ async def test_a_locked_archive_is_compared_in_full_without_waiting(rig, locked)
     assert time.monotonic() - started < 2 * QUICK_SECONDS  # a single wait takes 5 s
     assert copy.checked and copy.unarchived("experiment-1") == tuple(names)
     blocker.execute("ROLLBACK")
+
+
+def test_comparing_a_settled_record_does_not_wait_for_a_locked_archive(rig, locked):
+    settled = record("a", ActionState.UNKNOWN, settled_at=2000.0)
+    store(rig, settled)
+    started = time.monotonic()
+
+    rig.service.action_archive.publish([settled])
+
+    assert time.monotonic() - started < QUICK_SECONDS
+    _written_later(rig, *locked, "a")
 
 
 async def test_a_protection_write_does_not_wait_for_a_locked_archive(rig, locked):

@@ -26,9 +26,13 @@ log = logging.getLogger(__name__)
 STEP_SECONDS = 0.1  # how long one step may keep the event loop; it always does one record
 CHECK_ROWS = 1000  # ledger rows read at a time
 ERROR_CHARS = 300
-FINAL = 2  # the ``_progress`` of an action that has ended
+FINAL = 2  # the ``_progress`` of an action that has ended, though how is unknown
+KNOWN_END = 4  # and of one whose end is known: above an unknown one, settled (3) or not (2)
 # the error codes ControlService.startup and bump_recovery close an action with, and nothing else
-CLOSED_UNFINISHED = frozenset({"lost_receipt", "void_restart", "void_recovery_changed"})
+LOST_RECEIPT = "lost_receipt"
+VOID_RESTART = "void_restart"
+VOID_RECOVERY_CHANGED = "void_recovery_changed"
+CLOSED_UNFINISHED = frozenset({LOST_RECEIPT, VOID_RESTART, VOID_RECOVERY_CHANGED})
 LATE_EVENT = "actions_archived_late"
 
 
@@ -63,7 +67,8 @@ class ActionArchive:
     def publish(self, records: Iterable[ActionRecord]) -> None:
         """Copy the records now. Never raises, and while others wait it does not even try: a device
         command may be the next thing to happen. Only for the records that a start or a new
-        recovery number closed does it look at the archive first; no command follows those."""
+        recovery number closed, and for settled ones, does it look at the archive first: they are
+        never the record of a command about to be sent."""
         if self.sink is None:
             return
         for record in records:
@@ -73,7 +78,7 @@ class ActionArchive:
                     self.missed.add(record.request_id)
                 continue
             try:
-                if not _closed_unfinished(record) or self._is_missing(record):
+                if not _written_afterwards(record) or self._is_missing(record):
                     self.sink.append_action(record)
             except Exception as error:
                 self._failed(error)
@@ -169,7 +174,8 @@ class ActionArchive:
     def _is_missing(self, record: ActionRecord) -> bool:
         """Compared as records, not as text: a row of an older version lacks newer fields. An
         archive that is ahead (the ledger was restored from a backup) is left alone, also once
-        the restored ledger has closed the action without knowing how it ended."""
+        the restored ledger has closed the action without knowing how it ended, and once that
+        unknown result was settled: how the device is found later does not say what happened."""
         archived = self.sink.last_action(record.request_id)
         if archived is None:
             return True
@@ -209,17 +215,25 @@ def _unavailable(error: Exception) -> bool:
 
 
 def _progress(record: ActionRecord) -> int:
+    """How much the record knows; one that knows less never covers one that knows more."""
     if record.state is ActionState.PENDING:
         return 0
     if record.state is ActionState.MAYBE_SENT:
         return 1
-    return FINAL if record.settled_at is None else FINAL + 1
+    ended = FINAL if record.state is ActionState.UNKNOWN else KNOWN_END
+    return ended if record.settled_at is None else ended + 1
 
 
 def _closed_unfinished(record: ActionRecord) -> bool:
-    """A start or a new recovery number closed the action, and nobody settled it since. After a
+    """A start or a new recovery number closed the action, and it was not settled since. After a
     restore the archive may know how it really ended."""
     return record.error_code in CLOSED_UNFINISHED and record.settled_at is None
+
+
+def _written_afterwards(record: ActionRecord) -> bool:
+    """The action was closed or settled after the fact, not by its own device command. After a
+    restore the archive may know more about it."""
+    return record.settled_at is not None or _closed_unfinished(record)
 
 
 def _experiment_of(body: str) -> str | None:

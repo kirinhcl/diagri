@@ -28,8 +28,10 @@
 - 取账本里该请求的记录，和存档里同一 `request_id` 的最后一行（`seq` 最大）比较。
 - 两边都解析成 `ActionRecord` 再比，不比文本，否则旧版本写的行会因为缺新字段而被误判。
 - 相同：已归档。存档里没有，或不同：缺，补写账本**现在**的记录。
-- 例外：存档里的状态比账本走得更远（顺序为 `pending`、`maybe_sent`、其余终态、终态且有 `settled_at`），就不补。这只会在从备份恢复出较旧的账本时发生。
-- 恢复之后，启动（`startup`）和新的恢复编号（`bump_recovery`）会把账本里没走完的动作记为 `void` 或 `unknown`。存档已有终态时，这种记录不写进去，否则 `confirmed` 会被盖成“没发送”。按错误代码（`void_restart`、`lost_receipt`、`void_recovery_changed`）识别，所以进程重启后也成立。之后由人或回读确认的结果（有 `settled_at`）照常写入。
+- 例外：存档里的状态比账本走得更远（顺序为 `pending`、`maybe_sent`、`unknown`、`unknown` 且有 `settled_at`、结局已知的终态即 `confirmed`、`failed`、`void`），就不补。这只会在从备份恢复出较旧的账本时发生。
+- 恢复之后，启动（`startup`）和新的恢复编号（`bump_recovery`）会把账本里没走完的动作记为 `void` 或 `unknown`。存档已有终态时，这种记录不写进去，否则 `confirmed` 会被盖成“没发送”。按错误代码（`void_restart`、`lost_receipt`、`void_recovery_changed`）识别，所以进程重启后也成立。
+- 这样记为 `unknown` 的动作，之后会由人（`onsite_check`）、联锁的关泵（`pump_off`）或回读（`reconcile_unsettled`）了结：状态仍是 `unknown`，只多了 `settled_at`（回读还会改错误代码和说明）。它说的是事后看到的设备，不是当时发生了什么，所以**从不盖住存档里已知的结局**，否则一次真的浇过的水会变成结果未知，`ran_seconds` 也丢了。存档里是 `unknown`、`maybe_sent` 或 `pending` 时照常写入。
+- 反过来，已知的结局总是写在 `unknown` 后面，不管后者有没有 `settled_at`：同一进程里再次启动后，在途写入的回执可能晚到。
 
 由此得到：
 
@@ -55,7 +57,7 @@
 - `waiting` 为空时照旧立刻写存档；失败就把请求记进 `waiting`。
 - `waiting` 不为空时不再尝试，直接记进 `waiting`。存档已知有问题时，设备写入前不再碰它。
 - 写成功的请求从 `refused` 里去掉。
-- 只有启动和新的恢复编号关闭的记录，写之前先读存档比较；设备命令的路径上从不读存档。
+- 只有启动和新的恢复编号关闭的记录，以及有 `settled_at` 的记录，写之前先读存档比较。后者都在关泵已写入设备之后、回读之后或现场检查时才产生；一次写入在发送前抄写的记录从不属于这两类，所以发送前不读存档。
 
 **`step()`** 由 tick 调用，同步，中间没有 `await`：
 
@@ -106,10 +108,10 @@
 先补，补不上就注明，不拒绝。因为一条永远被拒收的记录不应让整轮研究停住；而存档整个写不了时，快照本身也登记不了。
 
 1. `freeze_dataset` 通过原有检查后，先 `await deps.control.catch_up_archive()`：反复执行 `step()`，每次之间让出事件循环，直到核对完成且待补清空，或某一步因存档写不了而停下。然后把 `_may_freeze` 再查一遍，再取时间窗和参数。
-2. 准备开始前和登记时，各取一次本实验没归档的请求（`waiting` 加 `refused`），用两次的**并集**。只取后一次会漏掉“准备读完之后才补上”的记录。
+2. 准备开始前、线程的读事务打开之后和登记时，各取一次本实验没归档的请求（`waiting` 加 `refused`），用三次的**并集**。只取最后一次会漏掉“准备读完之后才补上”的记录；中间那次补上“第一次询问之后才缺、登记之前又补上”的记录。三次都在事件循环上问。
 3. 并集不为空时，`manifest.json` 多一个字段 `actions_not_archived`（排好序的请求编号），工具结果多一个同名的条数。为空时都不出现，所以平常的快照与现在逐字节相同。`freeze_in_thread` 用一个可选的回调取这份名单；同步的 `freeze` 不变。
 4. 研究报告读清单里的这个字段，非空时由服务器加一条局限 `actions_not_archived`：“第 {round} 轮：冻结数据时有 {count} 条设备动作记录还没存档，动作记录不完整”。英文为 “Round {round}: {count} device action records were not in the archive when the data was frozen, so the action record is incomplete”。它不改变结论等级，因为处理是否执行是按样本核对的，不按动作记录。
-5. 存档读不了，核对做不完时，名单可能不全。`actions_compared()` 在同样的两个时刻各问一次，任何一次为否，清单就多一个字段 `actions_not_fully_compared: true`，工具结果有同名字段，报告加一条同名的局限。核对做完时都不出现。
+5. 存档读不了，核对做不完时，名单可能不全。`actions_compared()` 在其中第一个和最后一个时刻各问一次，任何一次为否，清单就多一个字段 `actions_not_fully_compared: true`，工具结果有同名字段，报告加一条同名的局限。核对做完时都不出现。
 
 `ControlPort` 加 `catch_up_archive()` 和 `unarchived_actions(experiment_id)`，`FakeControl` 给出空实现。已经冻结的快照不改，也不标为失效。
 
@@ -190,7 +192,7 @@
 
 1. 控制账本是动作状态的真相；存档缺不缺，由两边最新记录比较得出，不另存游标或标记。
 2. 补写的永远是账本当前的记录；丢失的中间状态不补造。
-3. 存档的状态比账本更靠后时不动存档；启动或新的恢复编号随后关闭的记录也不盖住存档里的终态。
+3. 存档的状态比账本更靠后时不动存档；启动或新的恢复编号随后关闭的记录也不盖住存档里的终态。之后才了结、状态仍是 `unknown` 的记录，不盖住存档里已知的结局（终态且不是 `unknown`），但照常写在 `unknown`、`maybe_sent` 或 `pending` 之后。
 4. 抄写动作记录不等数据库锁；已知有积压时，发送设备命令前不再尝试写存档。
 5. 补写在 tick 的 `actions` 步骤里，在循环上同步执行，每次约 0.1 秒以内。
 6. 存档写不了就全部等下个 tick；单条被拒收不挡住后面的，并一直可见。
