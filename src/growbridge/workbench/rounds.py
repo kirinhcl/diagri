@@ -109,7 +109,8 @@ class GoalIn(Body):
 
 class ChoiceIn(Body):
     choice: Choice
-    stage_id: Ident | None = None  # the stopped stage the operator was asked about
+    # the stopped stage the operator was asked about; any length, as a stage's own id has no limit
+    stage_id: str | None = None
 
 
 # --- answers -----------------------------------------------------------------------------------

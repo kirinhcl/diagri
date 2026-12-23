@@ -6,6 +6,7 @@ import pytest
 from test_stage_places import THREE, choose, end, places, random_round, stop
 
 from growbridge.archive.db import Database
+from growbridge.workflow.states import StageState
 from growbridge.workflow.store import NAMESPACE, STEPS, WorkflowStore
 
 NEW_STEPS = 2  # the column, and filling it in
@@ -50,6 +51,16 @@ async def test_a_round_without_a_stop_gets_its_order(world):
     await world.pending("stage-3")
 
     assert upgraded(world) == [1, 2, 3]
+
+
+async def test_a_running_stage_is_left_as_it_was(world):
+    await world.design(THREE)
+    await world.running("stage-1")
+    before = world.svc.store.stage("stage-1")
+    assert before.state is StageState.RUNNING and before.right_number is not None
+
+    assert upgraded(world) == [1]
+    assert WorkflowStore(world.db).stage("stage-1") == before  # state, rights and rev included
 
 
 @pytest.mark.parametrize("choice", ["redo", "next"])

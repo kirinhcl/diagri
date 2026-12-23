@@ -623,6 +623,25 @@ def test_choosing_abort_aborts_the_round(bench, operator):
     assert bench.workflow.round_state(bench.round_id) is RoundState.ABORTED
 
 
+@pytest.mark.parametrize(
+    ("choice", "asked", "state"),
+    [
+        ("redo", "s" * 101, "stage_review"),
+        ("abort", "s" * 101, "aborted"),
+        ("abort", "stage-other", "aborted"),
+        ("abort", "x" * 5000, "aborted"),
+    ],
+)
+def test_a_stopped_stage_with_a_long_id_can_be_answered(bench, operator, choice, asked, state):
+    stage_id = bench.pending("s" * 101)  # a stage's own id has no length limit
+    bench.run(bench.workflow.stop_stage(stage_id, bench.actor("alice")))
+    path = f"/wb/rounds/{bench.round_id}/choice"
+
+    answer = bench.post(operator, path, {"choice": choice, "stage_id": asked})
+
+    assert answer.status_code == 200 and answer.json()["state"] == state
+
+
 def test_a_choice_without_a_stopped_stage_is_a_state_conflict(bench, operator):
     bench.pending()
 
