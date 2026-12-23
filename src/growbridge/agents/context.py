@@ -12,6 +12,7 @@ task's language: the model writes that name for the operator, never the id.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from itertools import chain, count
 from typing import Any
 
 from growbridge.agents.literature_summary import reported_topics
@@ -52,12 +53,22 @@ def task_language(
     return TEXT_LANGUAGE
 
 
-def _new_stage(row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
+def _own_experiment(store: Any, round_id: str, stages: Any) -> str:
+    """The first experiment the round's stages name that no other round has, else a fresh id.
+    The workflow refuses a new stage by the same store query, so it accepts this one."""
+    fresh = f"exp-{round_id}"
+    named = (stage.experiment_id for stage in stages)
+    candidates = chain(named, (fresh,), (f"{fresh}-{number}" for number in count(2)))
+    return next(c for c in candidates if set(store.round_ids_of_experiment(c)) <= {round_id})
+
+
+def _new_stage(store: Any, row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
     """Ids for the next run sheet of a round that takes drafts. They are new by construction (the
-    round id is unique); the experiment stays the round's own once a stage has named one."""
+    round id is unique); the experiment is the first one the round's stages name that no other
+    round has, and a fresh one when there is none."""
     number = len(stages) + 1
     names = tuple(protocol.stages) if protocol is not None else ()
-    experiment = stages[0].experiment_id if stages else f"exp-{row['round_id']}"
+    experiment = _own_experiment(store, row["round_id"], stages)
     return {
         "stage_name": names[number - 1] if number <= len(names) else None,
         "run_sheet_id": f"sheet-{row['round_id']}-{number}",
@@ -93,7 +104,7 @@ def _round(workflow: Any, row: dict[str, Any], language: str) -> dict[str, Any]:
         ],
     }
     if row["state"] in DRAFTING:
-        out["new_stage"] = _new_stage(row, stages, protocol)
+        out["new_stage"] = _new_stage(workflow.store, row, stages, protocol)
     return out
 
 

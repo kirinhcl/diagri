@@ -104,6 +104,8 @@ async def test_an_ambiguous_experiment_is_named_before_any_wrong_label(env):
 async def test_two_stages_in_one_round_are_one_round(env):
     task = env.task("researcher")
     _file_sheet(env, env.round_id, "e1", "stage-a")
+    await env.workflow.stop_stage("stage-a", env.operator)  # one stage: the second is its redo
+    await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
     _file_sheet(env, env.round_id, "e1", "stage-b")
     snapshot_id = _frozen(env, "e1", 5.0)
 

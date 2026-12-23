@@ -74,8 +74,8 @@ def _started_stage(deps: Deps, task_id: str, stage_id: str):
     return stage
 
 
-def _inspect(deps: Deps, data: InspectInput) -> dict:
-    return stage_preview(deps, _started_stage(deps, data.task_id, data.stage_id))
+async def _inspect(deps: Deps, data: InspectInput) -> dict:
+    return await stage_preview(deps, _started_stage(deps, data.task_id, data.stage_id))
 
 
 def _run_sheet(stage) -> dict:

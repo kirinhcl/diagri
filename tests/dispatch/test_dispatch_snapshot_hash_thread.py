@@ -10,6 +10,7 @@ import pytest
 from test_dispatch_researcher import (
     PUBLISH_FIELDS,
     RecordingSandbox,
+    _end_stage,
     _measurement,
     _publish,
     _registry,
@@ -78,10 +79,10 @@ def _report_refusal(env, task_id: str, rounds: list[dict], **extra):
 
 
 async def _stage_to_verify(env) -> dict:
-    """A started stage with one measurement, its round in data verification: the freeze input."""
+    """An ended stage with one measurement, its round in data verification: the freeze input."""
     await _running_stage(env)
     env.archive.add_measurement(_measurement("experiment-stage-1", 3.0, "m-stage"))
-    env.workflow.store.update_round(env.round_id, state=RoundState.DATA_VERIFICATION)
+    await _end_stage(env)
     task_id = env.task("researcher").id
     return {"task_id": task_id, "stage_id": "stage-1", "round_id": env.round_id}
 
