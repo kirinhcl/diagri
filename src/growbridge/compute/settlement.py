@@ -18,9 +18,16 @@ from growbridge.compute.backend import (
     RemoteJob,
 )
 from growbridge.compute.errors import coded
-from growbridge.compute.overview import LEFTOVER_CODES
+from growbridge.compute.overview import JOB_LEFT_CODES, LEFTOVER_CODES, UNFETCHED_FAILURE
 from growbridge.compute.phases import LIVE, PHASE_STATE, Phase
 from growbridge.workflow.states import TaskState
+
+MAX_REASON_CHARS = 500  # of a reason repeated in the error text (the whole one has its column)
+IN_FLIGHT = "its submit had not been answered yet: a job may still run"
+LATE_NOT_LISTED = (
+    "ended while its submit was under way; the submit gave no clear answer and the cluster does"
+    " not list the job: it may still run"
+)
 
 
 class Attempt(Model):
@@ -65,10 +72,26 @@ def _describe(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"[:300]
 
 
+def _clip(reason: str) -> str:
+    return reason[:MAX_REASON_CHARS]
+
+
+def _settled_text(attempt: Attempt) -> str:
+    return f"settled by an operator: {_clip(attempt.settle_reason)}"
+
+
+def _pending(text: str, cancel: bool, in_flight: bool) -> dict[str, str]:
+    """The error columns of a settlement whose remote steps are not done yet."""
+    note = IN_FLIGHT if in_flight else "the cleanup on the cluster is not confirmed"
+    code = coded("cancel_failed") if cancel else coded("cleanup_failed")
+    return {"error": f"{text}; {note}", **code}
+
+
 class Settlement:
     db: Database
     clock: Any
     backend: ComputeBackend
+    _inflight: set[str]  # the attempts whose submit has not been answered yet
 
     def _load(self, attempt_id: str) -> Attempt:
         row = self.db.one("SELECT * FROM compute_attempts WHERE id = ?", (attempt_id,))
@@ -161,114 +184,150 @@ class Settlement:
             row["reserved_storage"] if storage is None else storage,
         )
 
+    # -- a submit that answers after its attempt has ended --------------------------------
     async def _cancel_orphan(self, attempt: Attempt, job_id: str | None) -> None:
-        """The attempt was cancelled while its submit was in flight: stop the late remote job."""
+        """The attempt was ended while its submit was in flight: stop the late remote job. One
+        that may still run keeps the attempt listed, and its directory where it is."""
         try:
             if job_id is None:
                 found = await self.backend.find_by_name(attempt.job_name)
                 job_id = found.job_id if found else None
             if job_id is not None:
                 await self.backend.cancel(job_id)
-        except Exception as error:  # noqa: BLE001  keep the evidence on the cancelled attempt
-            self._update(attempt.id, error=f"orphan remote job not cancelled: {error!r}",
-                         **coded("orphan_not_cancelled"))  # fmt: skip
+        except Exception as error:  # noqa: BLE001  keep the evidence on the ended attempt
+            text = f"orphan remote job not cancelled: {_describe(error)}"
+            self._orphan_left(attempt.id, text, coded("orphan_not_cancelled"), job_id)
             return
-        if job_id is not None:
-            self._update(attempt.id, remote_job_id=job_id, error="late remote job cancelled",
-                         **coded("late_cancelled"))  # fmt: skip
+        if job_id is None:
+            self._orphan_left(attempt.id, LATE_NOT_LISTED, coded("cancel_unknown"), None)
+            return
+        self._update(attempt.id, remote_job_id=job_id)
+        await self._end_late(attempt.id, "late remote job cancelled", coded("late_cancelled"))
 
-    async def _cancel_remote(self, attempt: Attempt) -> None:
+    def _orphan_left(
+        self, attempt_id: str, text: str, code: dict[str, str], job_id: str | None
+    ) -> None:
+        now = self._load(attempt_id)
+        if now.settled_by is not None:
+            code, text = coded("cancel_failed"), f"{_settled_text(now)}; {text}"
+        known = {} if job_id is None else {"remote_job_id": job_id}
+        self._update(attempt_id, phase="failed", error=text, **known, **code)
+
+    async def _end_late(self, attempt_id: str, text: str, code: dict[str, str]) -> None:
+        """No job is left of a submit that answered late. A cancelled attempt is now known to be
+        cancelled; one an operator settled has its directory removed once more, as the submit may
+        have written it after the settlement did."""
+        columns = {"phase": "cancelled", "error": text, **code}
+        if self._update(attempt_id, unsettled_by_hand=True, **columns):
+            return
+        settled = self._load(attempt_id)
+        await self._remote_steps(settled, _settled_text(settled), cancel=False)
+
+    # -- the remote steps of a settlement --------------------------------------------------
+    async def _cancel_remote(self, attempt: Attempt) -> str:
         """Cancel the job, looked up by its name when its id is not known. A job that has ended or
-        is not listed leaves nothing to cancel; any other doubt raises."""
+        is not listed leaves nothing to cancel; any other doubt raises. Returns what is worth
+        noting: the error of a cancel whose job is not listed, as that proves little."""
         job_id = attempt.remote_job_id
         if job_id is None:
             found = await self.backend.find_by_name(attempt.job_name)
             if found is not None and found.state not in REMOTE_TERMINAL:
                 await self.backend.cancel(found.job_id)
-            return
+            return ""
         try:
             await self.backend.cancel(job_id)
-        except Exception:
-            if not await self._nothing_to_cancel(job_id):
+        except Exception as error:
+            try:
+                ended = (await self.backend.status(job_id)).state in REMOTE_TERMINAL
+            except JobNotListed:
+                return f"the job is not listed; its cancel was answered with {_describe(error)}"
+            except Exception:  # noqa: BLE001  not known: the cancel's own error is reported
+                ended = False
+            if not ended:
                 raise
+        return ""
 
-    async def _nothing_to_cancel(self, job_id: str) -> bool:
-        try:
-            return (await self.backend.status(job_id)).state in REMOTE_TERMINAL
-        except JobNotListed:
-            return True
-        except Exception:  # noqa: BLE001  not known: the cancel's own error is what is reported
-            return False
-
-    async def _remote_cleanup(self, attempt: Attempt, cancel: bool) -> bool:
-        """Best effort: stop the job and remove its directory; what fails is written down.
-        Returns whether nothing failed."""
+    async def _remote_steps(
+        self, attempt: Attempt, text: str, cancel: bool, in_flight: bool = False
+    ) -> None:
+        """Best effort: stop the job and remove its directory, then write ``text`` and what came
+        of it. The attempt must already be stored with a leftover code, so that a stop in between
+        leaves it listed; only steps that worked clear that. While its submit is ``in_flight``
+        they prove nothing: the code then stays until the submit has answered."""
         notes: list[str] = []
-        columns: list[dict[str, str]] = []
+        failed: list[dict[str, str]] = []  # the first one says what to do again
         if cancel:
             try:
-                await self._cancel_remote(attempt)
+                note = await self._cancel_remote(attempt)
+                notes += [note] if note else []
             except Exception as error:  # noqa: BLE001
                 notes.append(f"remote cancel failed ({_describe(error)})")
-                columns.append(coded("cancel_failed"))
+                failed.append(coded("cancel_failed"))
         try:
             await self.backend.cleanup_by_name(attempt.job_name)
         except Exception as error:  # noqa: BLE001
             notes.append(f"cleanup failed ({_describe(error)})")
-            columns.append(coded("cleanup_failed"))
-        if notes:  # what needs an administrator wins over the code the attempt had
-            self.db.execute(
-                "UPDATE compute_attempts SET error = CASE WHEN error = '' THEN ?"
-                " ELSE error || '; ' || ? END, error_code = ?, error_params = '{}' WHERE id = ?",
-                ("; ".join(notes), "; ".join(notes), columns[0]["error_code"], attempt.id),
-            )
-        return not notes
+            failed.append(coded("cleanup_failed"))
+        if in_flight:
+            if not failed:
+                return
+            notes.append(IN_FLIGHT)
+            failed = [coded("cancel_failed")]
+        code = failed[0] if failed else coded("settled_by_operator")
+        self._update(attempt.id, error="; ".join([text, *notes]), **code)
 
     async def _clean_again(self, attempt: Attempt, actor: str, reason: str) -> Attempt:
         """Repeat only the remote steps of a finished attempt that left something behind: its
-        phase, charge and checksums stay, and so do the first operator and reason."""
+        phase, charge and checksums stay, and so do the first operator and reason. The text says
+        the first reason and the latest one, so it does not grow with every try."""
         if attempt.settled_by is None:
-            self._update(attempt.id, settled_by=actor, settle_reason=reason)
+            who = {"settled_by": actor, "settle_reason": reason}
+            text = f"settled by an operator: {_clip(reason)}"
         else:
-            note = f"{attempt.error}; cleaned up again by an operator: {reason}"
-            self._update(attempt.id, error=note)
-        if await self._remote_cleanup(attempt, cancel=attempt.error_code == "cancel_failed"):
-            self._update(attempt.id, **coded("settled_by_operator"))
+            who = {}
+            text = f"{_settled_text(attempt)}; cleaned up again by an operator: {_clip(reason)}"
+        in_flight = attempt.id in self._inflight
+        cancel = in_flight or attempt.error_code in JOB_LEFT_CODES
+        self._update(attempt.id, **who, **_pending(text, cancel, in_flight))
+        await self._remote_steps(attempt, text, cancel, in_flight)
         return self._load(attempt.id)
 
     async def settle_attempt(self, attempt_id: str, actor: str, reason: str) -> Attempt:
         """An operator ends an attempt nobody can recover (a job that is gone, a fetch that can
         never finish). A live attempt is charged its whole reservation, as its outcome is not
         known; one whose usage is already charged keeps that charge. Who and why are recorded.
-        On a finished attempt whose cleanup or cancel failed, only those steps are repeated."""
+        On a finished attempt that left a job or a directory on the cluster, only the remote steps
+        are done. An attempt is stored as not cleaned up before those steps, and as settled only
+        when they worked."""
         reason = reason.strip()
         if not reason:
             raise refusals.param_required("reason", "a reason is required")
         attempt = self._load(attempt_id)
-        if attempt.phase in ("done", "failed") and attempt.error_code in LEFTOVER_CODES:
+        if self._left_behind(attempt):
             return await self._clean_again(attempt, actor, reason)
-        who = {"settled_by": actor, "settle_reason": reason}
-        note = f"settled by an operator: {reason}"
-        settled_code = coded("settled_by_operator")
-        if attempt.phase in LIVE:
-            done = self._settle(
-                attempt_id,
-                "failed",
-                None,
-                note,
-                unknown=True,
-                **who,
-                **coded("settled_by_operator"),
-            )
+        text = f"settled by an operator: {_clip(reason)}"
+        live, in_flight = attempt.phase in LIVE, attempt_id in self._inflight
+        columns = {
+            "settled_by": actor,
+            "settle_reason": reason,
+            **_pending(text, live, in_flight),
+        }
+        if live:
+            done = self._settle(attempt_id, "failed", None, unknown=True, **columns)
         elif attempt.phase in ("fetching", "needs_review"):
-            done = self._update(
-                attempt_id, ("fetching", "needs_review"), phase="failed", error=note, **who,
-                **settled_code,
-            )  # fmt: skip
+            allowed = ("fetching", "needs_review")
+            done = self._update(attempt_id, allowed, phase="failed", **columns)
         else:
             raise refusals.attempt_already_final(attempt_id, attempt.phase)
         if not done:
             message = "the attempt was settled by someone else meanwhile"
             raise refusals.attempt_settled_by_operator(attempt_id, message)
-        await self._remote_cleanup(attempt, cancel=attempt.phase in LIVE)
+        await self._remote_steps(attempt, text, live, in_flight)
         return self._load(attempt_id)
+
+    def _left_behind(self, attempt: Attempt) -> bool:
+        """Whether a finished attempt still has something on the cluster for an operator."""
+        if attempt.phase in ("done", "failed") and attempt.error_code in LEFTOVER_CODES:
+            return True
+        sql = f"SELECT 1 FROM compute_attempts WHERE id = ? AND {UNFETCHED_FAILURE}"
+        return self.db.one(sql, (attempt.id,)) is not None

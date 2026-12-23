@@ -38,7 +38,13 @@ from growbridge.compute.backend import (
     RemoteJob,
     SubmitRejected,
 )
-from growbridge.compute.errors import CLEARED, Problem, coded, is_output_limit
+from growbridge.compute.errors import (
+    CLEARED,
+    MISSING_SINCE,
+    Problem,
+    coded,
+    is_output_limit,
+)
 from growbridge.compute.overview import LEFTOVER_CODES, UNCONFIRMED, build_overview
 from growbridge.compute.params import require_amount, validate_inputs, validate_params
 from growbridge.compute.phases import (
@@ -50,7 +56,7 @@ from growbridge.compute.phases import (
     TICK_BATCH,
     TICK_EVERY_SECONDS,
 )
-from growbridge.compute.settlement import Attempt, Settlement, _describe
+from growbridge.compute.settlement import IN_FLIGHT, Attempt, Settlement, _describe
 
 REMOTE_PHASE = {
     "queued": "queued", "running": "running", "completed": "fetching",
@@ -121,6 +127,7 @@ class ComputeService(Settlement):
         for template in sorted(templates, key=lambda t: t.version):
             self.templates[template.id] = template  # newest version wins
         self._inflight: set[str] = set()
+        self._fetching: set[str] = set()  # the attempts a fetch is running for
         self._last_tick: float | None = None
         db.migrate("compute", STEPS)
 
@@ -314,8 +321,11 @@ class ComputeService(Settlement):
         try:
             job_id = await self.backend.submit(attempt.job_name, template, attempt.params, local)
         except SubmitRejected as error:
-            self._settle(attempt.id, "failed", None, error=str(error), allowed=("prepared",),
-                         **coded("submit_rejected"))  # fmt: skip
+            failed = self._settle(attempt.id, "failed", None, error=str(error),
+                                  allowed=("prepared",), **coded("submit_rejected"))  # fmt: skip
+            if not failed:  # ended meanwhile: now it is certain that no job came of it
+                text = "cancelled; the cluster refused the submit"
+                await self._end_late(attempt.id, text, coded("cancelled_no_job"))
         except Exception as error:  # noqa: BLE001  receipt lost: the job may exist remotely
             lost = self._update(
                 attempt.id, ("prepared",), phase="reconcile", error=repr(error),
@@ -360,10 +370,15 @@ class ComputeService(Settlement):
         attempt = self._owned(attempt_id, submitter)
         if attempt.phase not in ("prepared", "reconcile", *POLLED):
             raise refusals.attempt_not_cancellable(attempt_id, attempt.phase)
-        job_id = attempt.remote_job_id
+        job_id, in_flight = attempt.remote_job_id, attempt_id in self._inflight
         if job_id is None:
             found = await self.backend.find_by_name(attempt.job_name)
-            job_id = found.job_id if found else None
+            # its submit may have been answered during the look-up
+            job_id = found.job_id if found else self._load(attempt_id).remote_job_id
+        if job_id is None and in_flight:  # ``_cancel_orphan`` acts on an answer still to come
+            self._settle(attempt_id, "failed", None, f"{CANCEL_UNKNOWN}; {IN_FLIGHT}",
+                         unknown=True, **coded("cancel_unknown"))  # fmt: skip
+            return
         if job_id is None:  # nothing to cancel was found: it may yet have run, so it is charged
             self._settle(attempt_id, "cancelled", None, "cancelled; no remote job was found",
                          unknown=True, **coded("cancelled_no_job"))  # fmt: skip
@@ -395,11 +410,18 @@ class ComputeService(Settlement):
             try:
                 await self.reconcile(attempt_id)
             except JobNotListed:  # not a failure: it stays in its phase and is polled again
-                self._update(attempt_id, POLLED, unsettled=True, error=NOT_LISTED,
-                             **coded("outcome_unknown"))  # fmt: skip
+                self._note_missing(attempt_id)
             except Exception as error:  # noqa: BLE001  one bad attempt must not stop the rest
                 self._update(attempt_id, unsettled=True, error=_describe(error),
                              **coded("backend_error"))  # fmt: skip
+
+    def _note_missing(self, attempt_id: str) -> None:
+        """The list lacks the job of a queued or running attempt; keep when that was first seen."""
+        attempt, since = self._load(attempt_id), self.clock.now()
+        if attempt.error_code == "outcome_unknown":
+            since = attempt.error_params.get(MISSING_SINCE, since)
+        columns = {**coded("outcome_unknown"), "error_params": json.dumps({MISSING_SINCE: since})}
+        self._update(attempt_id, POLLED, unsettled=True, error=NOT_LISTED, **columns)
 
     def _due(self) -> list[str]:
         now = self.clock.now()
@@ -415,7 +437,22 @@ class ComputeService(Settlement):
     async def fetch_compute_artifacts(
         self, attempt_id: str, submitter: str, out_dir: Path
     ) -> dict[str, str]:
+        """Bring the outputs home, verified and recorded, then delete them on the cluster.
+
+        One fetch of an attempt at a time, as two would write to the same files. The guard lives
+        in this process only: the fetch ends with the process, so a restart leaves nothing set.
+        """
         attempt = self._owned(attempt_id, submitter)
+        if attempt_id in self._fetching:
+            raise refusals.attempt_fetch_running(attempt_id)
+        self._fetching.add(attempt_id)
+        try:
+            return await self._fetch(attempt, out_dir)
+        finally:
+            self._fetching.discard(attempt_id)
+
+    async def _fetch(self, attempt: Attempt, out_dir: Path) -> dict[str, str]:
+        attempt_id = attempt.id
         if attempt.phase not in FETCHABLE or not attempt.remote_job_id:
             raise refusals.attempt_nothing_to_fetch(attempt_id, attempt.phase)
         if attempt.settled_by:  # the operator's decision is final; a submitter cannot reopen it

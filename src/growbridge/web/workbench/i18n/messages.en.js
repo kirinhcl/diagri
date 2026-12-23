@@ -431,7 +431,7 @@ export default {
   "msg.compute_stuck.not_refreshed": "This computation has not been refreshed for {age_seconds}.",
   "msg.compute_stuck.not_refreshed.action":
     "Check the job on the cluster. If it is gone, take the results you need from its directory first, then settle it.",
-  "msg.compute_stuck.not_fetched": "The computation finished, but its results have not been fetched for {age_seconds}.",
+  "msg.compute_stuck.not_fetched": "The computation has ended, but its files have not been fetched for {age_seconds}.",
   "msg.compute_stuck.not_fetched.action":
     "Large files may still be on their way. Otherwise have the researcher fetch them again by the attempt's id, or settle it if they are not needed.",
   "msg.compute_stuck.error": "This computation hit an error (the specific error is on the next line).",
@@ -440,13 +440,14 @@ export default {
   "msg.compute_error.submit_failed": "Something went wrong while submitting, so the cluster may or may not have the job.",
   "msg.compute_error.submit_failed.action": "Try again in a while.",
   "msg.compute_error.orphan_not_cancelled": "A job is still on the cluster and could not be cancelled.",
-  "msg.compute_error.orphan_not_cancelled.action": "Ask an administrator to deal with it.",
+  "msg.compute_error.orphan_not_cancelled.action": "Have an administrator clean it up again; that also tries to cancel the job again.",
   "msg.compute_error.late_cancelled": "A job that arrived late on the cluster was cancelled.",
   "msg.compute_error.backend_error": "Talking to the cluster failed.",
   "msg.compute_error.backend_error.action": "Try fetching again in a while.",
   "msg.compute_error.cancelled_no_job": "Cancelled; the cluster has no such job.",
   "msg.compute_error.cancel_unknown": "Cancelling was requested, but the job's state on the cluster is not known.",
-  "msg.compute_error.cancel_unknown.action": "Look again in a while.",
+  "msg.compute_error.cancel_unknown.action":
+    "Find out on the cluster whether the job still runs and take the files you need, then clean it up again; that deletes its directory on the cluster.",
   "msg.compute_error.outcome_unknown":
     "The cluster's job list does not show this job. It may have run, or still be running; the quota stays reserved and all its files on the cluster are kept.",
   "msg.compute_error.outcome_unknown.action":

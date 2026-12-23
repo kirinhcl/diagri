@@ -2084,6 +2084,13 @@
       "action": true,
       "of": "state"
     },
+    "attempt_fetch_running": {
+      "params": [
+        "attempt_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "attempt_nothing_to_fetch": {
       "params": [
         "attempt_id",
