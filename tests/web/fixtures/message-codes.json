@@ -918,6 +918,12 @@
       ],
       "action": true
     },
+    "not_fetched": {
+      "params": [
+        "age_seconds"
+      ],
+      "action": true
+    },
     "error": {
       "params": [],
       "action": false
@@ -2047,6 +2053,13 @@
       ],
       "action": true,
       "of": "param"
+    },
+    "attempt_unresolved": {
+      "params": [
+        "attempt_id"
+      ],
+      "action": true,
+      "of": "state"
     },
     "attempt_already_final": {
       "params": [

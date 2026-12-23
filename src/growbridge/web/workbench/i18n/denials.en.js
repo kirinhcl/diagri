@@ -293,6 +293,8 @@ export default {
   "msg.denial.template_not_found.action": "Pick a template from the list and submit again.",
   "msg.denial.template_version_unregistered": "The template version this attempt used is no longer available.",
   "msg.denial.template_version_unregistered.action": "Submit a new job with a template version that exists now.",
+  "msg.denial.attempt_unresolved": "An earlier attempt with exactly this work may still be running or may have finished; its outcome is not known yet.",
+  "msg.denial.attempt_unresolved.action": "Wait until the earlier attempt is found on the cluster, or ask an administrator to settle it on the Compute page.",
   "msg.denial.attempt_already_final": "This compute attempt has already finished (phase: {phase}) and cannot be settled.",
   "msg.denial.attempt_already_final.action": "Refresh the page to see its final result.",
   "msg.denial.attempt_settled_by_operator": "An operator has already settled this compute attempt; its result will not change.",

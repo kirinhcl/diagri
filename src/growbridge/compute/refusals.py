@@ -160,6 +160,14 @@ def attempt_not_cancellable(attempt_id: str, phase: str) -> Denied:
     )
 
 
+def attempt_unresolved(attempt_id: str) -> Denied:
+    message = (
+        f"the outcome of attempt {attempt_id}, with exactly this work, is not known yet:"
+        " wait for it, or have an operator settle it"
+    )
+    return Denied("state", message, reason="attempt_unresolved", params={"attempt_id": attempt_id})
+
+
 def attempt_already_final(attempt_id: str, phase: str) -> Denied:
     message = f"an attempt in phase {phase} is already final"
     return Denied(

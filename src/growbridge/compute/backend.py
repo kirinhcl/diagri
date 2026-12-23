@@ -22,6 +22,11 @@ class SubmitRejected(BackendError):
     """The backend definitely did not accept the job."""
 
 
+class JobNotListed(BackendError):
+    """The job list was read and does not name this job. That says nothing about how it ended:
+    it may have finished long ago, or still be running."""
+
+
 class OutputTooLarge(BackendError):
     """A job's outputs are over a limit; nothing of them was kept locally.
 
@@ -108,10 +113,15 @@ class ComputeBackend(Protocol):
 
     async def find_by_name(self, job_name: str) -> RemoteJob | None: ...
 
-    async def status(self, job_id: str) -> RemoteJob: ...
+    async def status(self, job_id: str) -> RemoteJob:
+        """The job as listed; ``JobNotListed`` when a readable list does not name it."""
+        ...
 
-    async def fetch(self, job_id: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
+    async def fetch(self, job_name: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
         """Copy artifacts into ``out_dir``; return name -> sha256 as computed on the remote.
+
+        By name, as the job may be gone from the list. The caller must know that the job ended:
+        this does not look.
 
         At most ``max_bytes`` in total (the attempt's storage reservation, which the service
         passes because the backend does not know it). Over that, or over a file count the backend
@@ -119,10 +129,8 @@ class ComputeBackend(Protocol):
         """
         ...
 
-    async def cleanup(self, job_id: str) -> None: ...
-
     async def cleanup_by_name(self, job_name: str) -> None:
-        """Remove what the job of this name left behind, when its id is not known."""
+        """Remove what the job of this name left behind; nothing left is a success."""
         ...
 
     async def cancel(self, job_id: str) -> None: ...

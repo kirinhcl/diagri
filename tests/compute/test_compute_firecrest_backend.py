@@ -12,6 +12,7 @@ from growbridge.compute import firecrest as firecrest_module
 from growbridge.compute.backend import (
     BackendError,
     BackendUnavailable,
+    JobNotListed,
     JobTemplate,
     OutputTooLarge,
     ParamSpec,
@@ -358,8 +359,16 @@ async def test_firecrest_malformed_job_info_is_an_error(backend, client, entry):
 
 
 async def test_firecrest_status_of_an_unlisted_job_is_an_error(backend):
-    with pytest.raises(BackendError, match="not listed"):
+    with pytest.raises(JobNotListed, match="not listed"):
         await backend.status("4242")
+
+
+async def test_firecrest_a_job_listed_twice_is_an_error_not_an_unlisted_job(backend, client):
+    job_id = await submitted(backend, client)
+    client.jobs.append(client.jobs[0])
+    with pytest.raises(BackendError, match="2 times") as info:
+        await backend.status(job_id)
+    assert not isinstance(info.value, JobNotListed)
 
 
 # --- fetch, cleanup, cancel --------------------------------------------------------------------
@@ -377,12 +386,12 @@ async def finished(backend, client):
 async def test_firecrest_fetch_downloads_and_returns_remote_sha256(
     backend, client, tmp_path, shape
 ):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
     client.checksum_shape = shape
     out = tmp_path / "out"
     out.mkdir()
 
-    sums = await backend.fetch(job_id, out, BIG)
+    sums = await backend.fetch(NAME, out, BIG)
 
     assert sums == {
         "model.bin": hashlib.sha256(b"\x00\x01").hexdigest(),
@@ -403,17 +412,17 @@ async def test_firecrest_fetch_downloads_and_returns_remote_sha256(
 async def test_firecrest_fetch_refuses_a_checksum_it_cannot_trust(
     backend, client, tmp_path, change
 ):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
     for name, value in change.items():
         setattr(client, name, value)
     with pytest.raises(BackendError):
-        await backend.fetch(job_id, tmp_path, BIG)
+        await backend.fetch(NAME, tmp_path, BIG)
 
 
 async def test_firecrest_fetch_accepts_sha256_spelled_without_a_hyphen(backend, client, tmp_path):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
     client.checksum_algorithm = "sha256"
-    assert len(await backend.fetch(job_id, tmp_path, BIG)) == 2
+    assert len(await backend.fetch(NAME, tmp_path, BIG)) == 2
 
 
 @pytest.mark.parametrize(
@@ -431,30 +440,22 @@ async def test_firecrest_fetch_accepts_sha256_spelled_without_a_hyphen(backend, 
 async def test_firecrest_fetch_refuses_listings_it_cannot_read_safely(
     backend, client, tmp_path, listing
 ):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
     client.listing_override = listing
     with pytest.raises(BackendError):
-        await backend.fetch(job_id, tmp_path, BIG)
+        await backend.fetch(NAME, tmp_path, BIG)
     assert client.called("download") == []
 
 
 async def test_firecrest_cleanup_removes_only_the_job_directory(backend, client):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
     client.files[f"{WORKDIR}/keep.txt"] = b"other job"
 
-    await backend.cleanup(job_id)
+    await backend.cleanup_by_name(NAME)
 
     assert [c["path"] for c in client.called("rm")] == [JOB_DIR]
     assert f"{WORKDIR}/keep.txt" in client.files
     assert not any(p.startswith(JOB_DIR) for p in client.files)
-
-
-async def test_firecrest_cleanup_refuses_a_job_that_is_not_ours(backend, client):
-    job_id = await submitted(backend, client)
-    client.jobs[0]["name"] = "somebody-elses-job"
-    with pytest.raises(BackendError):
-        await backend.cleanup(job_id)
-    assert client.called("rm") == []
 
 
 async def test_firecrest_cancel_uses_cancel_job(backend, client):
@@ -550,7 +551,7 @@ async def test_firecrest_fetch_refuses_too_many_files_before_any_download(
         client.put_output(job_id, f"f{number}", b"")
 
     with pytest.raises(OutputTooLarge, match="files") as info:
-        await backend.fetch(job_id, tmp_path, BIG)
+        await backend.fetch(NAME, tmp_path, BIG)
 
     assert client.called("download") == [] and local_files(tmp_path) == []
     counts = (info.value.limit_kind, info.value.file_count, info.value.limit_count)
@@ -565,70 +566,70 @@ async def test_firecrest_fetch_accepts_exactly_the_file_limit(backend, client, t
     for number in range(MAX_OUTPUT_FILES):
         client.put_output(job_id, f"f{number}", b"")
 
-    assert len(await backend.fetch(job_id, tmp_path, BIG)) == MAX_OUTPUT_FILES
+    assert len(await backend.fetch(NAME, tmp_path, BIG)) == MAX_OUTPUT_FILES
 
 
 async def test_firecrest_fetch_refuses_a_total_over_the_limit_before_any_download(
     backend, client, tmp_path
 ):
-    job_id = await two_outputs(backend, client, (60, 60))
+    await two_outputs(backend, client, (60, 60))
 
     with pytest.raises(OutputTooLarge, match="bytes"):
-        await backend.fetch(job_id, tmp_path, 100)
+        await backend.fetch(NAME, tmp_path, 100)
 
     assert client.called("download") == [] and local_files(tmp_path) == []
 
 
 async def test_firecrest_fetch_accepts_a_total_exactly_at_the_limit(backend, client, tmp_path):
-    job_id = await two_outputs(backend, client, (50, 50))
-    assert len(await backend.fetch(job_id, tmp_path, 100)) == 2
+    await two_outputs(backend, client, (50, 50))
+    assert len(await backend.fetch(NAME, tmp_path, 100)) == 2
 
 
 @pytest.mark.parametrize("size", [None, "abc", "-1", -1, 1.5, True, [], "", "1e3"])
 async def test_firecrest_fetch_refuses_an_entry_without_a_usable_size(
     backend, client, tmp_path, size
 ):
-    job_id = await two_outputs(backend, client)
+    await two_outputs(backend, client)
     entry = {"name": "part0.bin", "type": "-"}
     client.listing_override = [entry if size is None else {**entry, "size": size}]
 
     with pytest.raises(BackendError, match="size"):
-        await backend.fetch(job_id, tmp_path, BIG)
+        await backend.fetch(NAME, tmp_path, BIG)
 
     assert client.called("download") == [] and local_files(tmp_path) == []
 
 
 async def test_firecrest_fetch_reads_a_size_given_as_digits(backend, client, tmp_path):
-    job_id = await two_outputs(backend, client, (7,))
+    await two_outputs(backend, client, (7,))
     client.listing_override = [{"name": "part0.bin", "type": "-", "size": "7"}]
-    assert list(await backend.fetch(job_id, tmp_path, BIG)) == ["part0.bin"]
+    assert list(await backend.fetch(NAME, tmp_path, BIG)) == ["part0.bin"]
 
 
 async def test_firecrest_fetch_aborts_when_files_turn_out_bigger_than_listed(
     backend, client, tmp_path
 ):
-    job_id = await two_outputs(backend, client, (60, 60))  # really 120 bytes
+    await two_outputs(backend, client, (60, 60))  # really 120 bytes
     client.listing_override = [  # the listing says 10 bytes each, so the pre-check passes
         {"name": "part0.bin", "type": "-", "size": 10},
         {"name": "part1.bin", "type": "-", "size": 10},
     ]
 
     with pytest.raises(OutputTooLarge, match="limit"):
-        await backend.fetch(job_id, tmp_path, 100)
+        await backend.fetch(NAME, tmp_path, 100)
 
     assert len(client.called("download")) == 2  # it only knew after the second
     assert local_files(tmp_path) == []  # nothing that was downloaded is left behind
 
 
 async def test_firecrest_fetch_stops_at_the_file_that_passes_the_limit(backend, client, tmp_path):
-    job_id = await two_outputs(backend, client, (200, 5))
+    await two_outputs(backend, client, (200, 5))
     client.listing_override = [
         {"name": "part0.bin", "type": "-", "size": 1},
         {"name": "part1.bin", "type": "-", "size": 1},
     ]
 
     with pytest.raises(OutputTooLarge):
-        await backend.fetch(job_id, tmp_path, 100)
+        await backend.fetch(NAME, tmp_path, 100)
 
     assert len(client.called("download")) == 1  # the second file was never started
     assert local_files(tmp_path) == []
@@ -636,10 +637,10 @@ async def test_firecrest_fetch_stops_at_the_file_that_passes_the_limit(backend, 
 
 async def test_firecrest_fetch_removes_only_what_it_downloaded(backend, client, tmp_path):
     (tmp_path / "keep.txt").write_text("not ours")
-    job_id = await two_outputs(backend, client, (60, 60))
+    await two_outputs(backend, client, (60, 60))
 
     with pytest.raises(OutputTooLarge):
-        await backend.fetch(job_id, tmp_path, 100)
+        await backend.fetch(NAME, tmp_path, 100)
 
     assert local_files(tmp_path) == ["keep.txt"]
 
@@ -647,9 +648,9 @@ async def test_firecrest_fetch_removes_only_what_it_downloaded(backend, client, 
 async def test_firecrest_output_limit_errors_say_which_limit_and_no_contents(
     backend, client, tmp_path
 ):
-    job_id = await two_outputs(backend, client, (60, 60))
+    await two_outputs(backend, client, (60, 60))
     with pytest.raises(OutputTooLarge) as info:
-        await backend.fetch(job_id, tmp_path, 100)
+        await backend.fetch(NAME, tmp_path, 100)
     assert "120" in str(info.value) and "100" in str(info.value) and "xxx" not in str(info.value)
 
 
@@ -664,7 +665,7 @@ def quick_watchdog(monkeypatch):
 async def test_firecrest_watchdog_stops_a_file_that_keeps_growing_past_the_limit(
     backend, client, tmp_path, quick_watchdog
 ):
-    job_id = await two_outputs(backend, client, (60, 20_000))
+    await two_outputs(backend, client, (60, 20_000))
     client.listing_override = [  # the listing understates the second file badly
         {"name": "part0.bin", "type": "-", "size": 60},
         {"name": "part1.bin", "type": "-", "size": 10},
@@ -672,7 +673,7 @@ async def test_firecrest_watchdog_stops_a_file_that_keeps_growing_past_the_limit
     client.chunk_size, client.chunk_delay = 100, 0.002
 
     with pytest.raises(OutputTooLarge, match="limit"):
-        await backend.fetch(job_id, tmp_path, 500)
+        await backend.fetch(NAME, tmp_path, 500)
 
     assert client.download_cancelled
     assert client.written < 5_000  # cut off long before the 20 060 bytes were written
@@ -682,14 +683,14 @@ async def test_firecrest_watchdog_stops_a_file_that_keeps_growing_past_the_limit
 async def test_firecrest_a_file_whose_listed_size_exceeds_what_is_left_is_refused_up_front(
     backend, client, tmp_path
 ):
-    job_id = await two_outputs(backend, client, (50, 60))
+    await two_outputs(backend, client, (50, 60))
     client.listing_override = [  # together 70 bytes: the pre-check passes (limit 100)
         {"name": "part0.bin", "type": "-", "size": 10},
         {"name": "part1.bin", "type": "-", "size": 60},
     ]
 
     with pytest.raises(OutputTooLarge, match="remaining|left"):
-        await backend.fetch(job_id, tmp_path, 100)  # part0 really takes 50: 50 left for 60
+        await backend.fetch(NAME, tmp_path, 100)  # part0 really takes 50: 50 left for 60
 
     assert [c["source_path"].rsplit("/", 1)[1] for c in client.called("download")] == [
         "part0.bin"
@@ -700,11 +701,11 @@ async def test_firecrest_a_file_whose_listed_size_exceeds_what_is_left_is_refuse
 async def test_firecrest_a_target_missing_after_a_download_is_a_backend_error(
     backend, client, tmp_path
 ):
-    job_id = await two_outputs(backend, client, (10,))
+    await two_outputs(backend, client, (10,))
     client.download_writes_nothing = True
 
     with pytest.raises(BackendError, match="missing") as info:
-        await backend.fetch(job_id, tmp_path, BIG)
+        await backend.fetch(NAME, tmp_path, BIG)
 
     assert type(info.value) is BackendError  # not a bare OSError, and not a size refusal
 
@@ -712,10 +713,10 @@ async def test_firecrest_a_target_missing_after_a_download_is_a_backend_error(
 async def test_firecrest_a_chunked_download_within_the_limit_is_unchanged(
     backend, client, tmp_path, quick_watchdog
 ):
-    job_id = await two_outputs(backend, client, (30, 30))
+    await two_outputs(backend, client, (30, 30))
     client.chunk_size, client.chunk_delay = 7, 0.001
 
-    sums = await backend.fetch(job_id, tmp_path, 60)
+    sums = await backend.fetch(NAME, tmp_path, 60)
 
     assert set(sums) == {"part0.bin", "part1.bin"} and not client.download_cancelled
     assert (tmp_path / "part0.bin").read_bytes() == b"x" * 30
@@ -724,10 +725,10 @@ async def test_firecrest_a_chunked_download_within_the_limit_is_unchanged(
 async def test_firecrest_cancelling_the_fetch_cancels_the_download_and_cleans_up(
     backend, client, tmp_path, quick_watchdog
 ):
-    job_id = await two_outputs(backend, client, (5_000,))
+    await two_outputs(backend, client, (5_000,))
     client.chunk_size, client.chunk_delay = 100, 0.01
 
-    task = asyncio.create_task(backend.fetch(job_id, tmp_path, BIG))
+    task = asyncio.create_task(backend.fetch(NAME, tmp_path, BIG))
     await asyncio.sleep(0.05)  # the download is under way
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -752,12 +753,12 @@ async def test_a_control_call_that_never_answers_fails_at_its_limit(backend, cli
 
 
 async def test_a_slow_download_is_not_cut_by_the_call_limit(backend, client, tmp_path, monkeypatch):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
     monkeypatch.setattr(firecrest_module, "CALL_LIMIT_SECONDS", 0.02)
     client.chunk_size = 2  # each file arrives two bytes at a time
     client.chunk_delay = 0.02  # so result.csv alone takes about 0.08 s
 
-    sums = await asyncio.wait_for(backend.fetch(job_id, tmp_path, BIG), 2.0)
+    sums = await asyncio.wait_for(backend.fetch(NAME, tmp_path, BIG), 2.0)
 
     assert sums["result.csv"] == hashlib.sha256(b"a,b\n1,2\n").hexdigest()
     assert (tmp_path / "result.csv").read_bytes() == b"a,b\n1,2\n"
@@ -781,7 +782,7 @@ async def test_a_slow_upload_is_not_cut_by_the_call_limit(backend, client, input
 async def test_a_transfer_that_raises_timeout_error_fails_like_any_backend_error(
     backend, client, tmp_path
 ):
-    job_id = await finished(backend, client)
+    await finished(backend, client)
 
     async def times_out(**kwargs):
         raise TimeoutError  # a socket timeout inside the client, not the per-call limit
@@ -789,4 +790,4 @@ async def test_a_transfer_that_raises_timeout_error_fails_like_any_backend_error
     client.download = times_out
 
     with pytest.raises(BackendError, match="download failed"):
-        await asyncio.wait_for(backend.fetch(job_id, tmp_path, BIG), 2.0)
+        await asyncio.wait_for(backend.fetch(NAME, tmp_path, BIG), 2.0)
