@@ -133,7 +133,7 @@
 - `sbatch` 还会从以 `#PBS` 或 `#BSUB` 开头的行读取选项，写在第一条命令之后也会读，并且会覆盖 `#SBATCH` 行。脚本里任何位置有这样的行，都会被拒绝。第一条命令之前有 `#SLURM` 行的脚本也会被拒绝，因为 `sbatch` 把它当作 `#SBATCH` 来读。如果注释要以这几个词开头，请在 `#` 后面加一个空格。
 - 脚本必须写 `--time`。Slurm 会把运行时限向上取整到分钟。
 - CPU 数由 `--nodes`（范围取最大值）、`--ntasks`、`--ntasks-per-node`、`--cpus-per-task` 和 `--gpus` 得出。一个都没写时是 1 个 CPU。没写 `--nodes` 时，`--gpus` 按每个 GPU 最多一个节点计算。用 GPU 的作业必须写 `--cpus-per-task`。`--gpus-per-task` 必须和 `--ntasks` 一起写，但不能和 `--gpus-per-node` 或 `--gres` 里的 GPU 一起写；这时请改用 `--ntasks-per-node`。
-- 光看脚本无法确定用量上限的选项会被拒绝，并指出选项名：`--array`、`--requeue`、`--exclusive`、`--reboot`、`--core-spec`、`--thread-spec`、`--nodelist`、`--nodefile`、`--spread-job`、`--mincpus`、`--cpus-per-gpu`、`--gpus-per-socket`、`--ntasks-per-gpu`、`--ntasks-per-core`、`--ntasks-per-socket`、`--tres-per-task`、`--hint`、`--extra-node-info`、`--sockets-per-node`、`--cores-per-socket`、`--threads-per-core`、`--distribution=arbitrary`、`--dependency=expand`、`--constraint` 或 `--prefer` 里的节点数，以及异构作业。检查不认识的选项和缩写的选项名也会被拒绝。
+- 光看脚本无法确定用量上限的选项会被拒绝，并指出选项名：`--array`、`--requeue`、`--exclusive`、`--reboot`、`--core-spec`、`--thread-spec`、`--nodelist`、`--nodefile`、`--spread-job`、`--mincpus`、`--cpus-per-gpu`、`--gpus-per-socket`、`--ntasks-per-gpu`、`--ntasks-per-core`、`--ntasks-per-socket`、`--tres-per-task`、`--hint`、`--extra`（Slurm 22.05 及更早的版本把它当作 `--extra-node-info`）、`--extra-node-info`、`--sockets-per-node`、`--cores-per-socket`、`--threads-per-core`、`--distribution=arbitrary`、`--dependency=expand`、`--constraint` 或 `--prefer` 里的节点数，以及异构作业。检查不认识的选项和缩写的选项名也会被拒绝。
 - 影响用量的选项只接受下表里的写法。Slurm 还能读懂别的写法，但有些写法的实际含义比看上去要多（`--nodes=1-0` 表示没有上限），所以其他的值一律拒绝，拒绝信息会写明接受的写法。
 
 | 选项 | 接受的写法 |
@@ -154,7 +154,8 @@
 - 内存：内存要得多，可能按更多的 CPU 计费，也可能让 Slurm 增加 CPU。CPU 数还可能向上取整到整个核心。
 - 重跑：节点出故障后，或作业被更优先的作业抢占后，集群可能让它重新运行；写上 `#SBATCH --no-requeue` 可以避免这两种情况。
 - 超时：集群可能允许作业超过时限继续运行（Slurm 配置里的 `OverTimeLimit`）。
-- 脚本自己再提交的作业。
+- 集群上的提交设置：那里设置的 `SBATCH_*` 环境变量会覆盖 `#SBATCH` 行，提交插件也可能改动作业的申请。
+- 脚本自己再提交的作业，以及让自己重新排队的作业（`scontrol requeue`）。
 
 ## `load` 做哪些检查
 
