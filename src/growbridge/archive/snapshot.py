@@ -436,7 +436,10 @@ async def freeze_in_thread(
     written = threading.Event()
     loop = asyncio.get_running_loop()
 
-    def opened() -> None:  # called in the thread; the loop asks before it takes the result
+    def opened() -> None:
+        # Called in the thread; the loop asks before it takes the result. Only when the thread is
+        # done at once, on Python 3.13 and later, can the await return without yielding, and the
+        # loop asks later. That does no harm: nothing else ran since the first answer.
         loop.call_soon_threadsafe(lambda: lacking.update(missing()))
 
     def prepare(stop: threading.Event) -> _Prepared:
