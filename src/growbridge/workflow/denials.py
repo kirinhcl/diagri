@@ -466,6 +466,16 @@ def round_awaiting_choice(round_id: str, stage_id: str) -> Denied:
     )
 
 
+def round_choice_stage_changed(round_id: str, stage_id: str) -> Denied:
+    """``stage_id`` is the stopped stage the round waits for a choice about now."""
+    return Denied(
+        "state",
+        f"round {round_id} now waits for the choice about stage {stage_id}, not the one named",
+        reason="round_choice_stage_changed",
+        params={"round_id": round_id, "stage_id": stage_id},
+    )
+
+
 def round_stage_live(stage: StageRow) -> Denied:
     """``stage`` is the live stage the round has to wait for."""
     return Denied(

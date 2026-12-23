@@ -175,9 +175,8 @@ def test_round_overview_shows_the_state_and_the_stages(bench, operator):
     assert (body["protocol_id"], body["protocol_version"]) == ("protocol-1", 1)
     assert body["state"] == "stage_review" and body["awaiting_choice"] is None
     assert (body["stages_done"], body["stage_total"]) == (0, 1)
-    assert body["stages"] == [
-        {"stage_id": "stage-1", "state": "pending_review", "stage_index": 1, "phase": "vegetative"}
-    ]
+    names = {"stage_index": 1, "phase": "vegetative", "sheet_number": 1, "attempt": 1}
+    assert body["stages"] == [{"stage_id": "stage-1", "state": "pending_review", **names}]
 
 
 def test_a_blank_project_name_is_refused(bench, operator):
@@ -602,8 +601,16 @@ def test_next_moves_on_to_the_following_stage_of_the_protocol(bench, operator):
     bench.workflow.save_protocol(protocol, bench.designer)
     bench.round_id = bench.workflow.create_round(bench.project_id, protocol.id, bench.designer)
     stopped(bench, operator)
+    assert round_view(bench, operator)["after_choice"] == {
+        "redo": {"stage_index": 1, "phase": "vegetative"},
+        "next": {"stage_index": 2, "phase": "flowering"},
+    }
+    path = f"/wb/rounds/{bench.round_id}/choice"
+    stale = bench.post(operator, path, {"choice": "next", "stage_id": "stage-other"})
+    assert stale.status_code == 409
+    assert detail(stale)["reason"] == "round_choice_stage_changed"
 
-    answer = choose(bench, operator, "next")
+    answer = bench.post(operator, path, {"choice": "next", "stage_id": "stage-1"})
 
     assert answer.json()["state"] == "stage_review"
     assert round_view(bench, operator)["stages_done"] == 1
@@ -614,6 +621,25 @@ def test_choosing_abort_aborts_the_round(bench, operator):
 
     assert choose(bench, operator, "abort").json()["state"] == "aborted"
     assert bench.workflow.round_state(bench.round_id) is RoundState.ABORTED
+
+
+@pytest.mark.parametrize(
+    ("choice", "asked", "state"),
+    [
+        ("redo", "s" * 101, "stage_review"),
+        ("abort", "s" * 101, "aborted"),
+        ("abort", "stage-other", "aborted"),
+        ("abort", "x" * 5000, "aborted"),
+    ],
+)
+def test_a_stopped_stage_with_a_long_id_can_be_answered(bench, operator, choice, asked, state):
+    stage_id = bench.pending("s" * 101)  # a stage's own id has no length limit
+    bench.run(bench.workflow.stop_stage(stage_id, bench.actor("alice")))
+    path = f"/wb/rounds/{bench.round_id}/choice"
+
+    answer = bench.post(operator, path, {"choice": choice, "stage_id": asked})
+
+    assert answer.status_code == 200 and answer.json()["state"] == state
 
 
 def test_a_choice_without_a_stopped_stage_is_a_state_conflict(bench, operator):

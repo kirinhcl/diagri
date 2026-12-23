@@ -8,6 +8,7 @@ import pytest
 
 from growbridge.dataset.csvfmt import write_csv
 from growbridge.dataset.schema import TABLES, table
+from growbridge.export.readiness import StageLabel
 from growbridge.export.readme import (
     MISSING_KEYS,
     ProjectInfo,
@@ -15,6 +16,7 @@ from growbridge.export.readme import (
     missing_text,
     project_readme,
     round_readme,
+    stage_text,
 )
 from growbridge.export.report_md import report_markdown
 from growbridge.export.spreadsheet import spreadsheet_copy
@@ -109,13 +111,39 @@ def _round_info(**fields) -> RoundInfo:
         "project_name": "Lettuce",
         "round_name": "Round 1",
         "round_state": "delivered",
-        "snapshots": [(1, "snap_abc", 0.98)],
+        "snapshots": [("Stage 1", "snap_abc", 0.98)],
         "label": "exploratory",
         "files": [("report/report.md", "The report, for reading.")],
         "missing": ["No analysis run was recorded on this snapshot."],
         "cited_elsewhere": [("snap_old", "Round 0")],
     }
     return RoundInfo(**{**values, **fields})
+
+
+@pytest.mark.parametrize(
+    ("label", "en", "zh"),
+    [
+        (
+            StageLabel(1, "leaf\ngrowth", 2),
+            "Stage 1 · leaf growth (run sheet 2 of the round)",
+            "第 1 阶段 · leaf growth（本轮第 2 份运行单）",
+        ),
+        (
+            StageLabel(1, None, 1),
+            "Stage 1 (run sheet 1 of the round)",
+            "第 1 阶段（本轮第 1 份运行单）",
+        ),
+        (StageLabel(2, "flowering"), "Stage 2 · flowering", "第 2 阶段 · flowering"),
+        (
+            StageLabel(None, None, 3),
+            "Run sheet 3 of the round (stage not recorded)",
+            "本轮第 3 份运行单（阶段未记录）",
+        ),
+        (StageLabel(), "A stage that was not recorded", "未记录的阶段"),
+    ],
+)
+def test_a_stage_is_named_by_its_place_or_said_not_to_be_recorded(label, en, zh):
+    assert (stage_text(label, "en"), stage_text(label, "zh")) == (en, zh)
 
 
 @pytest.mark.parametrize("lang", ["en", "zh"])

@@ -1205,6 +1205,14 @@
       "action": true,
       "of": "state"
     },
+    "round_choice_stage_changed": {
+      "params": [
+        "round_id",
+        "stage_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "round_stage_live": {
       "params": [
         "round_id",

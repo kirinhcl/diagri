@@ -57,7 +57,12 @@ class RoundSteps:
         if rnd.state is not RoundState.STAGE_REVIEW:
             raise denials.round_not_in_review(round_id, rnd.state.value)
 
-    async def choose_after_stop(self, round_id: str, choice: Choice, actor: Actor) -> RoundState:
+    async def choose_after_stop(
+        self, round_id: str, choice: Choice, actor: Actor, stage_id: str | None = None
+    ) -> RoundState:
+        """``stage_id`` is the stopped stage the operator answers about. When the round waits for
+        another one by now, every choice but an abort is refused: it would skip or redo a stage
+        the operator was not asked about."""
         require_operator(actor, self.clock.now())
         guard_round(self.access, actor, self.store, round_id)
         rnd = self.store.round(round_id)
@@ -65,6 +70,8 @@ class RoundSteps:
             raise denials.no_choice_pending(round_id)
         if choice == "abort":
             return await self.abort_round(round_id, actor)
+        if stage_id is not None and stage_id != rnd.awaiting_choice:
+            raise denials.round_choice_stage_changed(round_id, rnd.awaiting_choice)
         if live := self.store.live_in_round(round_id):  # it is never stopped for the operator
             raise denials.round_stage_live(live)
         changes: dict[str, Any] = {"awaiting_choice": None, "state": RoundState.STAGE_REVIEW}

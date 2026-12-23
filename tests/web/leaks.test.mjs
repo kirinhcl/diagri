@@ -15,7 +15,7 @@ import { EXEMPTIONS } from "./support/leak-exemptions.mjs";
 import { FIXTURES, installFakeDom, renderPage, testCtx } from "./support/render-page.mjs";
 
 // A stage read from before the server named stages: no number, phase, round number or project name.
-const NAMES = new Set(["stage_index", "round_number", "project_name", "phase"]);
+const NAMES = new Set(["stage_index", "round_number", "project_name", "phase", "sheet_number", "attempt"]);
 const OLD_STAGE = Object.fromEntries(Object.entries(FIXTURES["stage.json"]).filter(([key]) => !NAMES.has(key)));
 
 // The project pages in states the captured reads lack: rounds from before rounds had numbers, one of
@@ -271,7 +271,8 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 const nodesOf = (node) => [node, ...[...(node.children || [])].flatMap(nodesOf)];
 const ROUND_READ = FIXTURES["round.json"];
 const LIVE_STAGE = { ...FIXTURES["stage.json"], state: "running", ended_at: null, end_pending: false, paused_at: null };
-const CHOOSING_ROUND = { ...ROUND_READ, state: "running", awaiting_choice: ROUND_READ.stages[0].stage_id };
+const AFTER_CHOICE = { redo: { stage_index: 1, phase: "vegetative" }, next: null };
+const CHOOSING_ROUND = { ...ROUND_READ, state: "running", awaiting_choice: ROUND_READ.stages[0].stage_id, after_choice: AFTER_CHOICE };
 // What a form that asks first is sent with; forms without these fields are not sent.
 const FORM_VALUES = { choice: "redo", script: "print(1)", snapshot_id: FIXTURES["analysis.json"].snapshots[0].snapshot_id };
 const DIALOG_PAGES = [

@@ -331,6 +331,15 @@ async def test_no_choice_pending_carries_the_round(world):
     assert exc.reason == "no_choice_pending" and exc.params == {"round_id": world.round_id}
 
 
+async def test_round_choice_stage_changed_carries_the_stage_waiting_now(world):
+    await world.running()
+    await world.svc.stop_stage("stage-1", world.op)
+    late = world.svc.choose_after_stop(world.round_id, "redo", world.op, "stage-other")
+    exc = await refused(late, "state")
+    assert exc.reason == "round_choice_stage_changed"
+    assert exc.params == {"round_id": world.round_id, "stage_id": "stage-1"}
+
+
 async def test_no_next_stage_carries_the_round(world):
     await world.running()
     await world.svc.stop_stage("stage-1", world.op)

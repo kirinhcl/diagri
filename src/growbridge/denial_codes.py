@@ -57,6 +57,7 @@ _register(
     ("round_already_ended", ("round_id", "state")),
     ("round_not_in_review", ("round_id", "state")),
     ("round_awaiting_choice", ("round_id", "stage_id")),  # stage_id: the stopped stage
+    ("round_choice_stage_changed", ("round_id", "stage_id")),  # stage_id: the one waiting now
     ("round_stage_live", ("round_id", "stage_id", "state")),  # the live stage and its state
     ("round_stages_full", ("round_id", "stage_total")),
 )

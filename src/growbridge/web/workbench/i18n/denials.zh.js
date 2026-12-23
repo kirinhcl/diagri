@@ -65,6 +65,8 @@ export default {
   "msg.denial.round_not_in_review.action": "请等这一轮回到“阶段审阅中”再操作；不再需要的草稿可以停止。",
   "msg.denial.round_awaiting_choice": "有一个阶段停止了，这一轮在等你选择下一步。",
   "msg.denial.round_awaiting_choice.action": "请先在轮次页面选择重做、下一阶段、进入数据核验或中止。",
+  "msg.denial.round_choice_stage_changed": "这一轮现在等你决定的，已经不是页面上问的那个停止的阶段。",
+  "msg.denial.round_choice_stage_changed.action": "请刷新页面，看清是哪个阶段在等待，再重新选择。",
   "msg.denial.round_stage_live": "这一轮还有一个阶段没有结束（{state}）。",
   "msg.denial.round_stage_live.action": "请先让那个阶段结束或停止，再继续。",
   "msg.denial.round_stages_full": "这一轮剩下的每个阶段都已经有运行单。",
