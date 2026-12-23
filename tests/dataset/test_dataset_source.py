@@ -55,7 +55,8 @@ def test_reads_a_frozen_snapshot(archive, frozen):
 
     assert isinstance(data, SnapshotData)
     assert data.snapshot.id == frozen.id
-    assert len(data.samples) == 10 and data.samples_untrusted == ()
+    assert [s.id for s in data.samples] == [f"d:{i}" for i in range(10)]
+    assert list(data.samples_untrusted) == []
     assert [m.id for m in data.measurements] == ["m1"]
     assert data.catalog_record["version"] == packaged_catalog().version  # what freeze recorded
     assert data.manifest["files"] == frozen.files
