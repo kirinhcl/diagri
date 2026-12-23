@@ -14,15 +14,13 @@ current stage, the idle levels instead (design 2026-11-24), aligned like care ru
 import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import (
     ActionRecord,
     ActionState,
     Channel,
-    Model,
-    RightKind,
     RuleAction,
     RunSheet,
 )
@@ -38,23 +36,27 @@ from growbridge.executor.rules import (
 )
 from growbridge.executor.schedule import care_steps, due_action, slot_day
 from growbridge.executor.watchdog import PumpWatchdog
+from growbridge.executor.writes import (  # moved there; import them from here
+    MAX_FAILED_WRITES,
+    RETRYABLE,  # noqa: F401
+    TickReport,
+    WriteKind,  # noqa: F401
+    WriteRefusal,  # noqa: F401
+    WritesAndReports,
+    _Tick,
+)
 from growbridge.ports import (
-    ActionRequest,
     ControlPort,
     Denied,
     Difference,
     IdleRuntime,
-    StageEvent,
     StagePort,
     StageRuntime,
 )
 from growbridge.ports import StageEventKind as Kind
 from growbridge.workflow.states import StageState
 
-WriteKind = Literal["experiment_action", "care", "protection"]
 DEFAULT_MAX_GAP_SECONDS = 120.0  # continuity limit for protection when no stage is active
-RETRYABLE = (ActionState.FAILED, ActionState.VOID)
-MAX_FAILED_WRITES = 3  # consecutive failed readbacks per channel before the executor gives up
 # A protection level the device has not shown since it was last written (its read-back failed or
 # is unknown, or the state cannot be read) is re-sent at most this often per channel and level,
 # counted from that write. It is the length of the shortest protection window (validity 20 s,
@@ -66,26 +68,6 @@ PROTECTION_RESEND_SECONDS = 30.0
 NOT_SENT = "not_sent"  # the error code of a write that never left the host
 SKIPPED_FOR_CARE = (StageState.RUNNING, StageState.MANUAL)
 TRANSPORT_STATES = (StageState.RUNNING, StageState.PAUSED, StageState.MANUAL)
-
-
-class WriteRefusal(Model):
-    """One write the executor wanted to make and did not get through."""
-
-    stage_id: str | None
-    channel: Channel
-    code: str
-    cause: str
-    reason: str | None = None  # the denial's finer reason, e.g. ``unknown_result``
-
-
-class TickReport(Model):
-    at: float
-    writes: tuple[str, ...] = ()  # request ids of writes sent in this tick
-    reported: tuple[Kind, ...] = ()  # stage events handed to the workflow service
-    denied: tuple[str, ...] = ()  # writes that were refused or held back, with the reason
-    gap_seconds: float | None = None  # a link outage that ended in this tick
-    refusals: tuple[WriteRefusal, ...] = ()  # structured form of the refused writes
-    written: tuple[tuple[str | None, Channel], ...] = ()  # stage and channel written this tick
 
 
 class _Sent(NamedTuple):
@@ -105,27 +87,10 @@ def _sent(record: ActionRecord, level: int, last: _Sent | None, mono: float) -> 
     return _Sent(at=mono, shown=shown, unsent=unsent)
 
 
-class _Tick:
-    def __init__(self) -> None:
-        self.writes: list[str] = []
-        self.reported: list[Kind] = []
-        self.denied: list[str] = []
-        self.refusals: list[WriteRefusal] = []
-        self.written: list[tuple[str | None, Channel]] = []
-        self.gap: float | None = None
-        self.unread = False  # the stage could not be read: ``stage`` is None, but not "no stage"
-        self.failed: Exception | None = None
-
-    def fail(self, message: str, error: Exception) -> None:
-        """Log a failure and keep the first: it is raised once the protection rules have run."""
-        log.exception(message)
-        self.failed = self.failed or error
-
-
 log = logging.getLogger(__name__)
 
 
-class ExecutorEngine:
+class ExecutorEngine(WritesAndReports):
     def __init__(
         self,
         control: ControlPort,
@@ -201,7 +166,7 @@ class ExecutorEngine:
             online = link = self.control.connected()
         except Exception as error:  # unknown: nothing is sent over it, and it is no outage
             tick.fail("the link state could not be read", error)
-        self._link.observe(link, mono, stage)  # also when this tick fails
+        self._link.observe(link, mono, stage, read=not tick.unread)  # also when this tick fails
         await self._interlock(tick, stage)  # 1
         if online:
             try:
@@ -401,13 +366,13 @@ class ExecutorEngine:
         """Handle every finished outage since the last good tick: one report, and True, when they
         affect the running stage, else each is a gap. If this fails, the next tick tries again;
         with the link down again a running stage waits for it, to compare the device."""
-        affected: tuple[Outage, ...] = ()
+        affected: frozenset[Outage] = frozenset()
         if stage is not None and stage.state is StageState.RUNNING:
             if not online:
                 return False
             mine = self._link.ended_during(stage)
             if mine and await self._report_outages(tick, stage, mine, now, mono):
-                affected = mine
+                affected = frozenset(mine)
         gaps = (outage.seconds for outage in self._link.ended if outage not in affected)
         self._gaps = (*self._gaps, *gaps)
         tick.gap = total_seconds(self._link.settle())
@@ -664,135 +629,3 @@ class ExecutorEngine:
         elapsed = mono - self._phase_mono if now is None else now - stage.paused_at
         if elapsed > stage.run_sheet.max_wait_seconds:
             await self._report(tick, stage, Kind.MAX_WAIT_EXPIRED, "max-wait")
-
-    # --- writing and reporting ----------------------------------------------------------------
-
-    async def _write(
-        self,
-        tick: _Tick,
-        stage: StageRuntime | None,
-        right: int | None,
-        kind: WriteKind,
-        action: RuleAction,
-        cause: str,
-        slot: str,
-    ) -> ActionRecord | None:
-        """Submit one deterministic write; ``None`` when it was refused or held back."""
-        if right is None:
-            return None
-        if action.channel is Channel.PUMP and action.level != 0:
-            tick.denied.append(f"{cause}: the executor never switches the pump on")
-            return None
-        if self._allow is not None and not self._allow(kind):
-            tick.denied.append(f"{cause}: storage guard blocks {kind}")
-            self._refused(tick, stage, action, "storage_guard", cause)
-            return None
-        if kind != "protection" and self._failed.get(action.channel, 0) >= MAX_FAILED_WRITES:
-            tick.denied.append(
-                f"{cause}: readback keeps failing; left alone until the phase changes"
-            )
-            self._refused(tick, stage, action, "readback_failing", cause)
-            return None
-        owner = "device" if stage is None else f"{stage.stage_id}.v{stage.run_sheet.version}"
-        base = f"{owner}:{cause}:{action.channel.value}:{action.level}:{slot}"
-        request_id, replaced = self._free_id(base)
-        request = ActionRequest(
-            request_id=request_id,
-            right_number=right,
-            channel=action.channel,
-            level=action.level,
-            trigger=cause,
-            experiment_id=None if stage is None else stage.experiment_id,
-            stage_id=None if stage is None else stage.stage_id,
-            supersedes=replaced,
-        )
-        try:
-            record = await self.control.submit(request)
-        except Denied as error:
-            tick.denied.append(f"{request_id}: {error.code}")
-            self._refused(tick, stage, action, error.code, cause, error.reason)
-            return None
-        tick.writes.append(request_id)  # the id was unused, so this call created the receipt
-        await self._note_outcome(tick, stage, action, record)
-        if record.state not in RETRYABLE:
-            tick.written.append((None if stage is None else stage.stage_id, action.channel))
-        return record
-
-    @staticmethod
-    def _refused(
-        tick: _Tick,
-        stage: StageRuntime | None,
-        action: RuleAction,
-        code: str,
-        cause: str,
-        reason: str | None = None,
-    ) -> None:
-        stage_id = None if stage is None else stage.stage_id
-        refusal = WriteRefusal(
-            stage_id=stage_id, channel=action.channel, code=code, cause=cause, reason=reason
-        )
-        tick.refusals.append(refusal)
-
-    async def _note_outcome(
-        self, tick: _Tick, stage: StageRuntime | None, action: RuleAction, record: ActionRecord
-    ) -> None:
-        """Baseline a confirmed level; count failed readbacks and give up after a few. A failed
-        protection write the stage could not be told of is not counted, so the next is reported."""
-        channel = action.channel
-        if channel is Channel.PUMP and record.state is not ActionState.CONFIRMED:
-            self._pump_off.forget()  # a pump-off just failed: the interlock's goes out next tick
-        if record.state is ActionState.CONFIRMED and record.confirmed_level == action.level:
-            self._applied = {**self._applied, channel: action.level}
-            self._failed = {k: v for k, v in self._failed.items() if k is not channel}
-        elif record.state is ActionState.FAILED:
-            count = self._failed.get(channel, 0) + 1
-            if tick.unread and count >= MAX_FAILED_WRITES:
-                return
-            before, self._failed = self._failed, {**self._failed, channel: count}
-            if count >= MAX_FAILED_WRITES and stage is not None:
-                detail = {"channel": channel.value, "level": action.level, "failed": count}
-                try:
-                    await self._report(tick, stage, Kind.EXTERNAL_CHANGE, "stuck", detail)
-                except Exception as error:
-                    if record.right_kind is not RightKind.PROTECTION:
-                        raise
-                    self._failed = before
-                    tick.fail("a channel that takes no write could not be reported", error)
-
-    def _free_id(self, base: str) -> tuple[str, str | None]:
-        """The first unused id for this target, derived from the ledger, not from memory.
-
-        Earlier receipts (also from before a restart) are never answered as if they were a new
-        write; a failed or voided latest attempt is superseded.
-        """
-        replaced, generation = None, 0
-        while (found := self.control.receipt(request_id := f"{base}.g{generation}")) is not None:
-            replaced = request_id if found.state in RETRYABLE else None
-            generation += 1
-        return request_id, replaced
-
-    async def _report(
-        self,
-        tick: _Tick,
-        stage: StageRuntime,
-        kind: Kind,
-        key: str,
-        detail: dict | None = None,
-    ) -> None:
-        """Report once per phase: the same event id advances the stage at most once."""
-        event_id = f"{kind.value}:{stage.stage_id}:{key}:{int(self._phase_mono * 1000)}"
-        if event_id in self._sent:
-            return
-        detail = dict(detail or {})
-        if stage.state is StageState.RUNNING:
-            detail["right_number"] = stage.right_number  # lets the workflow drop stale events
-        event = StageEvent(
-            event_id=event_id,
-            kind=kind,
-            stage_id=stage.stage_id,
-            at=self.clock.now(),
-            detail=detail,
-        )
-        await self.stages.report(event)
-        self._sent = self._sent | {event_id}
-        tick.reported.append(kind)
