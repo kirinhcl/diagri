@@ -268,6 +268,7 @@ export default {
   "alert.kind.pump_watchdog": "Pump watchdog failure",
   "alert.kind.run_health": "Run health failure",
   "alert.kind.runtime": "Runtime problem",
+  "alert.kind.samples_waiting": "Readings waiting for the archive",
   "alert.kind.source_rewound": "Data source went back",
   "alert.kind.stage_checks": "Stage check failure",
   "alert.kind.stage_waiting": "Stage waiting for a person",

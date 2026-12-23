@@ -7,6 +7,7 @@ raises, so a caller never sends half a zip.
 from __future__ import annotations
 
 import re
+import shutil
 import threading
 import zipfile
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from typing import IO
 
 from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
 from growbridge.export.bundle import (
+    TABLES_PREFIX,
     Entry,
     ExportSources,
     project_name,
@@ -99,7 +101,7 @@ class _Writer:
 
 
 class ExportService:
-    """Builds one export at a time: a second waits, so memory and the spool never double up."""
+    """Builds one export at a time: a second waits, so the temporary files never double up."""
 
     def __init__(self, sources: ExportSources, max_bytes: int, tmp_dir: Path | None = None):
         self.sources = sources
@@ -107,8 +109,15 @@ class ExportService:
         self.tmp_dir = tmp_dir  # where a large zip spills to disk; None: the system default
         self._one_at_a_time = threading.Lock()
 
+    def _remove_leftovers(self) -> None:
+        """Tables a process that was killed left behind; no other export runs now."""
+        if self.tmp_dir is not None:
+            for left in self.tmp_dir.glob(f"{TABLES_PREFIX}*"):
+                shutil.rmtree(left, ignore_errors=True)
+
     def _write(self, filename: str, fill) -> ZipResult:
         with self._one_at_a_time:
+            self._remove_leftovers()
             writer = _Writer(self.max_bytes, self.tmp_dir)
             try:
                 fill(writer)
@@ -123,7 +132,8 @@ class ExportService:
         name = slug(project_name(self.sources, rnd.project_id), rnd.project_id)
         filename = f"diagri-{name}-round-{store.round_number(round_id)}.zip"
         return self._write(
-            filename, lambda writer: write_round(self.sources, round_id, lang, writer.add)
+            filename,
+            lambda w: write_round(self.sources, round_id, lang, w.add, tmp_dir=self.tmp_dir),
         )
 
     def project_zip(self, project_id: str, lang: str, actor_id: str) -> ZipResult:
@@ -154,7 +164,8 @@ class ExportService:
     ) -> None:
         name = round_name(self.sources, round_id, lang)
         try:  # a refusal comes before the round's first file, so nothing of it is left behind
-            label = write_round(self.sources, round_id, lang, writer.add, prefix=f"{folder}/")
+            place = {"prefix": f"{folder}/", "tmp_dir": self.tmp_dir}
+            label = write_round(self.sources, round_id, lang, writer.add, **place)
         except Denied as refused:
             if refused.reason not in _ROUND_REASONS:
                 raise  # the zip itself failed (too large): the whole export is refused

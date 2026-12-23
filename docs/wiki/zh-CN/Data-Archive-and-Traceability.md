@@ -12,7 +12,7 @@
 
 | 记录 | 模型 | 由谁写入 | 标识 |
 | --- | --- | --- | --- |
-| 样本 | `SampleRecord` | 运行时的归档步骤 `Runtime._ingest`（[`runtime.py`](../../../src/growbridge/runtime.py)），每个 tick（每秒一次）执行一次 | `<device_id>:<rowid>` |
+| 样本 | `SampleRecord` | 运行时的归档步骤 `SampleIngest.step`（[`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py)），每个 tick（每秒一次）执行一次 | `<device_id>:<rowid>` |
 | 动作 | `ActionRecord` | 控制服务，经 `RecordSink.append_action` 写入。状态每变一次就多一行 | `request_id` |
 | 人工测量 | `ManualMeasurement` | 操作员，通过 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `POST /wb/measurements` | `id` |
 | 干预 | 表里的一行，没有模型 | 工作流服务。`InterventionMirror` 把每条干预向档案复制一次 | `intv_...` |
@@ -67,6 +67,7 @@
 基础守护进程仍然把每条读数写进自己的表，和 DiAGRI 其余部分出现之前一样。档案再从那里复制。这样 BLE 链路不用改，复制过程也可以随时中断、随时续上。代码在 [`archive/source.py`](../../../src/growbridge/archive/source.py) 和 `Archive.ingest`。
 
 - **游标。** `LegacySampleSource.read_after` 返回 `rowid` 大于档案游标的行。`ingest` 把一批数据（每批 500 行，每个 tick 最多 10 批）和新游标放在同一个事务里保存，崩溃之后要么两者都在，要么都不在。重放不会写入重复数据，因为记录 ID 就是 `<device_id>:<rowid>`。
+- **档案被锁时。** 别的程序占着档案的写锁时，归档不等它，因为保护规则和水泵的关泵计时与归档共用一个事件循环。样本留在旧表里，下个 tick 再试；内存里不排队，所以这期间停机或崩溃都不会丢数据。满 60 秒发出警告 `samples_waiting`，第一次写成功后关闭。往档案里写的线程（备份、快照）等锁时，事件循环仍能使用这个连接。
 - **时间。** 旧表只有接收时间，所以 `captured_at` 为空，档案按 `received_at` 排序。旧表也没有质量标记，不区分计划采样和主动状态查询，因此归档进来的样本全部是 `ok` 和 `planned`。
 - **时钟未同步期间的样本。** 数据源会记下第一次发现时钟未同步的时刻，以及之后第一次发现恢复同步的时刻。这段时间里收到的行标为 `clock_synced = false`。这些行照常归档，但不算可信数据（见下一节）。如果一段未同步期整个发生在进程停机期间，或者落在两次观察之间，就观察不到。
 - **保护尚未归档的历史。** 运行时启动之后，`Store.prune` 只删除同时满足两个条件的旧行：早于 `retention_days`，并且已经归档。时钟未同步时什么都不删，最新的一行永远不删。

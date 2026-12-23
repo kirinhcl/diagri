@@ -71,6 +71,10 @@ export default {
     "The older sample table now ends at row {top_rowid}, before the archive's position at row {cursor}, so new rows cannot be told from old ones.",
   "msg.alert.source_rewound.action":
     "Stop, ask an administrator to check the old data, and only then start a new run.",
+  "msg.alert.samples_waiting":
+    "Another program is holding the archive database, and new readings have not reached the archive for over a minute. No reading is lost; they are added once it is free.",
+  "msg.alert.samples_waiting.action":
+    "If someone has the archive file open in another program on the server, close it. The alert closes once the readings are added; if it stays open, tell an administrator.",
   "msg.alert.intervention_mirror":
     "A manual intervention could not be copied to the archive.",
   "msg.alert.intervention_mirror.action":

@@ -1,14 +1,20 @@
-"""Build the training dataset of one snapshot: the CSV tables and ``croissant.json`` as bytes."""
+"""Build the training dataset of one snapshot: the CSV tables and ``croissant.json`` as files.
+
+The result package is built in a thread beside the control loop, and for a stage of weeks the
+tables of its samples reach gigabytes, so they go to disk one sample at a time."""
 
 from __future__ import annotations
 
 import json
+import tempfile
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
-from growbridge.archive.models import ManualMeasurement, ResearchProtocol
+from growbridge.archive.ids import CHUNK_BYTES
+from growbridge.archive.models import ManualMeasurement, ResearchProtocol, SampleRecord
 from growbridge.dataset.croissant import croissant
-from growbridge.dataset.csvfmt import write_csv
+from growbridge.dataset.csvfmt import TableWriter, write_csv
 from growbridge.dataset.pseudonym import Pseudonymizer
 from growbridge.dataset.rows_design import treatment_rows, unit_rows, variable_rows
 from growbridge.dataset.rows_records import (
@@ -20,9 +26,9 @@ from growbridge.dataset.rows_records import (
     measurement_rows,
     withheld_rows,
 )
-from growbridge.dataset.rows_samples import SampleRows, sample_rows
-from growbridge.dataset.schema import TABLES
-from growbridge.dataset.source import ExportRefused, SnapshotData
+from growbridge.dataset.rows_samples import sample_rows, time_of
+from growbridge.dataset.schema import TABLES, table
+from growbridge.dataset.source import ExportRefused, SampleFile, SnapshotData
 from growbridge.research.holdout import Holdout
 from growbridge.vocab.catalog import Catalog
 from growbridge.vocab.curie import taxon_problems
@@ -83,38 +89,83 @@ def _variable_ids(*row_sets: Iterable[Mapping[str, object]]) -> set[str]:
 
 @dataclass(frozen=True)
 class DatasetTables:
-    tables: dict[str, bytes]  # every file of ``schema.TABLES``
+    tables: dict[str, Path]  # every file of ``schema.TABLES``
     counts: dict[str, int]  # COUNT_NAMES to value
 
 
 @dataclass(frozen=True)
+class _Written:
+    """What is still needed of the samples once their two tables are on disk."""
+
+    variables: frozenset[str]
+    unresolved_keys: int
+    non_numeric: int
+
+
+@dataclass(frozen=True)
 class _Parts:
-    trusted: SampleRows
-    untrusted: SampleRows
+    trusted: _Written
+    untrusted: _Written
     measured: MeasurementRows
     actions: ActionRows
     treatments: tuple[dict, ...]
     withheld: tuple[dict, ...]
 
 
-def _parts(inputs: ExportInputs) -> _Parts:
+def _row_order(sample: SampleRecord) -> tuple[float, str]:
+    """The sort key both sample tables share, down to the rows of one sample."""
+    return time_of(sample)[0], sample.id
+
+
+def _write_samples(
+    inputs: ExportInputs, samples: SampleFile, folder: Path, sensor_file: str, device_file: str
+) -> _Written:
+    variables: set[str] = set()
+    unresolved = non_numeric = 0
+    options = {"encoding": "utf-8", "newline": "", "buffering": CHUNK_BYTES}
+    with (
+        open(folder / sensor_file, "w", **options) as sensor_out,
+        open(folder / device_file, "w", **options) as device_out,
+    ):
+        sensor = TableWriter(table(sensor_file), sensor_out)
+        device = TableWriter(table(device_file), device_out)
+        for sample in samples.in_order(_row_order):
+            rows = sample_rows(
+                [sample], inputs.round_number, inputs.catalog, inputs.data.frozen_periods
+            )
+            sensor.write(rows.sensor)
+            device.write(rows.device)
+            variables |= _variable_ids(rows.sensor)
+            unresolved += rows.unresolved_keys
+            non_numeric += rows.non_numeric
+    return _Written(frozenset(variables), unresolved, non_numeric)
+
+
+def _parts(inputs: ExportInputs, folder: Path) -> _Parts:
     data, catalog, round_number = inputs.data, inputs.catalog, inputs.round_number
     return _Parts(
-        trusted=sample_rows(data.samples, round_number, catalog, data.frozen_periods),
-        untrusted=sample_rows(data.samples_untrusted, round_number, catalog, data.frozen_periods),
         measured=measurement_rows(
             data.measurements, inputs.keep, inputs.protocol, round_number, catalog, inputs.pseudonym
         ),
         actions=action_rows(data.actions, inputs.pseudonym),
         treatments=treatment_rows(inputs.protocol),
         withheld=withheld_rows(inputs.holdouts, catalog),
+        trusted=_write_samples(  # last: it takes minutes, and a refusal above takes none
+            inputs, data.samples, folder, "sensor_readings.csv", "device_states.csv"
+        ),
+        untrusted=_write_samples(
+            inputs,
+            data.samples_untrusted,
+            folder,
+            "sensor_readings_untrusted.csv",
+            "device_states_untrusted.csv",
+        ),
     )
 
 
 def _variables(inputs: ExportInputs, p: _Parts) -> tuple[dict, ...]:
-    referenced = _variable_ids(
-        p.trusted.sensor, p.untrusted.sensor, p.measured.rows, p.treatments, p.withheld
-    ) | set(inputs.protocol.variables)
+    referenced = _variable_ids(p.measured.rows, p.treatments, p.withheld)
+    referenced |= p.trusted.variables | p.untrusted.variables | set(inputs.protocol.variables)
     referenced.discard(ALL_OUTCOMES)
     return variable_rows(referenced, inputs.data.catalog_record, inputs.catalog)
 
@@ -122,14 +173,11 @@ def _variables(inputs: ExportInputs, p: _Parts) -> tuple[dict, ...]:
 def _rows(
     inputs: ExportInputs, p: _Parts, variables: tuple[dict, ...]
 ) -> dict[str, tuple[dict, ...]]:
+    """The rows of every table but the samples', which are written already."""
     return {
         "variables.csv": variables,
         "treatments.csv": p.treatments,
         "units.csv": unit_rows(inputs.protocol),
-        "sensor_readings.csv": p.trusted.sensor,
-        "sensor_readings_untrusted.csv": p.untrusted.sensor,
-        "device_states.csv": p.trusted.device,
-        "device_states_untrusted.csv": p.untrusted.device,
         "measurements.csv": p.measured.rows,
         "actions.csv": p.actions.rows,
         "interventions.csv": intervention_rows(inputs.data.interventions, inputs.pseudonym),
@@ -152,19 +200,28 @@ def _counts(inputs: ExportInputs, p: _Parts, variables: tuple[dict, ...]) -> dic
     }
 
 
-def dataset_tables(inputs: ExportInputs) -> DatasetTables:
-    """The tables and their counts, without the licence, creator and taxon a release needs."""
-    parts = _parts(inputs)
+def dataset_tables(inputs: ExportInputs, folder: Path) -> DatasetTables:
+    """The tables, written into ``folder``, and their counts, without the licence, creator and
+    taxon a release needs. When it raises, the caller removes what was written."""
+    parts = _parts(inputs, folder)
     variables = _variables(inputs, parts)
-    rows = _rows(inputs, parts, variables)
-    tables = {t.file: write_csv(t, rows[t.file]) for t in TABLES}
+    for name, rows in _rows(inputs, parts, variables).items():
+        (folder / name).write_bytes(write_csv(table(name), rows))
+    tables = {t.file: folder / t.file for t in TABLES}
     return DatasetTables(tables=tables, counts=_counts(inputs, parts, variables))
 
 
-def build_dataset(inputs: ExportInputs) -> dict[str, bytes]:
-    """File name to content: every table of ``schema.TABLES`` and ``croissant.json``."""
+def write_dataset(inputs: ExportInputs, folder: Path) -> None:
+    """Write every table of ``schema.TABLES`` and ``croissant.json`` into ``folder``."""
     _refuse_incomplete(inputs)
-    built = dataset_tables(inputs)
+    built = dataset_tables(inputs, folder)
     metadata = croissant(built.tables, inputs, built.counts)
     text = json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    return {**built.tables, METADATA_FILE: text.encode("utf-8")}
+    (folder / METADATA_FILE).write_bytes(text.encode("utf-8"))
+
+
+def build_dataset(inputs: ExportInputs) -> dict[str, bytes]:
+    """The files of ``write_dataset`` as name to content: only for a dataset known to be small."""
+    with tempfile.TemporaryDirectory() as folder:
+        write_dataset(inputs, Path(folder))
+        return {path.name: path.read_bytes() for path in Path(folder).iterdir()}

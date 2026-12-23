@@ -202,6 +202,8 @@ class Archive:
 
         ``context(received_at)`` names the experiment and stage a sample belongs to; it is asked
         for every sample, so a backlog is attributed by when its rows arrived, not by now.
+        While another connection holds the write lock it raises at once (``is_busy``) and stores
+        nothing: the rows stay in the source, and the next call takes them from the cursor.
         """
         batch = list(source.read_after(self.cursor(device_id), limit))
         if not batch:
@@ -223,7 +225,7 @@ class Archive:
                 )
             )
         stored = 0
-        with self.db.transaction():
+        with self.db.transaction(wait=False):
             for record in records:
                 extra = {"experiment_id": record.experiment_id, "at": _sample_time(record)}
                 stored += self._insert_once("samples", record.id, record, extra)
@@ -682,8 +684,9 @@ class Archive:
 
     def add_snapshot_samples(self, snapshot_id: str, sample_ids: Sequence[str]) -> None:
         """Note some of the samples a snapshot holds, in a transaction of their own. The
-        snapshot itself exists only once ``save_snapshot`` has stored its row."""
-        with self.db.transaction():
+        snapshot itself exists only once ``save_snapshot`` has stored its row. Call it in a
+        thread: it may wait for the write lock."""
+        with self.db.transaction_in_thread():
             self.db.connection.executemany(
                 "INSERT OR IGNORE INTO snapshot_records VALUES(?, ?)",
                 [(snapshot_id, sample_id) for sample_id in sample_ids],

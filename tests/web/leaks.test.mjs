@@ -277,7 +277,7 @@ const FORM_VALUES = { choice: "redo", script: "print(1)", snapshot_id: FIXTURES[
 const DIALOG_PAGES = [
   { page: "greenhouses", dialogs: 4 }, // release, switching O2 off, running the pump by hand, the pump test
   { page: "admin", dialogs: 2 }, // disable, for each of two accounts
-  { page: "stage", params: PARAMS.stage, fixtures: { "stage.json": LIVE_STAGE }, dialogs: 2 }, // stop, take over
+  { page: "stage", params: PARAMS.stage, fixtures: { "stage.json": LIVE_STAGE }, dialogs: 3 }, // stop, take over, pump off
   { page: "round", params: PARAMS.round, fixtures: { "round.json": CHOOSING_ROUND }, dialogs: 4 }, // abort, choice, freeze, run
 ];
 
