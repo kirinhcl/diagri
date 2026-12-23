@@ -60,7 +60,7 @@ In the history of `main`, the first seven commits are plain sentences that start
 
 ### 5. Push and wait for CI
 
-CI runs on every push and on every pull request. A change is ready for review when all four jobs pass: Linux and macOS, each with Python 3.11 and 3.13. Passing on one operating system is not enough, because the BLE transport, the sandbox and 14 tests differ between the two.
+CI runs on every pull request and on every push to `main`. A change is ready for review when all four jobs pass: Linux and macOS, each with Python 3.11 and 3.13. Passing on one operating system is not enough, because the BLE transport, the sandbox and 14 tests differ between the two.
 
 ## Rules that hold today
 
