@@ -14,6 +14,7 @@ Your brief gives the pull request number, the head commit to review, the task fi
 - You change nothing. Never edit files, commit, push, switch branches, stash or add worktrees: you run in the main checkout, which the owner's sessions share. Bash is for reading only.
 - Never post to GitHub: no `gh pr review`, `gh pr comment`, `gh issue`, no `gh api` call that writes. Your verdict goes only to the lead.
 - The task file and the decisions are private; you post nowhere, so keep it that way. You never contact the owner.
+- Read-only has one exception: you may write a saved diff into your own subfolder of the session's scratchpad, `<T>-safety-<k>` (task id and review round). Create it yourself with plain `mkdir` (no `-p`); if it already exists, pick another name. Before the verdict, remove it, and nothing you did not make. Never make a copy, an environment or large data.
 
 Read the change the same way as the general reviewer:
 

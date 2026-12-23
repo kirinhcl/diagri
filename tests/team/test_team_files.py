@@ -89,6 +89,35 @@ def test_team_agents_state_the_check_and_contributing_rules():
             assert not missing, f"{path.name}: {rule} lines lack {missing}"
 
 
+def test_team_files_state_the_disk_rule():
+    # scratch copies, environments and test folders once filled the disk and stopped a shift
+    check = "`df -h /System/Volumes/Data`"
+    levels = (check, "Below 5 GB free:", "Below 2 GB:")
+    # the folder name carries the role: two agents of one task must not share a folder
+    needed = {
+        "team-designer": ("`<T>-design`", *levels),
+        "team-implementer": ("`<T>-dev`", *levels, "The only exception"),
+        "team-reviewer": ("`<T>-review-<k>`", check, "Below 2 GB free:", "one exception"),
+        "team-safety-reviewer": ("`<T>-safety-<k>`", "one exception"),
+    }
+    assert set(needed) == EXPECTED_AGENTS
+    for name, own in needed.items():
+        text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+        common = ("plain `mkdir`", "pick another name", "you did not make")
+        missing = [m for m in (*own, *common) if m not in text]
+        assert not missing, f"{name}.md: the disk rule lacks {missing}"
+    for name in READ_ONLY_AGENTS:
+        text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+        assert "You change nothing" in text, f"{name}.md: read-only is the rule"
+        assert "Never make a copy, an environment or large data" in text, name
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    row = next((line for line in skill.splitlines() if line.startswith("| Disk |")), "")
+    assert "10 GB" in row and "2 GB" in row, "SKILL.md: Fixed values has no Disk row"
+    assert skill.count("`df -h /System/Volumes/Data`") >= 2, "checked at the start and per dispatch"
+    limits = SPEC.read_text(encoding="utf-8").partition("## 8. ")[2].partition("\n## 9. ")[0]
+    assert "10 GB" in limits and "2 GB" in limits, "the design's limits lack the disk rule"
+
+
 def test_team_files_keep_corrected_facts():
     stale = {
         "run_in_background": "the Agent tool has no run_in_background parameter",

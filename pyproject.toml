@@ -36,6 +36,10 @@ growbridge = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Test databases add up: keep a tmp_path folder only when the test failed in its body (not in
+# setup or teardown), and only from the last run.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 
 [tool.ruff]
 line-length = 100
