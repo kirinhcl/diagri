@@ -72,7 +72,7 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
-from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
 from growbridge.service import Bridge
@@ -232,6 +232,7 @@ class Runtime:
     last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
+    action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
@@ -367,6 +368,7 @@ class Runtime:
             ("outbox", self._deliver),
             ("tasks", self._expire),
             ("compute", self._recover_compute),
+            ("actions", lambda: self.action_copies.step(self)),
             ("report", lambda: daily_report(self)),
             ("backup", self.backups.step),
             ("health", self._check_health),
