@@ -201,6 +201,16 @@ class Ledger:
         )
         return [ActionRecord.model_validate_json(row["record"]) for row in rows]
 
+    def actions_after(self, rowid: int, limit: int) -> list[tuple[int, str, str]]:
+        """The next actions as (rowid, request id, record as stored), oldest first. Not parsed:
+        one row that cannot be read must not hide the others."""
+        rows = self.db.query(
+            "SELECT rowid AS at, request_id, record FROM control_actions WHERE rowid > ?"
+            " ORDER BY rowid LIMIT ?",
+            (rowid, limit),
+        )
+        return [(int(row["at"]), str(row["request_id"]), str(row["record"])) for row in rows]
+
     def unsettled(self) -> list[ActionRecord]:
         return [r for r in self.actions_in(ActionState.UNKNOWN) if r.settled_at is None]
 

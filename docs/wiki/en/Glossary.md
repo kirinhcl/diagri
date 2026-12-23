@@ -52,7 +52,8 @@ Where to look up an identifier: data models are in [`archive/models.py`](../../.
 | read-back | 回读 | `read_state()`, `differences()` | Reading the device state after a write, or periodically, and comparing it with what was expected. |
 | result unknown | 结果未知 | `ActionState.UNKNOWN`, `StageEventKind.RESULT_UNKNOWN` | A write whose effect could not be confirmed by read-back. |
 | recovery check | 待核对 | `StageState.RECOVERY_CHECK` | The device state or the result of an in-flight action is unknown. Ordinary writes are blocked. With a live connection, protection rules and pump-off still run. |
-| pump interlock | 关泵联锁 | `interlocked()`, `pump_off()` | While pump-off is unconfirmed, ordinary writes are refused with `interlock` and the executor keeps trying to switch the pump off. |
+| pump interlock | 关泵联锁 | `interlocked()`, `pump_off()` | Set when the pump-off that ends an irrigation, the executor's or a person's own was sent and not confirmed. While it is set, ordinary writes are refused with `interlock`, except a person's own pump-off (which never clears the interlock), and the executor keeps trying to switch the pump off. |
+| operator's pump-off | 操作员的关泵 | `operator_pump_off()` | Switches the pump off, and nothing else, in every state of the stage and without a write right. It clears nothing, also when it is confirmed. |
 | manual takeover, handback | 人工接管、交还 | `StageState.MANUAL`, `handover()` | An operator takes over writing from the automatic stage, and later hands it back. |
 | old-write-stop confirmation | 旧传输停止确认 | `WriteTransport.halt()`, `confirm_transport_stopped()` | Proof that the previous write path can no longer write. A timeout does not count as confirmation. |
 | entry | 入口 | `Entry` | The listener a request arrived on. LAN entry (`lan`): on site. Overlay entry (`overlay`): over the overlay network. Starting the pump (irrigation) is offered on the LAN entry only; switching it off is allowed on both. |

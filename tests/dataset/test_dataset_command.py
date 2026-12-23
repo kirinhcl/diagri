@@ -391,7 +391,7 @@ def test_a_lock_while_reading_is_refused_as_busy(world, tmp_path, monkeypatch, e
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("where", ["_lag", "read_snapshot", "build_dataset"])
+@pytest.mark.parametrize("where", ["_lag", "read_snapshot", "write_dataset"])
 @pytest.mark.parametrize(
     "error",
     [

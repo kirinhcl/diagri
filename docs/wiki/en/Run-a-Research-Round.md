@@ -112,7 +112,7 @@ Read the round at any time:
 GET /wb/rounds/ROUND_ID
 ```
 
-The answer has `state`, `awaiting_choice`, `stages_done`, `stage_total`, the protocol id and version, `snapshot_id`, `report_artifact_id` and `stages`, a list of `{"stage_id": "...", "state": "..."}`. A new round is in `designing` and has no stage.
+The answer has `state`, `awaiting_choice`, `stages_done`, `stage_total`, the protocol id and version, `snapshot_id`, `report_artifact_id` and `stages`, a list of `{"stage_id": "...", "state": "..."}` with the stage of the protocol each run sheet stands for (`stage_index`, `phase`). A new round is in `designing` and has no stage.
 
 The tests use a scripted model; see [`test_e2e_http_round.py`](../../../tests/e2e/test_e2e_http_round.py). With a real model the step has run on the simulator up to a run sheet waiting for review: see [Status and known limitations](Status-and-Known-Limitations.md).
 
@@ -153,7 +153,7 @@ If any experiment of the project already has a manual measurement of a held-out 
 
 ## 2. The plan arrives for review
 
-The planner checks its run sheet with `validate_run_sheet` and files it with `save_plan_draft`. A run sheet with a blocking finding is not saved. A saved one creates the stage in `pending_review` and moves the round to `stage_review`. Nothing has been written to the device.
+The planner checks its run sheet with `validate_run_sheet` and files it with `save_plan_draft`. A run sheet with a blocking finding is not saved. Neither is one for a new stage when every stage the round has left already has a run sheet; to change one, a higher version is filed for the same stage. A saved one creates the stage in `pending_review` and moves the round to `stage_review`. Nothing has been written to the device.
 
 A model role outside the daemon, or an operator, can file a run sheet over HTTP instead:
 
@@ -235,7 +235,7 @@ You should get the approval record, with `operator`, `run_sheet_version`, `run_s
 | --- | --- |
 | `reauth_required` | Send `POST /wb/reauth`, then approve again. |
 | `approval_invalid` | The run sheet has blocking findings. A new version has to be filed. |
-| `state` | The stage is not in `pending_review`. Read its state. |
+| `state` | The stage is not in `pending_review`, or the round is not in `stage_review` or waits for your choice after a stop. A later stage is approved once the one before it has ended. |
 
 A new version of the run sheet filed after your approval voids the approval.
 
@@ -252,7 +252,7 @@ You should get `"state": "running"` with a `right_number` and, when the run shee
 | `approval_invalid` | There is no valid approval, or the run sheet, the device capabilities or the recovery number changed since. Approve again. |
 | `safety_conflict` | A protection rule acts on a channel the run sheet leaves to the device. The run sheet or the safety configuration has to change. |
 | `interlock` | Pump-off is unconfirmed. See the [Troubleshooting runbook](Troubleshooting-Runbook.md). |
-| `state` | Another stage on this device is still live or being checked. |
+| `state` | Another stage on this device is still live or being checked, or the round is not in `stage_review` or waits for your choice after a stop. |
 
 ## 5. The stage runs
 
@@ -321,10 +321,16 @@ POST /wb/rounds/ROUND_ID/choice
 
 | `choice` | What happens | Round state after |
 | --- | --- | --- |
-| `redo` | The stage is done again: a new run sheet can be filed. | `stage_review` |
+| `redo` | The stage is done again: a new run sheet can be filed. Refused with `state` once every stage of the round is done. | `stage_review` |
 | `next` | The stopped stage counts as done, and the run sheet of the protocol's next stage can be filed. Refused with `state` when the protocol has no stage left. | `stage_review` |
 | `verify` | The round goes on to data verification with the data collected so far. | `data_verification` |
 | `abort` | The same as aborting the round. | `aborted` |
+
+The round page asks you to confirm the choice and says which stage the next new run sheet will be for, when the records tell. A choice is about the stage in `awaiting_choice` only: `next` skips that one, and any other stopped stage of the round is done again. To skip that one too, file a draft for it, withdraw it and choose `next`. The page sends the stage it asked about as `stage_id`; if the round waits for another stage by then, the choice is refused with `state` and nothing changes. Refresh the page and choose again.
+
+A redone stage keeps its number and name, with the number of its run sheet: "Stage 1 · vegetative (run sheet 2 of this stage)". In a round from before DiAGRI stored this, a stage whose place the records do not prove is shown as "Run sheet 2 of this round (stage not recorded)".
+
+While another stage of the round is still running, paused, taken over or being checked (you withdrew a later stage's draft, for example), `redo`, `next` and `verify` are refused with `state`: let that stage end or stop it, then choose. For the same reason the round's data is not frozen and its report is not published while one of its stages is live.
 
 To abort a round that is not `delivered` or `aborted` yet, with or without a stopped stage:
 
@@ -399,7 +405,7 @@ A round's zip holds:
 | `report/report.md`, `report/report.json` | The published report, as Markdown for reading and exactly as archived. `report.md` gives the SHA-256 of `report.json`. |
 | `protocol.json` | The protocol version the round ran under. |
 | `analysis/<run>/` | Each analysis run on the round's snapshots: `run.json` (when it ran and how it ended), `script.py` (the frozen script), `stdout.txt` and `stderr.txt` (everything it printed) and `outputs/` (the files it wrote). |
-| `data/stage-<k>-<snapshot>/` | The data tables of each stage's frozen snapshot, the same files as [Training dataset export](Training-Dataset-Export.md), with `croissant.json`. Give these to programs and AI models. |
+| `data/stage-<k>-<snapshot>/` | The data tables of each stage's frozen snapshot, the same files as [Training dataset export](Training-Dataset-Export.md), with `croissant.json`. `<k>` is the stage of the protocol, so a redone stage has one folder for each of its snapshots under the same number; the README names the growth phase and the run sheet. A stage that was not recorded is in `run-sheet-<n>-<snapshot>/` instead. Give these to programs and AI models. |
 | `spreadsheet/stage-<k>-<snapshot>/` | The same tables, safe to open in Excel or LibreOffice. |
 
 The project's zip has a `README.md` and one folder `round-<n>/` per round that can be exported. The README names the rounds left out and why.

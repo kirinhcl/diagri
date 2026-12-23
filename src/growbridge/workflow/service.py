@@ -8,7 +8,6 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 
 import logging
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext
 from typing import Any, Literal, NamedTuple  # noqa: F401  # Literal: kept importable from here
 
 from growbridge.archive.clock import Clock
@@ -23,7 +22,7 @@ from growbridge.archive.models import (
 from growbridge.planning.evidence_validity import past_review  # noqa: F401  # kept importable
 from growbridge.planning.measurement_tasks import check_measurement_tasks  # noqa: F401  # kept
 from growbridge.planning.treatment import check_treatment  # noqa: F401  # kept importable
-from growbridge.planning.validate import safety_contradictions
+from growbridge.planning.validate import safety_contradictions  # noqa: F401  # kept importable
 from growbridge.planning.writes import has_automatic_irrigation, needs_device_writes
 from growbridge.ports import (
     Actor,
@@ -41,7 +40,7 @@ from growbridge.vocab.checks import check_protocol  # noqa: F401  # kept importa
 from growbridge.vocab.curie import taxon_problems  # noqa: F401  # kept importable from here
 from growbridge.vocab.desk import CatalogDesk
 from growbridge.vocab.proposals import CatalogProposals
-from growbridge.workflow import denials, device_test_denials
+from growbridge.workflow import denials
 from growbridge.workflow.access import (  # noqa: F401  # guard_project/round/sheet: kept
     Access,
     guard_project,
@@ -67,8 +66,13 @@ from growbridge.workflow.service_design import (  # noqa: F401  # re-exported fr
     MODEL_DRAFTER,
     DesignSteps,
 )
-from growbridge.workflow.service_rounds import Choice, RoundSteps  # noqa: F401  # Choice re-exported
-from growbridge.workflow.states import (  # noqa: F401  # ROUND_TERMINAL: kept importable
+from growbridge.workflow.service_rounds import (  # noqa: F401  # Choice re-exported
+    Choice,
+    RoundSteps,
+    withdraw,
+)
+from growbridge.workflow.service_start import StartSteps
+from growbridge.workflow.states import (
     ROUND_TERMINAL,
     STAGE_TERMINAL,
     RoundState,
@@ -140,10 +144,13 @@ AUTO_RESUME_ID = "auto-resume"  # the `by` of a resume the system made itself
 log = logging.getLogger(__name__)
 
 
-class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalSteps, RoundSteps):
+class WorkflowService(
+    StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalSteps, StartSteps, RoundSteps
+):
     """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``; the
-    design, approval and round steps are in ``workflow/service_design.py``,
-    ``workflow/service_approval.py`` and ``workflow/service_rounds.py``."""
+    design, approval, start and round steps are in ``workflow/service_design.py``,
+    ``workflow/service_approval.py``, ``workflow/service_start.py`` and
+    ``workflow/service_rounds.py``."""
 
     def __init__(
         self,
@@ -199,56 +206,11 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
 
     # --- stage control -------------------------------------------------------------------------
 
-    async def start_stage(self, stage_id: str, actor: Actor) -> StageRuntime:
-        if actor.kind != "workflow":
-            require_operator(actor, self.clock.now())
-        stage = self.store.stage(stage_id)
-        guard_stage(self.access, actor, stage)
-        if stage.state is S.RUNNING:
-            return self._runtime(stage)
-        if stage.state is not S.PENDING_REVIEW:
-            raise denials.stage_not_startable(stage)
-        sheet = self._sheet(stage)
-        self._check_approval(stage, sheet)
-        self._check_startable(stage, sheet)
-        holders = self.store.other_care_holders(stage.device_id, stage_id)
-        plan = Plan(
-            S.RUNNING,
-            "start",
-            updates={"started_at": self.clock.now(), "right_number": None},
-            handover=held(
-                stage.care_right, *(holder.care_right for holder in holders), self._idle_right()
-            ),
-            grants=(Grant(RightKind.STAGE, "right_number"), Grant(RightKind.CARE, "care_right")),
-            reason="next stage starts",
-            round_effect="started",
-            extra=lambda _row: self._release_care(holders),
-        )
-        with self.idle_care.held_back() if self.idle_care else nullcontext():
-            return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
-
     def _check_controls(self, sheet: RunSheet) -> None:
         if needs_device_writes(sheet) and not self.control.controls_enabled():
             raise denials.controls_disabled()
         if has_automatic_irrigation(sheet) and not self.control.auto_irrigation_enabled():
             raise denials.auto_irrigation_disabled()
-
-    def _check_startable(self, stage: StageRow, sheet: RunSheet) -> None:
-        self._check_controls(sheet)
-        busy = self.device_tests and self.device_tests.open_test(stage.device_id)
-        if busy:
-            raise device_test_denials.unsettled(busy.greenhouse_id, busy.test_id)
-        if self.hand_control is not None:
-            self.hand_control.check_free(stage.device_id)
-        if conflicts := self.control.safety_conflicts(sheet):
-            raise denials.safety_conflict(stage.stage_id, conflicts)
-        # the safety configuration in force may be newer than the sheet's review (spec 7.5)
-        if found := safety_contradictions(sheet, self.control.safety()):
-            raise denials.safety_conflict(stage.stage_id, [f.message for f in found])
-        if self.control.interlocked():
-            raise denials.pump_unconfirmed(stage.device_id)
-        if other := self.store.live_stage_on(stage.device_id, stage.stage_id):
-            raise denials.device_busy(stage, other)
 
     async def _check_returnable(
         self, stage: StageRow, sheet: RunSheet, actor: Actor | None, renew: bool = False
@@ -291,10 +253,6 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
         noted = self._intervention(stage, "approval_renewed", renewal.by, _renewed(renewal))
         return _chain(record, noted)
 
-    def _release_care(self, holders: tuple[StageRow, ...]) -> None:
-        for holder in holders:
-            self.store.update_stage(self.store.stage(holder.stage_id), care_right=None)
-
     async def pause_stage(self, stage_id: str, actor: Actor, reason: str) -> StageRuntime:
         require_kind(actor, ("operator", "observer"))
         stage = self.store.stage(stage_id)
@@ -325,7 +283,11 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
 
     def auto_resume_reason_for(self, stage_id: str) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
-        since the stage stopped running (it arrived while the stage could not act on it)."""
+        since the stage stopped running (it arrived while the stage could not act on it), and
+        None in a finished round, where only a person resumes."""
+        rnd = self.store.round(self.store.stage(stage_id).round_id)
+        if rnd.state in ROUND_TERMINAL:
+            return None
         return self._outage_reason(stage_id, auto_resume_reason)
 
     def pause_cause_for(self, stage_id: str) -> str | None:
@@ -710,8 +672,8 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
             updated = self._commit(stage, plan, event, numbers)
         except Exception:
             self._unsent.clear()
-            for number in numbers.values():  # rights issued for a change that was not saved
-                await self.control.handover(number, "state change rolled back")
+            # rights issued for a change that was not saved
+            await withdraw(self.control, numbers.values(), "state change rolled back")
             raise
         self._hand_on_interventions()
         return updated
@@ -736,6 +698,8 @@ class WorkflowService(StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalS
         if plan.state is not fresh.state:
             changes["state_at"] = now
         with self.db.transaction():
+            if plan.check is not None:
+                plan.check()
             if event is not None:
                 args = (event.event_id, fresh.stage_id, fresh.round_id, event.kind.value, event.at)
                 self.store.record_event(*args, "applied", self.clock.now())

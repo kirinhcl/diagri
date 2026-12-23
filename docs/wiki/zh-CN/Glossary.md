@@ -52,7 +52,8 @@
 | 回读 | read-back | `read_state()`、`differences()` | 写入之后或定期读取设备状态，并和预期值比较。 |
 | 结果未知 | result unknown | `ActionState.UNKNOWN`、`StageEventKind.RESULT_UNKNOWN` | 一次写入的效果无法通过回读确认。 |
 | 待核对 | recovery check | `StageState.RECOVERY_CHECK` | 设备状态或在途动作的结果未知。普通写入被阻止。连接有效时，保护规则和关泵仍可执行。 |
-| 关泵联锁 | pump interlock | `interlocked()`、`pump_off()` | 关泵未得到确认期间，普通写入被拒绝（拒绝码 `interlock`），执行 Agent 持续尝试关泵。 |
+| 关泵联锁 | pump interlock | `interlocked()`、`pump_off()` | 灌溉结束时的关泵、执行 Agent 的关泵或人自己的关泵已发出而没有得到确认时置上。生效期间，普通写入被拒绝（拒绝码 `interlock`），人自己的关泵除外（它从不解除联锁），执行 Agent 持续尝试关泵。 |
+| 操作员的关泵 | operator's pump-off | `operator_pump_off()` | 阶段处于任何状态都能关泵，不需要写入权，也写不了别的。它什么都不解除，确认了也不解除。 |
 | 人工接管、交还 | manual takeover, handback | `StageState.MANUAL`、`handover()` | 操作员从自动阶段手里接过写入，之后再交还。 |
 | 旧传输停止确认 | old-write-stop confirmation | `WriteTransport.halt()`、`confirm_transport_stopped()` | 证明此前的写入通路已经不能再写。超时不算确认。 |
 | 入口 | entry | `Entry` | 请求是从哪个监听端口进来的。局域网入口（`lan`）：在现场。覆盖网络入口（`overlay`）：经覆盖网络远程访问。开泵（灌溉）只在局域网入口提供，关泵在两个入口都可以。 |

@@ -2,11 +2,11 @@
 
 ``build_runtime`` creates one SQLite file per owner under ``settings.data_dir`` and wires the
 services together through their public surfaces. ``Runtime.tick`` is the once-a-second loop:
-archive ingestion, executor, recovery follow-ups, observer, task deadlines, the daily report,
-backups and the run-health check, in order. Notification delivery, compute recovery and the
-external heartbeat wait on services outside this host, so the tick only starts them as background
-jobs (``runtime_background``). Every step runs on its own: a failing step raises an alert and the
-later steps still run. ``tick`` never calls a model.
+archive ingestion, executor, recovery follow-ups, observer, task deadlines, backups and the
+run-health check, in order. Notification delivery, compute recovery and the external heartbeat
+wait on services outside this host and the daily report on a long read, so the tick only starts
+them as background jobs (``runtime_background``). Every step runs on its own: a failing step
+raises an alert and the later steps still run. ``tick`` never calls a model.
 """
 
 import asyncio
@@ -19,7 +19,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -34,7 +34,7 @@ from growbridge.agents.tools import Tool
 from growbridge.archive.clock import Clock, SystemClock
 from growbridge.archive.db import Database
 from growbridge.archive.models import Channel, RuleAction, SamplingPlan
-from growbridge.archive.source import LegacySampleSource, SourceRewound, protect_history
+from growbridge.archive.source import LegacySampleSource, protect_history
 from growbridge.archive.storage import StorageGuard
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
@@ -47,21 +47,13 @@ from growbridge.guide.store import GuideStore
 from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
 from growbridge.observer.device_notes import DeviceNotes
-from growbridge.observer.episodes import report_recurring
 from growbridge.observer.health import ExternalMonitor, Heartbeat, RunHealth, RunHealthCheck
-from growbridge.observer.metrics import compute_daily_metrics, day_bounds
 from growbridge.observer.outbox import Outbox
-from growbridge.observer.report import (
-    ReportContext,
-    ReportStore,
-    frozen_lines,
-    render_daily_report,
-    reports_due,
-)
+from growbridge.observer.report import ReportStore
 from growbridge.observer.service import Observer, build_observer
-from growbridge.planning.evidence_validity import evidence_gate, report_stale_evidence
+from growbridge.planning.evidence_validity import evidence_gate
 from growbridge.planning.validate import validate_run_sheet
-from growbridge.ports import Actor, Denied, StageRuntime
+from growbridge.ports import Actor, Denied
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry, project_outcomes
 from growbridge.research.sandbox import Sandbox, make_sandbox
@@ -79,8 +71,10 @@ from growbridge.runtime_background import JOB_LIMITS, Background, within
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
-from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_ingest import SampleIngest
+from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
+from growbridge.runtime_report import daily_report
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
@@ -99,8 +93,6 @@ DATABASES = ("control", "workflow", "archive", "observer", "compute", "agents")
 HOST_ID_FILE = "host_id"
 LINK_WAIT_SECONDS = 20.0  # real seconds start() waits for the device to identify itself
 LINK_POLL_SECONDS = 0.05
-INGEST_BATCH = 500
-INGEST_BATCHES_PER_TICK = 10
 OUTBOX_BASE_SECONDS = 30.0
 OUTBOX_CAP_SECONDS = 1800.0
 GIB = 1024**3
@@ -239,6 +231,8 @@ class Runtime:
     last_beat: tuple[float, bool] | None = None  # (monotonic, run health) of the last signal
     last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
+    ingest: SampleIngest = field(default_factory=SampleIngest)
+    action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
@@ -361,10 +355,11 @@ class Runtime:
     # --- the tick ------------------------------------------------------------------------------
 
     async def tick(self) -> None:
-        """The steps in order. A step in ``JOB_LIMITS`` waits on a service outside this host, so
-        the tick starts it as a background job and goes on (``runtime_background``)."""
+        """The steps in order. A step in ``JOB_LIMITS`` waits on a service outside this host or a
+        long read, so the tick starts it as a background job and goes on
+        (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
-            ("archive", self._ingest),
+            ("archive", lambda: self.ingest.step(self)),
             ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
@@ -373,7 +368,8 @@ class Runtime:
             ("outbox", self._deliver),
             ("tasks", self._expire),
             ("compute", self._recover_compute),
-            ("report", self._daily_report),
+            ("actions", lambda: self.action_copies.step(self)),
+            ("report", lambda: daily_report(self)),
             ("backup", self.backups.step),
             ("health", self._check_health),
             ("heartbeat", self._send_beat),
@@ -450,26 +446,6 @@ class Runtime:
 
     # --- the steps -----------------------------------------------------------------------------
 
-    def _ingest(self) -> None:
-        stage = self.workflow.active_stage()
-
-        def context(received_at: float) -> tuple[str | None, str | None]:
-            """A sample belongs to the stage only if it arrived once the stage had started."""
-            if stage is None or stage.started_at is None or received_at < stage.started_at:
-                return None, None
-            return stage.experiment_id, stage.stage_id
-
-        try:
-            for _ in range(INGEST_BATCHES_PER_TICK):
-                stored = self.archive.ingest(self.source, self._device, context, INGEST_BATCH)
-                if stored < INGEST_BATCH:
-                    return
-        except SourceRewound as error:
-            params = {"top_rowid": error.top_rowid, "cursor": error.cursor}
-            self._alert(
-                "source_rewound", "legacy_samples", str(error), code="source_rewound", params=params
-            )
-
     async def _follow_up(self) -> None:
         # every stage in recovery check, not only the active one: a stage that was waiting for
         # review at the restart has never started, so it is never the active stage
@@ -499,57 +475,6 @@ class Runtime:
     async def _recover_compute(self) -> None:
         if self.compute is not None:  # rate-limited inside: reconciles what nobody answered
             await self.compute.tick()
-
-    async def _daily_report(self) -> None:
-        stage = self.workflow.active_stage()
-        if stage is None:
-            return
-        settings = self.settings
-        row = self.reports.db.one(
-            "SELECT MAX(report_date) AS latest FROM observer_reports WHERE project_id = ?",
-            (stage.project_id,),
-        )
-        last = row["latest"] if row else None
-        for target in reports_due(
-            self.clock.now(), settings.report_time, settings.report_timezone, last
-        ):
-            text = self._report_text(stage, date.fromisoformat(target))
-            if self.reports.save(stage.project_id, target, text):
-                event = f"report:{stage.project_id}:{target}"
-                for channel in self.observer.notify_channels:
-                    self.outbox.queue_notification(event, channel, text)
-
-    def _report_text(self, stage: StageRuntime, day: date) -> str:
-        zone = self.settings.report_timezone
-        start, end = day_bounds(day, zone)
-        gap = stage.run_sheet.sampling.max_gap_seconds
-        # from one gap earlier: the last reading before midnight still holds when the day begins
-        samples = self.archive.samples(stage.experiment_id, start - gap, end)
-        metrics = compute_daily_metrics(samples, day, zone, gap, {})
-        actions = self.archive.actions(stage.experiment_id)
-        protective = tuple(
-            f"{a.trigger}: {a.channel.value} -> {a.planned_level}"
-            for a in actions
-            if start <= a.created_at < end and a.trigger.startswith("protect:")
-        )
-        interventions = tuple(
-            f"{item['kind']} ({item['operator'] or 'system'}) at "
-            f"{datetime.fromtimestamp(item['at'], ZoneInfo(zone)):%H:%M}"
-            for item in self.workflow.interventions(stage.experiment_id)
-            if start <= item["at"] < end
-        )
-        frozen = frozen_lines(self.archive.frozen_periods(start, end), zone, start, end)
-        row = self.workflow.db.one("SELECT name FROM wf_projects WHERE id = ?", (stage.project_id,))
-        context = ReportContext(
-            project_id=stage.project_id,
-            project_name=row["name"] if row else stage.project_id,
-            protective_actions=protective,
-            manual_interventions=interventions,
-            frozen_readings=frozen,
-            recurring=report_recurring(self, stage, end, zone),
-            stale_evidence=report_stale_evidence(self, stage),
-        )
-        return render_daily_report(metrics, context)
 
     def _capture_limit(self) -> float:
         stage = self.workflow.active_stage()

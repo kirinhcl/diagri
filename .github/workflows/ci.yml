@@ -1,5 +1,14 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+# A newer commit of a pull request cancels the run of the older one. Each push to main gets a
+# group of its own: in a shared group GitHub also replaces a pending run, even without
+# cancel-in-progress, and every commit on main must be tested.
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:

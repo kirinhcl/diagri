@@ -112,7 +112,7 @@ POST /wb/goals
 GET /wb/rounds/ROUND_ID
 ```
 
-响应里有 `state`、`awaiting_choice`、`stages_done`、`stage_total`、协议的 ID 和版本、`snapshot_id`、`report_artifact_id`，以及 `stages`：一组 `{"stage_id": "...", "state": "..."}`。新建的轮次处于 `designing`，还没有阶段。
+响应里有 `state`、`awaiting_choice`、`stages_done`、`stage_total`、协议的 ID 和版本、`snapshot_id`、`report_artifact_id`，以及 `stages`：一组 `{"stage_id": "...", "state": "..."}`，并给出每份运行单代表协议的哪个阶段（`stage_index`、`phase`）。新建的轮次处于 `designing`，还没有阶段。
 
 测试用的是脚本化的模型，见 [`test_e2e_http_round.py`](../../../tests/e2e/test_e2e_http_round.py)。用真实模型时，这一步在模拟器上跑到了运行单待审，见[状态与已知限制](Status-and-Known-Limitations.md)。
 
@@ -153,7 +153,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' \
 
 ## 2. 计划送审
 
-计划 Agent 先用 `validate_run_sheet` 检查运行单，再用 `save_plan_draft` 提交。带有阻断性问题的运行单不会被保存。保存成功后，阶段以 `pending_review` 状态建立，轮次进入 `stage_review`。到这里为止，设备上没有发生任何写入。
+计划 Agent 先用 `validate_run_sheet` 检查运行单，再用 `save_plan_draft` 提交。带有阻断性问题的运行单不会被保存。这一轮剩下的每个阶段都已经有运行单时，新阶段的运行单也不会被保存；要修改，就给原来的阶段提交更高版本。保存成功后，阶段以 `pending_review` 状态建立，轮次进入 `stage_review`。到这里为止，设备上没有发生任何写入。
 
 守护进程之外的模型角色，或者操作员本人，也可以经 HTTP 提交运行单：
 
@@ -235,7 +235,7 @@ POST /wb/stages/STAGE_ID/approve
 | --- | --- |
 | `reauth_required` | 先发 `POST /wb/reauth`，再批准一次。 |
 | `approval_invalid` | 运行单有阻断性问题，需要提交新版本。 |
-| `state` | 阶段不在 `pending_review`。先读一下它的状态。 |
+| `state` | 阶段不在 `pending_review`；或者轮次不在 `stage_review`，或在停止之后等你选择。后一个阶段要等前一个阶段结束后再批准。 |
 
 批准之后如果又提交了运行单的新版本，原来的审批作废。
 
@@ -252,7 +252,7 @@ POST /wb/stages/STAGE_ID/start
 | `approval_invalid` | 没有有效的审批，或者批准之后运行单、设备能力或恢复编号变了。重新批准。 |
 | `safety_conflict` | 某条保护规则要动的通道，在运行单里是设备自管的。需要改运行单或安全配置。 |
 | `interlock` | 关泵未确认。见[故障处理手册](Troubleshooting-Runbook.md)。 |
-| `state` | 这台设备上还有别的阶段没结束，或者正在核对。 |
+| `state` | 这台设备上还有别的阶段没结束，或者正在核对；或者轮次不在 `stage_review`，或在停止之后等你选择。 |
 
 ## 5. 阶段执行
 
@@ -321,10 +321,16 @@ POST /wb/rounds/ROUND_ID/choice
 
 | `choice` | 结果 | 之后的轮次状态 |
 | --- | --- | --- |
-| `redo` | 这个阶段重做：可以提交新的运行单。 | `stage_review` |
+| `redo` | 这个阶段重做：可以提交新的运行单。各阶段都已完成时被拒绝，拒绝码 `state`。 | `stage_review` |
 | `next` | 被停止的阶段算作完成，可以提交协议里下一个阶段的运行单。协议里没有后续阶段时被拒绝，拒绝码 `state`。 | `stage_review` |
 | `verify` | 用已经采到的数据进入数据核验。 | `data_verification` |
 | `abort` | 等同于中止轮次。 | `aborted` |
+
+轮次页面会请你确认选择，并在记录能说明时告诉你下一份新运行单是哪个阶段。选择只针对 `awaiting_choice` 里的阶段：`next` 只跳过它，这一轮其他停止的阶段等于重做。如果也想跳过那个阶段，就为它提交一份草稿、撤回，再选 `next`。页面会把它问的阶段作为 `stage_id` 发送；如果这时轮次等待的已经是另一个阶段，选择会以 `state` 被拒绝，什么都不改变。请刷新页面再选。
+
+重做的阶段保留原来的序号和名字，并注明是第几份运行单：“第 1 阶段 · vegetative（第 2 份运行单）”。在 DiAGRI 开始存这个序号之前的轮次里，记录证明不了的阶段显示为“本轮第 2 份运行单（阶段未记录）”。
+
+如果这一轮还有另一个阶段在执行、暂停、人工接管或核对（例如你撤回了后一个阶段的草稿），`redo`、`next` 和 `verify` 会以 `state` 被拒绝：先让那个阶段结束或停止它，再选择。同样，这一轮还有阶段没有结束时，不会冻结它的数据，也不会发布它的报告。
 
 轮次只要还不是 `delivered` 或 `aborted`，不管有没有被停止的阶段，都可以中止：
 
@@ -399,7 +405,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/
 | `report/report.md`、`report/report.json` | 发布的报告：Markdown 版方便阅读，JSON 版和档案里一模一样。`report.md` 里写着 `report.json` 的 SHA-256。 |
 | `protocol.json` | 这一轮所用的方案版本。 |
 | `analysis/<运行>/` | 这一轮快照上的每次分析运行：`run.json`（何时运行、怎样结束）、`script.py`（冻结的脚本）、`stdout.txt` 和 `stderr.txt`（运行时打印的全部内容）、`outputs/`（脚本写出的文件）。 |
-| `data/stage-<k>-<快照>/` | 每个阶段冻结快照的数据表，和[训练数据集导出](Training-Dataset-Export.md)的文件相同，并附 `croissant.json`。给程序和 AI 模型用这个文件夹。 |
+| `data/stage-<k>-<快照>/` | 每个阶段冻结快照的数据表，和[训练数据集导出](Training-Dataset-Export.md)的文件相同，并附 `croissant.json`。`<k>` 是协议的第几个阶段，所以重做过的阶段，每份快照各有一个序号相同的文件夹；README 写明生长期和第几份运行单。阶段没有记录时，文件夹为 `run-sheet-<n>-<快照>/`。给程序和 AI 模型用这个文件夹。 |
 | `spreadsheet/stage-<k>-<快照>/` | 同样的表格，可以放心用 Excel 或 LibreOffice 打开。 |
 
 整个项目的压缩包里有一个 `README.md`，以及每个能导出的轮次各一个文件夹 `round-<n>/`。README 会列出没有放进去的轮次和原因。

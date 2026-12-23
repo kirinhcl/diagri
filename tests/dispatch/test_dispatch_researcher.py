@@ -10,6 +10,7 @@ from growbridge.archive.models import (
     SampleRecord,
     SamplingPlan,
 )
+from growbridge.ports import StageEvent, StageEventKind
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.research.sandbox import SandboxResult
@@ -321,8 +322,21 @@ def test_inspect_is_a_read_only_tool_of_the_researcher(env):
 # --- round progression: freezing -------------------------------------------------------------
 
 
-def _to_data_verification(env) -> None:
-    env.workflow.store.update_round(env.round_id, state=RoundState.DATA_VERIFICATION)
+async def _end_stage(env) -> None:
+    """End the running stage after its 10 s, the round's only one: the round goes on to data
+    verification."""
+    env.clock.advance(10)
+    met, done = StageEventKind.END_CONDITION_MET, StageEventKind.END_ACTIONS
+    for kind, detail in ((met, {}), (done, {"confirmed": True})):
+        event = StageEvent(
+            event_id=f"ev-{kind.value}",
+            kind=kind,
+            stage_id="stage-1",
+            at=env.clock.now(),
+            detail=detail,
+        )
+        await env.workflow.report(event)
+    assert env.workflow.round_state(env.round_id) is RoundState.DATA_VERIFICATION
 
 
 def _to_analysis(env) -> None:
@@ -331,7 +345,7 @@ def _to_analysis(env) -> None:
 
 async def test_freeze_with_a_round_moves_it_to_analysis(env):
     await _running_stage(env)
-    _to_data_verification(env)
+    await _end_stage(env)
 
     body = _payload(
         await env.invoke(
@@ -364,7 +378,7 @@ async def test_freeze_with_a_round_in_the_wrong_state_is_an_error_and_freezes_no
 async def test_an_incomplete_snapshot_does_not_advance_the_round(env):
     sampling = SamplingPlan(interval_seconds=1, max_gap_seconds=2)
     await _running_stage(env, seconds=HOLE, sampling=sampling)
-    _to_data_verification(env)
+    await _end_stage(env)
 
     body = _payload(
         await env.invoke(

@@ -4,6 +4,7 @@ import json
 
 import pytest
 from dispatch_helpers import call, script_calls
+from test_dispatch_researcher import _end_stage
 from vocab_support import TEST_CATALOG
 
 from growbridge.archive import snapshot as snapshots
@@ -374,7 +375,7 @@ async def test_freeze_without_a_task_id_is_rejected_by_the_schema(env):
 async def test_freeze_of_an_own_stage_still_works_and_advances_the_round(env):
     task = env.task("researcher")
     await _start_own_stage(env)
-    env.workflow.store.update_round(env.round_id, state=RoundState.DATA_VERIFICATION)
+    await _end_stage(env)
 
     outcome = await env.invoke(
         "researcher", "freeze_dataset", task_id=task.id, stage_id="stage-1", round_id=env.round_id

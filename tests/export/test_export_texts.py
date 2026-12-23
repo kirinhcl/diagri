@@ -2,11 +2,13 @@
 
 import csv
 import io
+from pathlib import Path
 
 import pytest
 
 from growbridge.dataset.csvfmt import write_csv
 from growbridge.dataset.schema import TABLES, table
+from growbridge.export.readiness import StageLabel
 from growbridge.export.readme import (
     MISSING_KEYS,
     ProjectInfo,
@@ -14,6 +16,7 @@ from growbridge.export.readme import (
     missing_text,
     project_readme,
     round_readme,
+    stage_text,
 )
 from growbridge.export.report_md import report_markdown
 from growbridge.export.spreadsheet import spreadsheet_copy
@@ -25,13 +28,20 @@ def _measurements(*rows: dict) -> bytes:
     return write_csv(table("measurements.csv"), rows)
 
 
+def _copy(folder: Path, data: bytes) -> bytes:
+    source, target = folder / "table.csv", folder / "copy.csv"
+    source.write_bytes(data)
+    spreadsheet_copy("measurements.csv", source, target)
+    return target.read_bytes()
+
+
 def _row(**fields) -> dict:
     return {"time": 1_800_000_000.0, "record_id": "m1", "experiment_id": "e", "round": 1, **fields}
 
 
-def test_text_cells_neutralised_numbers_untouched():
+def test_text_cells_neutralised_numbers_untouched(tmp_path):
     data = _measurements(_row(plant_id="=1+1", batch="-b", value=-3.5, method="@x"))
-    out = spreadsheet_copy("measurements.csv", data)
+    out = _copy(tmp_path, data)
     assert out.startswith(BOM)
     (row,) = csv.DictReader(io.StringIO(out[len(BOM) :].decode("utf-8"), newline=""))
     assert row["plant_id"] == "'=1+1"
@@ -41,9 +51,9 @@ def test_text_cells_neutralised_numbers_untouched():
     assert row["round"] == "1"
 
 
-def test_spreadsheet_copy_keeps_row_count_and_header():
+def test_spreadsheet_copy_keeps_row_count_and_header(tmp_path):
     data = _measurements(_row(record_id="a", plant_id="p\n2"), _row(record_id="b", position="+t"))
-    out = spreadsheet_copy("measurements.csv", data)
+    out = _copy(tmp_path, data)
     rows = list(csv.reader(io.StringIO(out[len(BOM) :].decode("utf-8"), newline="")))
     original = list(csv.reader(io.StringIO(data.decode("utf-8"), newline="")))
     assert rows[0] == original[0]
@@ -101,13 +111,39 @@ def _round_info(**fields) -> RoundInfo:
         "project_name": "Lettuce",
         "round_name": "Round 1",
         "round_state": "delivered",
-        "snapshots": [(1, "snap_abc", 0.98)],
+        "snapshots": [("Stage 1", "snap_abc", 0.98)],
         "label": "exploratory",
         "files": [("report/report.md", "The report, for reading.")],
         "missing": ["No analysis run was recorded on this snapshot."],
         "cited_elsewhere": [("snap_old", "Round 0")],
     }
     return RoundInfo(**{**values, **fields})
+
+
+@pytest.mark.parametrize(
+    ("label", "en", "zh"),
+    [
+        (
+            StageLabel(1, "leaf\ngrowth", 2),
+            "Stage 1 · leaf growth (run sheet 2 of the round)",
+            "第 1 阶段 · leaf growth（本轮第 2 份运行单）",
+        ),
+        (
+            StageLabel(1, None, 1),
+            "Stage 1 (run sheet 1 of the round)",
+            "第 1 阶段（本轮第 1 份运行单）",
+        ),
+        (StageLabel(2, "flowering"), "Stage 2 · flowering", "第 2 阶段 · flowering"),
+        (
+            StageLabel(None, None, 3),
+            "Run sheet 3 of the round (stage not recorded)",
+            "本轮第 3 份运行单（阶段未记录）",
+        ),
+        (StageLabel(), "A stage that was not recorded", "未记录的阶段"),
+    ],
+)
+def test_a_stage_is_named_by_its_place_or_said_not_to_be_recorded(label, en, zh):
+    assert (stage_text(label, "en"), stage_text(label, "zh")) == (en, zh)
 
 
 @pytest.mark.parametrize("lang", ["en", "zh"])

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
+from pathlib import Path
 
 from pydantic import Field
 
@@ -37,6 +38,7 @@ from growbridge.compute import refusals as compute_refusals
 from growbridge.planning import manual_tasks
 from growbridge.planning.window import MEASUREMENT_GRACE_SECONDS
 from growbridge.ports import Denied
+from growbridge.research.holdout import refuse_holdout_rows
 from growbridge.workflow.states import RoundState
 
 ROLE = "researcher"
@@ -211,14 +213,18 @@ def _manual_summary(deps: Deps, stage) -> dict:
     return {"planned": len(items), "by_kind": counts, "judged": judged, "not_done_in_time": missed}
 
 
-def _inspect(deps: Deps, data: InspectInput) -> dict:
+async def _inspect(deps: Deps, data: InspectInput) -> dict:
     _, stage = _started_stage(deps, data.task_id, data.stage_id)
-    return stage_preview(deps, stage)
+    return await stage_preview(deps, stage)
 
 
-def stage_preview(deps: Deps, stage) -> dict:
-    """What a freeze of the started stage would hold now; the caller has checked the scope."""
-    (archive, experiment_id, *limits), keep = _window(deps, stage)
+async def stage_preview(deps: Deps, stage) -> dict:
+    """What a freeze of the started stage would hold now; the caller has checked the scope. The
+    samples are read in a thread; the few other records after it, on the event loop, so the
+    held-out outcomes are the ones registered by then."""
+    (archive, experiment_id, *limits), _ = _window(deps, stage)
+    samples = await snapshots.sample_summary_in_thread(archive, experiment_id, *limits)
+    _, keep = _window(deps, stage)
     summary = snapshots.preview(
         archive,
         experiment_id,
@@ -227,6 +233,7 @@ def stage_preview(deps: Deps, stage) -> dict:
         measurement_filter=keep,
         measurement_grace=MEASUREMENT_GRACE_SECONDS,
         catalog=deps.workflow.catalog,
+        samples=samples,
     )
     start, end = limits[0], limits[1]
     left_out = snapshots.outside_window(
@@ -256,17 +263,37 @@ def stage_preview(deps: Deps, stage) -> dict:
     }
 
 
-async def _freeze(deps: Deps, data: FreezeInput) -> dict:
+def _may_freeze(deps: Deps, data: FreezeInput) -> tuple:
+    """The task and its started stage, when the round given is still in data verification."""
     task, stage = _started_stage(deps, data.task_id, data.stage_id)
     if data.round_id is not None:
         require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
+    return task, stage
+
+
+async def _freeze(deps: Deps, data: FreezeInput) -> dict:
+    """The files are written in a thread. ``admit`` checks everything again right before the
+    snapshot is registered: a refusal then leaves no snapshot behind. Action records the archive
+    lacks are written first; what it still lacks does not stop the freeze, the manifest names it."""
+    _may_freeze(deps, data)
+    await deps.control.catch_up_archive()
+    task, stage = _may_freeze(deps, data)  # again: other coroutines ran meanwhile
     (archive, experiment_id, *limits), keep = _window(deps, stage)
-    shot = snapshots.freeze(
+
+    def admit(directory: Path) -> None:
+        now, _ = _may_freeze(deps, data)
+        rows = directory / "measurements.jsonl"
+        refuse_holdout_rows(deps.holdout, now.project_id, directory.name, rows)
+
+    shot = await snapshots.freeze_in_thread(
         archive,
         experiment_id,
         deps.clock,
         *limits,
         DEFAULT_MIN_COVERAGE,
+        admit=admit,
+        missing=lambda: deps.control.unarchived_actions(experiment_id),
+        compared=deps.control.actions_compared,
         measurement_filter=keep,
         schedule=_schedule(stage),
         measurement_grace=MEASUREMENT_GRACE_SECONDS,
@@ -287,6 +314,10 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
         "gap_count": len(shot.gaps),
         "verified": verified,
     }
+    if verified and (lacking := snapshots.actions_not_archived(archive, shot.id)):
+        body["actions_not_archived"] = len(lacking)
+    if verified and not snapshots.actions_compared(archive, shot.id):
+        body["actions_not_fully_compared"] = True
     if data.round_id is not None:
         body["round_state"] = _advance(deps, data.round_id, shot.id, whole)
     return body

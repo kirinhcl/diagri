@@ -51,6 +51,10 @@ def names(item: dict) -> dict:
     return {key: item[key] for key in STAGE_NAME_KEYS}
 
 
+def place(index: int | None, phase: str | None, sheet: int, attempt: int | None = 1) -> dict:
+    return {"stage_index": index, "phase": phase, "sheet_number": sheet, "attempt": attempt}
+
+
 def task(ident: str, project_id: str) -> ResearchTask:
     return ResearchTask(
         id=ident,
@@ -72,9 +76,10 @@ def test_round_read_names_its_round_and_stages(bench, operator):
 
     assert body["round_number"] == 1 and body["project_name"] == PROJECT
     assert body["stages"] == [
-        {"stage_id": "stage-1", "state": "pending_review", "stage_index": 1, "phase": "vegetative"},
-        {"stage_id": "stage-2", "state": "pending_review", "stage_index": 2, "phase": "flowering"},
+        {"stage_id": "stage-1", "state": "pending_review", **place(1, "vegetative", sheet=1)},
+        {"stage_id": "stage-2", "state": "pending_review", **place(2, "flowering", sheet=2)},
     ]
+    assert body["after_choice"] is None  # the round waits for no choice
     later = operator.get(f"/wb/rounds/{second}").json()
     assert (later["round_number"], later["project_name"], later["stages"]) == (2, PROJECT, [])
 
@@ -89,8 +94,7 @@ def test_stage_read_names_index_and_phase(bench, operator):
     assert names(body) == {
         "project_name": PROJECT,
         "round_number": 1,
-        "stage_index": 2,
-        "phase": "flowering",
+        **place(2, "flowering", sheet=2),
     }
 
 
@@ -103,16 +107,45 @@ def test_model_tokens_get_no_names_on_the_stage_read(bench):
     assert not set(STAGE_NAME_KEYS) & set(body)  # as before: no round, so no round number
 
 
-def test_phase_is_none_beyond_the_protocol_stages(bench, operator):
-    first, _ = seed(bench, phases=("vegetative",))
+def redone(bench) -> None:
+    """The first stage is stopped and filed again, and the redone one runs."""
     bench.pending("stage-1")
+    store = bench.workflow.store  # a stopped stage gives its place in the round back
+    store.update_stage(store.stage("stage-1"), state=StageState.STOPPED)
     bench.pending("stage-2")
+    store.update_stage(store.stage("stage-2"), state=StageState.RUNNING, started_at=0.0)
+
+
+@pytest.mark.parametrize("phases", [PHASES, ("vegetative",)])
+def test_a_redone_stage_has_the_same_name_everywhere(bench, operator, phases):
+    first, _ = seed(bench, phases=phases)
+    redone(bench)
+    store = bench.workflow.store
 
     stages = operator.get(f"/wb/rounds/{first}").json()["stages"]
     stage = operator.get("/wb/stages/stage-2").json()
+    environment = operator.get("/wb/environment").json()["stage"]
+    store.update_stage(store.stage("stage-2"), state=StageState.PAUSED)
+    items = {item["id"]: item for item in operator.get("/wb/inbox").json()["items"]}
 
-    assert [(row["stage_index"], row["phase"]) for row in stages] == [(1, "vegetative"), (2, None)]
-    assert (stage["stage_index"], stage["phase"]) == (2, None)
+    again = place(1, "vegetative", sheet=2, attempt=2)
+    assert {key: stages[0][key] for key in again} == place(1, "vegetative", sheet=1)
+    for answer in (stages[1], stage, environment, items["stage-2"]):
+        assert {key: answer[key] for key in again} == again
+
+
+def test_a_stage_whose_place_is_not_recorded_gets_no_name(bench, operator):
+    first, _ = seed(bench)
+    bench.pending("stage-1")
+    bench.pending("stage-2")
+    db = bench.workflow.store.db
+    db.execute("UPDATE wf_stages SET protocol_stage = NULL WHERE stage_id = 'stage-1'")
+
+    unknown, after = operator.get(f"/wb/rounds/{first}").json()["stages"]
+
+    assert {key: unknown[key] for key in place(1, "", 1)} == place(None, None, 1, attempt=None)
+    # the unknown one may have been for the same stage: which attempt this is cannot be said
+    assert {key: after[key] for key in place(1, "", 1)} == place(2, "flowering", 2, attempt=None)
 
 
 def test_phase_is_none_when_the_rounds_protocol_is_gone(bench, operator):
@@ -168,14 +201,12 @@ def test_inbox_items_carry_names(bench, operator):
     assert names(items["stage-1"]) == {
         "project_name": PROJECT,
         "round_number": 1,
-        "stage_index": 1,
-        "phase": "vegetative",
+        **place(1, "vegetative", sheet=1),
     }
     assert names(items[second]) == {
         "project_name": PROJECT,
         "round_number": 2,
-        "stage_index": None,
-        "phase": None,
+        **dict.fromkeys(("stage_index", "phase", "sheet_number", "attempt")),
     }
     assert items["task-1"]["project_name"] == PROJECT
     assert items["task-2"]["project_name"] is None
@@ -196,8 +227,7 @@ def test_environment_stage_carries_names(bench, operator):
     assert names(stage) == {
         "project_name": PROJECT,
         "round_number": 1,
-        "stage_index": 1,
-        "phase": "vegetative",
+        **place(1, "vegetative", sheet=1),
     }
 
 

@@ -13,6 +13,7 @@ import pytest
 import growbridge
 from growbridge import codes, runtime_auto
 from growbridge.codes import CODES, Code, checked
+from growbridge.control.action_archive import CLOSED_UNFINISHED
 
 REPO = Path(__file__).resolve().parents[2]
 # The registry is checked as this checkout ships it, not another install of growbridge.
@@ -159,7 +160,7 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
     # runtime_auto picks a pause notice's code by whether a local switch blocks the resume
     assert {runtime_auto.PENDING, runtime_auto.BLOCKED} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 43
+    assert len(CODES["alert"]) == 46
 
 
 def literal_text(node: ast.expr | None) -> str | None:
@@ -245,7 +246,7 @@ def test_every_receipt_and_task_end_code_is_registered() -> None:
     manual_receipt, manual_end = emitted_codes(src / "workbench")
     _, edge_end = emitted_codes(src / "edge_pump_off.py")  # the edge's correction of a record
     _, planned_end = emitted_codes(src / "irrigation_run.py")  # a planned run's record
-    receipt |= manual_receipt
+    receipt |= manual_receipt | CLOSED_UNFINISHED  # these are constants, not literals
     task_end |= manual_end | edge_end | planned_end | COMPUTED_TASK_END
     assert receipt <= set(CODES["receipt"]), receipt - set(CODES["receipt"])
     assert task_end <= set(CODES["task_end"]), task_end - set(CODES["task_end"])

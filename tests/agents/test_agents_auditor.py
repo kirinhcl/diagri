@@ -242,9 +242,9 @@ async def test_the_researcher_inspect_still_returns_the_same_preview(env):
     task = env.task("researcher", "ev-res")
     stage = env.workflow.stage("stage-1")
     with bind_task(task.id):
-        viewed = _inspect(env.audit_deps, InspectInput(task_id=task.id, stage_id="stage-1"))
+        viewed = await _inspect(env.audit_deps, InspectInput(task_id=task.id, stage_id="stage-1"))
 
-    assert viewed == stage_preview(env.audit_deps, stage)
+    assert viewed == await stage_preview(env.audit_deps, stage)
 
 
 async def test_get_stage_records_matches_alerts_by_scope_not_prefix(env):

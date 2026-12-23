@@ -30,11 +30,17 @@ from growbridge.archive.models import (
     below_minimum,  # noqa: F401  # kept importable from here; its users moved to service_checks
 )
 from growbridge.control import refusals, rights
+from growbridge.control.action_archive import (
+    LOST_RECEIPT,
+    VOID_RECOVERY_CHANGED,
+    VOID_RESTART,
+    ActionArchive,
+)
+from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
 from growbridge.control.ledger import (
     FLAG_INTERLOCK,
     FLAG_TRANSPORT_STOPPED,
-    META_LAST_IRRIGATION,
     META_RECOVERY,
     Ledger,
     pump_off_clearance,
@@ -42,6 +48,7 @@ from growbridge.control.ledger import (
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
 from growbridge.control.pump_run import PumpRun, release, void_update
+from growbridge.control.sending import ActionSending
 from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
@@ -65,7 +72,7 @@ log = logging.getLogger(__name__)
 PUMP_OFF_TRIES = 2
 
 
-class ControlService(RequestChecks):
+class ControlService(RequestChecks, ActionSending):
     def __init__(
         self,
         bridge: Bridge,
@@ -78,8 +85,9 @@ class ControlService(RequestChecks):
         self.db = db
         self.clock = clock
         self.host_id = host_id
-        self.sink = sink
         self.ledger = Ledger(db)
+        self.action_archive = ActionArchive(self.ledger, sink, clock)
+        self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
         self.gate = PriorityGate()
         self.guard = PumpGuard(bridge, self.ledger, clock)  # the edge's pump-off (design 6.3)
@@ -140,7 +148,7 @@ class ControlService(RequestChecks):
             number = self.ledger.recovery() + 1
             self.ledger.set_meta(META_RECOVERY, str(number))
             self.ledger.revoke_all(now)
-            voided = self._void_queued("recovery number changed", code="void_recovery_changed")
+            voided = self._void_queued("recovery number changed", code=VOID_RECOVERY_CHANGED)
             self.ledger.set_flag(FLAG_TRANSPORT_STOPPED, False)
             self.ledger.event("recovery_bump", {"number": number, "reason": reason}, now)
         self._publish(voided)
@@ -287,6 +295,7 @@ class ControlService(RequestChecks):
     async def startup(self) -> None:
         self.ready = False  # ordinary writes stay blocked until everything below is done
         self._stopping = False  # a new start: pump runs may start again once it is done
+        self.cooldown.recall()  # from here on a clock step no longer changes the wait
         now = self.clock.now()
         with self.db.transaction():
             self.ledger.revoke_all(now)
@@ -306,11 +315,11 @@ class ControlService(RequestChecks):
         note = "process stopped before the receipt was stored; not replayed"
         changed = []
         for record in self.ledger.actions_in(ActionState.MAYBE_SENT):
-            update = {"state": ActionState.UNKNOWN, "error": note, "error_code": "lost_receipt"}
+            update = {"state": ActionState.UNKNOWN, "error": note, "error_code": LOST_RECEIPT}
             changed.append(record.model_copy(update=update))
             self.ledger.update_action(changed[-1])
         changed.extend(
-            self._void_queued("process stopped before the action was sent", code="void_restart")
+            self._void_queued("process stopped before the action was sent", code=VOID_RESTART)
         )
         return changed
 
@@ -546,27 +555,6 @@ class ControlService(RequestChecks):
             await next(iter(self._runs.values())).over.wait()
             await asyncio.sleep(0)  # a run left in _runs after its over never blocks the loop
 
-    async def _send(self, record: ActionRecord) -> ActionRecord:
-        update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
-        sent = self._save(record.model_copy(update=update))
-        return self._settle(sent, await self._write(sent.channel, sent.planned_level, sent.outlet))
-
-    async def _write(self, channel: Channel, level: int, outlet: int | None = None) -> Outcome:
-        if outlet is not None:  # a power outlet switched by hand
-            return await guarded(self.device.write_outlet(channel, outlet, level == 1))
-        return await guarded(self.device.write(channel, level))
-
-    def _settle(self, record: ActionRecord, outcome: Outcome) -> ActionRecord:
-        update: dict[str, Any] = {
-            "state": outcome.state,
-            "error": outcome.error,
-            "error_code": outcome.error_code,
-            "error_params": dict(outcome.error_params),
-        }
-        if outcome.state is ActionState.CONFIRMED:
-            update.update(confirmed_at=self.clock.now(), confirmed_level=record.planned_level)
-        return self._save(record.model_copy(update=update))
-
     # --- pump (7.6, 7.8) ----------------------------------------------------------------------
 
     def _end_cycle(
@@ -647,7 +635,7 @@ class ControlService(RequestChecks):
                     return self._void_ended(record, run)
                 self._recheck(record, request, starts_pump=True, planned=planned)
                 now = self.clock.now()
-                self.ledger.set_meta(META_LAST_IRRIGATION, str(now))
+                self.cooldown.start(now)
                 cycle = self._cycle = run.ended
                 self._cycle_ended = None
                 update = {"state": ActionState.MAYBE_SENT, "sent_at": now}
@@ -790,10 +778,13 @@ class ControlService(RequestChecks):
         return record
 
     def _publish(self, records: list[ActionRecord]) -> None:
-        if self.sink is None:
-            return
-        for record in records:
-            try:
-                self.sink.append_action(record)
-            except Exception:
-                log.exception("record sink rejected action %s", record.request_id)
+        self.action_archive.publish(records)
+
+    async def catch_up_archive(self) -> None:
+        await self.action_archive.catch_up()
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        return self.action_archive.unarchived(experiment_id)
+
+    def actions_compared(self) -> bool:
+        return self.action_archive.checked

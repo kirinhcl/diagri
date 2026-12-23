@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
+import { ApiError } from "../../src/growbridge/web/workbench/api.js";
 import { actionsView, activityLog, differenceLines, logItem, manualGroup, manualHeading, outcomeLines, plainActionLines } from "../../src/growbridge/web/workbench/pages/stage-actions.js";
 import { statusView } from "../../src/growbridge/web/workbench/pages/stage.js";
 import { installFakeDom, FIXTURES, testCtx } from "./support/render-page.mjs";
@@ -406,15 +407,32 @@ test("the manual form asks first, and a channel must be chosen", async () => {
   assert.doesNotMatch(visibleText(form), /已完成|失败|错误/);
 });
 
+// The stage's controls with the pump-off as its own group: what it sent, logged and announced.
+function pumpOffEnv() {
+  const { env, sent } = manualEnv();
+  const seen = { env, sent, logged: [], notices: [], changed: 0 };
+  env.ctx.notify = (message) => seen.notices.push(message);
+  env.onChanged = async () => { seen.changed += 1; };
+  env.log = {
+    follow: (heading, lines) => {
+      const entry = [heading, lines.map(visibleText).join(" ")];
+      seen.logged.push(entry);
+      return (after) => { entry[1] = after.map(visibleText).join(" "); };
+    },
+  };
+  const isOff = (b) => visibleText(b) === "关闭水泵";
+  seen.buttons = buttonsOf(actionsView({ ...env, stage: { ...stage, state: "manual" } })).filter(isOff);
+  seen.inManualGroup = buttonsOf(manualGroup(env)).filter(isOff);
+  return seen;
+}
+
 test("the pump is switched off by its own button, after a confirmation", async () => {
-  const { env, sent, tracked } = manualEnv();
-  const notices = [];
-  let changed = 0;
-  env.ctx.notify = (message) => notices.push(message);
-  env.onChanged = async () => { changed += 1; };
-  const group = manualGroup(env);
-  const button = buttonsOf(group).find((b) => visibleText(b) === "关闭水泵");
-  assert.ok(button, "a switch-off button");
+  const seen = pumpOffEnv();
+  const { env, sent, logged, notices } = seen;
+  env.ctx.api = { post: async (path, body) => (sent.push([path, body]), { request_id: body.request_id, state: "confirmed" }) };
+  assert.equal(seen.buttons.length, 1, "one switch-off button");
+  assert.equal(seen.inManualGroup.length, 0, "in a group of its own");
+  const [button] = seen.buttons;
   button.dispatchEvent(new Event("click"));
   await settle();
   assert.match(visibleText(openDialogs()[0]), /关闭水泵/);
@@ -428,13 +446,32 @@ test("the pump is switched off by its own button, after a confirmation", async (
   await settle();
   await settle();
   assert.equal(sent.length, 1);
-  assert.equal(sent[0][0], "/manual/pump");
+  assert.equal(sent[0][0], "/pump/off");
   const { request_id: requestId, ...rest } = sent[0][1];
   assert.match(requestId, /^wb-/);
-  assert.deepEqual(rest, { stage_id: stage.stage_id, level: 0, note: "" });
-  assert.equal(tracked.length, 1);
+  assert.deepEqual(rest, {}, "the request id alone");
+  assert.deepEqual(logged, [["水泵调到 关", "回读显示水泵已关。"]]);
   assert.equal(notices.length, 0, "no generic done notice");
-  assert.equal(changed, 1, "one refresh");
+  assert.equal(seen.changed, 1, "one refresh");
+});
+
+test("a pump-off that fails is said in the log, never passed over", async () => {
+  const cases = [
+    [new ApiError(403, "not_connected", "no link", [], { reason: "no_live_link", params: { device_id: "x" } }), /没有发出关泵。/],
+    [new ApiError(0, "network", "offline"), /没有收到结果，不知道水泵是否已关。/],
+  ];
+  for (const [error, expected] of cases) {
+    const seen = pumpOffEnv();
+    seen.env.ctx.api = { post: async () => { throw error; } };
+    answerNextDialog(true);
+    seen.buttons[0].dispatchEvent(new Event("click"));
+    await settle();
+    await settle();
+    assert.equal(seen.logged.length, 1);
+    assert.match(seen.logged[0][1], expected);
+    assert.equal(seen.changed, 1);
+    assert.equal(seen.buttons[0].disabled, false, "it can be pressed again");
+  }
 });
 
 test("irrigation seconds are capped at the configured pump limit and asked first, like a task row", async () => {

@@ -278,9 +278,9 @@ async def test_pump_unconfirmed_carries_the_device(world):
 
 
 async def test_device_busy_carries_the_stage_the_device_and_the_other_stage(world):
-    await world.approved("stage-1")
+    await world.running("stage-1")
+    world.round_id = world.svc.create_round(world.project_id, "protocol-1", world.op)
     await world.approved("stage-2")
-    await world.svc.start_stage("stage-1", world.op)
     exc = await refused(world.svc.start_stage("stage-2", world.op), "state")
     assert exc.reason == "device_busy"
     assert exc.params == {
@@ -329,6 +329,15 @@ async def test_no_choice_pending_carries_the_round(world):
     await world.design()
     exc = await refused(world.svc.choose_after_stop(world.round_id, "redo", world.op), "state")
     assert exc.reason == "no_choice_pending" and exc.params == {"round_id": world.round_id}
+
+
+async def test_round_choice_stage_changed_carries_the_stage_waiting_now(world):
+    await world.running()
+    await world.svc.stop_stage("stage-1", world.op)
+    late = world.svc.choose_after_stop(world.round_id, "redo", world.op, "stage-other")
+    exc = await refused(late, "state")
+    assert exc.reason == "round_choice_stage_changed"
+    assert exc.params == {"round_id": world.round_id, "stage_id": "stage-1"}
 
 
 async def test_no_next_stage_carries_the_round(world):

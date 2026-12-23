@@ -349,6 +349,8 @@ async def test_a_run_sheet_reusing_another_projects_experiment_id_is_refused(wor
 
 async def test_an_experiment_id_may_be_reused_inside_one_project(env):
     env.workflow.submit_run_sheet(env.round_id, env.sheet("stage-1"), env.operator)
+    await env.workflow.stop_stage("stage-1", env.operator)  # one stage: the second is its redo
+    await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
     again = env.sheet("stage-2", experiment_id="experiment-stage-1")
 
     env.workflow.submit_run_sheet(env.round_id, again, env.operator)

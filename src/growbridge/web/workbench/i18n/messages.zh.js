@@ -54,6 +54,18 @@ export default {
   "msg.alert.source_rewound":
     "旧的采样表现在只到第 {top_rowid} 行，比存档记录的第 {cursor} 行还靠前，新的行无法和旧的区分。",
   "msg.alert.source_rewound.action": "请先停下，让管理员检查旧数据，再开始新的运行。",
+  "msg.alert.samples_waiting":
+    "存档数据库被别的程序占用，新的采样数据已超过 1 分钟没能写进存档。数据没有丢，恢复后会自动补上。",
+  "msg.alert.samples_waiting.action":
+    "如果有人在用其他软件打开服务器上的存档文件，请先关掉。补齐后告警自动关闭；一直不关就通知管理员。",
+  "msg.alert.action_archive_waiting":
+    "有 {count} 条设备动作记录没能及时写进存档。设备控制不受影响，系统会自动补写。",
+  "msg.alert.action_archive_waiting.action":
+    "补齐后告警自动关闭。如果一直不关，请检查服务器的磁盘空间，并通知管理员。",
+  "msg.alert.action_archive_refused":
+    "存档拒收了 {count} 条设备动作记录。设备控制不受影响，但研究数据里缺这几条。",
+  "msg.alert.action_archive_refused.action":
+    "请把技术详情发给管理员。修好并重启服务后会自动补写。",
   "msg.alert.intervention_mirror": "有一次人工干预没能复制到存档。",
   "msg.alert.intervention_mirror.action":
     "请告诉管理员；如果服务器日志显示这次干预丢失了，请重新录入。",
