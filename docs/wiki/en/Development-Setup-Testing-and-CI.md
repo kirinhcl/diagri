@@ -52,6 +52,8 @@ To add an extra, list it next to `dev`:
 
 ## Run the checks CI runs
 
+CI runs on every pull request and on every push to `main`; a branch without a pull request is not tested. A new commit on a pull request cancels the run of the commit before it; runs on `main` are never cancelled this way.
+
 CI runs these steps in this order. Run them the same way before you push. CI calls the tools without the `.venv/bin/` prefix.
 
 | Step | Command | What it checks |
