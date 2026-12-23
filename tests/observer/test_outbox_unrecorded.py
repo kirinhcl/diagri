@@ -2,8 +2,8 @@
 at every delivery, and its outcome is recorded once the database can be written again."""
 
 import asyncio
+import logging
 import sqlite3
-import time
 from contextlib import contextmanager
 
 import pytest
@@ -103,24 +103,30 @@ async def test_an_accepted_notification_is_sent_once_while_the_disk_is_full(db, 
     assert deliveries(db) == [("e1", "accepted", sent_at)]
 
 
-async def test_a_locked_database_waits_once_per_delivery_at_most(db, outbox, short_wait):
+async def test_no_write_waits_for_the_lock_after_one_has_failed(
+    db, outbox, short_wait, monkeypatch
+):
     channel = FakeChannel("accepted")
     for number in range(5):
         outbox.queue_notification(f"e{number}", "telegram", f"text {number}")
+    waits, begin = [], db._begin
+
+    def recorded_begin(wait):
+        waits.append(wait)
+        begin(wait)
+
+    monkeypatch.setattr(db, "_begin", recorded_begin)
 
     with locked(db):
-        started = time.monotonic()
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             await outbox.deliver({"telegram": channel})
-        first = time.monotonic() - started
-        started = time.monotonic()
+        first, waits[:] = list(waits), []
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             await outbox.deliver({"telegram": channel})
-        second = time.monotonic() - started
 
     assert channel.sent == [f"text {number}" for number in range(5)]  # all of them, once
-    assert first < 0.6  # one wait of 0.2 s, not five
-    assert second < 0.2  # what is safe in memory never holds up the event loop
+    assert first == [True, False, False, False, False]
+    assert waits == [False] * 5  # what is safe in memory never holds up the event loop
 
     await outbox.deliver({"telegram": channel})
     assert [event for event, _, _ in deliveries(db)] == [f"e{number}" for number in range(5)]
@@ -225,6 +231,36 @@ async def test_an_outcome_that_cannot_be_stored_does_not_hold_up_the_others(db, 
     assert (broken.sent, fine.sent) == (["first"], ["second"])
 
 
+async def test_a_later_different_error_is_logged_without_the_text(db, outbox, caplog):
+    broken = FakeChannel(None)  # an outcome the table refuses
+    filling = FakeChannel("accepted", on_send=lambda: fill(db))
+    outbox.queue_notification("e1", "email", "secret one")
+    outbox.queue_notification("e2", "telegram", "secret two")
+
+    with caplog.at_level(logging.WARNING, logger="growbridge.observer.outbox"):
+        with pytest.raises(sqlite3.IntegrityError):
+            await outbox.deliver({"email": broken, "telegram": filling})
+        [message] = caplog.messages
+        assert "e2" in message and "telegram" in message and "OperationalError" in message
+
+        caplog.clear()
+        with pytest.raises(sqlite3.Error):  # the same for the outcomes kept in memory
+            await outbox.deliver({"email": broken, "telegram": filling})
+        assert len(caplog.messages) == 1
+    assert "secret" not in caplog.text
+
+
+async def test_a_later_error_of_the_same_kind_is_not_logged(db, outbox, caplog):
+    for number in range(3):
+        outbox.queue_notification(f"e{number}", "telegram", f"text {number}")
+    fill(db)
+
+    with caplog.at_level(logging.WARNING, logger="growbridge.observer.outbox"):
+        await fails(outbox, {"telegram": FakeChannel("accepted")})
+
+    assert caplog.messages == []  # the error that is raised names the cause
+
+
 async def test_a_cancel_during_a_later_send_keeps_the_unrecorded_outcome(db, outbox):
     waiting = asyncio.Event()
 
@@ -239,8 +275,10 @@ async def test_a_cancel_during_a_later_send_keeps_the_unrecorded_outcome(db, out
     fill(db)
 
     job = asyncio.create_task(outbox.deliver({"telegram": telegram, "email": SilentChannel()}))
-    async with asyncio.timeout(5):
-        await waiting.wait()
+    reached = asyncio.create_task(waiting.wait())
+    await asyncio.wait([job, reached], return_when=asyncio.FIRST_COMPLETED)
+    reached.cancel()
+    assert waiting.is_set()  # the first failure did not end the delivery
     job.cancel()
     with pytest.raises(asyncio.CancelledError):
         await job

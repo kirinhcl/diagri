@@ -61,6 +61,27 @@ class _Sent:
     next_at: float
 
 
+def _error_kind(error: sqlite3.Error) -> tuple[type[sqlite3.Error], int | None]:
+    return type(error), getattr(error, "sqlite_errorcode", None)
+
+
+def _first_failure(
+    first: sqlite3.Error | None, error: sqlite3.Error | None, event_id: str, channel: str
+) -> sqlite3.Error | None:
+    """The error a delivery raises: its first. A later one of another kind is only logged, by its
+    type, never the text."""
+    if first is None or error is None:
+        return first or error
+    if _error_kind(error) != _error_kind(first):
+        log.warning(
+            "the delivery of notification %s on channel %s could not be recorded either: %s",
+            event_id,
+            channel,
+            type(error).__name__,
+        )
+    return first
+
+
 class Outbox:
     def __init__(
         self,
@@ -196,11 +217,11 @@ class Outbox:
         """
         accepted = 0
         failure: sqlite3.Error | None = None
-        # The event loop waits with a write for another connection's lock, so at most one write of
-        # a delivery waits: none that is kept from an earlier one, none after a failure.
+        # The event loop waits with a write for another connection's lock: no write of an outcome
+        # kept from an earlier delivery waits, and after one write has failed, no later one waits.
         for event_id, name in tuple(self._unrecorded):
             error = self._record(event_id, name, wait=False)
-            failure = failure or error
+            failure = _first_failure(failure, error, event_id, name)
         for event_id, name, text, attempts in self._due(channels):
             if self._text(event_id, name) != text:
                 continue  # replaced by a worse message during an earlier send: next time
@@ -215,7 +236,7 @@ class Outbox:
             self._keep(event_id, name, text, attempts, outcome)
             accepted += outcome == "accepted"
             error = self._record(event_id, name, wait=failure is None)
-            failure = failure or error
+            failure = _first_failure(failure, error, event_id, name)
         if failure is not None:
             raise failure
         return accepted
