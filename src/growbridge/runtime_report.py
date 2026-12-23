@@ -20,6 +20,7 @@ from growbridge.observer.metrics import DailyMetrics, compute_daily_metrics, day
 from growbridge.observer.report import (
     ReportContext,
     frozen_lines,
+    protection_lines,
     render_daily_report,
     reports_due,
 )
@@ -75,11 +76,8 @@ async def report_text(runtime: Any, stage: StageRuntime, day: date) -> str:
     metrics, gaps = await in_thread(
         lambda stop: _read_samples(runtime.archive, stage, day, zone, windows, stop)
     )
-    protective = tuple(
-        f"{a.trigger}: {a.channel.value} -> {a.planned_level}"
-        for a in runtime.archive.actions_between(stage.experiment_id, start, end)
-        if a.trigger.startswith("protect:")
-    )
+    # every state of a request keeps its created_at: a write is on the day it was requested
+    protective = protection_lines(runtime.archive.actions_between(stage.experiment_id, start, end))
     interventions = tuple(
         f"{item['kind']} ({item['operator'] or 'system'}) at "
         f"{datetime.fromtimestamp(item['at'], ZoneInfo(zone)):%H:%M}"
