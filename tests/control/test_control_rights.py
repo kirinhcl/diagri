@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
-from growbridge.archive.models import ActionState, Channel, RightKind, RuleAction
-from growbridge.control.rights import persons_pump_off
+from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind, RuleAction
+from growbridge.control.rights import persons_pump_off, persons_pump_off_record
 from growbridge.ports import ActionRequest, Denied, RightScope
 
 DEVICE = "SIMULATED"
@@ -25,6 +25,33 @@ def test_only_a_persons_pump_level_0_without_an_outlet_is_a_persons_pump_off(
     }
 
     assert persons_pump_off(kind, request) is expected
+
+
+@pytest.mark.parametrize("operator", [None, "", "alice"])
+@pytest.mark.parametrize("number", [0, 3])
+@pytest.mark.parametrize("outlet", [None, 4])
+@pytest.mark.parametrize("level", [0, 1])
+@pytest.mark.parametrize("channel", [Channel.PUMP, Channel.LIGHT])
+@pytest.mark.parametrize("kind", list(RightKind))
+def test_which_records_are_a_persons_pump_off(kind, channel, level, outlet, number, operator):
+    """A manual or hand right's, or one without a right (0) that names its operator; the
+    interlock's and the watchdog's own name none."""
+    record = ActionRecord(
+        request_id="r",
+        state=ActionState.MAYBE_SENT,
+        channel=channel,
+        planned_level=level,
+        right_number=number,
+        right_kind=kind,
+        trigger="t",
+        created_at=0.0,
+        operator=operator,
+        outlet=outlet,
+    )
+    off = (channel, level, outlet) == (Channel.PUMP, 0, None)
+    person = kind in (RightKind.MANUAL, RightKind.HAND) or (number == 0 and operator == "alice")
+
+    assert persons_pump_off_record(record) is (off and person)
 
 
 def scope(**fields):

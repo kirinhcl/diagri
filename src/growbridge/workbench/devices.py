@@ -2,7 +2,8 @@
 greenhouse sets its light, exhaust and fan, switches its power outlets and runs its pump by hand.
 
 Every write goes through ``HandControl``: under the caller's hand session, or the stage the
-caller took over. ``operator`` refuses model tokens, so a model never reaches these routes."""
+caller took over. Only the pump-off needs neither (``OperatorPumpOff``).
+``operator`` refuses model tokens, so a model never reaches these routes."""
 
 import asyncio
 from collections.abc import Awaitable
@@ -23,6 +24,7 @@ from growbridge.workflow import device_test_denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.hand_control import HandControl, WriteContext
 from growbridge.workflow.locks import GreenhouseLocks
+from growbridge.workflow.operator_pump_off import OperatorPumpOff
 
 NOTE_MAX = 200
 PUMP_SECONDS_MAX = 60  # the body's bound; the control refuses a run above max_pump_seconds
@@ -63,6 +65,7 @@ class DeviceParts(NamedTuple):
     hand: HandControl
     control: ControlPort
     settings: Settings
+    pump_off: OperatorPumpOff  # needs neither a hand session nor a takeover
 
 
 def checked_level(channel: Channel, level: int) -> None:
@@ -217,7 +220,7 @@ def add_device_routes(
 
     @router.post("/greenhouses/{greenhouse_id}/devices/pump/off")
     async def pump_off(greenhouse_id: PathId, body: PumpOffIn, actor: Operator):
-        return await written(hand.pump_off(greenhouse_id, body.request_id, actor))
+        return await written(parts.pump_off.press_in(greenhouse_id, body.request_id, actor))
 
     @router.post("/greenhouses/{greenhouse_id}/devices/pump")
     async def run(greenhouse_id: PathId, body: PumpIn, actor: OnSite):

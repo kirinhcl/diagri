@@ -12,17 +12,17 @@ test("approval goes ahead only for the run sheet digest the operator reviewed", 
 });
 
 test("each stage state offers the actions of the plan's table", () => {
-  assert.deepEqual(availableActions("pending_review", "lan"), ["approve", "start", "draft"]);
-  assert.deepEqual(availableActions("running", "lan"), ["pause", "stop", "takeover"]);
-  assert.deepEqual(availableActions("paused", "lan"), ["resume", "stop", "takeover"]);
-  assert.deepEqual(availableActions("manual", "lan"), ["manual", "irrigation", "handback", "stop"]);
-  assert.deepEqual(availableActions("recovery_check", "lan"), ["onsite_check"]);
+  assert.deepEqual(availableActions("pending_review", "lan"), ["approve", "start", "draft", "pump_off"]);
+  assert.deepEqual(availableActions("running", "lan"), ["pause", "stop", "takeover", "pump_off"]);
+  assert.deepEqual(availableActions("paused", "lan"), ["resume", "stop", "takeover", "pump_off"]);
+  assert.deepEqual(availableActions("manual", "lan"), ["manual", "irrigation", "handback", "stop", "pump_off"]);
+  assert.deepEqual(availableActions("recovery_check", "lan"), ["onsite_check", "pump_off"]);
 });
 
 test("irrigation is offered on the on-site entry only", () => {
-  assert.deepEqual(availableActions("manual", "overlay"), ["manual", "handback", "stop"]);
-  assert.deepEqual(availableActions("manual", null), ["manual", "handback", "stop"]);
-  assert.deepEqual(availableActions("manual", undefined), ["manual", "handback", "stop"]);
+  assert.deepEqual(availableActions("manual", "overlay"), ["manual", "handback", "stop", "pump_off"]);
+  assert.deepEqual(availableActions("manual", null), ["manual", "handback", "stop", "pump_off"]);
+  assert.deepEqual(availableActions("manual", undefined), ["manual", "handback", "stop", "pump_off"]);
 });
 
 test("the remote entry changes nothing but irrigation", () => {
@@ -31,9 +31,9 @@ test("the remote entry changes nothing but irrigation", () => {
   }
 });
 
-test("finished and unknown states offer nothing", () => {
+test("finished and unknown states offer the pump-off alone", () => {
   for (const state of ["ended", "stopped", "no_such_state", "", null, undefined, "__proto__", "constructor"]) {
-    assert.deepEqual(availableActions(state, "lan"), [], String(state));
+    assert.deepEqual(availableActions(state, "lan"), ["pump_off"], String(state));
   }
 });
 
@@ -49,7 +49,7 @@ test("the returned lists are fresh copies", () => {
   const first = availableActions("running", "lan");
   first.push("irrigation");
   first.length = 0;
-  assert.deepEqual(availableActions("running", "lan"), ["pause", "stop", "takeover"]);
+  assert.deepEqual(availableActions("running", "lan"), ["pause", "stop", "takeover", "pump_off"]);
   const held = heldByEntry("manual", "overlay");
   held.pop();
   assert.deepEqual(heldByEntry("manual", "overlay"), ["irrigation"]);

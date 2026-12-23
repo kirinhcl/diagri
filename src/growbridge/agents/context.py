@@ -22,7 +22,7 @@ from growbridge.planning.treatment import allocated
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.listing import project_detail
 from growbridge.workflow.naming import protocol_name
-from growbridge.workflow.states import STAGE_TERMINAL, RoundState
+from growbridge.workflow.states import STAGE_TERMINAL, RoundState, StageState
 from growbridge.workflow.tasks import TaskBoard
 
 MAX_ROUNDS = 3
@@ -62,23 +62,29 @@ def _own_experiment(store: Any, round_id: str, stages: Any) -> str:
     return next(c for c in candidates if set(store.round_ids_of_experiment(c)) <= {round_id})
 
 
-def _has_stage_left(store: Any, round_id: str, stages: Any) -> bool:
-    """Whether the round takes a run sheet for a new stage: the count the workflow makes when one
-    is submitted (``_check_stage_places``), so that no stage is offered only to be refused."""
+def _takes_new_stage(store: Any, round_id: str, stages: Any) -> bool:
+    """Whether the round takes a run sheet for a new stage: it accepts run sheets (not while it
+    waits for the choice after a stop) and has a stage left, as the workflow decides when one is
+    submitted (``submit_run_sheet``, ``_check_stage_places``)."""
     rnd = store.round(round_id)
+    if rnd.state not in DRAFTING or rnd.awaiting_choice:
+        return False
     waiting = sum(stage.state not in STAGE_TERMINAL for stage in stages)
     return waiting < max(store.stage_total(rnd), 1) - rnd.stages_done
 
 
 def _new_stage(store: Any, row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
     """Ids for the next run sheet of a round that takes drafts. They are new by construction (the
-    round id is unique); the experiment is the first one the round's stages name that no other
-    round has, and a fresh one when there is none."""
+    round id is unique, and the number counts the stopped stages too); the experiment is the first
+    one the round's stages name that no other round has, and a fresh one when there is none. The
+    protocol stage is named only while no stage of the round has stopped: after that the records
+    do not say which one a run sheet stands for."""
     number = len(stages) + 1
     names = tuple(protocol.stages) if protocol is not None else ()
+    stopped = any(stage.state is StageState.STOPPED for stage in stages)
     experiment = _own_experiment(store, row["round_id"], stages)
     return {
-        "stage_name": names[number - 1] if number <= len(names) else None,
+        "stage_name": names[number - 1] if not stopped and number <= len(names) else None,
         "run_sheet_id": f"sheet-{row['round_id']}-{number}",
         "run_sheet_version": 1,
         "stage_id": f"stage-{row['round_id']}-{number}",
@@ -111,7 +117,7 @@ def _round(workflow: Any, row: dict[str, Any], language: str) -> dict[str, Any]:
             for stage in stages
         ],
     }
-    if row["state"] in DRAFTING and _has_stage_left(workflow.store, row["round_id"], stages):
+    if _takes_new_stage(workflow.store, row["round_id"], stages):
         out["new_stage"] = _new_stage(workflow.store, row, stages, protocol)
     return out
 

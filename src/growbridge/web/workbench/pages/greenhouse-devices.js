@@ -5,7 +5,7 @@ import { ApiError } from "../api.js";
 import { belowMinimum, minimumOf } from "../capabilities.js";
 import { levelText } from "../format.js";
 import { labelOr } from "../i18n.js";
-import { newRequestId, receiptOutcome } from "../receipts.js";
+import { answerLost, newRequestId, receiptOutcome, sleep } from "../receipts.js";
 import { hrefFor } from "../router.js";
 import { confirmAction } from "../ui/dialog.js";
 import { h } from "../ui/dom.js";
@@ -14,6 +14,7 @@ import { errorBox, errorParts, note, showErrors, timeText } from "../ui/section.
 const LEVEL_CHANNELS = ["light", "exhaust", "fan"];
 const PUMP_SECONDS = 3; // what the seconds field starts at, kept under max_pump_seconds
 const PUMP_STEP = 0.5;
+export const PUMP_OFF_MERGE_MS = 3000; // how long a pump-off without an answer holds the next one back
 // Catalog keys by server value, written out so every key is a literal.
 const ROLE_KEYS = { with_light: "devices.outlet.withLight", pump: "devices.outlet.pump", none: "devices.outlet.none" };
 const OUTCOME_KEYS = { applied: "receipt.applied", unknown: "receipt.unknown", failed: "receipt.failed" };
@@ -61,9 +62,10 @@ function makePanel(ctx, row) {
   const title = h("h3", { text: ctx.t("devices.title", { name: row.name }) });
   const writers = new Map();
   let busy = 0;
+  const element = h("div", { class: "device-panel" });
   const panel = {
     ctx,
-    element: h("div", { class: "device-panel" }, title, body, box),
+    element,
     show: (view) => body.replaceChildren(...content(panel, view).filter(Boolean)),
     refresh: async () => {
       try {
@@ -82,8 +84,12 @@ function makePanel(ctx, row) {
         showErrors(box, error, ctx);
       } finally {
         busy -= 1;
-        if (busy === 0) await panel.refresh();
+        await panel.settled();
       }
+    },
+    // Reads the panel again, unless a write is under way: that one does it when it ends.
+    settled: async () => {
+      if (busy === 0) await panel.refresh();
     },
     // Taking and handing back change more than the panel (the device tests follow), so the whole
     // page is read again; a refusal stays under the panel.
@@ -102,6 +108,7 @@ function makePanel(ctx, row) {
       return writers.get(key);
     },
   };
+  element.append(title, body, pumpOffRow(panel), box);
   return panel;
 }
 
@@ -221,9 +228,63 @@ function outletRow(panel, view, outlet) {
   return h("li", { class: "device-outlet" }, h("span", { class: "device-name", text: name }), h("span", { class: "cell-sub", text: outletState(ctx, outlet.on) }), what);
 }
 
-function pumpOffButton(panel) {
-  const label = panel.ctx.t("devices.pump.off");
-  return actionButton(label, () => panel.run(() => panel.post("/devices/pump/off", {}, label)));
+// What came of an operator's pump-off: read back as off, sent and not confirmed (the system goes on
+// repeating it), refused before it was sent, or no answer. Never "off" without the read-back.
+export function pumpOffLines(ctx, { record = null, error = null }) {
+  if (error && answerLost(error)) return [h("p", { text: ctx.t("devices.pump.result.lost") })];
+  if (error) return [h("p", { text: ctx.t("devices.pump.result.refused") }), ...errorParts(ctx, error)];
+  const confirmed = receiptOutcome(record) === "applied";
+  return [h("p", { text: ctx.t(confirmed ? "devices.pump.result.confirmed" : "devices.pump.result.unconfirmed") })];
+}
+
+// Waits for a pump-off's answer, but no longer than the next press may be held back.
+export async function answeredOrOverdue(answered) {
+  const done = new AbortController();
+  try {
+    await Promise.race([answered, sleep(PUMP_OFF_MERGE_MS, done.signal)]);
+  } finally {
+    done.abort();
+  }
+}
+
+// Outside the panel's body: the button is there however the panel is open, also when it could not be
+// read, and the result stays when the panel is read again. Every press is a new request, since the
+// same id again would only fetch the earlier result. Presses made while one is under way (a key held
+// down) become one more once it is answered, or after PUMP_OFF_MERGE_MS without an answer: none is
+// lost, and a request that hangs holds none back for longer. The latest one sent has the last word.
+function pumpOffRow(panel) {
+  const { ctx } = panel;
+  const label = ctx.t("devices.pump.off");
+  const result = h("div", { class: "block-note", attrs: { role: "status", "aria-live": "polite" } });
+  let sent = 0; // the number of the latest request
+  let shown = 0; // the latest request whose result is shown
+  let busy = false;
+  let again = false;
+  const underWay = () => (shown < sent ? [h("p", { text: ctx.t("devices.pump.sending") })] : []);
+  const send = async () => {
+    sent += 1;
+    const number = sent;
+    result.replaceChildren(...underWay());
+    const outcome = await panel.post("/devices/pump/off", {}, label).then((record) => ({ record }), (error) => ({ error }));
+    if (number < shown) return; // a newer one was answered first
+    shown = number;
+    result.replaceChildren(...pumpOffLines(ctx, outcome), ...underWay());
+    await panel.settled(); // an answer later than the press was waited for
+  };
+  const press = async () => {
+    again = true;
+    if (busy) return;
+    busy = true;
+    try {
+      while (again) {
+        again = false;
+        await answeredOrOverdue(send());
+      }
+    } finally {
+      busy = false;
+    }
+  };
+  return h("div", { class: "device-actions-row" }, actionButton(label, () => panel.run(press)), result);
 }
 
 function pumpRun(panel, view) {
@@ -248,16 +309,13 @@ function pumpRun(panel, view) {
 function pumpBlock(panel, view) {
   const { ctx } = panel;
   const rest = view.pump_cooldown_seconds > 0 ? note(ctx.t("devices.pump.rest", { seconds: view.pump_cooldown_seconds })) : null;
-  const row = h("div", { class: "device-actions-row" }, ...pumpRun(panel, view), pumpOffButton(panel));
+  const row = h("div", { class: "device-actions-row" }, ...pumpRun(panel, view));
   return h("div", { class: "device-pump" }, h("h4", { text: ctx.t("devices.pump") }), row, note(ctx.t("devices.pump.warn")), note(ctx.t("devices.pump.onSite")), rest);
 }
 
 function controls(panel, view) {
   const { ctx } = panel;
-  if (!view.state) {
-    const unread = view.state_error ? refusalNote(ctx, view.state_error) : null;
-    return [unread, h("div", { class: "device-actions-row" }, pumpOffButton(panel))];
-  }
+  if (!view.state) return [view.state_error ? refusalNote(ctx, view.state_error) : null];
   const levels = h("div", { class: "device-levels" }, h("h4", { text: ctx.t("devices.levels") }), ...LEVEL_CHANNELS.map((channel) => levelRow(panel, view, channel)));
   const outlets = h("div", {}, h("h4", { text: ctx.t("devices.outlets") }), h("ul", { class: "device-outlets" }, ...(view.outlets || []).map((outlet) => outletRow(panel, view, outlet))));
   const readAt = note(ctx.t("devices.readAt", { time: timeText(ctx, view.state.at) }));
