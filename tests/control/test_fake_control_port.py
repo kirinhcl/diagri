@@ -22,6 +22,7 @@ async def test_fake_control_has_no_action_records_to_archive():
     await control.catch_up_archive()
 
     assert control.unarchived_actions("experiment-1") == ()
+    assert control.actions_compared() is True
 
 
 async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():

@@ -293,6 +293,7 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
         DEFAULT_MIN_COVERAGE,
         admit=admit,
         missing=lambda: deps.control.unarchived_actions(experiment_id),
+        compared=deps.control.actions_compared,
         measurement_filter=keep,
         schedule=_schedule(stage),
         measurement_grace=MEASUREMENT_GRACE_SECONDS,
@@ -315,6 +316,8 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
     }
     if verified and (lacking := snapshots.actions_not_archived(archive, shot.id)):
         body["actions_not_archived"] = len(lacking)
+    if verified and not snapshots.actions_compared(archive, shot.id):
+        body["actions_not_fully_compared"] = True
     if data.round_id is not None:
         body["round_state"] = _advance(deps, data.round_id, shot.id, whole)
     return body

@@ -66,7 +66,7 @@ export default {
     "存档拒收了 {count} 条设备动作记录。设备控制不受影响，但研究数据里缺这几条。",
   "msg.alert.action_archive_refused.action":
     "请把技术详情发给管理员。修好并重启服务后会自动补写。",
-  "msg.alert.intervention_mirror":"有一次人工干预没能复制到存档。",
+  "msg.alert.intervention_mirror": "有一次人工干预没能复制到存档。",
   "msg.alert.intervention_mirror.action":
     "请告诉管理员；如果服务器日志显示这次干预丢失了，请重新录入。",
   "msg.alert.stage_waiting": "阶段因为「{event}」自己停下了（{state}）。",

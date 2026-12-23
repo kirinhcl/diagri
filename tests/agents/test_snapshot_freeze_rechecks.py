@@ -26,7 +26,7 @@ from growbridge.archive.models import (
     Treatment,
 )
 from growbridge.archive.store import Archive
-from growbridge.control.action_archive import ActionArchive
+from growbridge.control.action_archive import CHECK_ROWS, ActionArchive
 from growbridge.control.ledger import Ledger
 from growbridge.ports import StageEvent, StageEventKind
 from growbridge.research.holdout import HoldoutRegistry
@@ -248,6 +248,9 @@ class ArchivingControl(FakeControl):
     def unarchived_actions(self, experiment_id):
         return self.action_archive.unarchived(experiment_id)
 
+    def actions_compared(self) -> bool:
+        return self.action_archive.checked
+
 
 def _act(env, control, request_id: str, experiment_id=EXPERIMENT) -> None:
     """An action of the stage that is in the ledger and not in the archive."""
@@ -311,6 +314,53 @@ async def test_a_freeze_names_the_records_the_archive_refuses(env, monkeypatch):
     assert manifest["actions_not_archived"] == ["a", "b"]
     assert body["actions_not_archived"] == 2
     assert await snapshots.verify_in_thread(env.archive, body["snapshot_id"])
+
+
+async def test_a_freeze_names_every_missing_record_when_a_lock_goes_away_meanwhile(
+    env, monkeypatch
+):
+    fields, control = await _stage_to_freeze(env), ArchivingControl(env)
+    names = [f"a-{index:05}" for index in range(2 * CHECK_ROWS + 500)]
+    with env.db.transaction():
+        for name in names:
+            _act(env, control, name)
+    real, locked = Archive.append_action, [True]
+
+    def append(self, record):
+        if locked[0]:
+            raise sqlite3.OperationalError("database is locked")
+        real(self, record)
+
+    monkeypatch.setattr(Archive, "append_action", append)
+    held = Held(snapshots._prepare)
+    monkeypatch.setattr(snapshots, "_prepare", held)
+
+    def free():  # and the tick begins to write them, before the files are read
+        locked[0] = False
+        control.action_archive.step()
+        assert len(control.action_archive.waiting) < len(names)
+
+    body, manifest, _ = await held.during(_freeze(env, control, fields), free)
+
+    assert manifest["actions_not_archived"] == names
+    assert body["actions_not_archived"] == len(names)
+    assert "actions_not_fully_compared" not in manifest and "actions_not_fully_compared" not in body
+
+
+async def test_a_freeze_says_when_the_records_could_not_all_be_compared(env, monkeypatch):
+    fields, control = await _stage_to_freeze(env), ArchivingControl(env)
+    _act(env, control, "a-1")
+
+    def unreadable(self, request_id):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Archive, "last_action", unreadable)
+
+    body, manifest, _ = await _freeze(env, control, fields)
+
+    assert manifest["actions_not_fully_compared"] is True
+    assert body["actions_not_fully_compared"] is True
+    assert "actions_not_archived" not in manifest and "actions_not_archived" not in body
 
 
 async def test_a_round_aborted_while_the_records_are_written_is_refused(env, monkeypatch):

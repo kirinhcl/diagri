@@ -221,6 +221,9 @@ class FakeControl:
     def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
         return ()
 
+    def actions_compared(self) -> bool:
+        return True
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]:
         return self.unsettled
 

@@ -780,3 +780,6 @@ class ControlService(RequestChecks, ActionSending):
 
     def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
         return self.action_archive.unarchived(experiment_id)
+
+    def actions_compared(self) -> bool:
+        return self.action_archive.checked

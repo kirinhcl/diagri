@@ -494,7 +494,12 @@ class ControlPort(Protocol):
         ...
 
     def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
-        """The experiment's requests whose latest record is known to be missing in the archive."""
+        """The experiment's requests whose latest record is known to be missing in the archive.
+        All of them only once ``actions_compared``."""
+        ...
+
+    def actions_compared(self) -> bool:
+        """Whether every action was compared with the archive since the service started."""
         ...
 
     def unsettled_actions(self) -> tuple[ActionRecord, ...]: ...

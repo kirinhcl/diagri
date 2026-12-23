@@ -52,3 +52,24 @@ async def test_the_report_names_the_round_and_keeps_its_label(env):
     assert expected.texts() in found["server_notes"]
     assert [n for n in found["server_notes"] if n != expected.texts()] == whole["server_notes"]
     assert found["label"] == whole["label"]
+
+
+async def test_the_report_says_when_the_records_could_not_all_be_compared(env):
+    rounds = _rounds(env)
+    partial = await snapshots.freeze_in_thread(
+        env.archive,
+        "e2",
+        env.clock,
+        *(START, START + 10, 1, 2),
+        admit=lambda directory: None,
+        missing=lambda: ("a-1",),
+        compared=lambda: False,
+    )
+    rounds[1] = {"snapshot_id": partial.id, "round": 2}
+
+    found = await _published(env, rounds, "ev-partial")
+
+    expected = note("actions_not_fully_compared", round=2)
+    assert "Round 2" in expected.text("en") and "第 2 轮" in expected.text("zh")
+    assert expected.texts() in found["server_notes"]
+    assert note("actions_not_archived", round=2, count=1).texts() in found["server_notes"]

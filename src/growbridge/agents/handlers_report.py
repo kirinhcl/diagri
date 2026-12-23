@@ -506,17 +506,17 @@ def _manual_check(deps: Deps, frozen: Frozen) -> ManualCheck:
 
 
 def _unarchived_notes(deps: Deps, frozen: Frozen) -> list[Note]:
-    """A limitation for each snapshot frozen while the archive lacked action records. The label
-    stays as it is: whether a treatment ran is checked against the samples."""
-    lacking = [
-        (frozen.round_of[s.experiment_id], snapshots.actions_not_archived(deps.archive, s.id))
-        for s in frozen.snaps
-    ]
-    return [
-        note("actions_not_archived", round=number, count=len(requests))
-        for number, requests in lacking
-        if requests
-    ]
+    """The limitations of each snapshot frozen while the archive lacked action records, or while
+    it was not known whether it did. The label stays as it is: whether a treatment ran is checked
+    against the samples."""
+    notes = []
+    for shot in frozen.snaps:
+        number = frozen.round_of[shot.experiment_id]
+        if requests := snapshots.actions_not_archived(deps.archive, shot.id):
+            notes.append(note("actions_not_archived", round=number, count=len(requests)))
+        if not snapshots.actions_compared(deps.archive, shot.id):
+            notes.append(note("actions_not_fully_compared", round=number))
+    return notes
 
 
 def _deviation(deps: Deps, frozen: Frozen, check: TreatmentCheck, manual: ManualCheck) -> float:

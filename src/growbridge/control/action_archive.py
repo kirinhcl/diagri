@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 STEP_SECONDS = 0.1  # how long one step may keep the event loop; it always does one record
 CHECK_ROWS = 1000  # ledger rows read at a time
 ERROR_CHARS = 300
+FINAL = 2  # the ``_progress`` of an action that has ended
+# the error codes ControlService.startup and bump_recovery close an action with, and nothing else
+CLOSED_UNFINISHED = frozenset({"lost_receipt", "void_restart", "void_recovery_changed"})
 LATE_EVENT = "actions_archived_late"
 
 
@@ -59,7 +62,8 @@ class ActionArchive:
 
     def publish(self, records: Iterable[ActionRecord]) -> None:
         """Copy the records now. Never raises, and while others wait it does not even try: a device
-        command may be the next thing to happen."""
+        command may be the next thing to happen. Only for the records that a start or a new
+        recovery number closed does it look at the archive first; no command follows those."""
         if self.sink is None:
             return
         for record in records:
@@ -69,7 +73,8 @@ class ActionArchive:
                     self.missed.add(record.request_id)
                 continue
             try:
-                self.sink.append_action(record)
+                if not _closed_unfinished(record) or self._is_missing(record):
+                    self.sink.append_action(record)
             except Exception as error:
                 self._failed(error)
                 self.waiting[record.request_id] = record.experiment_id
@@ -79,30 +84,34 @@ class ActionArchive:
 
     def step(self) -> bool:
         """Write what waits, then go on with the check of the ledger, for about ``STEP_SECONDS``.
-        True when there is more to do at once; False when all is done or the archive takes
-        nothing now. Raises only when the ledger cannot be read."""
+        The check only reads, so it goes on while the archive takes nothing: what is missing is
+        then known in full. True when there is more to do at once; False when all is done or the
+        archive cannot be used now. Raises only when the ledger cannot be read."""
         if self.sink is None:
             return False
         deadline = self.timer() + STEP_SECONDS
         late: list[str] = []
+        blocked = False  # a write failed in this step; the next step tries again
         try:
-            while self.waiting or not self.checked:
-                if self.waiting:
-                    goes_on = self._write(next(iter(self.waiting)), late)
-                else:
-                    goes_on = self._check(deadline)
-                if not goes_on:
+            while not self.checked or (self.waiting and not blocked):
+                if self.waiting and not blocked:
+                    blocked = not self._write(next(iter(self.waiting)), late)
+                    if blocked:
+                        continue  # whatever the time: a step that writes nothing checks a row
+                elif not self._check(deadline):
                     return False
+                elif not blocked:
+                    self.stuck = False  # the archive could be read again
                 if self.timer() >= deadline:
-                    return bool(self.waiting) or not self.checked
+                    return not self.checked or bool(self.waiting and not blocked)
             return False
         finally:
             if late:
                 self._note(late)
 
     async def catch_up(self) -> None:
-        """Steps until nothing is left to do or the archive takes nothing; between two steps the
-        event loop goes on."""
+        """Steps until nothing is left to do, or nothing more can be done now; between two steps
+        the event loop goes on. ``checked`` tells afterwards whether every gap is known."""
         while self.step():
             await asyncio.sleep(0)
 
@@ -151,7 +160,6 @@ class ActionArchive:
                     self._failed(error)
                     return False
                 self._refuse(request_id, _experiment_of(body), error)
-            self.stuck = False
             self._rowid = rowid
             if self.timer() >= deadline:
                 return True
@@ -160,10 +168,13 @@ class ActionArchive:
 
     def _is_missing(self, record: ActionRecord) -> bool:
         """Compared as records, not as text: a row of an older version lacks newer fields. An
-        archive that is ahead (the ledger was restored from a backup) is left alone."""
+        archive that is ahead (the ledger was restored from a backup) is left alone, also once
+        the restored ledger has closed the action without knowing how it ended."""
         archived = self.sink.last_action(record.request_id)
         if archived is None:
             return True
+        if _closed_unfinished(record) and _progress(archived) >= FINAL:
+            return False
         return archived != record and _progress(archived) <= _progress(record)
 
     def _refuse(self, request_id: str, experiment_id: str | None, error: Exception) -> None:
@@ -202,7 +213,13 @@ def _progress(record: ActionRecord) -> int:
         return 0
     if record.state is ActionState.MAYBE_SENT:
         return 1
-    return 2 if record.settled_at is None else 3
+    return FINAL if record.settled_at is None else FINAL + 1
+
+
+def _closed_unfinished(record: ActionRecord) -> bool:
+    """A start or a new recovery number closed the action, and nobody settled it since. After a
+    restore the archive may know how it really ended."""
+    return record.error_code in CLOSED_UNFINISHED and record.settled_at is None
 
 
 def _experiment_of(body: str) -> str | None:

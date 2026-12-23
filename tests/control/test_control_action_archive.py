@@ -308,6 +308,188 @@ def test_an_archive_that_cannot_be_read_stops_the_check_where_it_is(rig, sink, m
     assert copy.checked and sink.states("a") == ["confirmed"]
 
 
+MANY = 2 * action_archive.CHECK_ROWS + 500
+
+
+async def test_the_check_finds_every_gap_while_nothing_can_be_written(rig, sink):
+    names = [f"r{index:05}" for index in range(MANY)]
+    with rig.db.transaction():
+        store(rig, *(record(name) for name in names))
+    copy = keeper(rig, sink)
+    sink.down = DOWN
+
+    await copy.catch_up()
+
+    assert copy.checked and copy.stuck
+    assert copy.unarchived("experiment-1") == tuple(names)
+    sink.down = None
+    copy.step()
+    assert sink.actions
+
+
+def test_the_check_goes_on_even_when_a_failed_write_uses_the_time_up(rig, sink):
+    store(rig, *(record(f"r{index}") for index in range(5)))
+    now = [0.0]
+
+    def timer():
+        now[0] += action_archive.STEP_SECONDS
+        return now[0]
+
+    copy = keeper(rig, sink, timer=timer)
+    sink.down = DOWN
+    steps = 0
+    while copy.step():
+        steps += 1
+        assert steps < 50
+
+    assert steps > 1 and copy.checked and len(copy.waiting) == 5
+
+
+def _unreadable(request_id):
+    raise sqlite3.OperationalError("disk I/O error")
+
+
+def test_a_read_failure_that_is_over_does_not_count_as_a_failed_copy(rig, sink, monkeypatch):
+    store(rig, record("gap"))
+    copy = keeper(rig, sink)
+    with monkeypatch.context() as patch:
+        patch.setattr(sink, "last_action", _unreadable)
+        copy.step()
+    assert copy.stuck
+    now = [0.0]
+
+    def timer():  # the time is up once the gap is found, before it is written
+        now[0] += action_archive.STEP_SECONDS
+        return now[0]
+
+    copy.timer = timer
+    copy.step()
+
+    assert list(copy.waiting) == ["gap"] and not copy.stuck
+
+
+# --- a ledger restored from an older copy: the archive is ahead of it ----------------------------
+
+
+SENT_STATES = (ActionState.PENDING, ActionState.MAYBE_SENT)
+RESTORED = pytest.mark.parametrize("restored", SENT_STATES)
+
+
+def _restored(rig, sink, state, final=ActionState.CONFIRMED) -> None:
+    """The ledger holds an early state of a request whose end the archive has."""
+    store(rig, record("a", state))
+    sink.actions += [record("a", early) for early in SENT_STATES]
+    sink.actions.append(record("a", final))
+
+
+@RESTORED
+@pytest.mark.parametrize("final", [ActionState.CONFIRMED, ActionState.FAILED, ActionState.UNKNOWN])
+async def test_a_start_after_a_restore_does_not_cover_an_archived_end(rig, sink, restored, final):
+    _restored(rig, sink, restored, final)
+    before = list(sink.actions)
+
+    await rig.service.startup()
+    rig.service.action_archive.step()
+    keeper(rig, sink).step()  # nor does the check of the next process
+
+    assert rig.service.receipt("a").state in (ActionState.VOID, ActionState.UNKNOWN)
+    assert sink.actions == before
+    assert rig.service.unarchived_actions("experiment-1") == ()
+
+
+async def test_a_new_recovery_number_after_a_restore_does_not_cover_an_archived_end(rig, sink):
+    _restored(rig, sink, ActionState.PENDING)
+    before = list(sink.actions)
+
+    rig.service.bump_recovery("restored")
+    rig.service.action_archive.step()
+
+    assert rig.service.receipt("a").state is ActionState.VOID
+    assert sink.actions == before
+
+
+@RESTORED
+async def test_nor_does_a_record_that_had_to_wait(rig, sink, restored):
+    _restored(rig, sink, restored)
+    store(rig, record("other"))
+    before = list(sink.actions)
+    copy = rig.service.action_archive
+    sink.down = DOWN
+    copy.publish([record("other")])
+
+    await rig.service.startup()
+    assert "a" in copy.waiting
+    sink.down = None
+    copy.step()
+
+    assert sink.actions == [*before, record("other")] and not copy.waiting
+
+
+async def test_an_archive_that_cannot_be_read_at_a_start_is_compared_later(rig, sink, monkeypatch):
+    _restored(rig, sink, ActionState.PENDING)
+    before = list(sink.actions)
+    with monkeypatch.context() as patch:
+        patch.setattr(sink, "last_action", _unreadable)
+        await rig.service.startup()
+    assert list(rig.service.action_archive.waiting) == ["a"] and sink.actions == before
+
+    rig.service.action_archive.step()
+
+    assert sink.actions == before and not rig.service.action_archive.waiting
+
+
+@pytest.mark.parametrize(
+    ("early", "closed"),
+    [(ActionState.PENDING, "void"), (ActionState.MAYBE_SENT, "unknown")],
+)
+async def test_without_a_restore_a_start_archives_what_it_closes(rig, sink, early, closed):
+    store(rig, record("a", early))
+    sink.actions.append(record("a", early))
+
+    await rig.service.startup()
+
+    assert sink.states("a") == [early.value, closed]
+
+
+@pytest.mark.parametrize("waits", [False, True])
+async def test_a_result_settled_later_still_reaches_the_archive(rig, sink, waits):
+    _restored(rig, sink, ActionState.MAYBE_SENT)
+    await rig.service.startup()
+    sink.down = DOWN if waits else None
+
+    await rig.service.onsite_check("alice", "looked at it")
+    sink.down = None
+    rig.service.action_archive.step()
+
+    assert sink.last_action("a") == rig.service.receipt("a")
+    assert sink.last_action("a").settled_at is not None
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_result_that_arrives_after_a_start_closed_its_action_is_archived(rig, sink, waits):
+    """A start in the same process closes a write still on its way; its answer comes afterwards."""
+    store(rig, record("a"))
+    sink.actions.append(record("a", ActionState.UNKNOWN, error_code="lost_receipt"))
+    copy = keeper(rig, sink)
+    if waits:
+        copy.waiting["a"] = "experiment-1"
+    else:
+        copy.publish([record("a")])
+
+    copy.step()
+
+    assert sink.states("a") == ["unknown", "confirmed"]
+
+
+async def test_a_device_command_never_reads_the_archive(rig, sink, monkeypatch):
+    monkeypatch.setattr(sink, "last_action", _unreadable)
+
+    sent = await light(rig, rig.stage_right(), 40, "a")
+
+    assert sent.state is ActionState.CONFIRMED
+    assert sink.actions[-1] == sent and not rig.service.action_archive.waiting
+
+
 def test_without_an_archive_there_is_nothing_to_do(rig):
     store(rig, record("a"))
     copy = keeper(rig, None)
@@ -354,6 +536,21 @@ def _written_later(rig, archive, blocker, request_id) -> None:
         rig.service.action_archive.step()
     rows = [row for row in archive.actions() if row.request_id == request_id]
     assert rows == [rig.service.receipt(request_id)]
+
+
+async def test_a_locked_archive_is_compared_in_full_without_waiting(rig, locked):
+    archive, blocker = locked
+    names = [f"r{index:05}" for index in range(MANY)]
+    with rig.db.transaction():
+        store(rig, *(record(name) for name in names))
+    copy = keeper(rig, archive)
+    started = time.monotonic()
+
+    await copy.catch_up()
+
+    assert time.monotonic() - started < 2 * QUICK_SECONDS  # a single wait takes 5 s
+    assert copy.checked and copy.unarchived("experiment-1") == tuple(names)
+    blocker.execute("ROLLBACK")
 
 
 async def test_a_protection_write_does_not_wait_for_a_locked_archive(rig, locked):

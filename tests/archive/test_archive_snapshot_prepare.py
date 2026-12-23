@@ -550,14 +550,30 @@ async def test_with_nothing_missing_the_manifest_is_as_it_always_was(archive, cl
     put(archive, 1)
 
     before = await in_thread(archive, clock)
-    shot = await in_thread(archive, clock, missing=lambda: ())
+    shot = await in_thread(archive, clock, missing=lambda: (), compared=lambda: True)
 
     first, second = (
         json.loads((folder(archive, ident) / "manifest.json").read_text())
         for ident in (before.id, shot.id)
     )
     assert first.keys() == second.keys() and "actions_not_archived" not in second
+    assert "actions_not_fully_compared" not in second
     assert snap.actions_not_archived(archive, shot.id) == ()
+    assert snap.actions_compared(archive, shot.id)
+
+
+@pytest.mark.parametrize("answers", [(False, True), (True, False), (False, False)])
+async def test_the_manifest_says_when_the_actions_were_not_all_compared(archive, clock, answers):
+    """Compared after the files were read is too late: what they lack may be written by then."""
+    put(archive, 1)
+    told = iter(answers)
+
+    shot = await in_thread(archive, clock, compared=lambda: next(told))
+
+    manifest = json.loads((folder(archive, shot.id) / "manifest.json").read_text())
+    assert manifest["actions_not_fully_compared"] is True
+    assert not snap.actions_compared(archive, shot.id)
+    assert snap.verify(archive, shot.id)
 
 
 # --- long JSON-lines files ----------------------------------------------------------------------

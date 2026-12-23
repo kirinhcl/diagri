@@ -31,6 +31,7 @@ from growbridge.vocab import Catalog, packaged_catalog
 MANIFEST = "manifest.json"
 CATALOG_FILE = "catalog.json"
 NOT_ARCHIVED = "actions_not_archived"  # in the manifest, only when there were any
+NOT_COMPARED = "actions_not_fully_compared"  # likewise: true, or not there
 STOP_CHECK_ROWS = 1000  # how many rows a thread may still handle after its caller was cancelled
 SAMPLE_ID_BATCH = 2000  # sample ids per transaction: the most the loop waits for the archive
 
@@ -311,10 +312,12 @@ def _register(
     directory: Path,
     prepared: _Prepared,
     missing: Collection[str] = (),
+    compared: bool = True,
 ) -> Snapshot:
     """Make the prepared files a snapshot, in one transaction. A measurement corrected since they
     were read marks it invalid at once, as a correction right after a freeze does. ``missing``:
-    the actions whose latest record the files may lack; the manifest names them."""
+    the actions whose latest record the files may lack; the manifest names them, and says so when
+    not all were ``compared``."""
     _require_synced(clock)
     with archive.db.transaction():
         fields: dict[str, Any] = {
@@ -337,6 +340,8 @@ def _register(
             extra["manual_tasks_judged_at"] = prepared.created_at
         if missing:
             extra[NOT_ARCHIVED] = sorted(missing)
+        if not compared:
+            extra[NOT_COMPARED] = True
         manifest = directory / MANIFEST
         manifest.write_text(canonical_json({**fields, **extra}), encoding="utf-8")
         snapshot = Snapshot(**fields, manifest_sha256=file_digest(manifest))
@@ -401,6 +406,7 @@ async def freeze_in_thread(
     *limits: Any,
     admit: Callable[[Path], None],
     missing: Callable[[], Collection[str]] = tuple,
+    compared: Callable[[], bool] = lambda: True,
     **options: Any,
 ) -> Snapshot:
     """``freeze`` for coroutines, with the same arguments: the event loop keeps running.
@@ -412,10 +418,11 @@ async def freeze_in_thread(
 
     ``missing()`` gives the actions whose records the archive lacks now. It is asked before the
     files are read and again at the registration, and the manifest names both answers: a record
-    written in between is in the archive by then, but not in the files."""
+    written in between is in the archive by then, but not in the files. ``compared()`` tells, at
+    the same two moments, whether ``missing()`` knows of all; if not, the manifest says so."""
     _require_synced(clock)
     _check_window(start, end)
-    lacking = set(missing())
+    lacking, whole = set(missing()), compared()
     request = _Request(experiment_id, start, end, *limits, **options)
     directory = _directory(archive, new_id("snap"))
     written = threading.Event()
@@ -435,7 +442,8 @@ async def freeze_in_thread(
             await asyncio.to_thread(archive.add_snapshot_samples, directory.name, batch)
         admit(directory)
         lacking.update(missing())
-        return _register(archive, clock, request, directory, prepared, lacking)
+        whole = compared() and whole
+        return _register(archive, clock, request, directory, prepared, lacking, whole)
     except BaseException:
         if written.is_set():
             _discard(directory)
@@ -655,8 +663,17 @@ def load(archive: Archive, snapshot_id: str) -> Snapshot:
 
 def actions_not_archived(archive: Archive, snapshot_id: str) -> tuple[str, ...]:
     """The actions the manifest says ``actions.jsonl`` may lack the latest record of."""
+    return tuple(_manifest(archive, snapshot_id).get(NOT_ARCHIVED, ()))
+
+
+def actions_compared(archive: Archive, snapshot_id: str) -> bool:
+    """False when the manifest says that more actions may be missing than it names."""
+    return not _manifest(archive, snapshot_id).get(NOT_COMPARED, False)
+
+
+def _manifest(archive: Archive, snapshot_id: str) -> dict[str, Any]:
     manifest = _directory(archive, snapshot_id) / MANIFEST
-    return tuple(json.loads(manifest.read_text(encoding="utf-8")).get(NOT_ARCHIVED, ()))
+    return json.loads(manifest.read_text(encoding="utf-8"))
 
 
 def verify(archive: Archive, snapshot_id: str) -> bool:

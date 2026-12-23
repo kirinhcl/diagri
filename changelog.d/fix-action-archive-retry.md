@@ -3,7 +3,8 @@
 - A warning when records of device actions could not be written to the archive, and one when the
   archive refuses a record. They close by themselves once the records are there.
 - A data snapshot frozen while action records were missing names them in its manifest, and a
-  report based on it says so among its limitations.
+  report based on it says so among its limitations. Both also say when the archive could not be
+  read, so that more records may be missing than are named.
 
 ### Fixed
 
