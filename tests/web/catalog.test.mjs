@@ -61,6 +61,18 @@ test("every console-known code has text in both catalogs", () => {
   assert.deepEqual(missing, []);
 });
 
+test("no key is defined twice: the catalogs are spread into one table, where the last one would win", () => {
+  const dir = join(ROOT, "i18n");
+  for (const [lang, table] of [["en", en], ["zh", zh]]) {
+    const files = readdirSync(dir).filter((name) => name === `${lang}.js` || name.endsWith(`.${lang}.js`));
+    const keys = files.flatMap((name) =>
+      [...readFileSync(join(dir, name), "utf8").matchAll(/^ {2}"([^"]+)":/gm)].map((match) => match[1]),
+    );
+    assert.deepEqual(keys.filter((key, index) => keys.indexOf(key) !== index), [], lang);
+    assert.deepEqual(keys.sort(), Object.keys(table).sort(), `every ${lang} catalog is spread into ${lang}.js`);
+  }
+});
+
 test("labelOr never prints a key", () => {
   const t = makeT("zh");
   assert.equal(labelOr(t, "state", "running"), "运行中");
