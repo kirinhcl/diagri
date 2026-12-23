@@ -43,17 +43,14 @@ def test_slurm_request_reads_every_documented_time_format(value, minutes, spelli
 @pytest.mark.parametrize(
     "value",
     ["", "ten", "1h", "10m", "1:2:3:4", "1-2:3:4:5", "1-2-3", "1-", "-5", ":10", "10:", "1.5"]
-    + ["$LIMIT", "<time>", "=10", "9" * 5000, "1-" + "0" * 5000],
+    + ["$LIMIT", "<time>", "=10", "9" * 5000, "1-" + "0" * 5000, "+5", "1e3", "0x10", "' 5'"]
+    + ["1:-5", "1--5", "５", "1,5", "71582789"]  # the last is past Slurm's 32-bit seconds
+    + ["0", "00:00:00", "0-0", "-1", "infinite", "UNLIMITED"],  # no limit
 )
-def test_slurm_request_refuses_a_time_slurm_would_not_read(value):
-    with pytest.raises(UnreadableRequest, match="--time"):
-        read_request(script(f"#SBATCH --time={value}"))
-
-
-@pytest.mark.parametrize("value", ["0", "00:00:00", "0-0", "-1", "infinite", "UNLIMITED"])
-def test_slurm_request_refuses_a_time_that_means_no_limit(value):
-    with pytest.raises(UnreadableRequest, match="no time limit"):
-        read_request(script(f"#SBATCH --time={value}"))
+@pytest.mark.parametrize("option", ["time", "time-min"])
+def test_slurm_request_refuses_a_time_that_is_not_a_plain_one_above_zero(option, value):
+    with pytest.raises(UnreadableRequest, match=f"--{option} .*write .*days-hours"):
+        read_request(script("#SBATCH --time=9", f"#SBATCH --{option}={value}"))
 
 
 def test_slurm_request_short_time_with_an_equals_sign_is_not_read_by_slurm():
@@ -126,9 +123,8 @@ def test_slurm_request_reads_windows_line_ends():
         (["-n4 -c2"], 8),
         (["--nodes=3"], 3),
         (["-N 1-4"], 4),  # the most of a range
-        (["--nodes=1-15:4"], 15),
-        (["--nodes=1,5,9"], 9),
-        (["--nodes=1k"], 1024),
+        (["--nodes=2-2"], 2),
+        (["--nodes=9-10"], 10),
         (["--nodes=2", "--ntasks-per-node=96  --cpus-per-task=4  # full nodes"], 768),
         (["--nodes=2", "--tasks-per-node=4"], 8),
         (["--nodes=4", "--ntasks=2", "-c 8"], 32),  # a node gets at least one task's CPUs
@@ -136,12 +132,13 @@ def test_slurm_request_reads_windows_line_ends():
         (["--ntasks=10", "--ntasks-per-node=4"], 12),  # three nodes of four
         (["--ntasks-per-node=4"], 4),
         (["--gpus=4", "-c 16"], 64),  # up to one node per GPU
-        (["--gpus=a100:2,v100:1", "-c 1"], 3),
+        (["--gpus=a100:3", "-c 2"], 6),
+        (["--gpus-per-node=a100:4", "--nodes=2", "-c 8"], 16),
         (["--gpus=4", "--nodes=1", "-c 16"], 16),
         (["--nodes=2", "--gres=gpu:a100:4", "--ntasks-per-node=4 --cpus-per-task=72"], 576),
         (["--ntasks=2", "--gpus-per-task=1", "-c 8"], 16),
         (["-Hn4"], 4),  # short options written together
-        (["--gres=gres/gpu:a100:4", "-c 8"], 8),
+        (["--gres=gpu:4", "-c 8"], 8),
         # a node without GPUs for all of its --ntasks-per-node tasks is not used: one node of four
         (["--gpus-per-task=2", "--ntasks=4", "--ntasks-per-node=4", "-c 8"], 32),
         (["--gpus-per-task=2", "--ntasks=4", "-c 8"], 32),
@@ -206,11 +203,7 @@ def test_slurm_request_cpu_hours_multiply_cpus_and_time():
         ("-m Arbitrary", "--distribution"),
         ("--dependency=expand:12", "--dependency"),
         ("--gres=gpu:4", "--cpus-per-task"),  # the site decides the CPUs of a GPU
-        ("--gres=gres/gpu:4", "--cpus-per-task"),  # the same request, written in full
-        ("--gres=nvme:10,gres/gpu:1", "--cpus-per-task"),
-        ("--gres=gres/gres/gpu:1", "--cpus-per-task"),
-        ("--gpus=gres/gpu:1", "--cpus-per-task"),
-        ("--gpus-per-node=gres/gpu:1", "--cpus-per-task"),
+        ("--reboot", "--reboot"),
         ("--tres-per-task=gres/gpu:1 -c 8", "--tres-per-task"),
         ("--gpus=1", "--cpus-per-task"),
         ("--gpus-per-node=2", "--cpus-per-task"),
@@ -225,13 +218,6 @@ def test_slurm_request_cpu_hours_multiply_cpus_and_time():
         ("-Z", "-Z"),
         ("--hold=yes", "--hold"),
         ("--cpus-per-task", "--cpus-per-task"),
-        ("--cpus-per-task=many", "--cpus-per-task"),
-        ("--cpus-per-task=0", "--cpus-per-task"),
-        ("--ntasks=$N", "--ntasks"),
-        ("--ntasks-per-node=-1", "--ntasks-per-node"),
-        ("--nodes=2-", "--nodes"),
-        ("--nodes=<n>", "--nodes"),
-        ("--gpus=many -c 1", "--gpus"),
         ('--comment="open', "quot"),
         ("--comment ''", "empty"),
         ("--ntasks=2 \\", "backslash"),
@@ -242,6 +228,92 @@ def test_slurm_request_refuses_what_it_cannot_bound_and_names_it(option, named):
         read_request(directives(option))
 
     assert named in str(info.value)
+
+
+# Not one plain whole number above 0. A quoted value keeps its spaces.
+ODD_COUNTS = ["", "0", "00", "02", "+2", "-1", "-4", "2k", "2K", "1m", "1e3", "0x10", "1.5", "1_0"]
+ODD_COUNTS += ["２", "٢", "' 2'", "'2 '", "1,5", "1:5", "$N", "<n>", "many", "9" * 5000]
+
+
+@pytest.mark.parametrize("value", [*ODD_COUNTS, "1-4"])
+@pytest.mark.parametrize("option", ["ntasks", "ntasks-per-node", "tasks-per-node", "cpus-per-task"])
+def test_slurm_request_refuses_a_count_that_is_not_a_plain_number(option, value):
+    with pytest.raises(UnreadableRequest, match=f"--{option} .*write a whole number above 0"):
+        read_request(directives(f"--{option}={value}"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    # a range that ends in 0 has no upper limit in Slurm
+    [*ODD_COUNTS, "1-0", "4-0", "0-0", "0-1", "2-1", "10-9", "1-", "-", "1-15:4", "1-4,8", "1-2-3"]
+    + ["1-2k", "1k-2", "1-02", "01-2", "1-+2", "1--2", "'1 - 2'", "1-２"],
+)
+@pytest.mark.parametrize("gpus", ["", "--gpus=4 -c 8"])
+def test_slurm_request_refuses_nodes_that_are_not_a_plain_number_or_range(value, gpus):
+    with pytest.raises(UnreadableRequest, match="--nodes .*write .*1-4"):
+        read_request(directives(f"--nodes={value} {gpus}"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [*ODD_COUNTS, "1-4", "a100", "a100:", ":4", "a100:0", "a100:04", "a100:2k", "a100:-1"]
+    + ["a100:2,v100:1", "4,4", "a100:x:4", "gres/gpu:4", "a100=4", "a*:4", "4:a100"],
+)
+@pytest.mark.parametrize("option", ["gpus", "gpus-per-node", "gpus-per-task"])
+def test_slurm_request_refuses_gpus_that_are_not_a_plain_number_or_type(option, value):
+    with pytest.raises(UnreadableRequest, match=f"--{option} .*write .*a100:4"):
+        read_request(directives(f"--ntasks=1 -c 8 --{option}={value}"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "gpu", "gpu:", "gpu:0", "gpu:04", "gpu:-1", "gpu:2k", "gpu:a100", "gpu:a100:0", "GPU:4"]
+    + ["gpu:4,nvme:10", "nvme:10,gpu:4", "gpu:a100:1,gpu:v100:1", "gres/gpu:4", "gres:gpu:4"]
+    + ["gres/gres/gpu:1", "nvme:10,gres/gpu:1", "gpu=4", "gpu:a100:4:x", "' gpu:4'", "gpu:４"],
+)
+def test_slurm_request_refuses_a_gres_that_names_a_gpu_in_another_form(value):
+    with pytest.raises(UnreadableRequest, match="--gres .*write .*gpu:4"):
+        read_request(directives(f"-c 8 --gres={value}"))
+
+
+@pytest.mark.parametrize("per_node", ["--gpus-per-node=4", "--gres=gpu:4", "--gres=gpu:a100:4"])
+def test_slurm_request_refuses_gpus_per_task_next_to_gpus_per_node(per_node):
+    # Slurm then sets the tasks of a node to 4 / 1 and reserves the CPUs of all of them
+    with pytest.raises(UnreadableRequest, match="--ntasks-per-node"):
+        read_request(directives(f"--nodes=2 -n 2 -c 8 --gpus-per-task=1 {per_node}"))
+
+
+def test_slurm_request_accepts_gpus_per_task_next_to_another_gres():
+    text = directives("--nodes=2 -n 2 -c 8 --gpus-per-task=1 --gres=nvme:10")
+
+    assert read_request(text).cpus == 16
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "0", "00", "0G", "0MB", "02G", "+2G", "-1", "2GB", "2P", "1e3", "1.5G", "2,3", "2-3"]
+    + ["' 2G'", "２G", "G", "all", "$M", "9" * 5000],
+)
+@pytest.mark.parametrize("option", ["mem", "mem-per-cpu", "mem-per-gpu"])
+def test_slurm_request_refuses_memory_that_is_not_a_plain_amount(option, value):
+    with pytest.raises(UnreadableRequest, match=f"--{option} .*write .*16G"):
+        read_request(directives(f"--{option}={value}"))
+
+
+@pytest.mark.parametrize("option", ["--mem=16", "--mem=16G", "--mem-per-cpu=2000m", "--mem=1T"])
+def test_slurm_request_accepts_a_plain_amount_of_memory(option):
+    assert read_request(directives(option)).cpus == 1
+
+
+@pytest.mark.parametrize("option", ["-N 1-0", "-n +2", "-c02", "-G 1,2", "--nodes 1-0"])
+def test_slurm_request_refuses_odd_values_in_every_spelling_of_the_option(option):
+    with pytest.raises(UnreadableRequest, match="; write "):
+        read_request(directives(option))
+
+
+def test_slurm_request_refuses_an_odd_value_that_a_later_line_replaces():
+    with pytest.raises(UnreadableRequest, match="--nodes '1-0'"):
+        read_request(directives("--nodes=1-0", "--nodes=2"))
 
 
 @pytest.mark.parametrize("line", ["#PBS -l nodes=2", "#BSUB -n 64", "#SLURM --ntasks=64"])

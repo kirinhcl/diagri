@@ -109,7 +109,7 @@ max_tokens = 16000
 **计算服务（可选）。** 九项设置都齐了，`serve` 才启动它。缺了一部分时，`serve` 不带计算服务启动，日志里写出缺了哪些（不写取值）；模板有错或项目设置无效则让 `serve` 启动失败。
 
 1. 安装可选的客户端：`.venv/bin/python -m pip install pyfirecrest`。它不在 `constraints-tested.txt` 里，这里的一切也没有对真实的 CSC 服务运行过。
-2. 把每个审核过的模板放成 `compute_templates_dir` 里的一个 JSON 文件（字段见 [`compute/backend.py`](../../../src/growbridge/compute/backend.py) 里的 `JobTemplate`）。`script` 是 Slurm 批处理脚本：必须以 `#!` 开头，必须设置运行时限（`#SBATCH --time`），不能自己设置作业名。运行时限乘以它要的 CPU 数不能超过 `max_cpu_hours`，否则 `serve` 不会启动。自由文本参数必须声明 `pattern`；全部规则见[配置参考](Configuration-Reference.md)。参数只以环境变量 `DIAGRI_PARAM_<NAME>` 传给脚本，输入位置以 `DIAGRI_INPUT_<NAME>` 传入，结果必须写进 `DIAGRI_OUTPUT_DIR`。服务启动时会记录每个模板的 id、版本和文件摘要。
+2. 把每个审核过的模板放成 `compute_templates_dir` 里的一个 JSON 文件（字段见 [`compute/backend.py`](../../../src/growbridge/compute/backend.py) 里的 `JobTemplate`）。`script` 是 Slurm 批处理脚本：必须以 `#!` 开头，必须设置运行时限（`#SBATCH --time`），不能自己设置作业名。运行时限乘以它要的 CPU 数不能超过 `max_cpu_hours`，否则 `serve` 不会启动；影响用量的选项只接受 `--nodes=1-4` 这类简单写法。自由文本参数必须声明 `pattern`；全部规则见[配置参考](Configuration-Reference.md)。参数只以环境变量 `DIAGRI_PARAM_<NAME>` 传给脚本，输入位置以 `DIAGRI_INPUT_<NAME>` 传入，结果必须写进 `DIAGRI_OUTPUT_DIR`。服务启动时会记录每个模板的 id、版本和文件摘要。
 3. FirecREST 不报告项目余额。请在 MyCSC 读到后录入：`POST /wb/compute/balance`，请求体 `{"cpu_hours": 500}`。然后给每个研究任务设预算：`POST /wb/compute/tasks/TASK_ID/budget`，请求体 `{"cpu_hours": 40, "storage_gb": 20}`。两样都有之前，每次提交都会被 `quota` 拒绝。两者都需要重新认证；登录本身就算一次，在登录有效期内一直有效。
 4. 接口也不报告 CPU 用量，所以每个作业按模板的 `max_cpu_hours` 全额计账。请时不时从 MyCSC 录入新的余额；`GET /wb/compute` 显示录入的余额、各任务预算、已用和已预留的量，以及进行中的作业。
 

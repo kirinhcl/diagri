@@ -9,13 +9,15 @@ sbatch takes options from other lines too, and a script with one of those is ref
 and ``#SLURM`` lines before the first command.
 
 What the script alone does not bound is refused, never guessed: an option that hands the CPU
-count to the cluster, one that runs the job more than once, and any option this module does not
-know (sbatch also takes abbreviated names, so an unknown name may stand for one that matters).
+count to the cluster, one that runs the job more than once, any option this module does not know
+(sbatch also takes abbreviated names, so an unknown name may stand for one that matters), and
+any value of an option that affects the cost that is not in one of the few plain ``FORMS``.
 
 Not covered, because only the cluster knows it: a partition that gives or bills whole nodes or
 raises a job to its own least number of nodes, a memory request that is billed as CPUs or raises
-their number, CPUs rounded up to whole cores, GPU billing, a rerun after a node failure, and jobs
-the script itself submits.
+their number, CPUs rounded up to whole cores, GPU billing, a rerun after a node failure or a
+preemption, a cluster that lets jobs run past their time limit (``OverTimeLimit``), and jobs the
+script itself submits.
 """
 
 import re
@@ -27,17 +29,36 @@ DIRECTIVE = "#SBATCH"
 MISSPELT = "#SLURM"  # sbatch reads it as "#SBATCH", so only before the first command
 FOREIGN_DIRECTIVES = ("#PBS", "#BSUB")  # sbatch looks for these after the first command too
 WHITESPACE = " \t\r\v\f"
-# minutes, minutes:seconds, hours:minutes:seconds, days-hours[:minutes[:seconds]]
-TIME = re.compile(r"(?:(?P<days>[0-9]{1,9})-)?(?P<fields>[0-9]{1,9}(?::[0-9]{1,9}){0,2})")
-TIME_FORMATS = (
-    "minutes, minutes:seconds, hours:minutes:seconds, days-hours, days-hours:minutes or "
-    "days-hours:minutes:seconds"
+
+# The accepted forms of every option that affects the cost: a pattern, and its words for the
+# author. sbatch reads more forms, some as more than they seem to say (--nodes=1-0 has no upper
+# limit), so any other value is refused, never interpreted.
+_N = "[1-9][0-9]{0,8}"
+_GPUS = f"(?:[A-Za-z][A-Za-z0-9_]*:)?{_N}"
+_COUNT_FORM = (_N, "a whole number above 0, such as 4")
+_GPU_FORM = (_GPUS, "one number above 0, or one type and a number, such as 4 or a100:4")
+_MEMORY_FORM = (f"{_N}[KMGTkmgt]?", "an amount above 0, such as 16G; 0 is all of a node's memory")
+_TIME_FORM = (  # not all zeros, and too few digits to overflow Slurm's 32-bit seconds
+    r"(?=.*[1-9])(?:[0-9]{1,4}-)?[0-9]{1,5}(?::[0-9]{1,5}){0,2}",
+    "a time above 0 (0 is no limit) as minutes, minutes:seconds, hours:minutes:seconds, "
+    "days-hours, days-hours:minutes or days-hours:minutes:seconds",
 )
-NO_LIMIT = ("-1", "infinite", "unlimited")
-COUNT = re.compile(r"[0-9]{1,9}")
-NODE_COUNT = re.compile(r"([0-9]{1,9})([kKmM]?)")
-NODE_UNITS = {"": 1, "k": 1024, "m": 1024 * 1024}
-ZERO_MEMORY = re.compile(r"0+[A-Za-z]*")
+FORMS = {
+    "nodes": (f"{_N}(?:-{_N})?", "a number above 0 or a range from low to high, such as 2 or 1-4"),
+    "ntasks": _COUNT_FORM,
+    "ntasks-per-node": _COUNT_FORM,
+    "tasks-per-node": _COUNT_FORM,
+    "cpus-per-task": _COUNT_FORM,
+    "gpus": _GPU_FORM,
+    "gpus-per-node": _GPU_FORM,
+    "gpus-per-task": _GPU_FORM,
+    "gres": (f"gpu:{_GPUS}|(?!.*(?i:gpu)).+", "GPUs alone, as gpu:4 or gpu:a100:4"),
+    "mem": _MEMORY_FORM,
+    "mem-per-cpu": _MEMORY_FORM,
+    "mem-per-gpu": _MEMORY_FORM,
+    "time": _TIME_FORM,
+    "time-min": _TIME_FORM,
+}
 
 SHORT = {
     "A": "account", "a": "array", "b": "begin", "B": "extra-node-info", "c": "cpus-per-task",
@@ -50,7 +71,7 @@ SHORT = {
 # Options without a value, with a value only after "=", and with a value. None of them raises
 # the number of CPUs or the run time, except the ones ``read_request`` looks at.
 FLAGS = frozenset(
-    "contiguous hold ignore-pbs no-requeue overcommit oversubscribe parsable quiet reboot stepmgr "
+    "contiguous hold ignore-pbs no-requeue overcommit oversubscribe parsable quiet stepmgr "
     "use-min-nodes verbose wait".split()
 )
 OPTIONAL_VALUE = frozenset("get-user-env nice no-kill oom-kill-step propagate".split())
@@ -69,6 +90,7 @@ UNBOUNDED = {
     "array": "a job array runs the script many times",
     "requeue": "a requeued job runs again from its start, with its full time limit",
     "exclusive": _WHOLE_NODES,
+    "reboot": _WHOLE_NODES,
     "core-spec": _WHOLE_NODES,
     "thread-spec": _WHOLE_NODES,
     "nodelist": "the list can add nodes; use --nodes",
@@ -152,6 +174,17 @@ def _check_known(name: str, written: str) -> None:
         )
 
 
+def _plain(name: str, value: str) -> str:
+    """``value``, if it has the accepted form of an option that affects the cost."""
+    pattern, form = FORMS.get(name, (".*", ""))
+    low, _, high = value.partition("-")
+    if not re.fullmatch(pattern, value) or (name == "nodes" and high and int(low) > int(high)):
+        raise UnreadableRequest(
+            f"#SBATCH --{name} {value!r} cannot be checked against max_cpu_hours; write {form}"
+        )
+    return value
+
+
 def _following(name: str, rest: Iterator[str]) -> str:
     value = next(rest, None)
     if value is None:
@@ -173,7 +206,7 @@ def _options(words: list[str]) -> dict[str, str]:
                 raise UnreadableRequest(f"#SBATCH --{name} takes no value")
             if not equals and name in WITH_VALUE:
                 value = _following(name, rest)
-            found[name] = value
+            found[name] = _plain(name, value)
             continue
         letters = word[1:]
         while letters:  # short options may be written together, the last one with its value
@@ -183,60 +216,23 @@ def _options(words: list[str]) -> dict[str, str]:
             if name in FLAGS:
                 found[name] = ""
                 continue
-            found[name] = letters or (_following(name, rest) if name in WITH_VALUE else "")
+            value = letters or (_following(name, rest) if name in WITH_VALUE else "")
+            found[name] = _plain(name, value)
             break
     return found
 
 
 def _minutes(value: str) -> int:
-    match = TIME.fullmatch(value)
-    if value.lower() not in NO_LIMIT and match is None:
-        raise UnreadableRequest(f"Slurm cannot read --time {value!r}; write {TIME_FORMATS}")
-    seconds = 0
-    if match is not None:
-        fields = [int(part) for part in match["fields"].split(":")]
-        if match["days"] is None and len(fields) < 3:
-            fields = [0, *fields]  # without days, one or two fields start at the minutes
-        hours, minutes, secs = (*fields, 0, 0)[:3]
-        seconds = ((int(match["days"] or 0) * 24 + hours) * 60 + minutes) * 60 + secs
-    if seconds == 0:
-        raise UnreadableRequest(f"--time {value!r} means no time limit to Slurm; set a real one")
+    days, dash, clock = value.rpartition("-")
+    fields = [int(part) for part in clock.split(":")]
+    if not dash and len(fields) < 3:
+        fields = [0, *fields]  # without days, one or two fields start at the minutes
+    hours, minutes, seconds = (*fields, 0, 0)[:3]
+    seconds += ((int(days or 0) * 24 + hours) * 60 + minutes) * 60
     return -(-seconds // 60)  # Slurm counts whole minutes, rounded up
 
 
-def _count(options: dict[str, str], name: str) -> int | None:
-    value = options.get(name)
-    if value is None:
-        return None
-    if not COUNT.fullmatch(value) or int(value) == 0:
-        raise UnreadableRequest(f"--{name} {value!r} is not a whole number above 0")
-    return int(value)
-
-
-def _most_nodes(value: str) -> int:
-    """The largest count in "2", "1-4", "1,5,9" or "1-15:4"."""
-    counts = [NODE_COUNT.fullmatch(part) for part in re.split(r"[-,:]", value)]
-    most = max((int(c[1]) * NODE_UNITS[c[2].lower()] for c in counts if c), default=0)
-    if None in counts or most == 0:
-        raise UnreadableRequest(f"--nodes {value!r} is not a number of nodes or a range of them")
-    return most
-
-
-def _total_gpus(value: str) -> int:
-    """The sum over "4", "a100:4" or "a100:2,v100:1"."""
-    counts = [entry.rpartition(":")[2] for entry in value.split(",")]
-    if not all(COUNT.fullmatch(count) for count in counts):
-        raise UnreadableRequest(f"--gpus {value!r} is not a number of GPUs")
-    return sum(map(int, counts))
-
-
 def _check_values(options: dict[str, str]) -> None:
-    for name in ("mem", "mem-per-cpu", "mem-per-gpu"):
-        if ZERO_MEMORY.fullmatch(options.get(name, "")):
-            raise UnreadableRequest(
-                f"--{name}=0 asks for all the memory of a node, which cannot be bounded; "
-                "write an amount"
-            )
     for name in ("constraint", "prefer"):
         if "*" in options.get(name, ""):
             raise UnreadableRequest(f"--{name} with node counts (*) cannot be bounded; use --nodes")
@@ -244,10 +240,13 @@ def _check_values(options: dict[str, str]) -> None:
         raise UnreadableRequest("--distribution=arbitrary takes its nodes from a list; use --nodes")
     if "expand" in options.get("dependency", "").lower():
         raise UnreadableRequest("--dependency=expand adds the nodes to another job; remove it")
-    # Slurm reads "gres/gpu:1" as "gpu:1", so the name may stand anywhere in an entry.
-    on_gpus = "gpu" in options.get("gres", "").lower() or any(
-        name in options for name in ("gpus", "gpus-per-node", "gpus-per-task")
-    )
+    per_node = "gpus-per-node" in options or options.get("gres", "").startswith("gpu:")
+    if per_node and "gpus-per-task" in options:
+        raise UnreadableRequest(
+            "--gpus-per-task next to GPUs per node makes Slurm set the number of tasks on a "
+            "node itself; use --ntasks-per-node instead of --gpus-per-task"
+        )
+    on_gpus = per_node or "gpus" in options or "gpus-per-task" in options
     if on_gpus and "cpus-per-task" not in options:
         raise UnreadableRequest(
             "a job with GPUs must set --cpus-per-task: without it the cluster decides how many "
@@ -261,11 +260,11 @@ def _most_cpus(options: dict[str, str]) -> tuple[int, str]:
     """The most CPUs, and a hint when only the GPUs without --nodes make them that many."""
     _check_values(options)
     hint = ""
-    tasks = _count(options, "ntasks") or 1
-    per_node = _count(options, "ntasks-per-node") or 1
-    gpus = _total_gpus(options["gpus"]) if "gpus" in options else 0
+    tasks = int(options.get("ntasks", 1))
+    per_node = int(options.get("ntasks-per-node", 1))
+    gpus = int(options.get("gpus", "0").rpartition(":")[2])
     if "nodes" in options:
-        nodes = _most_nodes(options["nodes"])
+        nodes = int(options["nodes"].rpartition("-")[2])
     else:
         # Slurm takes the nodes the tasks need, and at most one for each GPU. With
         # --ntasks-per-node it uses no node that lacks the CPUs or GPUs for that many tasks.
@@ -277,7 +276,7 @@ def _most_cpus(options: dict[str, str]) -> tuple[int, str]:
                 "--nodes=1 if one node has them all"
             )
     # Slurm reserves the CPUs of ``per_node`` tasks on every node, even when --ntasks is lower.
-    return max(tasks, nodes * per_node) * (_count(options, "cpus-per-task") or 1), hint
+    return max(tasks, nodes * per_node) * int(options.get("cpus-per-task", 1)), hint
 
 
 def read_request(script: str) -> SlurmRequest:
