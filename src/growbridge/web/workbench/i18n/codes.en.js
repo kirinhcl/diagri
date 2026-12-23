@@ -309,6 +309,7 @@ export default {
   "probe.executor_evaluation": "executor evaluating",
   "probe.capture": "data capture",
   "probe.archive_write": "archive writing",
+  "probe.alert_write": "alert writing",
   "probe.oldest_undelivered_alert": "alert delivery",
   "probe.offsite_backup": "off-site backup",
   "heartbeat.host": "host",

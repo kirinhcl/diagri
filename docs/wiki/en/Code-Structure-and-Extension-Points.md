@@ -68,6 +68,7 @@ These top-level modules hold the services together, or sit next to them:
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | Whether `serve` starts the compute service, from the settings and the environment, and its input guard. |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | The two external heartbeats, both or none, built from the environment. |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`: the archive step of the tick. It copies new samples into the archive, and tries again on the next tick while the database is locked. |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`: stores the alerts and notifications that waited in memory while another program held the alert database locked, and tells the run health for how long. |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`: the copy of each workflow intervention into the archive. `ActionCopies`: the tick step `actions`, which writes the action records the archive lacks and raises the alert `action_archive`. |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | The executor step of the tick, and one alert for a write that keeps being refused. |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`: makes the daily reports that are due as a background job of the tick, with the samples read in a thread, and saves each one together with its notifications. |

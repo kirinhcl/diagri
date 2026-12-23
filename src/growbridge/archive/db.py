@@ -5,13 +5,16 @@ Never ``await`` inside ``transaction()``: every coroutine of the process shares 
 so a suspended transaction would absorb another coroutine's writes.
 """
 
+import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "synchronous=FULL")
 BUSY_SECONDS = 5.0  # how long a write waits while another connection holds the file's write lock
@@ -27,6 +30,8 @@ def is_busy(error: BaseException) -> bool:
 
 class Database:
     ended_by: BaseException | None = None  # what ended the transaction while its block still runs
+    locked_since: float | None = None  # after ``never_wait``: when a write first met a lock
+    _monotonic: Callable[[], float] | None = None  # set by ``never_wait``
 
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -66,7 +71,8 @@ class Database:
 
         While another connection holds the file's write lock, the outermost transaction waits up
         to ``BUSY_SECONDS`` for it, and the event loop with it. ``wait=False`` raises at once
-        instead (``is_busy`` tells that error from others); nested use has the lock already.
+        instead (``is_busy`` tells that error from others); nested use has the lock already. After
+        ``never_wait`` no transaction waits.
 
         A full disk and some other errors make SQLite roll back the whole transaction at once. An
         outer block that catches such an error cannot go on: its next statement, or its end,
@@ -126,17 +132,43 @@ class Database:
         except sqlite3.Error as error:
             if self.depth and not self.connection.in_transaction:
                 self.ended_by = error
+            self._met(error)
             raise
 
-    def _begin(self, wait: bool) -> None:
-        if wait:
-            self.connection.execute("BEGIN IMMEDIATE")
+    def never_wait(self, monotonic: Callable[[], float] = time.monotonic) -> None:
+        """From now on every write on this connection, a single statement too, fails at once while
+        another connection holds the file's write lock. Its callers must be able to try again.
+        ``locked_since`` then tells, on the clock ``monotonic``, since when that has been so."""
+        with self.lock:
+            self.connection.execute("PRAGMA busy_timeout = 0")
+            self._monotonic = monotonic
+
+    def _met(self, error: sqlite3.Error) -> None:
+        if self._monotonic is None or self.locked_since is not None or not is_busy(error):
             return
-        self.connection.execute("PRAGMA busy_timeout = 0")
+        self.locked_since = self._monotonic()
+        log.warning("%s is locked by another program", Path(self.path).name)
+
+    def _free(self) -> None:
+        if self._monotonic is None or self.locked_since is None:
+            return
+        held = self._monotonic() - self.locked_since
+        self.locked_since = None
+        log.info("%s is free again after %.0f s", Path(self.path).name, held)
+
+    def _begin(self, wait: bool) -> None:
+        without_wait = not wait and self._monotonic is None
+        if without_wait:
+            self.connection.execute("PRAGMA busy_timeout = 0")
         try:
             self.connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as error:
+            self._met(error)
+            raise
         finally:
-            self.connection.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+            if without_wait:
+                self.connection.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+        self._free()
 
     @contextmanager
     def transaction_in_thread(self) -> Iterator[None]:
