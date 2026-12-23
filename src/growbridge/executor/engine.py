@@ -166,7 +166,7 @@ class ExecutorEngine(WritesAndReports):
             online = link = self.control.connected()
         except Exception as error:  # unknown: nothing is sent over it, and it is no outage
             tick.fail("the link state could not be read", error)
-        self._link.observe(link, mono, stage)  # also when this tick fails
+        self._link.observe(link, mono, stage, read=not tick.unread)  # also when this tick fails
         await self._interlock(tick, stage)  # 1
         if online:
             try:

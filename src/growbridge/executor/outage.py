@@ -63,6 +63,14 @@ class ClockTrust:
             return None
         return self._anchor[0] + (self._clock.monotonic() - self._anchor[1])
 
+    def steady(self) -> bool:
+        """Is the wall clock trusted, and does it still agree with the last trusted time? Only
+        looks: a tick that may not call ``observe`` sees a step here without using it up."""
+        at = self.carried()
+        if at is None or not self.trusted or not self._clock.synced:
+            return False
+        return abs(self._clock.now() - at) <= CLOCK_JUMP_SECONDS
+
 
 class Outage(Model):
     start_mono: float
@@ -83,14 +91,23 @@ class LinkWatch:
         self._down: tuple[float, float | None] | None = None
         self._unknown: tuple[float, float | None] | None = None  # unreadable since, link was up
         self._stage: tuple[str, float] | None = None  # the last stage read, first seen when
+        self._dated = False  # the clock was steady all the time that stage can have started in
+        self._steady = True  # the clock, in every tick from the last that read the stage
         self.ended: tuple[Outage, ...] = ()  # finished and not handled yet, oldest first
 
-    def observe(self, connected: bool | None, mono: float, stage: StageRuntime | None) -> None:
-        """``None``: the state could not be read. That alone is no outage, but next to one it
-        counts as down: the outage starts at the first such tick and ends when the link is seen
-        up, so it is measured too long rather than too short."""
+    def observe(
+        self, connected: bool | None, mono: float, stage: StageRuntime | None, read: bool
+    ) -> None:
+        """``connected`` ``None``: the state could not be read. That alone is no outage, but next
+        to one it counts as down: the outage starts at the first such tick and ends when the link
+        is seen up, so it is measured too long rather than too short. ``read``: the stage could
+        be read, so ``stage`` ``None`` means there is none."""
+        steady = self._trust.steady()
+        self._steady = self._steady and steady
         if stage is not None and (self._stage is None or self._stage[0] != stage.stage_id):
-            self._stage = (stage.stage_id, mono)
+            self._stage, self._dated = (stage.stage_id, mono), self._steady
+        if read:
+            self._steady = steady  # a stage first seen later starts after this tick
         at = self._trust.carried()
         if connected is None:
             if self._down is None and self._unknown is None:
@@ -111,10 +128,11 @@ class LinkWatch:
 
     def ended_during(self, stage: StageRuntime) -> tuple[Outage, ...]:
         """The finished outages without those that were surely over before the stage started: no
-        tick had seen the stage by then, and the clock was trusted both then and now. Anything
-        unknown proves nothing: the outage then counts."""
+        tick had seen the stage by then, and the clock was trusted then, now and in every tick
+        the stage can have started around, so that its start and the outage's end are times of
+        the same clock. Anything unknown proves nothing: the outage then counts."""
         started, seen = stage.started_at, self._stage
-        known = seen is not None and seen[0] == stage.stage_id
+        known = seen is not None and seen[0] == stage.stage_id and self._dated
         if started is None or not known or not self._trust.trusted:
             return self.ended
         return tuple(
