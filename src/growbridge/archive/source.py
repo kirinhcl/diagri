@@ -1,10 +1,11 @@
 """Bridge from the legacy sample store to the project archive."""
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from growbridge.archive.clock import Clock
-from growbridge.ports import UNKNOWN_DEVICE, RawSample
+from growbridge.archive.db import Database
+from growbridge.ports import UNKNOWN_DEVICE, WHOLE_FILE, RawSample, SampleSource
 from growbridge.store import Store
 
 
@@ -54,11 +55,23 @@ class LegacySampleSource:
             for start, end in self.periods
         )
 
-    def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]:
+    def top(self) -> int:
+        return self.store.db.execute("SELECT MAX(rowid) FROM samples").fetchone()[0] or 0
+
+    def received_at(self, cursor: int) -> float | None:
+        sql = "SELECT at FROM samples WHERE rowid = ?"
+        row = self.store.db.execute(sql, (cursor,)).fetchone()
+        return None if row is None else row[0]
+
+    def check(self, cursor: int) -> None:
+        """Raise ``SourceRewound`` when the table ends below the cursor."""
         self.observe()
-        top = self.store.db.execute("SELECT MAX(rowid) FROM samples").fetchone()[0] or 0
+        top = self.top()
         if top < cursor:
             raise SourceRewound(top, cursor)
+
+    def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]:
+        self.check(cursor)
         rows = self.store.db.execute(
             # the time too: an owner left behind for a row number that is used again is not its own
             "SELECT s.rowid, s.at, s.data, o.device_id, o.experiment_id, o.stage_id"
@@ -78,6 +91,80 @@ class LegacySampleSource:
             )
             for rowid, at, data, device_id, experiment_id, stage_id in rows
         ]
+
+
+class FileProgress:
+    """How far the archive has taken the source's rows (the archive's table ``ingest_cursor``).
+
+    The program before this one kept a cursor for each device, and none says which file it counts
+    in: ``growbridge.sqlite3`` is in no backup, so it may be a new one that starts at row 1. A
+    cursor therefore counts only when the row it stands on is in the archive, received at the same
+    moment; the highest that counts is the progress, as every cursor began at the first row. The
+    line ``WHOLE_FILE`` is the progress in the present file; the devices' lines never go back and
+    are kept up for a program that reads one device's line only.
+    """
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def lines(self) -> dict[str, int]:
+        rows = self.db.query("SELECT device_id, cursor FROM ingest_cursor")
+        return {row["device_id"]: int(row["cursor"]) for row in rows}
+
+    def reached(self, source: SampleSource) -> int:
+        lines, top = self.lines(), source.top()
+        for cursor in sorted({line for line in lines.values() if line <= top}, reverse=True):
+            at = source.received_at(cursor)
+            # a row that is gone was deleted as archived: a new file has all its rows
+            if at is None or at in self._stored({cursor: at}, lines).values():
+                return cursor
+        return 0
+
+    def ids(self, batch: Sequence[RawSample]) -> list[str | None]:
+        """The id of each row's record; None: the archive has the row already. Ordinarily
+        ``<device>:<row>``. Where a row of an earlier file has that id, the time is added."""
+        lines = self.lines()
+        highest = max(lines.values(), default=0)  # no record has a higher row in its id
+        stored = self._stored(
+            {item.cursor: item.received_at for item in batch if item.cursor <= highest}, lines
+        )
+        found: list[str | None] = []
+        for item in batch:
+            cursor, at = item.cursor, item.received_at
+            plain = f"{item.device_id}:{cursor}"
+            if stored and any(stored.get(name) == at for name in _names(lines, cursor, at)):
+                found.append(None)
+            else:
+                found.append(_timed(plain, at) if plain in stored else plain)
+        return found
+
+    def note(self, devices: set[str], cursor: int) -> None:
+        """Part of the transaction that stores the rows up to ``cursor``."""
+        self.db.execute("INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (WHOLE_FILE, cursor))
+        for device in sorted(devices):
+            self.db.execute(
+                "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
+                " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
+                (device, cursor),
+            )
+
+    def _stored(self, rows: dict[int, float], devices: Iterable[str]) -> dict[str, float]:
+        """Record id and time of every record that has the number of one of the rows, given as
+        row number and time received, whichever device it was stored for. One query."""
+        if not rows:
+            return {}
+        names = [name for cursor, at in rows.items() for name in _names(devices, cursor, at)]
+        sql = "SELECT id, at FROM samples WHERE id IN (SELECT value FROM json_each(?))"
+        return {row["id"]: row["at"] for row in self.db.query(sql, (json.dumps(names),))}
+
+
+def _names(devices: Iterable[str], cursor: int, received_at: float) -> list[str]:
+    plain = [f"{device}:{cursor}" for device in devices]
+    return plain + [_timed(name, received_at) for name in plain]
+
+
+def _timed(name: str, received_at: float) -> str:
+    return f"{name}@{received_at!r}"
 
 
 def protect_history(store: Store, archived_cursor: Callable[[], int], clock: Clock) -> None:

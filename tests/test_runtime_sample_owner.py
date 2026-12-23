@@ -5,6 +5,7 @@ import json
 import random
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -16,13 +17,20 @@ from e2e_support import ROUND_LIGHT, STAGE, RecordingChannel, World, light_sched
 
 from growbridge.archive import db as db_module
 from growbridge.config import Settings
-from growbridge.ports import Actor
+from growbridge.ports import Actor, StageEvent
+from growbridge.ports import StageEventKind as Kind
 from growbridge.sim.clock import FakeClock
 from growbridge.store import Store
+from growbridge.workflow.states import RoundState
 
 DEVICE, OTHER = "SIMULATED", "SIMULATED-B"
 SHORT_WAIT = 0.1  # for the writes that do wait for a lock
-FILES = {"archive": "archive.sqlite3", "collection": "growbridge.sqlite3"}
+QUICK_SECONDS = 2.0  # not having waited for a lock, which takes 5 s
+FILES = {
+    "archive": "archive.sqlite3",
+    "collection": "growbridge.sqlite3",
+    "workflow": "workflow.sqlite3",
+}
 
 
 class Notes:
@@ -106,6 +114,29 @@ async def _read(world, runtime, count: int = 2) -> None:
 
 async def _abort(world, runtime, notes) -> None:
     await runtime.workflow.abort_round(world.round_id, world.operator)
+    notes.stage = None
+
+
+async def _finish(world, runtime, how: str, name: str) -> None:
+    """End or stop the stage. Its round stays open, so readings go on belonging to it."""
+    flow = runtime.workflow
+    if how == "stop":
+        await flow.stop_stage(name, world.operator)
+        return
+    for kind, detail in ((Kind.END_CONDITION_MET, {}), (Kind.END_ACTIONS, {"confirmed": True})):
+        event = StageEvent(
+            event_id=f"{name}-{kind.value}",
+            kind=kind,
+            stage_id=name,
+            at=world.clock.now(),
+            detail=detail,
+        )
+        await flow.report(event)
+    assert flow.stage(name).state.value == "ended"
+
+
+def _deliver(world, runtime, notes) -> None:
+    runtime.workflow.store.update_round(world.round_id, state=RoundState.DELIVERED)
     notes.stage = None
 
 
@@ -224,6 +255,44 @@ async def test_stages_change_between_two_readings_without_a_tick(world, runtime,
     _assert_archived_as_received(runtime, notes)
 
 
+@pytest.mark.parametrize("step", [0, -7200, 7200], ids=["steady", "set back", "set forward"])
+@pytest.mark.parametrize("how", ["end", "stop"])
+@pytest.mark.parametrize("over", ["aborted", "delivered"])
+async def test_readings_after_a_stage_are_its_own_and_never_an_earlier_ones(
+    world, runtime, notes, step, how, over
+):
+    """Both rounds stay open for a while; the clock says that the first stage started last."""
+    await _finish(world, runtime, "end", STAGE)
+    await _read(world, runtime)
+    world.clock.jump(step)
+    await _start(world, runtime, notes)
+    await _read(world, runtime)
+    await _finish(world, runtime, how, "stage-2")
+    await _read(world, runtime)
+    if over == "aborted":
+        await _abort(world, runtime, notes)
+    else:
+        _deliver(world, runtime, notes)
+    await _read(world, runtime)
+
+    _assert_archived_as_received(runtime, notes)
+    last = [stage for _, stage, _ in notes.received[-6:]]
+    assert last == ["stage-2"] * 4 + [None] * 2
+
+
+async def test_a_lock_on_the_workflow_delays_no_answer(world, runtime, notes, lock):
+    runtime.workflow.db.execute("PRAGMA busy_timeout = 5000")
+    release = lock("workflow")
+    started = time.monotonic()
+
+    await _read(world, runtime, 3)
+
+    assert time.monotonic() - started < QUICK_SECONDS
+    release()
+    _assert_archived_as_received(runtime, notes)
+    assert [stage for _, stage, _ in notes.received[-3:]] == [STAGE] * 3
+
+
 async def test_a_reading_during_the_start_is_not_yet_the_new_stages(
     world, runtime, notes, monkeypatch
 ):
@@ -252,7 +321,7 @@ async def test_readings_while_the_stage_cannot_be_read_belong_to_no_experiment(
         raise sqlite3.OperationalError("disk I/O error")
 
     with monkeypatch.context() as patch:
-        patch.setattr(runtime.workflow.store, "active", unreadable)
+        patch.setattr(runtime.workflow.store, "receiving_stage", unreadable)
         notes.stage = None
         await _read(world, runtime)
     notes.stage = STAGE
@@ -306,30 +375,54 @@ async def test_a_row_without_an_owner_is_archived_as_an_unknown_devices(world, r
 # --- any order of events -------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("seed", range(8))
+async def _change_stage(world, runtime, notes, rng, left_open: list[str]) -> None:
+    """One of the changes that are possible now. ``left_open``: earlier rounds not over yet."""
+    if world.live:
+        how = rng.choice(("end", "stop", "abort"))
+        if how == "abort":
+            await _abort(world, runtime, notes)
+        else:
+            await _finish(world, runtime, how, notes.stage)
+        world.live = False
+        return
+    how = rng.choice(("start", "start", "over", "earlier round"))
+    if how == "start" and world.stages < 4:  # the protocol has four rounds
+        if notes.stage is not None:
+            left_open.append(world.round_id)
+        await _start(world, runtime, notes)
+        world.live = True
+    elif how == "over" and notes.stage is not None:
+        if rng.random() < 0.5:
+            await _abort(world, runtime, notes)
+        else:
+            _deliver(world, runtime, notes)
+    elif how == "earlier round" and left_open:  # changes nothing for the last stage
+        await runtime.workflow.abort_round(left_open.pop(), world.operator)
+
+
+@pytest.mark.parametrize("seed", range(40))
 async def test_any_history_is_archived_as_it_was_received(world, runtime, notes, lock, seed):
     rng = random.Random(seed)
-    releases = {}
-    events = ("read", "read", "archive", "stage", "clock", "lock", "lock", "restart")
+    releases, left_open = {}, []
+    world.live = True
+    events = ("read", "read", "archive", "stage", "stage", "clock", "lock", "lock", "restart")
     for event in rng.choices(events, k=80):
         if event == "read":
             await _read(world, runtime, rng.randint(1, 4))
         elif event == "archive":
             runtime.bridge.save_waiting()
             runtime.ingest.step(runtime)
-        elif event == "stage" and notes.stage is not None:
-            await _abort(world, runtime, notes)
-        elif event == "stage" and world.stages < 4:  # the protocol has four rounds
-            await _start(world, runtime, notes)
+        elif event == "stage":
+            await _change_stage(world, runtime, notes, rng, left_open)
         elif event == "clock":
             world.clock.jump(rng.choice((-3600, -30, 45)))
         elif event == "lock":
-            name = rng.choice(tuple(FILES))
+            name = rng.choice(("archive", "collection"))
             if name in releases:
                 releases.pop(name)()
             else:
                 releases[name] = lock(name)
-        elif event == "restart" and not releases:
+        elif event == "restart" and not releases and not world.live:
             runtime = await _restart(world, runtime)
     for release in releases.values():
         release()

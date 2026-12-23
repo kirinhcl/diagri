@@ -29,7 +29,8 @@ from growbridge.archive.models import (
     Snapshot,
     TaskRecord,
 )
-from growbridge.ports import SampleSource
+from growbridge.archive.source import FileProgress
+from growbridge.ports import RawSample, SampleSource
 
 NAMESPACE = "archive"
 STEPS = (
@@ -139,6 +140,7 @@ class Archive:
         self.clock = clock
         db.migrate(NAMESPACE, STEPS)
         self.ledger = EvidenceLedger(db, clock)
+        self.progress = FileProgress(db)
 
     @contextmanager
     def at_one_time(self) -> Iterator["Archive"]:
@@ -188,14 +190,13 @@ class Archive:
             self._insert_once("samples", record.id, record, extra)
             self._touch()
 
-    def cursor(self) -> int:
-        """The last row of the source that is archived, whichever device it came from. The table
-        has a line for each device; each was archived without a gap up to its own."""
-        row = self.db.one("SELECT MAX(cursor) AS top FROM ingest_cursor")
-        return 0 if row is None or row["top"] is None else int(row["top"])
+    def cursor(self, source: SampleSource) -> int:
+        """The last row of the source that is archived, whichever device it came from."""
+        return self.progress.reached(source)
 
-    def ingest(self, source: SampleSource, device_id: str, limit: int = 500) -> int:
-        """Store the next batch and its progress in one transaction; returns new records.
+    def ingest(self, batch: Sequence[RawSample], device_id: str) -> int:
+        """Store the rows that follow ``cursor`` in the source, and the progress, in one
+        transaction; returns new records.
 
         Every sample goes to the device and the stage its own row names; nothing is worked out
         here. ``device_id`` is the device in use: its progress is noted, like that of each device
@@ -203,12 +204,11 @@ class Archive:
         While another connection holds the write lock it raises at once (``is_busy``) and stores
         nothing: the rows stay in the source, and the next call takes them from the cursor.
         """
-        batch = list(source.read_after(self.cursor(), limit))
         if not batch:
             return 0
         records = [
             SampleRecord(
-                id=f"{item.device_id}:{item.cursor}",
+                id=record_id,
                 experiment_id=item.experiment_id,
                 stage_id=item.stage_id,
                 device_id=item.device_id,
@@ -218,20 +218,16 @@ class Archive:
                 source=item.source,
                 data=item.data,
             )
-            for item in batch
+            for item, record_id in zip(batch, self.progress.ids(batch), strict=True)
+            if record_id is not None
         ]
         stored = 0
         with self.db.transaction(wait=False):
             for record in records:
                 extra = {"experiment_id": record.experiment_id, "at": _sample_time(record)}
                 stored += self._insert_once("samples", record.id, record, extra)
-            top = max(item.cursor for item in batch)
-            for device in sorted({device_id, *(item.device_id for item in batch)}):
-                self.db.execute(
-                    "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
-                    " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
-                    (device, top),
-                )
+            devices = {device_id, *(item.device_id for item in batch)}
+            self.progress.note(devices, max(item.cursor for item in batch))
             if stored:
                 self._touch()
         return stored

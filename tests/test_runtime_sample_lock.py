@@ -408,7 +408,7 @@ async def test_the_step_does_not_need_the_stages(world, runtime, monkeypatch):
     world.clock.advance(1)
     await runtime.bridge.request("getDevSta")
     monkeypatch.setattr(runtime.workflow, "active_stage", _locked)
-    monkeypatch.setattr(runtime.workflow.store, "active", _locked)
+    monkeypatch.setattr(runtime.workflow.store, "receiving_stage", _locked)
 
     runtime.ingest.step(runtime)
 

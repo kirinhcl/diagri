@@ -9,7 +9,7 @@ import time
 import pytest
 
 from growbridge.archive.source import LegacySampleSource, protect_history
-from growbridge.ports import UNKNOWN_DEVICE
+from growbridge.ports import UNKNOWN_DEVICE, WHOLE_FILE
 from growbridge.reading_queue import RowOwner
 from growbridge.sim.clock import START
 from growbridge.store import Store
@@ -178,6 +178,8 @@ def test_readings_that_waited_keep_the_owner_they_were_received_with(store, bloc
         ("A", True, "exp-1", object()),
         ("A", True, "\ud800", "veg"),
         ("A", False, "exp-1", "veg"),  # unknown, and yet named
+        (UNKNOWN_DEVICE, True, None, None),  # the name of rows without an owner
+        (WHOLE_FILE, True, None, None),  # the name of the file's progress
     ],
 )
 def test_an_owner_the_table_would_refuse_cannot_be_made(fields):

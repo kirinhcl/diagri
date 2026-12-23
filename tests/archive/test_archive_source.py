@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from growbridge.archive.models import SampleRecord
 from growbridge.archive.source import LegacySampleSource, SourceRewound, protect_history
 from growbridge.ports import UNKNOWN_DEVICE
 from growbridge.reading_queue import RowOwner
@@ -64,6 +65,200 @@ def test_each_row_comes_with_the_owner_stored_with_it(store, clock):
         (4, UNKNOWN_DEVICE, None, None),
         (5, UNKNOWN_DEVICE, None, None),
     ]
+
+
+# --- how far this file is archived ---------------------------------------------------------------
+
+
+def before(archive, store, device) -> None:
+    """The archive step of the program before owners were stored: a cursor for each device."""
+    row = archive.db.one("SELECT cursor FROM ingest_cursor WHERE device_id = ?", (device,))
+    cursor = row["cursor"] if row else 0
+    top = store.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM samples").fetchone()[0]
+    if top < cursor:
+        raise SourceRewound(top, cursor)
+    rows = store.db.execute("SELECT rowid, at, data FROM samples WHERE rowid > ?", (cursor,))
+    for number, at, data in rows.fetchall():
+        fields = {"received_at": at, "captured_at": None, "clock_synced": True}
+        fields |= {"experiment_id": None, "stage_id": None, "data": json.loads(data)}
+        archive.append_sample(SampleRecord(id=f"{device}:{number}", device_id=device, **fields))
+        cursor = number
+    archive.db.execute("INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (device, cursor))
+
+
+def now_step(archive, store, clock, device, limit=7) -> None:
+    """The archive step of this program."""
+    source = LegacySampleSource(store, clock)
+    source.check(archive.progress.lines().get(device, 0))
+    while batch := source.read_after(archive.cursor(source), limit):
+        archive.ingest(batch, device)
+
+
+def receive(store, count, device=None, start=START) -> None:
+    owner = None if device is None else RowOwner(device, True, "exp-1", "veg")
+    for _ in range(count):
+        number = store.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM samples").fetchone()[0]
+        store.sample({"n": number}, start + number, owner)
+
+
+def archived(archive) -> list[tuple[str, float]]:
+    return [tuple(row) for row in archive.db.query("SELECT id, at FROM samples ORDER BY rowid")]
+
+
+def times(store) -> list[float]:
+    return [at for (at,) in store.db.execute("SELECT at FROM samples ORDER BY rowid")]
+
+
+@pytest.fixture
+def new_file(tmp_path):
+    """The receiving table is in no backup: after its loss it starts again at row 1."""
+    made = Store(tmp_path / "new" / "growbridge.db")
+    yield made
+    made.close()
+
+
+LATER = START + 10 * DAY  # when the new file's readings are received
+
+
+def test_an_update_goes_on_where_the_program_before_was(archive, store, clock):
+    receive(store, 10)
+    before(archive, store, "A")
+    receive(store, 5)
+    before(archive, store, "B")  # it read all of them again, as B's
+    receive(store, 3, "B")
+
+    now_step(archive, store, clock, "B")
+
+    assert [name for name, _ in archived(archive)[25:]] == ["B:16", "B:17", "B:18"]
+
+
+@pytest.mark.parametrize("known", [0, 20])
+def test_a_cursor_from_an_earlier_file_neither_stops_nor_skips_anything(
+    archive, store, new_file, clock, known
+):
+    """A's cursor stands at 100 in a file that is lost; B is in use and works at the update."""
+    receive(store, 100)
+    before(archive, store, "A")
+    receive(new_file, known, start=LATER)
+    before(archive, new_file, "B")
+    receive(new_file, 30 - known, "B", LATER)
+
+    for _ in range(4):  # the file grows past row 100
+        now_step(archive, new_file, clock, "B")
+        receive(new_file, 30, "B", LATER)
+    now_step(archive, new_file, clock, "B")
+
+    new = archived(archive)[100:]
+    assert [at for _, at in new] == times(new_file)
+    assert [name for name, _ in new] == [f"B:{n}" for n in range(1, 151)]
+
+
+def test_nothing_that_the_archive_did_not_take_is_deleted(archive, store, new_file, clock):
+    receive(store, 100)
+    before(archive, store, "A")
+    receive(new_file, 20, "B", LATER)
+    now_step(archive, new_file, clock, "B")
+    source = LegacySampleSource(new_file, clock)
+    protect_history(new_file, lambda: archive.cursor(source), clock)
+    clock.advance(60 * DAY)
+    receive(new_file, 10, "B", LATER)
+
+    new_file.prune(30)
+    assert remaining(new_file) == list(range(21, 31))
+
+    receive(new_file, 120, "B", LATER)  # past A's row 100
+    new_file.prune(30)
+    assert remaining(new_file) == list(range(21, 151))
+
+
+def test_a_lost_file_stops_its_own_device_as_before_and_then_loses_nothing(
+    archive, store, new_file, clock
+):
+    """The program before went on once the new file was longer, and left the rows below out."""
+    receive(store, 50, "A")
+    now_step(archive, store, clock, "A")
+    source = LegacySampleSource(new_file, clock)
+    protect_history(new_file, lambda: archive.cursor(source), clock)
+    receive(new_file, 30, "A", LATER)
+    clock.advance(60 * DAY)
+
+    with pytest.raises(SourceRewound):
+        now_step(archive, new_file, clock, "A")
+    new_file.prune(30)
+    assert len(remaining(new_file)) == 30
+
+    receive(new_file, 30, "A", LATER)
+    new_file.prune(30)
+    assert len(remaining(new_file)) == 60
+    now_step(archive, new_file, clock, "A")
+
+    new = archived(archive)[50:]
+    assert [at for _, at in new] == times(new_file)
+    # an id that a row of the lost file has gets the time added
+    assert new[0][0] == f"A:1@{LATER!r}"
+    assert [name for name, _ in new[50:]] == [f"A:{n}" for n in range(51, 61)]
+    assert archive.cursor(source) == 60
+    now_step(archive, new_file, clock, "A")
+    assert len(archived(archive)) == 110
+
+
+def test_a_lost_file_does_not_stop_another_device(archive, store, new_file, clock):
+    """Some of its rows are still A's, received while A was in use and nothing was archived."""
+    receive(store, 50, "A")
+    now_step(archive, store, clock, "A")
+    receive(new_file, 10, "A", LATER)
+    receive(new_file, 60, "B", LATER)
+
+    now_step(archive, new_file, clock, "B")
+
+    new = archived(archive)[50:]
+    assert [at for _, at in new] == times(new_file)
+    assert [name.split(":")[0] for name, _ in new] == ["A"] * 10 + ["B"] * 60
+
+
+def test_after_a_rollback_and_a_new_update_no_row_is_missing_or_twice(archive, store, clock):
+    receive(store, 10, "A")
+    now_step(archive, store, clock, "A")
+    receive(store, 5)
+    before(archive, store, "A")  # goes on after row 10
+    receive(store, 5)
+    before(archive, store, "A")
+    receive(store, 5, "A")
+    now_step(archive, store, clock, "A")
+
+    assert [name for name, _ in archived(archive)] == [f"A:{n}" for n in range(1, 26)]
+    assert [at for _, at in archived(archive)] == times(store)
+
+
+def test_an_older_copy_of_the_file_is_not_archived_again(archive, store, new_file, clock):
+    """Put back after a loss: its first rows are in the archive, under the names of the time."""
+    receive(store, 30)
+    before(archive, store, "A")
+    receive(new_file, 20)  # the same first 20 rows
+    receive(new_file, 20, "A", LATER)
+
+    now_step(archive, new_file, clock, "A")
+
+    names = [name for name, _ in archived(archive)]
+    assert len(names) == len(set(names)) == 50
+    assert [at for _, at in archived(archive)[30:]] == times(new_file)[20:]
+
+
+def test_the_progress_is_kept_when_its_own_row_is_deleted(archive, store, clock):
+    receive(store, 20, "A")
+    now_step(archive, store, clock, "A")
+    source = LegacySampleSource(store, clock)
+    protect_history(store, lambda: archive.cursor(source), clock)
+    clock.advance(60 * DAY)
+    receive(store, 1, "A", clock.now())  # after a long pause, not archived yet
+
+    store.prune(30)
+
+    assert remaining(store) == [21]
+    assert archive.cursor(source) == 20
+
+
+# --- the clock -----------------------------------------------------------------------------------
 
 
 def test_rows_received_during_a_seen_unsynced_period_are_labelled_unsynced(store, clock):

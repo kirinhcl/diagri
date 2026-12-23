@@ -132,6 +132,7 @@ class Store:
             params = (clock.now() - days * 86400, archived_cursor())
         with self._no_waiting(), self._transaction():
             self.db.execute(sql, params)
+            # owners stay until the lowest row left is above theirs: cheap, and they do no harm
             (first,) = self.db.execute("SELECT MIN(rowid) FROM samples").fetchone()
             if first is None:
                 self.db.execute("DELETE FROM sample_owners")

@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import NamedTuple
 
+from .ports import RESERVED_NAMES
+
 log = logging.getLogger(__name__)
 
 MAX_WAITING = 50_000  # about 75 MB; at one reading a second, 14 hours
@@ -36,6 +38,8 @@ class RowOwner:
             if not isinstance(value, str):
                 raise TypeError(f"an owner is named by text, not {type(value).__name__}")
             value.encode()  # raises for what SQLite cannot store
+        if self.device_id in RESERVED_NAMES:
+            raise ValueError(f"a device cannot be called {self.device_id!r}")
         if not self.stage_known and names != (None, None):
             raise ValueError("an unknown stage has no name")
 
