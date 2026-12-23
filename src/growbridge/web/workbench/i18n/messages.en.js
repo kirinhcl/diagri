@@ -433,7 +433,7 @@ export default {
     "Check the job on the cluster. If it is gone, take the results you need from its directory first, then settle it.",
   "msg.compute_stuck.not_fetched": "The computation has ended, but its files have not been fetched for {age_seconds}.",
   "msg.compute_stuck.not_fetched.action":
-    "Large files may still be on their way. Otherwise have the researcher fetch them again by the attempt's id, or settle it if they are not needed.",
+    "Large files may still be on their way. Otherwise have the researcher fetch them again by the attempt's id. If they are not needed, use “Settle” in this row, or “Clean up again” if the job failed; both delete them on the cluster.",
   "msg.compute_stuck.error": "This computation hit an error (the specific error is on the next line).",
   "msg.compute_error.submit_rejected": "The cluster refused the submission.",
   "msg.compute_error.submit_rejected.action": "Check the job settings, then try again.",

@@ -1,6 +1,6 @@
 ### Changed
 
-- A failed compute job whose files nobody has fetched for an hour is shown as stuck, and an administrator can clean up its directory on the cluster.
+- A failed compute job whose files nobody has fetched for an hour is shown as stuck, and an administrator can clean up its directory on the cluster. The confirmation says that files not fetched yet are deleted.
 - A cancelled compute job whose state on the cluster is not known is shown as stuck until an administrator cleans it up.
 
 ### Fixed

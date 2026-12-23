@@ -365,7 +365,7 @@ export default {
   "msg.compute_stuck.not_refreshed": "这次计算已有{age_seconds}没有刷新。",
   "msg.compute_stuck.not_refreshed.action": "在集群上查清这个任务；它已经不在了的话，先从它的目录里取走需要的结果，再了结它。",
   "msg.compute_stuck.not_fetched": "计算已经结束，但它的文件已有{age_seconds}没有取回。",
-  "msg.compute_stuck.not_fetched.action": "大文件可能还在传输；否则让研究员按尝试编号重新取回，不需要了就了结它。",
+  "msg.compute_stuck.not_fetched.action": "大文件可能还在传输；否则让研究员按尝试编号重新取回。不需要了就点这一行的“了结”（失败的任务是“再清理一次”），两者都会删除集群上的文件。",
   "msg.compute_stuck.error": "这次计算出错了（具体错误见下一行）。",
   "msg.compute_error.submit_rejected": "集群拒绝了提交。",
   "msg.compute_error.submit_rejected.action": "检查任务设置后重试。",

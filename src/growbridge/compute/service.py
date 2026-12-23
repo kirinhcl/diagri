@@ -56,7 +56,13 @@ from growbridge.compute.phases import (
     TICK_BATCH,
     TICK_EVERY_SECONDS,
 )
-from growbridge.compute.settlement import IN_FLIGHT, Attempt, Settlement, _describe
+from growbridge.compute.settlement import (
+    CANCEL_UNKNOWN,
+    IN_FLIGHT,
+    Attempt,
+    Settlement,
+    _describe,
+)
 
 REMOTE_PHASE = {
     "queued": "queued", "running": "running", "completed": "fetching",
@@ -67,7 +73,6 @@ NOT_LISTED = (
     "outcome unknown: the job is not in the cluster's job list; it may have run or still be"
     " running, so its reservation and its files are kept"
 )
-CANCEL_UNKNOWN = "cancel requested; the remote state is unknown"
 STEPS = [
     "CREATE TABLE compute_attempts(id TEXT PRIMARY KEY, task_id TEXT NOT NULL,"
     " submitter TEXT NOT NULL, csc_user TEXT NOT NULL, template_id TEXT NOT NULL,"
@@ -412,16 +417,20 @@ class ComputeService(Settlement):
             except JobNotListed:  # not a failure: it stays in its phase and is polled again
                 self._note_missing(attempt_id)
             except Exception as error:  # noqa: BLE001  one bad attempt must not stop the rest
-                self._update(attempt_id, unsettled=True, error=_describe(error),
-                             **coded("backend_error"))  # fmt: skip
+                columns = {**coded("backend_error"), **self._missing_since(attempt_id)}
+                self._update(attempt_id, unsettled=True, error=_describe(error), **columns)
 
     def _note_missing(self, attempt_id: str) -> None:
-        """The list lacks the job of a queued or running attempt; keep when that was first seen."""
-        attempt, since = self._load(attempt_id), self.clock.now()
-        if attempt.error_code == "outcome_unknown":
-            since = attempt.error_params.get(MISSING_SINCE, since)
-        columns = {**coded("outcome_unknown"), "error_params": json.dumps({MISSING_SINCE: since})}
+        """The list lacks the job of a queued or running attempt."""
+        first = {"error_params": json.dumps({MISSING_SINCE: self.clock.now()})}
+        columns = {**coded("outcome_unknown"), **first, **self._missing_since(attempt_id)}
         self._update(attempt_id, POLLED, unsettled=True, error=NOT_LISTED, **columns)
+
+    def _missing_since(self, attempt_id: str) -> dict[str, str]:
+        """The column that keeps when the job was first missed, if it is missing. Only a look that
+        finds the job clears it (``CLEARED``), not one that failed."""
+        since = self._load(attempt_id).error_params.get(MISSING_SINCE)
+        return {} if since is None else {"error_params": json.dumps({MISSING_SINCE: since})}
 
     def _due(self) -> list[str]:
         now = self.clock.now()

@@ -25,9 +25,9 @@ from growbridge.workflow.states import TaskState
 MAX_REASON_CHARS = 500  # of a reason repeated in the error text (the whole one has its column)
 IN_FLIGHT = "its submit had not been answered yet: a job may still run"
 LATE_NOT_LISTED = (
-    "ended while its submit was under way; the submit gave no clear answer and the cluster does"
-    " not list the job: it may still run"
+    "ended while its submit was under way, and the cluster does not list the job: it may still run"
 )
+CANCEL_UNKNOWN = "cancel requested; the remote state is unknown"
 
 
 class Attempt(Model):
@@ -195,9 +195,17 @@ class Settlement:
             if job_id is not None:
                 await self.backend.cancel(job_id)
         except Exception as error:  # noqa: BLE001  keep the evidence on the ended attempt
-            text = f"orphan remote job not cancelled: {_describe(error)}"
-            self._orphan_left(attempt.id, text, coded("orphan_not_cancelled"), job_id)
-            return
+            state = "unknown" if job_id is None else await self._job_state(job_id)
+            # the submitter's own cancel already went through: a job that left the list is gone
+            stopped = state == "unlisted" and self._load(attempt.id).phase == "cancelled"
+            if state == "unlisted" and not stopped:
+                text = f"{LATE_NOT_LISTED} (its cancel: {_describe(error)})"
+                self._orphan_left(attempt.id, text, coded("cancel_unknown"), job_id)
+                return
+            if state != "ended" and not stopped:
+                text = f"orphan remote job not cancelled: {_describe(error)}"
+                self._orphan_left(attempt.id, text, coded("orphan_not_cancelled"), job_id)
+                return
         if job_id is None:
             self._orphan_left(attempt.id, LATE_NOT_LISTED, coded("cancel_unknown"), None)
             return
@@ -237,15 +245,23 @@ class Settlement:
         try:
             await self.backend.cancel(job_id)
         except Exception as error:
-            try:
-                ended = (await self.backend.status(job_id)).state in REMOTE_TERMINAL
-            except JobNotListed:
+            state = await self._job_state(job_id)
+            if state == "unlisted":
                 return f"the job is not listed; its cancel was answered with {_describe(error)}"
-            except Exception:  # noqa: BLE001  not known: the cancel's own error is reported
-                ended = False
-            if not ended:
+            if state != "ended":
                 raise
         return ""
+
+    async def _job_state(self, job_id: str) -> str:
+        """After a cancel that failed: "ended", "unlisted", or "unknown" for any doubt, as then
+        the cancel's own error is what is reported."""
+        try:
+            ended = (await self.backend.status(job_id)).state in REMOTE_TERMINAL
+        except JobNotListed:
+            return "unlisted"
+        except Exception:  # noqa: BLE001
+            return "unknown"
+        return "ended" if ended else "unknown"
 
     async def _remote_steps(
         self, attempt: Attempt, text: str, cancel: bool, in_flight: bool = False
@@ -287,7 +303,8 @@ class Settlement:
             who = {}
             text = f"{_settled_text(attempt)}; cleaned up again by an operator: {_clip(reason)}"
         in_flight = attempt.id in self._inflight
-        cancel = in_flight or attempt.error_code in JOB_LEFT_CODES
+        job_left = attempt.error_code in JOB_LEFT_CODES  # or, from before codes, by its text
+        cancel = in_flight or job_left or attempt.error.startswith(CANCEL_UNKNOWN)
         self._update(attempt.id, **who, **_pending(text, cancel, in_flight))
         await self._remote_steps(attempt, text, cancel, in_flight)
         return self._load(attempt.id)

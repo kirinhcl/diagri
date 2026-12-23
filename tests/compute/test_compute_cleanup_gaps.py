@@ -205,6 +205,59 @@ async def test_a_job_the_submitters_cancel_could_not_stop_is_listed(env):
     assert stuck(env) == {}
 
 
+async def end_a_visible_job_during_its_submit(env, end):
+    """The job is already listed when its attempt ends, and stopped then; only its receipt is
+    still on the way. A second cancel of it is refused."""
+    original_submit, reached, go = env.backend.submit, asyncio.Event(), asyncio.Event()
+
+    async def slow_receipt(*args):
+        job_id = await original_submit(*args)
+        reached.set()
+        await go.wait()
+        return job_id
+
+    env.backend.submit = slow_receipt
+    task = asyncio.create_task(submit(env))
+    await asyncio.wait_for(reached.wait(), WAIT)
+    attempt_id = env.db.one("SELECT id FROM compute_attempts")["id"]
+    await (settle(env, attempt_id) if end == "settle" else env.service.cancel(attempt_id, "alice"))
+    assert [job.state for job in env.backend.jobs.values()] == ["cancelled"]
+    env.backend.cancel = refused
+    return attempt_id, task, go
+
+
+@pytest.mark.parametrize("end", ["settle", "cancel"])
+async def test_a_second_cancel_refused_for_a_stopped_job_is_not_a_failure(env, end):
+    attempt_id, task, go = await end_a_visible_job_during_its_submit(env, end)
+    go.set()
+    await task
+    assert row(env, attempt_id)["phase"] == ("failed" if end == "settle" else "cancelled")
+    assert stuck(env) == {}
+
+
+async def test_a_stopped_job_that_has_left_the_listing_is_not_a_failure(env):
+    attempt_id, task, go = await end_a_visible_job_during_its_submit(env, "cancel")
+    env.backend.forget_jobs()
+    go.set()
+    await task
+    assert row(env, attempt_id)["phase"] == "cancelled" and stuck(env) == {}
+
+
+async def test_a_late_job_whose_cancel_fails_and_that_is_not_listed_may_still_run(env):
+    task, attempt_id = await in_flight(env)
+    await env.service.cancel(attempt_id, "alice")
+
+    async def refused_and_unlisted(job_id):
+        env.backend.forget_jobs()
+        raise BackendError("scheduler unreachable")
+
+    env.backend.cancel = refused_and_unlisted
+    await answer(env, task)
+    listed = stuck(env)[attempt_id]
+    assert listed["error_code"] == "cancel_unknown"
+    assert "may still run" in listed["reason"] and "scheduler unreachable" in listed["reason"]
+
+
 @pytest.mark.parametrize("end", ["settle", "cancel"])
 async def test_a_submit_refused_after_its_attempt_ended_leaves_nothing_to_stop(env, end):
     task, attempt_id = await in_flight(env)
@@ -325,7 +378,36 @@ async def test_a_job_that_goes_missing_again_is_counted_from_then(env):
     assert stuck(env)[attempt.id]["since"] == env.clock.now()
 
 
+async def test_a_failed_poll_in_between_does_not_reset_since_when_a_job_is_missing(env):
+    attempt = await submit(env)
+    env.backend.forget_jobs()
+    env.clock.advance(POLL_AFTER_SECONDS + TICK_EVERY_SECONDS)
+    await env.service.tick()
+    missing_since, original = env.clock.now(), env.backend.status
+
+    for status, code in ((refused, "backend_error"), (original, "outcome_unknown")):
+        env.backend.status = status
+        env.clock.advance(POLL_AFTER_SECONDS + TICK_EVERY_SECONDS)
+        await env.service.tick()
+        listed = stuck(env)[attempt.id]
+        assert (listed["error_code"], listed["error_params"]) == (code, {})
+        assert listed["since"] == missing_since
+
+
 # --- a failed job whose files nobody fetches ----------------------------------------------------
+
+
+async def test_an_old_cancel_with_an_unknown_result_is_cancelled_before_its_files_go(env):
+    attempt = await submit(env)
+    env.service._update(  # as a version before error codes wrote it
+        attempt.id,
+        phase="failed",
+        error="cancel requested; the remote state is unknown (BackendError: gone)",
+        settled_at=env.clock.now(),
+    )
+    await settle(env, attempt.id)
+    assert env.backend.cancelled == [attempt.remote_job_id]
+    assert env.backend.cleaned_names == [attempt.job_name]
 
 
 async def test_the_directory_of_a_failed_job_nobody_fetches_is_listed_after_an_hour(env):

@@ -109,10 +109,10 @@ def _open_jobs(db: Database) -> list[dict[str, Any]]:
 def _since(row: Any) -> float:
     """When the wait began. Every look at an open attempt updates the row, so the wait of an
     unconfirmed submit is counted from the submit, and that of a job that is not listed from the
-    first look that missed it."""
+    first look that missed it, also while later looks fail."""
     if row["phase"] in UNCONFIRMED:
         return row["created_at"]
-    if row["phase"] in POLLED and row["error_code"] == "outcome_unknown":
+    if row["phase"] in POLLED:
         return json.loads(row["error_params"]).get(MISSING_SINCE, row["updated_at"])
     return row["updated_at"]
 
