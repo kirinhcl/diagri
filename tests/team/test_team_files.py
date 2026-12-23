@@ -91,11 +91,25 @@ def test_team_agents_state_the_check_and_contributing_rules():
 
 def test_team_files_state_the_disk_rule():
     # scratch copies, environments and test folders once filled the disk and stopped a shift
-    needed = ("`df -h /System/Volumes/Data`", "5 GB", "2 GB", "own subfolder", "you did not make")
-    for path in TEAM_AGENTS:
-        text = path.read_text(encoding="utf-8")
-        missing = [m for m in needed if m not in text]
-        assert not missing, f"{path.name}: the disk rule lacks {missing}"
+    check = "`df -h /System/Volumes/Data`"
+    levels = (check, "Below 5 GB free:", "Below 2 GB:")
+    # the folder name carries the role: two agents of one task must not share a folder
+    needed = {
+        "team-designer": ("`<T>-design`", *levels),
+        "team-implementer": ("`<T>-dev`", *levels, "The only exception"),
+        "team-reviewer": ("`<T>-review-<k>`", check, "Below 2 GB free:", "one exception"),
+        "team-safety-reviewer": ("`<T>-safety-<k>`", "one exception"),
+    }
+    assert set(needed) == EXPECTED_AGENTS
+    for name, own in needed.items():
+        text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+        common = ("plain `mkdir`", "pick another name", "you did not make")
+        missing = [m for m in (*own, *common) if m not in text]
+        assert not missing, f"{name}.md: the disk rule lacks {missing}"
+    for name in READ_ONLY_AGENTS:
+        text = (AGENTS / f"{name}.md").read_text(encoding="utf-8")
+        assert "You change nothing" in text, f"{name}.md: read-only is the rule"
+        assert "Never make a copy, an environment or large data" in text, name
     skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     row = next((line for line in skill.splitlines() if line.startswith("| Disk |")), "")
     assert "10 GB" in row and "2 GB" in row, "SKILL.md: Fixed values has no Disk row"

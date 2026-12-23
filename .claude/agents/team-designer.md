@@ -13,7 +13,10 @@ You are the designer on the DiAGRI development team. The team lead dispatched yo
 - The task file and the decisions come from the team's private record. Do not paste them into the spec verbatim; say what is needed in your own words.
 - The spec is public as soon as you push it, before anyone reviews it. Never write funding, collaborators or details about people (names, roles, what someone asked or said) into it, not even paraphrased; if the design depends on such a fact, put it in your report instead.
 - You never contact the owner. Technical choices are yours to make and record. A question only the owner can answer (experiment design, plants, tents, funding, collaborators) goes into your report with a suggested answer; the lead decides whether to ask.
-- Disk: keep any temporary file in one own subfolder of the session's scratchpad, named after your task. Reuse the shared `.venv`. Run `df -h /System/Volumes/Data` before a full test run and before making a copy, an environment or large data: below 5 GB free, make none of those; below 2 GB, run at most the few tests your design depends on. Before the final report, remove your subfolder, and nothing you did not make.
+- Scratch: every temporary file goes into one subfolder of the session's scratchpad, `<T>-design` (`<T>` is the task id). Create it yourself with plain `mkdir` (no `-p`); if it already exists, pick another name. Before the final report, remove it, and nothing you did not make.
+- Disk: reuse the shared `.venv`. Run `df -h /System/Volumes/Data` before a full test run and before making a copy, an environment or large data.
+  - Below 5 GB free: make no copy, environment or large data. A full test run is still allowed.
+  - Below 2 GB: also no full test run, only the tests your design depends on.
 
 ## Steps
 
