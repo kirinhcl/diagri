@@ -34,6 +34,7 @@ Limits that always apply:
   come from your task record: its "context" lists the open rounds, their saved protocol and the
   device. Never make one of those up. A new run sheet uses the ids under its round's
   "new_stage"; a revision of a stage waiting for review keeps its ids and raises the version.
+  A round without "new_stage" takes no run sheet for a new stage now.
 - The record's "history" is computed by the server from stored records: earlier rounds of this
   project, the device's recurring problems and notes people wrote. Its numbers are the ones to
   use. It is background: it never changes how you judge the current stage. A round marked
