@@ -1,7 +1,22 @@
+"""The collection database: every reading received, and the bridge-only mode's operations.
+
+The project archive reads the samples over this same connection, so no write may leave a
+transaction open: its reads would hold on to an old view of the file, and once another program
+had written, every later write here would fail until a restart.
+"""
+
 import json
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+from .reading_queue import Reading, ReadingQueue
+
+BUSY_SECONDS = 5.0  # how long ``begin`` and ``complete`` wait for another program's write lock
+BATCH = 500  # readings stored in one transaction: some milliseconds on the event loop
+CLOSE_SECONDS = 1.0  # part of the service's stop budget
 
 
 class Store:
@@ -9,8 +24,10 @@ class Store:
         self.path = path.resolve()
         # (archived_cursor(), clock) once the project archive protects unarchived history.
         self.history_guard = None
+        self.readings = ReadingQueue()
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.db = sqlite3.connect(path)
+        # isolation_level None: only ``_transaction`` opens one, never a statement by itself
+        self.db = sqlite3.connect(path, timeout=BUSY_SECONDS, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS samples(at REAL NOT NULL, data TEXT NOT NULL);
@@ -19,12 +36,57 @@ class Store:
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, params TEXT NOT NULL,
                 state TEXT NOT NULL, result TEXT, at REAL NOT NULL);
         """)
-        self.db.commit()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Commit on exit and roll back on any error, that of the commit included."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    @contextmanager
+    def _no_waiting(self) -> Iterator[None]:
+        """A transaction in here raises at once while another program holds the write lock."""
+        self.db.execute("PRAGMA busy_timeout = 0")
+        try:
+            yield
+        finally:
+            self.db.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+
+    @property
+    def waiting(self) -> int:
+        """Readings received and not stored yet."""
+        return len(self.readings)
 
     def sample(self, data: dict, at: float | None = None) -> None:
-        stamp = time.time() if at is None else at
-        self.db.execute("INSERT INTO samples VALUES(?,?)", (stamp, json.dumps(data)))
-        self.db.commit()
+        """Store a reading, behind those that wait already. While the database cannot take it,
+        for whatever reason, it waits in memory: no waiting here, and no ``sqlite3.Error``."""
+        reading = Reading(time.time() if at is None else at, json.dumps(data))
+        if self.readings.full:
+            self.save_waiting()  # there may be room by now
+        self.readings.add(reading)
+        self.save_waiting()
+
+    def save_waiting(self) -> bool:
+        """Store the readings that have waited longest, up to ``BATCH``; False when the database
+        failed. They leave the queue only once they are committed."""
+        batch = self.readings.first(BATCH)
+        if not batch:
+            return True
+        try:
+            with self._no_waiting():
+                with self._transaction():
+                    self.db.executemany("INSERT INTO samples VALUES(?,?)", batch)
+                # before anything else can fail: a reading left in the queue is stored again
+                self.readings.stored(len(batch))
+        except sqlite3.Error as error:
+            self.readings.failed(error)
+            return False
+        return True
 
     def history(self, hours: float, limit: int = 500) -> list[dict]:
         rows = self.db.execute(
@@ -34,9 +96,10 @@ class Store:
         return [{"timestamp": at, "data": json.loads(data)} for at, data in reversed(rows)]
 
     def prune(self, days: int) -> None:
+        """Delete old samples. Raises at once while another program holds the write lock."""
         guard = self.history_guard
         if guard is None:
-            self.db.execute("DELETE FROM samples WHERE at<?", (time.time() - days * 86400,))
+            sql, params = "DELETE FROM samples WHERE at<?", (time.time() - days * 86400,)
         else:
             # Archive-protected: only archived rows go, and nothing while the clock is unsynced.
             archived_cursor, clock = guard
@@ -44,12 +107,13 @@ class Store:
                 return
             # The newest row stays: samples has no AUTOINCREMENT, so an emptied table would
             # hand out rowids below the archive cursor again and those rows would be lost.
-            self.db.execute(
+            sql = (
                 "DELETE FROM samples WHERE at<? AND rowid<=?"
-                " AND rowid<(SELECT MAX(rowid) FROM samples)",
-                (clock.now() - days * 86400, archived_cursor()),
+                " AND rowid<(SELECT MAX(rowid) FROM samples)"
             )
-        self.db.commit()
+            params = (clock.now() - days * 86400, archived_cursor())
+        with self._no_waiting(), self._transaction():
+            self.db.execute(sql, params)
 
     def series(self, hours: float, points: int = 600) -> dict:
         end = time.time()
@@ -107,17 +171,18 @@ class Store:
         return dict(zip(("kind", "params", "state", "result", "at"), row, strict=True))
 
     def begin(self, key: str, kind: str, params: dict) -> None:
-        self.db.execute(
-            "INSERT INTO operations VALUES(?,?,?,'pending',NULL,?)",
-            (key, kind, json.dumps(params, sort_keys=True), time.time()),
-        )
-        self.db.commit()
+        with self._transaction():
+            self.db.execute(
+                "INSERT INTO operations VALUES(?,?,?,'pending',NULL,?)",
+                (key, kind, json.dumps(params, sort_keys=True), time.time()),
+            )
 
     def complete(self, key: str, result: dict, state: str = "complete") -> None:
-        self.db.execute(
-            "UPDATE operations SET state=?,result=? WHERE id=?", (state, json.dumps(result), key)
-        )
-        self.db.commit()
+        with self._transaction():
+            self.db.execute(
+                "UPDATE operations SET state=?,result=? WHERE id=?",
+                (state, json.dumps(result), key),
+            )
 
     def pending(self) -> list[tuple[str, str]]:
         return self.db.execute("SELECT id,kind FROM operations WHERE state='pending'").fetchall()
@@ -128,4 +193,11 @@ class Store:
         ).fetchone()[0]
 
     def close(self):
-        self.db.close()
+        """Store what still waits, for at most ``CLOSE_SECONDS`` or until the first failure."""
+        deadline = time.monotonic() + CLOSE_SECONDS
+        try:
+            while self.waiting and self.save_waiting() and time.monotonic() < deadline:
+                pass
+        finally:
+            self.readings.give_up()
+            self.db.close()

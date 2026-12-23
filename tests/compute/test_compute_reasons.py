@@ -6,7 +6,7 @@ import pytest
 from compute_support import GOOD_PARAMS, INPUTS, TEMPLATE
 
 from growbridge.compute.backend import JobTemplate, ParamSpec
-from growbridge.compute.service import MAX_TEXT_CHARS, validate_params
+from growbridge.compute.params import MAX_TEXT_CHARS, validate_params
 from growbridge.ports import Denied
 
 
