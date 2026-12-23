@@ -6,7 +6,7 @@ import test, { afterEach } from "node:test";
 import { ApiError } from "../../src/growbridge/web/workbench/api.js";
 import en from "../../src/growbridge/web/workbench/i18n/devices.en.js";
 import zh from "../../src/growbridge/web/workbench/i18n/devices.zh.js";
-import { devicesSection, hasDevices } from "../../src/growbridge/web/workbench/pages/greenhouse-devices.js";
+import { devicesSection, hasDevices, PUMP_OFF_MERGE_MS } from "../../src/growbridge/web/workbench/pages/greenhouse-devices.js";
 import { hrefFor } from "../../src/growbridge/web/workbench/router.js";
 import { answerNextDialog, assertNoPendingDialogAnswers, openDialogs, resetDialogs } from "./support/dialogs.mjs";
 import { visibleText } from "./support/leaks.mjs";
@@ -399,6 +399,78 @@ test("a key held down sends one pump-off after the one under way, and none is lo
   assert.doesNotMatch(visibleText(element), /The read-back shows/);
   await pressOff(element);
   assert.equal(posts(ctx).length, 3, "and the button works again");
+});
+
+// The panel with every pump-off held until the test answers it, on a clock the test moves.
+function heldPumpOffs(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ends = [];
+  const ctx = testCtx({ lang: "en", answers: { [OFF]: () => new Promise((resolve) => ends.push(resolve)) } });
+  const element = devicesSection(ctx, ROW, VIEW);
+  const later = async () => {
+    for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return {
+    text: () => visibleText(element),
+    press: () => (button(element, "Pump off").dispatchEvent(new Event("click")), later()),
+    pass: (ms) => (t.mock.timers.tick(ms), later()),
+    answer: (index, state) => (ends[index]({ state }), later()),
+    sent: () => posts(ctx).filter((call) => call.path === OFF).length,
+    reads: () => ctx.api.calls.filter((call) => call.method === "GET").length,
+  };
+}
+
+test("a pump-off that never gets an answer holds the next press back for a few seconds at most", async (t) => {
+  const panel = heldPumpOffs(t);
+  await panel.press();
+  await panel.press();
+  assert.equal(panel.sent(), 1, "pressed twice at once: the second waits");
+  await panel.pass(PUMP_OFF_MERGE_MS);
+  assert.equal(panel.sent(), 2, "and is sent although the first has no answer");
+  await panel.pass(PUMP_OFF_MERGE_MS);
+  assert.equal(panel.sent(), 2, "nothing is sent that nobody pressed");
+  await panel.press();
+  assert.equal(panel.sent(), 3, "later presses go out at once");
+  await panel.answer(2, "confirmed");
+  assert.match(panel.text(), /The read-back shows the pump is off\./);
+  assert.ok(PUMP_OFF_MERGE_MS <= 5000);
+});
+
+test("an earlier press that ends late does not replace the latest one's result", async (t) => {
+  const panel = heldPumpOffs(t);
+  await panel.press();
+  await panel.pass(PUMP_OFF_MERGE_MS);
+  await panel.press();
+  await panel.answer(1, "unknown");
+  await panel.answer(0, "confirmed");
+
+  assert.match(panel.text(), /may still be on/);
+  assert.doesNotMatch(panel.text(), /The read-back shows/);
+});
+
+test("the panel says that a pump-off is being sent until the latest one is answered", async (t) => {
+  const panel = heldPumpOffs(t);
+  assert.doesNotMatch(panel.text(), /being sent/);
+  await panel.press();
+  assert.match(panel.text(), /The pump-off is being sent/);
+  await panel.pass(PUMP_OFF_MERGE_MS);
+  await panel.press();
+  await panel.answer(0, "unknown");
+  assert.match(panel.text(), /may still be on/, "the earlier answer is news until the latest comes");
+  assert.match(panel.text(), /The pump-off is being sent/);
+  await panel.answer(1, "confirmed");
+  assert.doesNotMatch(panel.text(), /being sent|may still be on/);
+  assert.match(panel.text(), /The read-back shows the pump is off\./);
+});
+
+test("a pump-off without an answer does not keep the panel from being read again", async (t) => {
+  const panel = heldPumpOffs(t);
+  await panel.press();
+  assert.equal(panel.reads(), 0);
+  await panel.pass(PUMP_OFF_MERGE_MS);
+  assert.equal(panel.reads(), 1);
+  await panel.answer(0, "confirmed");
+  assert.equal(panel.reads(), 2, "and it is read once more when the answer comes late");
 });
 
 test("a channel a safety rule holds cannot be set", () => {

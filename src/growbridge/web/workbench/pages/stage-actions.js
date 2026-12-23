@@ -14,7 +14,7 @@ import { confirmOrCancel, errorLines, formControls, simpleForm } from "../ui/for
 import { messageParts, messageView } from "../messages.js";
 import { displayName } from "../ui/names.js";
 import { formatDuration, levelText, shortDigest } from "../format.js";
-import { pumpOffLines } from "./greenhouse-devices.js";
+import { answeredOrOverdue, pumpOffLines } from "./greenhouse-devices.js";
 import { differenceText } from "./stage-diff.js";
 import { runSheetForm } from "./run-sheet-form.js";
 import { irrigationPrompt } from "./stage-tasks.js";
@@ -356,6 +356,8 @@ function levelField(ctx, rangeNow, minimumNow) {
 // Switching the pump off, in every state and without a takeover. It asks first; what came of it goes
 // to the log, which outlives a redraw of the controls. Every press is a new request, never the id of
 // one whose answer was lost: that id would only fetch the earlier result and switch nothing off.
+// A request without an answer holds the button for a few seconds only. Each press has its own entry
+// in the log, the latest on top, so a late answer never replaces a newer one.
 function pumpOffGroup(env) {
   const { ctx } = env;
   const label = ctx.t("stage.manual.pumpOff");
@@ -364,14 +366,16 @@ function pumpOffGroup(env) {
     const ask = { title: ctx.t("stage.manual.pumpOff.title"), lines: [ctx.t("stage.manual.pumpOff.line")], confirmLabel: label };
     if (!(await confirmAction(ctx.t, ask))) return;
     button.disabled = true;
+    const show = env.log.follow(manualHeading(ctx, "pump", 0), [h("p", { text: ctx.t("devices.pump.sending") })]);
+    const sent = ctx.api.post("/pump/off", { request_id: newRequestId() }, { action: label });
+    const answered = sent.then((record) => ({ record }), (error) => ({ error })).then((outcome) => show(pumpOffLines(ctx, outcome)));
     try {
-      const sent = ctx.api.post("/pump/off", { request_id: newRequestId() }, { action: label });
-      const outcome = await sent.then((record) => ({ record }), (error) => ({ error }));
-      env.log.add(manualHeading(ctx, "pump", 0), pumpOffLines(ctx, outcome));
-      await env.onChanged();
+      await answeredOrOverdue(answered);
     } finally {
       button.disabled = false;
     }
+    await answered;
+    await env.onChanged();
   });
   return group("pump_off", label, note(ctx.t("stage.pumpOff.note")), h("div", { class: "action" }, button));
 }
@@ -589,7 +593,13 @@ export function activityLog(ctx, life) {
     list.prepend(item.element);
     return item;
   };
-  const add = (heading, lines) => push(logItem(ctx, heading, null)).show(null, lines);
+  // An entry whose lines are replaced later: returns what replaces them.
+  const follow = (heading, lines) => {
+    const item = push(logItem(ctx, heading, null));
+    item.show(null, lines);
+    return (after) => item.show(null, after);
+  };
+  const add = (heading, lines) => void follow(heading, lines);
   // lost: no readable answer came for this write; it is followed under its request id all the same.
   const track = (heading, record, { lost = false, resent = false, channel, onDone = () => {} } = {}) => {
     const item = push(logItem(ctx, heading, record));
@@ -607,5 +617,5 @@ export function activityLog(ctx, life) {
       .catch((error) => show("unsettled", outcomeLines(ctx, { outcome: "unsettled", record, error }, channel)));
     settleOnFinal(followed, onDone);
   };
-  return { element, add, track };
+  return { element, add, follow, track };
 }

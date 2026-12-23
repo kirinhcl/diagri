@@ -327,7 +327,7 @@ export default {
   "tasks.notRunGeneric": "The system did not run it; the reason is in the details.",
   "tasks.notRun.auto_irrigation_disabled": "Automatic irrigation is switched off in the local configuration.",
   "tasks.notRun.pump_off_command": "The pump was switched off before this watering started, so the system does not start it again.",
-  "tasks.notRun.stage_not_running":"An operator paused the stage or took it over.",
+  "tasks.notRun.stage_not_running": "An operator paused the stage or took it over.",
   "tasks.notRun.stage_paused": "The system had paused the stage or was checking it after a restart.",
   "tasks.notRun.controls_disabled": "Device control is switched off in the local configuration.",
   "tasks.notRun.link_down": "The link to the device was down.",

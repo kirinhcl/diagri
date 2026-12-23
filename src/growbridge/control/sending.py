@@ -18,7 +18,7 @@ from growbridge.ports import PumpOffRequest
 
 log = logging.getLogger(__name__)
 
-# the end code of a pump run that a pump-off ended, and the kind of the event that names such runs
+# the end code of a pump run that a pump-off ended, and the kind of the event an operator's leaves
 PUMP_OFF_COMMAND = "pump_off_command"
 
 
@@ -38,7 +38,7 @@ class ActionSending:
         accepted = list(self._runs)
         why = f"pump off: {request.trigger}"
         self._end_cycle(why, code=PUMP_OFF_COMMAND, waiting=True)
-        self._note_ended(request, accepted)
+        self._note_press(request, accepted)
         if not self.bridge.connected:  # no write, but no accepted run may switch the pump on
             raise refusals.no_live_link(self.device_id)
         record = rights.pump_off_intent(request, follows, self.clock.now())
@@ -47,17 +47,20 @@ class ActionSending:
             self._recheck_operator_pump_off(record)
             return await self._send(record)
 
-    def _note_ended(self, request: PumpOffRequest, runs: list[str]) -> None:
-        """Keep which accepted runs an operator's pump-off ended: one the edge then refuses to
-        guard leaves no record of its own, and a press without a link leaves none either. Failing
-        to keep it never holds the pump-off back; a voided run's own record still says it."""
-        if not runs:
-            return
+    def _note_press(self, request: PumpOffRequest, runs: list[str]) -> None:
+        """Keep when an operator pressed, and which accepted runs that ended: an automatic
+        irrigation that is due starts no more, accepted already or not. A press without a link
+        leaves no other trace, nor does a run the edge then refuses to guard. Failing to keep it
+        never holds the pump-off back; a voided run's own record still says it."""
         detail = {"request_id": request.request_id, "operator": request.operator, "runs": runs}
         try:
             self.ledger.event(PUMP_OFF_COMMAND, detail, self.clock.now())
         except Exception:
-            log.exception("could not note the pump runs an operator's pump-off ended")
+            log.exception("could not note an operator's pump-off and the pump runs it ended")
+
+    def operator_pressed_pump_off(self, start: float, end: float) -> bool:
+        presses = self.ledger.timed_events(PUMP_OFF_COMMAND)
+        return any(start <= at <= end for at, _kind, _detail in presses)
 
     def ended_by_pump_off(self, request_id: str) -> bool:
         found = self.ledger.action(request_id)

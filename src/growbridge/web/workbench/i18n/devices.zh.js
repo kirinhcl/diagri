@@ -44,6 +44,7 @@ export default {
   "devices.pump.runTitle": "让水泵运行 {seconds} 秒？",
   "devices.pump.warn": "水泵运行时会出水，请准备好接水的容器。",
   "devices.pump.off": "关闭水泵",
+  "devices.pump.sending": "正在发送关泵，还没有收到答复。可以再按一次。",
   "devices.pump.result.confirmed": "回读显示水泵已关。",
   "devices.pump.result.unconfirmed": "没有确认水泵已关，水泵可能还开着。连接正常时系统会自动重复关泵。请到现场查看水泵。",
   "devices.pump.result.refused": "没有发出关泵。",

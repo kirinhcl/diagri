@@ -413,7 +413,13 @@ function pumpOffEnv() {
   const seen = { env, sent, logged: [], notices: [], changed: 0 };
   env.ctx.notify = (message) => seen.notices.push(message);
   env.onChanged = async () => { seen.changed += 1; };
-  env.log = { add: (heading, lines) => seen.logged.push([heading, lines.map(visibleText).join(" ")]) };
+  env.log = {
+    follow: (heading, lines) => {
+      const entry = [heading, lines.map(visibleText).join(" ")];
+      seen.logged.push(entry);
+      return (after) => { entry[1] = after.map(visibleText).join(" "); };
+    },
+  };
   const isOff = (b) => visibleText(b) === "关闭水泵";
   seen.buttons = buttonsOf(actionsView({ ...env, stage: { ...stage, state: "manual" } })).filter(isOff);
   seen.inManualGroup = buttonsOf(manualGroup(env)).filter(isOff);

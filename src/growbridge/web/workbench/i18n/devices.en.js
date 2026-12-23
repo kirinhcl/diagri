@@ -44,6 +44,7 @@ export default {
   "devices.pump.runTitle": "Run the pump for {seconds} s?",
   "devices.pump.warn": "Water flows while the pump runs. Have something to catch it.",
   "devices.pump.off": "Pump off",
+  "devices.pump.sending": "The pump-off is being sent; no answer yet. You can press again.",
   "devices.pump.result.confirmed": "The read-back shows the pump is off.",
   "devices.pump.result.unconfirmed": "The pump-off was not confirmed, so the pump may still be on. While the connection works, the system keeps repeating the pump-off. Check the pump on site.",
   "devices.pump.result.refused": "No pump-off was sent.",

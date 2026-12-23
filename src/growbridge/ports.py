@@ -456,6 +456,13 @@ class ControlPort(Protocol):
         write."""
         ...
 
+    def operator_pressed_pump_off(self, start: float, end: float) -> bool:
+        """Whether an operator asked for ``operator_pump_off`` from ``start`` to ``end`` (server
+        time, both included). One without a link counts; one refused for controls disabled,
+        another host or a start-up not finished does not. Read from the ledger, so it holds
+        across a restart."""
+        ...
+
     async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
         """Pump-offs the edge sent on its own and reported since the last call, each recorded
         once as a control event ``edge_pump_off`` and returned once."""

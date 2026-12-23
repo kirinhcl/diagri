@@ -11,9 +11,13 @@
   the result is listed under "Results of your actions".
 - The same pump-off is available as `POST /wb/pump/off`. It changes no stage and records the name of
   the operator.
-- An automatic watering that was about to start when an operator pressed "Pump off" stays off. The
-  system does not try it again and records it as not run; a person may still make it up where that
-  is allowed. Watering scheduled for later still runs: pause the stage to prevent it.
+- An automatic watering that is due and has not started when an operator presses "Pump off" stays
+  off, also when it was still waiting for the connection, a reading or the next check, and after a
+  restart. The system does not try it again and records it as not run; a person may still make it
+  up where that is allowed. Watering scheduled for later still runs: pause the stage to prevent it.
+- A "Pump off" that gets no answer no longer blocks the next press: after three seconds at most the
+  next one is sent. The page says while a pump-off is being sent, and a late answer to an earlier
+  press never replaces the result of a newer one.
 - An operator's pump-off that was sent but not confirmed is no longer left unattended: it now sets
   the pump interlock, with or without a stage, and DiAGRI repeats the pump-off until one is
   confirmed. If that succeeds on the next attempt, a running stage goes on with its schedule.

@@ -5,7 +5,7 @@ import { ApiError } from "../api.js";
 import { belowMinimum, minimumOf } from "../capabilities.js";
 import { levelText } from "../format.js";
 import { labelOr } from "../i18n.js";
-import { answerLost, newRequestId, receiptOutcome } from "../receipts.js";
+import { answerLost, newRequestId, receiptOutcome, sleep } from "../receipts.js";
 import { hrefFor } from "../router.js";
 import { confirmAction } from "../ui/dialog.js";
 import { h } from "../ui/dom.js";
@@ -14,6 +14,7 @@ import { errorBox, errorParts, note, showErrors, timeText } from "../ui/section.
 const LEVEL_CHANNELS = ["light", "exhaust", "fan"];
 const PUMP_SECONDS = 3; // what the seconds field starts at, kept under max_pump_seconds
 const PUMP_STEP = 0.5;
+export const PUMP_OFF_MERGE_MS = 3000; // how long a pump-off without an answer holds the next one back
 // Catalog keys by server value, written out so every key is a literal.
 const ROLE_KEYS = { with_light: "devices.outlet.withLight", pump: "devices.outlet.pump", none: "devices.outlet.none" };
 const OUTCOME_KEYS = { applied: "receipt.applied", unknown: "receipt.unknown", failed: "receipt.failed" };
@@ -83,8 +84,12 @@ function makePanel(ctx, row) {
         showErrors(box, error, ctx);
       } finally {
         busy -= 1;
-        if (busy === 0) await panel.refresh();
+        await panel.settled();
       }
+    },
+    // Reads the panel again, unless a write is under way: that one does it when it ends.
+    settled: async () => {
+      if (busy === 0) await panel.refresh();
     },
     // Taking and handing back change more than the panel (the device tests follow), so the whole
     // page is read again; a refusal stays under the panel.
@@ -232,16 +237,40 @@ export function pumpOffLines(ctx, { record = null, error = null }) {
   return [h("p", { text: ctx.t(confirmed ? "devices.pump.result.confirmed" : "devices.pump.result.unconfirmed") })];
 }
 
+// Waits for a pump-off's answer, but no longer than the next press may be held back.
+export async function answeredOrOverdue(answered) {
+  const done = new AbortController();
+  try {
+    await Promise.race([answered, sleep(PUMP_OFF_MERGE_MS, done.signal)]);
+  } finally {
+    done.abort();
+  }
+}
+
 // Outside the panel's body: the button is there however the panel is open, also when it could not be
 // read, and the result stays when the panel is read again. Every press is a new request, since the
 // same id again would only fetch the earlier result. Presses made while one is under way (a key held
-// down) become one more after it, so none is lost and the last one sent has the last word.
+// down) become one more once it is answered, or after PUMP_OFF_MERGE_MS without an answer: none is
+// lost, and a request that hangs holds none back for longer. The latest one sent has the last word.
 function pumpOffRow(panel) {
   const { ctx } = panel;
   const label = ctx.t("devices.pump.off");
   const result = h("div", { class: "block-note", attrs: { role: "status", "aria-live": "polite" } });
+  let sent = 0; // the number of the latest request
+  let shown = 0; // the latest request whose result is shown
   let busy = false;
   let again = false;
+  const underWay = () => (shown < sent ? [h("p", { text: ctx.t("devices.pump.sending") })] : []);
+  const send = async () => {
+    sent += 1;
+    const number = sent;
+    result.replaceChildren(...underWay());
+    const outcome = await panel.post("/devices/pump/off", {}, label).then((record) => ({ record }), (error) => ({ error }));
+    if (number < shown) return; // a newer one was answered first
+    shown = number;
+    result.replaceChildren(...pumpOffLines(ctx, outcome), ...underWay());
+    await panel.settled(); // an answer later than the press was waited for
+  };
   const press = async () => {
     again = true;
     if (busy) return;
@@ -249,9 +278,7 @@ function pumpOffRow(panel) {
     try {
       while (again) {
         again = false;
-        result.replaceChildren();
-        const outcome = await panel.post("/devices/pump/off", {}, label).then((record) => ({ record }), (error) => ({ error }));
-        result.replaceChildren(...pumpOffLines(ctx, outcome));
+        await answeredOrOverdue(send());
       }
     } finally {
       busy = false;

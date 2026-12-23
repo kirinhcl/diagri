@@ -15,7 +15,7 @@ from growbridge.archive.ids import content_digest, new_id
 from growbridge.archive.models import ActionRecord, ActionState, Channel, TaskRecord
 from growbridge.archive.store import Archive
 from growbridge.control.device import changed_nothing
-from growbridge.planning.manual_tasks import Occurrence
+from growbridge.planning.manual_tasks import ON_TIME_SECONDS, Occurrence
 from growbridge.ports import ActionRequest, ControlPort, Denied, StageRuntime
 
 MAX_ATTEMPTS = 5  # attempts of one occurrence that changed nothing on the device
@@ -44,9 +44,11 @@ def earlier_run(control: ControlPort, stage_id: str, item: Occurrence) -> Action
 
 
 def stopped_by_pump_off(control: ControlPort, stage_id: str, item: Occurrence) -> bool:
-    """A pump-off command ended an attempt of the occurrence before its pump started, and no
-    attempt of it may have changed the device: the system then does not start it again."""
-    stopped = False
+    """An operator pressed "pump off" while the occurrence was due (from its due time to the end
+    of its on-time window), whether or not a run of it was accepted, or a pump-off command ended
+    an attempt of it before its pump started; and no attempt of it may have changed the device:
+    the system then does not start it again."""
+    stopped = control.operator_pressed_pump_off(item.due_at, item.due_at + ON_TIME_SECONDS)
     for attempt in range(1, MAX_ATTEMPTS + 1):
         request_id = planned_request_id(stage_id, item.task_id, item.due_at, attempt)
         found = control.receipt(request_id)

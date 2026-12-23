@@ -346,6 +346,41 @@ async def test_failing_to_note_the_runs_does_not_hold_it_back(rig, monkeypatch, 
     assert rig.service.ended_by_pump_off("pump") is True  # by the run's own record
 
 
+# --- every press stays known, also one that ended no run -----------------------------------------
+
+
+async def test_the_ledger_says_when_it_was_pressed_also_after_a_restart(rig, restart):
+    now = rig.service.clock.now()
+
+    await rig.service.operator_pump_off(press())
+
+    for service in (rig.service, restart()):
+        assert service.operator_pressed_pump_off(now, now) is True
+        assert service.operator_pressed_pump_off(now + 1, now + 9) is False
+        assert service.operator_pressed_pump_off(now - 9, now - 1) is False
+
+
+async def test_one_pressed_without_a_link_and_a_run_stays_known(rig):
+    now = rig.service.clock.now()
+    rig.sim.drop(refuse_connect=True)
+    await wait_until(lambda: not rig.bridge.connected)
+
+    assert (await refused(rig, press())).reason == "no_live_link"
+
+    assert rig.service.operator_pressed_pump_off(now, rig.service.clock.now()) is True
+
+
+async def test_one_refused_before_it_counts_and_the_systems_own_are_not_presses(rig):
+    now = rig.service.clock.now()
+    settings = rig.bridge.settings
+    rig.bridge.settings = settings.model_copy(update={"controls_enabled": False})
+    assert (await refused(rig, press())).reason == "controls_disabled"
+    rig.bridge.settings = settings
+    assert await rig.service.pump_off("interlock") is True
+
+    assert rig.service.operator_pressed_pump_off(now, rig.service.clock.now()) is False
+
+
 # --- 5: request ids ------------------------------------------------------------------------------
 
 

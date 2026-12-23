@@ -215,6 +215,7 @@ test("the tasks' row details, earlier tasks and rules stay open when the minute 
 
 // --- the pump-off: in every state, a new request each time, its result in the log ------------------
 import { ApiError } from "../../src/growbridge/web/workbench/api.js";
+import { PUMP_OFF_MERGE_MS } from "../../src/growbridge/web/workbench/pages/greenhouse-devices.js";
 import { answerNextDialog, resetDialogs } from "./support/dialogs.mjs";
 import { visibleText } from "./support/leaks.mjs";
 
@@ -261,6 +262,39 @@ test("the stage page says each result of a pump-off, and keeps it when the page 
     await page.refresh();
     assert.match(visibleText(page.element), expected);
   }
+});
+
+test("a pump-off that never gets an answer frees the button after a few seconds, and says it is under way", async (t) => {
+  const ends = [];
+  const page = await pumpOffPage("running", () => new Promise((resolve) => ends.push(resolve)));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const later = async () => {
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const press = async () => {
+    answerNextDialog(true);
+    page.offButtons()[0].dispatchEvent(new Event("click"));
+    await later();
+    resetDialogs();
+  };
+  await press();
+  assert.match(visibleText(page.element), /The pump-off is being sent/);
+  assert.equal(page.offButtons()[0].disabled, true);
+  t.mock.timers.tick(PUMP_OFF_MERGE_MS);
+  await later();
+  assert.equal(page.offButtons()[0].disabled, false);
+
+  await press();
+  assert.equal(page.sent().length, 2);
+  ends[1]({ state: "unknown" });
+  await later();
+  ends[0]({ state: "confirmed" });
+  await later();
+  const text = visibleText(page.element);
+  assert.doesNotMatch(text, /being sent/);
+  // each press keeps its own entry, the latest on top: the late answer does not replace it
+  const [latest, earlier] = [text.indexOf("may still be on"), text.indexOf("The read-back shows")];
+  assert.ok(latest >= 0 && latest < earlier, text);
 });
 
 test("pressing again after no answer came is a new request", async () => {

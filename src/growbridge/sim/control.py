@@ -46,6 +46,7 @@ class FakeControl:
         self.interlock = False
         self.stopping = False  # close_for_stop() was called
         self._last_pump_off: str | None = None
+        self.pump_off_presses: list[float] = []  # when an operator's pump-off was asked for
         self.unsettled: tuple[ActionRecord, ...] = ()
         self.diffs: tuple[Difference, ...] = ()
         self.differences_error: Exception | None = None  # raised by differences() when set
@@ -193,6 +194,9 @@ class FakeControl:
     def ended_by_pump_off(self, request_id: str) -> bool:
         return False  # no pump run is ever in flight here
 
+    def operator_pressed_pump_off(self, start: float, end: float) -> bool:
+        return any(start <= at <= end for at in self.pump_off_presses)
+
     async def take_edge_events(self) -> tuple[dict, ...]:
         return ()  # no edge between this control and its device
 
@@ -308,6 +312,7 @@ class WritingFakeControl(FakeControl):
         """As the control service: no write right, and one not confirmed sets the interlock."""
         self._maybe_refuse("operator_pump_off")
         self.log.append(("operator_pump_off", request.request_id))
+        self.pump_off_presses.append(self._now())
         if self.not_taken:
             self._last_pump_off, self.interlock = request.request_id, True
         else:

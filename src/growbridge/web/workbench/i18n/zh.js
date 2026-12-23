@@ -327,7 +327,7 @@ export default {
   "tasks.notRunGeneric": "系统没有执行，原因见技术详情。",
   "tasks.notRun.auto_irrigation_disabled": "本机配置里关闭了自动浇水。",
   "tasks.notRun.pump_off_command": "这次浇水开始之前水泵被关掉了，所以系统不会再启动它。",
-  "tasks.notRun.stage_not_running":"操作员暂停了阶段，或接管了它。",
+  "tasks.notRun.stage_not_running": "操作员暂停了阶段，或接管了它。",
   "tasks.notRun.stage_paused": "系统暂停了阶段，或在重启后核对它。",
   "tasks.notRun.controls_disabled": "本机配置里关闭了设备控制。",
   "tasks.notRun.link_down": "与设备的连接断开了。",

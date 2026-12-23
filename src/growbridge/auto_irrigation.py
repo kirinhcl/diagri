@@ -24,11 +24,15 @@ it (``make_up_allowed`` does not extend it):
 - What does not hold is the occurrence's condition that failed last (``CONDITIONS``). A refused
   run is tried again at the next check; a cooldown refusal (another run still running, or too
   soon after the last) is only a wait.
-- An accepted run that a pump-off command ended before its pump started is not tried again: a
-  person switched the water off, and the next check must not switch it on. The occurrence is
-  recorded ``not_run`` at once (``STOPPED_BY_PUMP_OFF``, no alert), read from the control ledger,
-  so it holds across a restart; a person may still run it. One the interlock, the watchdog or a
-  protection write ended is tried again.
+- "Pump off" pressed by an operator while an occurrence is due and its pump has not started stops
+  it, whether a run of it was accepted or it still waited (for the next check, the link, a
+  reading, the cooldown): the next check must not switch the water on again. This is looked at
+  every tick and once more directly before a run starts. A pump-off command of the schedule that
+  ended an accepted run before its pump started stops it too. The occurrence is recorded
+  ``not_run`` at once (``STOPPED_BY_PUMP_OFF``; no alert when an operator pressed), read from the
+  control ledger, so it holds across a restart; a person may still run it. A press before the due
+  time changes nothing, and a run that the interlock, the watchdog or a protection write ended is
+  tried again.
 - When the window has passed without a run, the system writes a ``not_run`` task record naming
   that condition. Unless that condition is a deliberate state (``DELIBERATE``: an operator paused
   the stage or took it over, or automatic irrigation is switched off), it then raises
@@ -102,11 +106,12 @@ CONDITIONS = (  # the not_run_reason values (tasks.notRun.<name> in the console)
     "run_refused",  # another refusal of the run (its code and text are in the log)
     "run_failed",  # the run raised an error (in the log, and in the tick's alert)
 )
-# not a condition that failed: a pump-off ended an accepted run before its pump started, so the
-# system does not start the occurrence again (a person may, where that is allowed)
+# not a condition that failed: the pump was switched off while the occurrence was due and before its
+# pump started, so the system does not start it again (a person may, where that is allowed)
 STOPPED_BY_PUMP_OFF = "pump_off_command"  # the task_end code of the same end
 # states a person or the configuration chose: the not_run record says so, but no alert is raised
-DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled", STOPPED_BY_PUMP_OFF})
+# (an operator's pump-off is one too, see ``_deliberate``)
+DELIBERATE = frozenset({"stage_not_running", "auto_irrigation_disabled"})
 WAIT_CODE = "cooldown"  # a refusal that is only a wait: another run, or too soon after the last
 _BY_REASON = {  # a refusal's reason, then its code, names the condition
     "irrigation_running": "irrigation_running",
@@ -159,7 +164,7 @@ class AutoIrrigation:
         self._alerted: set[Key] = set()  # its auto_irrigation_missed alert is open
         self._checked: float | None = None  # the device was last read here (monotonic)
         self._reviewed: float | None = None  # open alerts were last compared with the records
-        self._run: tuple[asyncio.Task[PlannedRun], Occurrence] | None = None  # in flight
+        self._run: tuple[asyncio.Task[PlannedRun | None], Occurrence] | None = None  # in flight
         self._stopped = False
 
     def running(self) -> bool:
@@ -258,8 +263,15 @@ class AutoIrrigation:
             for key, record in self._latest(stage).items()
             if record.outcome == "not_run"
             and record.operator == AUTO_OPERATOR
-            and record.not_run_reason not in DELIBERATE
+            and not self._deliberate(record.not_run_reason, record.due_at)
         }
+
+    def _deliberate(self, condition: str | None, due_at: float) -> bool:
+        """A person or the configuration chose that the occurrence does not run. A pump-off is a
+        person's when an operator pressed it since the due time; otherwise the schedule sent it."""
+        if condition == STOPPED_BY_PUMP_OFF:
+            return self._control.operator_pressed_pump_off(due_at, self._clock.now())
+        return condition in DELIBERATE
 
     def _due(self, stage: StageRuntime, now: float) -> list[Occurrence]:
         """The automatic occurrences due by now that may still need this step, oldest first."""
@@ -334,16 +346,20 @@ class AutoIrrigation:
     def _start(self, stage: StageRuntime, item: Occurrence, mono: float) -> None:
         self._open[_key(item)].tried = mono
         log.info("automatic irrigation %s due %s: starting the pump", *_key(item))
-        run = run_planned_irrigation(
-            self._control,
-            self._archive,
-            stage,
-            item,
-            AUTO_OPERATOR,
-            self._clock,
-            trigger=f"automatic irrigation {item.task_id}",
+        name = f"automatic irrigation {item.task_id}"
+        self._run = (asyncio.create_task(self._water(stage, item, name), name=name), item)
+
+    async def _water(
+        self, stage: StageRuntime, item: Occurrence, trigger: str
+    ) -> PlannedRun | None:
+        """The run, or None when "pump off" was pressed since the step looked (the device was read
+        meanwhile). Nothing is awaited between this look and the control service accepting the
+        run; a press after that ends the accepted run."""
+        if stopped_by_pump_off(self._control, stage.stage_id, item):
+            return None
+        return await run_planned_irrigation(
+            self._control, self._archive, stage, item, AUTO_OPERATOR, self._clock, trigger=trigger
         )
-        self._run = (asyncio.create_task(run, name=f"automatic irrigation {item.task_id}"), item)
 
     def _collect(self) -> bool:
         """Take the result of the run in flight once it has ended (its record, written when the
@@ -364,12 +380,15 @@ class AutoIrrigation:
         elif error is not None:
             self._fail(item, "run_failed")
             raise error  # the tick reports it; the next check finds the run by its receipt
-        elif task.result().record is None:
+        run = task.result() if error is None else None
+        if run is None:
+            return True  # refused above, or stopped by a pump-off: this step records that
+        if run.record is None:
             self._fail(item, "not_sent")
-        else:
-            self._handled.add(key)
-            self._open.pop(key, None)
-            log.info("automatic irrigation %s due %s: %s", *key, task.result().record.outcome)
+            return True
+        self._handled.add(key)
+        self._open.pop(key, None)
+        log.info("automatic irrigation %s due %s: %s", *key, run.record.outcome)
         return True
 
     def _fail(self, item: Occurrence, condition: str, refusal: Denied | None = None) -> None:
@@ -421,14 +440,21 @@ class AutoIrrigation:
             not_run_reason=condition,
         )
         self._handled.add(key)
-        if condition == STOPPED_BY_PUMP_OFF:
-            log.info("automatic irrigation %s due %s: ended by a pump-off, not tried again", *key)
+        stopped = condition == STOPPED_BY_PUMP_OFF
+        deliberate = self._deliberate(condition, item.due_at)
+        if stopped and deliberate:
+            log.info("automatic irrigation %s due %s: pump-off pressed, not tried again", *key)
             return
         due = datetime.fromtimestamp(item.due_at, ZoneInfo(stage.run_sheet.timezone))
+        why = (
+            "did not run: a pump-off that no operator pressed ended it before its pump started"
+            if stopped
+            else "did not run within its on-time window; the condition that failed last: "
+            + condition
+        )
         message = (
             f"Automatic irrigation {item.task_id} of stage {stage.stage_id}, due "
-            f"{due.strftime(TIME_FORMAT)}, did not run within its on-time window; the "
-            f"condition that failed last: {condition}"
+            f"{due.strftime(TIME_FORMAT)}, {why}"
         )
         params = {
             "stage_id": stage.stage_id,
@@ -437,7 +463,7 @@ class AutoIrrigation:
             "not_run_reason": condition,
         }
         log.warning("%s", message)
-        if condition in DELIBERATE:
+        if deliberate:
             return  # an operator paused or took over the stage, or automatic irrigation is off
         scope = _scope(stage.stage_id)
         alert_key = _alert_key(stage.stage_id, key)
