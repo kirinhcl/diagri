@@ -7,7 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from growbridge.archive.db import Database
-from growbridge.archive.models import ActionRecord, ActionState, Model
+from growbridge.archive.models import ActionRecord, ActionState, Channel, Model
 from growbridge.control.device import changed_nothing
 from growbridge.observer.metrics import DailyMetrics
 
@@ -85,14 +85,31 @@ def frozen_lines(
     return tuple(lines)
 
 
-def protection_lines(actions: Sequence[ActionRecord]) -> tuple[str, ...]:
-    """One line per protection write, by the last state archived for its request; ``actions`` is
-    in archive order. Only a confirmed write reads as if the level was set."""
+def protection_lines(actions: Sequence[ActionRecord], zone: str) -> tuple[str, ...]:
+    """The protection writes, each by the last state archived for its request; only a confirmed
+    one reads as if the level was set. Writes of one rule on one channel that follow each other
+    with the same level and ending share a line with their count and the local time of the first
+    and the last. ``actions`` is in archive order, which decides the order, never the clock."""
     latest = {a.request_id: a for a in actions if a.trigger.startswith("protect:")}
-    return tuple(
-        f"{a.trigger}: {a.channel.value} -> {a.planned_level}{_unproven(a)}"
-        for a in latest.values()
-    )
+    groups: list[tuple[str, list[ActionRecord]]] = []
+    current: dict[tuple[str, Channel], tuple[str, list[ActionRecord]]] = {}
+    for action in latest.values():
+        text = f"{action.trigger}: {action.channel.value} -> {action.planned_level}"
+        text += _unproven(action)
+        source = (action.trigger, action.channel)
+        if source in current and current[source][0] == text:
+            current[source][1].append(action)
+            continue
+        current[source] = (text, [action])
+        groups.append(current[source])
+    return tuple(_protection_line(text, writes, ZoneInfo(zone)) for text, writes in groups)
+
+
+def _protection_line(text: str, writes: Sequence[ActionRecord], tz: ZoneInfo) -> str:
+    if len(writes) == 1:
+        return text
+    first, last = (datetime.fromtimestamp(w.created_at, tz) for w in (writes[0], writes[-1]))
+    return f"{text}, {len(writes)} writes, first at {first:%H:%M}, last at {last:%H:%M}"
 
 
 def _unproven(action: ActionRecord) -> str:
