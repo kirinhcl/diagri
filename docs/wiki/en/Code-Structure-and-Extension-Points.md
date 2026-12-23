@@ -19,7 +19,8 @@ The package has two layers. The **bridge**, GrowBridge, is the original daemon: 
 | [`remote_ble.py`](../../../src/growbridge/remote_ble.py) | The BLE link through an edge computer over SSH: `SSHTransport` on the server side, and the helper the edge runs (`python -m growbridge.remote_ble`) with its pump-off guard. |
 | [`native/BLEHelper.swift`](../../../src/growbridge/native/BLEHelper.swift) | The helper process that `NativeTransport` starts to reach the radio on macOS. |
 | [`service.py`](../../../src/growbridge/service.py) | `Bridge`: the one owner of the BLE connection. Telemetry, requests and replies, the original controls and pump timing. |
-| [`store.py`](../../../src/growbridge/store.py) | `Store`: the original SQLite history of samples and operations. |
+| [`store.py`](../../../src/growbridge/store.py) | `Store`: the original SQLite history of samples and operations. Every write is one transaction, rolled back on any error. |
+| [`reading_queue.py`](../../../src/growbridge/reading_queue.py) | `ReadingQueue`: the readings that wait in memory, in the order received, until `Store` has committed them. |
 | [`api.py`](../../../src/growbridge/api.py) | `create_app`: the loopback HTTP API and the dashboard. It mounts the workbench router in DiAGRI mode. |
 | [`httperror.py`](../../../src/growbridge/httperror.py) | `CodedHTTPError`: a refusal of the root app that carries its code, reason and params next to the plain `detail`. |
 | [`body_limit.py`](../../../src/growbridge/body_limit.py) | `BodyLimit`: refuses a request body above `max_request_body_bytes` with 413 before any route runs. |
@@ -227,7 +228,7 @@ Two backends exist: `SeatbeltSandbox` on macOS and `BubblewrapSandbox` on Linux.
 ### A new console page
 
 - **Files.** Add `pages/<name>.js` under [`web/workbench/`](../../../src/growbridge/web/workbench) and a route in `FLAT` or `WITH_ID` in `router.js`; `main.js` loads a page on its first visit. A page builds its elements with the helpers in `ui/dom.js` and sets text with `textContent`. Never use `innerHTML`: a test in `tests/web/` fails the build if a console script does.
-- **Texts.** Add every text to both `i18n/zh.js` and `i18n/en.js`; a test requires the same keys in both. A new denial code needs its two messages in `denials.js`.
+- **Texts.** Add every text in both languages to the matching catalog in `i18n/`, for example `stages.zh.js` and `stages.en.js` for the stage page or `admin.zh.js` and `admin.en.js` for the administration page. `zh.js` and `en.js` merge the catalogs and hold the texts that have none of their own; import a new catalog in both. A test requires the same keys in both languages. A new denial code needs its two messages in `denials.js`.
 - **Writes.** A page that writes goes through `api.js`, which sends the headers the server needs and asks for the password again once on `reauth_required`. After a control action, read the object again; do not update the screen by guessing the result.
 - **Tests.** Put the logic that can be tested without a browser in a module of its own and test it in `tests/web/` with `node --test`.
 
