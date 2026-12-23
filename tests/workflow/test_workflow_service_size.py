@@ -32,8 +32,21 @@ def test_the_moved_steps_are_still_methods_of_the_workflow_service():
         "abort_round",
         "mark_snapshot_frozen",
         "mark_report_published",
+        "start_stage",
+        "_check_still_free",
+        "_require_device_free",
+        "_check_startable",
+        "_release_care",
+        "_drop_dead_care",
     ):
         assert callable(getattr(WorkflowService, name))
+
+
+def test_the_start_path_lives_in_its_own_module():
+    from growbridge.workflow.service_start import StartSteps
+
+    assert WorkflowService.start_stage is StartSteps.start_stage
+    assert WorkflowService._check_startable is StartSteps._check_startable
 
 
 def test_moved_names_stay_importable_from_the_service_module():
