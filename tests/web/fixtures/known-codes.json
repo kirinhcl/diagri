@@ -85,8 +85,8 @@
     "controls_disabled", "storage_guard", "readback_failing", "right_invalid", "scope", "host_unregistered", "unsettled"
   ],
   "probe": [
-    "growbridge_response", "executor_evaluation", "capture", "archive_write", "oldest_undelivered_alert",
-    "offsite_backup"
+    "growbridge_response", "executor_evaluation", "capture", "archive_write", "alert_write",
+    "oldest_undelivered_alert", "offsite_backup"
   ],
   "heartbeat": ["host", "run"],
   "findingSource": ["timed_action", "feedback_rule", "feedback_release", "care_step", "end_action", "protection_rule"],

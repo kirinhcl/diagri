@@ -6,13 +6,14 @@ is reported as a ``data_gap`` instead; an old reading never keeps an alert runni
 """
 
 import json
-from collections.abc import Collection, Mapping, Sequence
+import sqlite3
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
 from pydantic import Field
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, is_busy
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Condition, Model
 from growbridge.codes import checked
@@ -61,7 +62,8 @@ SEVERITY_ORDER: tuple[Severity, ...] = ("info", "warning", "critical")  # mildes
 
 
 class AlertHook(Protocol):
-    """The hook a component raises alerts through (``Runtime._alert``); True when stored."""
+    """The hook a component raises alerts through (``Runtime._alert``); True when stored, or kept
+    in memory until the locked alert database is free."""
 
     def __call__(
         self,
@@ -212,11 +214,41 @@ def awaits_reading(alert: Alert, now: float, trusted: bool) -> bool:
     return now - alert.read_at > REASK_SECONDS
 
 
+def _values(alert: Alert) -> dict[str, Any]:
+    """The alert's row, column by column."""
+    return {**alert.model_dump(), "params": json.dumps(alert.params, sort_keys=True)}
+
+
+def _check_storable(alert: Alert) -> None:
+    """Raise what storing ``alert`` would raise. One that can never be stored must fail alone:
+    kept in memory, it would fail every try to store those that wait with it."""
+    Alert.model_validate(alert.model_dump(warnings=False))
+    for value in _values(alert).values():
+        if isinstance(value, str):
+            value.encode()
+
+
+def _closed(alert: Alert, now: float) -> Alert:
+    return alert.model_copy(update={"resolved_at": now})
+
+
+def _open_with(rows: Iterable[sqlite3.Row], late: Iterable[Alert]) -> tuple[Alert, ...]:
+    """The open alerts, oldest first: the stored ``rows``, each replaced by its state in memory."""
+    found = {row["event_id"]: _from_row(row) for row in rows}
+    found.update({alert.event_id: alert for alert in late})
+    still_open = [alert for alert in found.values() if alert.resolved_at is None]
+    return tuple(sorted(still_open, key=lambda alert: (alert.first_at, alert.event_id)))
+
+
 class AlertBook:
     def __init__(self, db: Database, clock: Clock, device_id: str | None = None):
         self.db = db
         self.clock = clock
         self.device_id = device_id  # owner of the device kinds raised without a scope
+        # Alerts not stored yet because another program held the file locked: event id -> the
+        # whole alert as it is now, in the order they first changed. Every reader and every
+        # change here goes by them first; a crash forgets them.
+        self.late: dict[str, Alert] = {}
         db.migrate(NAMESPACE, STEPS)
 
     def _scope(self, kind: str, scope: Scope | None) -> tuple[str | None, str | None]:
@@ -252,57 +284,85 @@ class AlertBook:
             "code": code,
             "params": json.loads(params_json),
         }
-        # the alert handed back is built from what this transaction wrote, not read again after
-        # the commit: a read that fails there must not lose the notification for a stored alert
-        with self.db.transaction():
-            row = self.db.one(
-                "SELECT * FROM observer_alerts WHERE kind = ? AND key = ?"
-                " AND scope_kind IS ? AND scope_id IS ? AND resolved_at IS NULL",
-                (kind, key, *owner),
-            )
-            if row is None:
-                if owner != (None, None):
-                    # an event of this kind and key left open from before scopes goes on under
-                    # its scope: close the old row (never hand it to anyone) instead of keeping
-                    # two open events for one condition
-                    self.db.execute(
-                        "UPDATE observer_alerts SET resolved_at = ? WHERE kind = ? AND key = ?"
-                        " AND scope_kind IS NULL AND resolved_at IS NULL",
-                        (now, kind, key),
-                    )
-                event_id = new_id("alert")
-                self.db.execute(
-                    "INSERT INTO observer_alerts(event_id, kind, key, severity, message, count,"
-                    " first_at, last_at, code, params, scope_kind, scope_id)"
-                    " VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
-                    (event_id, kind, key, severity, message, now, now, code, params_json, *owner),
-                )
-                return Alert(
-                    event_id=event_id,
-                    kind=kind,
-                    key=key,
-                    count=1,
-                    first_at=now,
-                    scope_kind=owner[0],
-                    scope_id=owner[1],
-                    **written,
-                )
-            event_id = row["event_id"]
-            read_severity = row["read_severity"]
-            if read_severity is not None and _rank(severity) < _rank(read_severity):
-                read_severity = severity  # re-arm: a later rise waits for a reader again
+
+        def change(found: Sequence[Alert]) -> tuple[Alert, ...]:
+            for previous in found:
+                if (previous.scope_kind, previous.scope_id) != owner:
+                    continue
+                read = previous.read_severity
+                if read is not None and _rank(severity) < _rank(read):
+                    read = severity  # re-arm: a later rise waits for a reader again
+                again = {"count": previous.count + 1, "read_severity": read, **written}
+                return (previous.model_copy(update=again),)
+            # an event of this kind and key left open from before scopes goes on under its scope:
+            # close the old one (never hand it to anyone) instead of keeping two open events for
+            # one condition
+            old = tuple(_closed(alert, now) for alert in found if alert.scope is None)
+            event = {"event_id": new_id("alert"), "kind": kind, "key": key}
+            scoped = {"scope_kind": owner[0], "scope_id": owner[1]}
+            return (*old, Alert(**event, count=1, first_at=now, **scoped, **written))
+
+        return self._change(kind, key, change)[-1]
+
+    def _change(
+        self, kind: str, key: str, change: Callable[[Sequence[Alert]], tuple[Alert, ...]]
+    ) -> tuple[Alert, ...]:
+        """Apply ``change`` to the open alerts of ``kind`` and ``key``: it returns those it made
+        or changed, as they are now. They are stored, after what waits in ``late``; while another
+        program holds the file locked they join it, and look the same to every caller.
+
+        What is returned is what was written, not read again after the commit: a read that fails
+        there must not lose the notification for a stored alert."""
+        with self.db.lock:
+            try:
+                with self.db.transaction(wait=not self.late):
+                    self.write_late()
+                    changed = change(self._open_of(kind, key))
+                    self._write(changed)
+                    final = self.db.depth == 1
+            except sqlite3.OperationalError as error:
+                if not is_busy(error):
+                    raise
+                changed, final = change(self._open_of(kind, key)), False
+                for alert in changed:
+                    _check_storable(alert)
+            if final:
+                self.late.clear()
+            else:  # not stored, or in an outer transaction that may still be rolled back
+                self.late.update({alert.event_id: alert for alert in changed})
+            return changed
+
+    def write_late(self) -> None:
+        """Write what waits, inside the caller's transaction. ``late`` is cleared only once that
+        is committed; writing the same again would change nothing."""
+        self._write(self.late.values())
+
+    def _write(self, alerts: Iterable[Alert]) -> None:
+        """Store whole alerts, new or changed. Who read an alert and when is ``mark_read``'s."""
+        for alert in alerts:
+            values = _values(alert)
             self.db.execute(
-                "UPDATE observer_alerts SET count = count + 1, last_at = ?, "
-                "message = ?, severity = ?, read_severity = ?, code = ?, params = ? "
-                "WHERE event_id = ?",
-                (now, message, severity, read_severity, code, params_json, event_id),
-            )
-            previous = _from_row(row)
-            return previous.model_copy(
-                update={"count": previous.count + 1, "read_severity": read_severity, **written}
+                f"INSERT INTO observer_alerts({', '.join(values)})"
+                f" VALUES ({', '.join('?' * len(values))})"
+                " ON CONFLICT(event_id) DO UPDATE SET severity = excluded.severity,"
+                " message = excluded.message, count = excluded.count,"
+                " last_at = excluded.last_at, resolved_at = excluded.resolved_at,"
+                " read_severity = excluded.read_severity, code = excluded.code,"
+                " params = excluded.params",
+                tuple(values.values()),
             )
 
+    def _open_of(self, kind: str, key: str) -> tuple[Alert, ...]:
+        rows = self.db.query(
+            "SELECT * FROM observer_alerts WHERE kind = ? AND key = ? AND resolved_at IS NULL",
+            (kind, key),
+        )
+        late = (a for a in self.late.values() if (a.kind, a.key) == (kind, key))
+        return _open_with(rows, late)
+
     def get(self, event_id: str) -> Alert:
+        if event_id in self.late:
+            return self.late[event_id]
         row = self.db.one("SELECT * FROM observer_alerts WHERE event_id = ?", (event_id,))
         if row is None:
             raise Denied(
@@ -315,28 +375,33 @@ class AlertBook:
 
     def resolve(self, kind: str, key: str, scope: Scope | None = None) -> bool:
         """Close the open event of this kind, key and scope, and any unscoped one stored before
-        scopes existed (closing never hands that old event to anyone)."""
+        scopes existed (closing never hands that old event to anyone). Nothing is written, and no
+        lock needed, when none is open."""
+        now = self.clock.now()
         owner = self._scope(kind, scope)
-        cursor = self.db.execute(
-            "UPDATE observer_alerts SET resolved_at = ? WHERE kind = ? AND key = ?"
-            " AND ((scope_kind IS ? AND scope_id IS ?) OR scope_kind IS NULL)"
-            " AND resolved_at IS NULL",
-            (self.clock.now(), kind, key, *owner),
-        )
-        return cursor.rowcount > 0
+
+        def change(found: Sequence[Alert]) -> tuple[Alert, ...]:
+            return tuple(
+                _closed(alert, now)
+                for alert in found
+                if alert.scope is None or (alert.scope_kind, alert.scope_id) == owner
+            )
+
+        if not change(self._open_of(kind, key)):
+            return False
+        return bool(self._change(kind, key, change))
 
     def open_for_scope(self, kinds: Collection[str], scope: Scope) -> tuple[Alert, ...]:
         """The open alerts of ``kinds`` that belong to ``scope``."""
         return tuple(a for a in self.open() if a.kind in kinds and a.scope == tuple(scope))
 
     def open(self) -> tuple[Alert, ...]:
-        rows = self.db.query(
-            "SELECT * FROM observer_alerts WHERE resolved_at IS NULL ORDER BY first_at, event_id"
-        )
-        return tuple(_from_row(row) for row in rows)
+        rows = self.db.query("SELECT * FROM observer_alerts WHERE resolved_at IS NULL")
+        return _open_with(rows, self.late.values())
 
     def mark_read(self, event_id: str, actor: Actor, note: str | None = None) -> None:
-        """Record the read; a non-blank ``note`` (why it happened, what was done) is kept too."""
+        """Record the read; a non-blank ``note`` (why it happened, what was done) is kept too.
+        It never waits in memory: while the file is locked this raises, and nothing is recorded."""
         if actor.kind != "operator":
             raise Denied(
                 "not_operator",
@@ -344,18 +409,21 @@ class AlertBook:
                 reason="not_operator",
             )
         now, reason = self.clock.now(), (note or "").strip()
-        with self.db.transaction():  # the severity read is the one stored at this moment
-            current = self.get(event_id)
-            self.db.execute(
-                "UPDATE observer_alerts SET read_by = ?, read_at = ?, read_severity = ? "
-                "WHERE event_id = ?",
-                (actor.id, now, current.severity, event_id),
-            )
-            if reason:
+        with self.db.lock:
+            with self.db.transaction():  # the severity read is the one stored at this moment
+                self.write_late()
+                current = self.get(event_id)
                 self.db.execute(
-                    "INSERT INTO alert_notes(event_id, actor, at, note) VALUES (?, ?, ?, ?)",
-                    (event_id, actor.id, now, reason),
+                    "UPDATE observer_alerts SET read_by = ?, read_at = ?, read_severity = ? "
+                    "WHERE event_id = ?",
+                    (actor.id, now, current.severity, event_id),
                 )
+                if reason:
+                    self.db.execute(
+                        "INSERT INTO alert_notes(event_id, actor, at, note) VALUES (?, ?, ?, ?)",
+                        (event_id, actor.id, now, reason),
+                    )
+            self.late.clear()
 
     def notes_of(self, kind: str, key: str) -> tuple[AlertNote, ...]:
         """Every read note of the alerts of this kind and key, oldest first."""
