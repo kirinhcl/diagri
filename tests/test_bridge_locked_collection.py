@@ -161,6 +161,68 @@ async def test_waiting_readings_are_stored_after_the_device_is_gone(bridge, bloc
     await until(lambda: stored(core) == before + 1)
 
 
+async def test_a_long_queue_is_stored_between_two_tries_to_reconnect(bridge, blocker, monkeypatch):
+    monkeypatch.setattr("growbridge.store.BATCH", 1)
+    core, device = bridge
+    before = stored(core)
+    for _ in range(20):
+        await core.request("getDevSta")
+    device.drop(refuse_connect=True)
+    await until(lambda: core.last_error is not None)
+    blocker.execute("ROLLBACK")
+
+    await until(lambda: stored(core) == before + 20)  # one a try would take minutes
+
+
+@pytest.mark.parametrize(
+    ("delay", "saves", "pause"), [(1, 4, 1.2), (4, 4, 4.0)], ids=["first try", "later try"]
+)
+async def test_storing_a_long_queue_does_not_put_off_the_reconnect(
+    settings, monkeypatch, delay, saves, pause
+):
+    """It takes its time out of the pause before the reconnect, at most a second of it (and the
+    batch under way), and lets other tasks run after every batch."""
+    core = Bridge(settings, lambda _: SimulatedTransport())  # not started
+    now, sleeps, tries = [0.0], [], []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def slow_batch():
+        tries.append(now[0])
+        now[0] += 0.3
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        patch.setattr(service, "asyncio", SimpleNamespace(sleep=sleep))
+        patch.setattr(type(core.store), "waiting", 1)  # there is always more
+        patch.setattr(core.store, "save_waiting", slow_batch)
+        await core.pause(delay)
+
+    assert len(tries) == saves
+    assert sleeps[: saves - 1] == [0] * (saves - 1)
+    assert now[0] == pytest.approx(pause)
+    await core.stop()
+
+
+async def test_the_interlocks_pump_off_goes_before_the_waiting_readings(bridge, monkeypatch):
+    core, _ = bridge
+    order = []
+
+    async def recover():
+        order.append("recover")
+
+    monkeypatch.setattr(core, "recover", recover)
+    monkeypatch.setattr(core.store, "save_waiting", lambda: order.append("save") or True)
+    core.interlock = True  # the stand-in never clears it
+
+    await until(lambda: len(order) >= 4)
+
+    assert order[:4] == ["recover", "save", "recover", "save"]
+
+
 async def test_an_unexpected_error_while_trying_again_does_not_end_the_connection(
     bridge, monkeypatch
 ):

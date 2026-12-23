@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 PRUNE_SECONDS = 3600  # between two deletions of old readings
 PRUNE_RETRY_SECONDS = 300  # after one that failed
+SAVE_WAITING_SECONDS = 1.0  # of the pause before a reconnect; the shortest pause is as long
 
 
 class BridgeError(RuntimeError):
@@ -105,11 +106,25 @@ class Bridge:
             log.warning("old readings not deleted: %s: %s", type(error).__name__, error)
 
     def save_waiting(self):
-        """Try again to store the readings that wait. Never raises: it must not end a session."""
+        """Try again to store a batch of the readings that wait; False when that failed. Never
+        raises: it must not end a session."""
         try:
-            self.store.save_waiting()
+            return self.store.save_waiting()
         except Exception:
             log.exception("the waiting readings could not be stored")
+            return False
+
+    async def pause(self, delay):
+        """The wait before the next try to connect. A long queue is stored in its first second,
+        batch by batch with other tasks in between, so the reconnect comes no later."""
+        began = time.monotonic()
+        while (
+            self.store.waiting
+            and self.save_waiting()
+            and time.monotonic() - began < SAVE_WAITING_SECONDS
+        ):
+            await asyncio.sleep(0)
+        await asyncio.sleep(max(0, began + delay - time.monotonic()))
 
     async def start(self):
         self.task = asyncio.create_task(self.run())
@@ -153,7 +168,7 @@ class Bridge:
                     await self.transport.close()
                 except Exception:
                     log.warning("BLE close did not complete cleanly")
-            await asyncio.sleep(delay)
+            await self.pause(delay)
             delay = min(delay * 2, 30)
 
     async def stop(self):

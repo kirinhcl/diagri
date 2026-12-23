@@ -38,22 +38,24 @@ class Store:
         """)
 
     @contextmanager
-    def _transaction(self, wait: bool = True) -> Iterator[None]:
-        """Commit on exit and roll back on any error, that of the commit included. ``wait=False``
-        raises at once while another program holds the write lock."""
-        if not wait:
-            self.db.execute("PRAGMA busy_timeout = 0")
+    def _transaction(self) -> Iterator[None]:
+        """Commit on exit and roll back on any error, that of the commit included."""
+        self.db.execute("BEGIN IMMEDIATE")
         try:
-            self.db.execute("BEGIN IMMEDIATE")
-            try:
-                yield
-                self.db.commit()
-            except BaseException:
-                self.db.rollback()
-                raise
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    @contextmanager
+    def _no_waiting(self) -> Iterator[None]:
+        """A transaction in here raises at once while another program holds the write lock."""
+        self.db.execute("PRAGMA busy_timeout = 0")
+        try:
+            yield
         finally:
-            if not wait:
-                self.db.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+            self.db.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
 
     @property
     def waiting(self) -> int:
@@ -71,17 +73,19 @@ class Store:
 
     def save_waiting(self) -> bool:
         """Store the readings that have waited longest, up to ``BATCH``; False when the database
-        did not take them. They leave the queue only once they are committed."""
+        failed. They leave the queue only once they are committed."""
         batch = self.readings.first(BATCH)
         if not batch:
             return True
         try:
-            with self._transaction(wait=False):
-                self.db.executemany("INSERT INTO samples VALUES(?,?)", batch)
+            with self._no_waiting():
+                with self._transaction():
+                    self.db.executemany("INSERT INTO samples VALUES(?,?)", batch)
+                # before anything else can fail: a reading left in the queue is stored again
+                self.readings.stored(len(batch))
         except sqlite3.Error as error:
             self.readings.failed(error)
             return False
-        self.readings.stored(len(batch))
         return True
 
     def history(self, hours: float, limit: int = 500) -> list[dict]:
@@ -108,7 +112,7 @@ class Store:
                 " AND rowid<(SELECT MAX(rowid) FROM samples)"
             )
             params = (clock.now() - days * 86400, archived_cursor())
-        with self._transaction(wait=False):
+        with self._no_waiting(), self._transaction():
             self.db.execute(sql, params)
 
     def series(self, hours: float, points: int = 600) -> dict:

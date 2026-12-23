@@ -14,6 +14,7 @@ from typing import NamedTuple
 log = logging.getLogger(__name__)
 
 MAX_WAITING = 50_000  # about 75 MB; at one reading a second, 14 hours
+PRIMARY_CODE = 0xFF  # the low byte of SQLite's extended result codes
 
 
 class Reading(NamedTuple):
@@ -23,11 +24,13 @@ class Reading(NamedTuple):
 
 class ReadingQueue:
     """First in, first out. A full queue takes no new reading, so what is missing is one stretch
-    of time and not gaps all over. The log tells when a wait starts and ends, not each try."""
+    of time and not gaps all over. The log tells when a wait starts and ends and which kinds of
+    error it met, not each try."""
 
     def __init__(self) -> None:
         self._waiting: deque[Reading] = deque()
         self._since: float | None = None  # monotonic start of a wait; None: nothing failed
+        self._told: set[int | str] = set()  # the kinds of error the log has named since then
         self._stored = 0  # since then
         self._refused = 0  # not taken since the queue was full
         self._first_refused = self._last_refused = 0.0
@@ -62,8 +65,13 @@ class ReadingQueue:
             self._since, self._stored = None, 0
 
     def failed(self, error: Exception) -> None:
+        """The database failed. The log tells each kind of error once a wait: a lock may turn
+        out to be a full disk, and two kinds may take turns."""
         if self._since is None:
-            self._since = time.monotonic()
+            self._since, self._told = time.monotonic(), set()
+        kind = _kind(error)
+        if kind not in self._told:
+            self._told.add(kind)
             log.warning(
                 "the collection database takes no readings now; they wait in memory: %s: %s",
                 type(error).__name__,
@@ -90,6 +98,12 @@ class ReadingQueue:
             span = _span(self._first_refused, self._last_refused)
             log.error("%d reading(s) were not kept, as the queue was full: %s", self._refused, span)
             self._refused = 0
+
+
+def _kind(error: Exception) -> int | str:
+    """SQLite's primary result code; the few errors Python raises itself have none."""
+    code = getattr(error, "sqlite_errorcode", None)
+    return type(error).__name__ if code is None else code & PRIMARY_CODE
 
 
 def _span(first: float, last: float) -> str:

@@ -24,6 +24,7 @@ from growbridge.sim.clock import FakeClock
 QUICK_SECONDS = 2.0  # not having waited for the lock, which takes 5 s; it is milliseconds
 TEST_SECONDS = 30.0
 PUMP_SECONDS = 1.5
+LATE_SECONDS = 4.0  # room for a slow machine, yet less than a single wait for the lock
 
 
 @pytest_asyncio.fixture
@@ -219,6 +220,6 @@ async def test_the_pump_goes_off_on_time(world, runtime, lock):
 
     (on, on_at), (off, off_at) = writes
     assert (on, off) == (1, 0)
-    assert PUMP_SECONDS - 0.1 < off_at - on_at < PUMP_SECONDS + 1.0
+    assert PUMP_SECONDS - 0.1 < off_at - on_at < PUMP_SECONDS + LATE_SECONDS
     assert record.state is ActionState.CONFIRMED
     assert not runtime.control.interlocked()

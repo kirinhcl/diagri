@@ -8,6 +8,7 @@ import time
 import pytest
 
 from growbridge.archive.source import LegacySampleSource
+from growbridge.reading_queue import Reading, ReadingQueue
 from growbridge.sim.clock import START
 from growbridge.store import Store
 
@@ -188,6 +189,27 @@ def test_a_failed_write_loses_and_doubles_nothing(store, step):
     assert numbers(store.path) == [1, 2, 3]
 
 
+def test_an_error_after_the_commit_stores_nothing_twice(store):
+    real = store.db
+
+    class CannotRestore(BrokenConnection):
+        """Refuses to give the connection its patience back, which happens after the commit."""
+
+        def execute(self, sql, *args):
+            if self.broken and sql.startswith("PRAGMA busy_timeout") and not sql.endswith("= 0"):
+                raise self.error
+            return real.execute(sql, *args)
+
+    store.db = CannotRestore(real, "execute")
+    store.sample({"n": 1}, START)
+
+    assert store.waiting == 0
+    store.db.broken = False
+    store.sample({"n": 2}, START + 1)
+    assert numbers(store.path) == [1, 2]
+    assert real.execute("PRAGMA busy_timeout").fetchone()[0] == SHORT_WAIT * 1000
+
+
 @pytest.mark.parametrize("write", ["prune", "begin", "complete"])
 def test_a_commit_that_fails_is_rolled_back_and_reported(store, write):
     store.sample({"n": 1}, START)
@@ -290,6 +312,30 @@ def test_the_log_tells_the_start_and_the_end_of_a_wait_once(store, blocker, capl
     start, end = (record.getMessage() for record in caplog.records)
     assert "locked" in start
     assert "3 reading(s)" in end
+
+
+def test_the_log_tells_each_kind_of_error_once_a_wait(caplog):
+    def error(code, text):
+        made = sqlite3.OperationalError(text)
+        made.sqlite_errorcode = code
+        return made
+
+    errors = (
+        error(sqlite3.SQLITE_BUSY, "database is locked"),
+        error(sqlite3.SQLITE_BUSY_SNAPSHOT, "database is locked, in other words"),
+        error(sqlite3.SQLITE_FULL, "database or disk is full"),
+    )
+    queue = ReadingQueue()
+    for _wait in range(2):
+        caplog.clear()
+        queue.add(Reading(START, "{}"))
+        for _ in range(3):  # the two kinds alternate
+            for each in errors:
+                queue.failed(each)
+
+        locked, full = (record.getMessage() for record in caplog.records)
+        assert "locked" in locked and "full" in full
+        queue.stored(1)
 
 
 # --- closing -------------------------------------------------------------------------------------
