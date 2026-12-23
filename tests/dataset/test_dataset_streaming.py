@@ -53,10 +53,19 @@ def test_samples_filed_out_of_time_order_are_written_in_time_order(
     archive, clock, monkeypatch, tmp_path
 ):
     """The archive files a sample under its capture time, but the table shows the received time
-    while the clock is not synchronised; equal times are ordered by sample id."""
+    while the clock is not synchronised; equal times are ordered by sample id, as Python orders
+    text. Ids and sensor names may hold any text, so characters are not bytes in the file."""
     rng = random.Random(3)
+    # UTF-16 order would put the last before \uffee, an order without case would mix s and S
+    names = ("s", "S", "é", "样本", "\uffee", "🌱")
     samples = [
-        _sample(n, clock_synced=n % 3 == 0, received_at=START + rng.randrange(50))
+        _sample(
+            n,
+            id=f"{names[n % len(names)]}-{n}",
+            clock_synced=n % 3 == 0,
+            received_at=START + rng.randrange(20),
+            data={"sensor": {"temp": 20.0, "温度🌡": 21.5}, "light": {"level": n}},
+        )
         for n in range(200)
     ]
     source = _file(tmp_path / "samples_untrusted.jsonl", samples)

@@ -95,6 +95,17 @@ def test_data_tables_equal_cli_tables(bench, tmp_path):
         assert zipped.read(f"data/{stage}/{name}") == path.read_bytes(), name
 
 
+def test_each_spreadsheet_file_is_the_copy_of_its_own_table(bench, tmp_path):
+    round_id, snap, _, _, _ = full_round(bench)
+    zipped = opened(service(bench).round_zip(round_id, "en"))
+    stage = f"stage-1-{snap.id.removeprefix('snap_')[:8]}"
+    for t in TABLES:
+        source, target = tmp_path / f"data-{t.file}", tmp_path / f"copy-{t.file}"
+        source.write_bytes(zipped.read(f"data/{stage}/{t.file}"))
+        bundle.spreadsheet_copy(t.file, source, target)
+        assert zipped.read(f"spreadsheet/{stage}/{t.file}") == target.read_bytes(), t.file
+
+
 def test_changed_report_file_is_left_out_with_a_note(bench):
     round_id, _, _, path, _ = full_round(bench)
     path.write_text('{"conclusion": "supported"}', encoding="utf-8")
@@ -242,14 +253,17 @@ def test_two_stage_round_exports_both_stages(bench):
 
 def test_failure_mid_pack_raises_and_leaves_no_file(bench, monkeypatch, tmp_path):
     round_id, _ = frozen_round(bench)
+    spool, folders = tmp_path / "spool", []
 
     def broken(file, source, target):
+        folders.extend([source.parent, target.parent])
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(bundle, "spreadsheet_copy", broken)
-    spool = tmp_path / "spool"
     with pytest.raises(RuntimeError, match="disk full"):
         ExportService(service(bench).sources, 10**9, tmp_dir=spool).round_zip(round_id, "en")
+    assert {folder.parent for folder in folders} == {spool}  # the tables were in the export's own
+    assert all(folder.name.startswith(bundle.TABLES_PREFIX) for folder in folders)
     assert list(spool.iterdir()) == []
 
 
