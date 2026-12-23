@@ -4,9 +4,9 @@ variable of those protocols is recorded, and the controlled device.
 
 Run sheets must name the round's own project, protocol version and device; a model that is not
 told those ids invents them, and the draft is refused only at submission. A round that takes
-drafts also gets ids for its next run sheet, so a model never has to choose between inventing an
-id and refusing to. Beside each protocol id stands the name the workbench shows for it, in the
-task's language: the model writes that name for the operator, never the id.
+drafts and has a stage left also gets ids for its next run sheet, so a model never has to choose
+between inventing an id and refusing to. Beside each protocol id stands the name the workbench
+shows for it, in the task's language: the model writes that name for the operator, never the id.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from growbridge.planning.treatment import allocated
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.workflow.listing import project_detail
 from growbridge.workflow.naming import protocol_name
-from growbridge.workflow.states import RoundState
+from growbridge.workflow.states import STAGE_TERMINAL, RoundState
 from growbridge.workflow.tasks import TaskBoard
 
 MAX_ROUNDS = 3
@@ -60,6 +60,14 @@ def _own_experiment(store: Any, round_id: str, stages: Any) -> str:
     named = (stage.experiment_id for stage in stages)
     candidates = chain(named, (fresh,), (f"{fresh}-{number}" for number in count(2)))
     return next(c for c in candidates if set(store.round_ids_of_experiment(c)) <= {round_id})
+
+
+def _has_stage_left(store: Any, round_id: str, stages: Any) -> bool:
+    """Whether the round takes a run sheet for a new stage: the count the workflow makes when one
+    is submitted (``_check_stage_places``), so that no stage is offered only to be refused."""
+    rnd = store.round(round_id)
+    waiting = sum(stage.state not in STAGE_TERMINAL for stage in stages)
+    return waiting < max(store.stage_total(rnd), 1) - rnd.stages_done
 
 
 def _new_stage(store: Any, row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
@@ -103,7 +111,7 @@ def _round(workflow: Any, row: dict[str, Any], language: str) -> dict[str, Any]:
             for stage in stages
         ],
     }
-    if row["state"] in DRAFTING:
+    if row["state"] in DRAFTING and _has_stage_left(workflow.store, row["round_id"], stages):
         out["new_stage"] = _new_stage(workflow.store, row, stages, protocol)
     return out
 
