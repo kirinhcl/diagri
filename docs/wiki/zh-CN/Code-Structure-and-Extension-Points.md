@@ -19,7 +19,8 @@
 | [`remote_ble.py`](../../../src/growbridge/remote_ble.py) | 经 SSH 通过边缘计算机连接 BLE：服务器一侧是 `SSHTransport`，边缘端运行的是辅助程序（`python -m growbridge.remote_ble`），连同它的关泵保护。 |
 | [`native/BLEHelper.swift`](../../../src/growbridge/native/BLEHelper.swift) | macOS 上由 `NativeTransport` 启动、真正操作蓝牙的辅助进程。 |
 | [`service.py`](../../../src/growbridge/service.py) | `Bridge`：BLE 连接的唯一持有者。遥测、请求与应答、最初的控制命令和水泵计时都在这里。 |
-| [`store.py`](../../../src/growbridge/store.py) | `Store`：最初的 SQLite 历史库，存样本和操作记录。 |
+| [`store.py`](../../../src/growbridge/store.py) | `Store`：最初的 SQLite 历史库，存样本和操作记录。每次写入都是一个事务，出错就回滚。 |
+| [`reading_queue.py`](../../../src/growbridge/reading_queue.py) | `ReadingQueue`：在内存里按收到的次序等待的读数，`Store` 提交之后才移除。 |
 | [`api.py`](../../../src/growbridge/api.py) | `create_app`：本机回环 HTTP API 和控制台。DiAGRI 模式下，工作台的路由也挂在这里。 |
 | [`httperror.py`](../../../src/growbridge/httperror.py) | `CodedHTTPError`：根应用的拒绝，在原来的纯文本 `detail` 旁边带上代码、原因和参数。 |
 | [`body_limit.py`](../../../src/growbridge/body_limit.py) | `BodyLimit`：请求体超过 `max_request_body_bytes` 时，在任何路由运行之前以 413 拒绝。 |
@@ -227,7 +228,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 新增控制台页面
 
 - **文件。** 在 [`web/workbench/`](../../../src/growbridge/web/workbench) 下加 `pages/<name>.js`，并在 `router.js` 的 `FLAT` 或 `WITH_ID` 里加一条路由；`main.js` 在页面第一次被访问时才加载它。页面用 `ui/dom.js` 里的函数建元素，文字只用 `textContent` 写入。不要用 `innerHTML`：`tests/web/` 里的测试发现控制台脚本用了它就会失败。
-- **文案。** 每条文案都要同时加进 `i18n/zh.js` 和 `i18n/en.js`，有测试要求两边的键完全一致。新的拒绝码要在 `denials.js` 里写上中英两条提示。
+- **文案。** 每条文案都要用中英两种语言加进 `i18n/` 里对应的目录文件，例如阶段页用 `stages.zh.js` 和 `stages.en.js`，管理页用 `admin.zh.js` 和 `admin.en.js`。`zh.js` 和 `en.js` 把这些文件合并起来，并存放没有单独文件的文案；新建的目录文件要在这两个文件里都导入。有测试要求两种语言的键完全一致。新的拒绝码要在 `denials.js` 里写上中英两条提示。
 - **写入。** 会写入的页面都走 `api.js`：它带上服务器要求的请求头，并在收到 `reauth_required` 时只请求一次重新输入密码。控制类操作成功后重新读取对象，不要凭猜测更新屏幕。
 - **测试。** 能脱离浏览器测试的逻辑单独放进一个模块，在 `tests/web/` 里用 `node --test` 测。
 
