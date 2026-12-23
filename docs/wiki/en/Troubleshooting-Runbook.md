@@ -164,19 +164,19 @@ Both end with a higher recovery number, which voids every earlier write right, a
 
 ## A stuck compute attempt
 
-**You see.** `GET /wb/compute` lists the attempt under `stuck` with a `reason`: waiting for reconciliation (the outcome of a submit is unknown), an error from the last poll, or no refresh for an hour. Its quota stays reserved.
+**You see.** `GET /wb/compute` lists the attempt under `stuck` with a `reason`: waiting for reconciliation (the outcome of a submit is unknown), an error from the last poll (`outcome_unknown`: the cluster's job list does not show the job), no refresh for an hour, or results nobody has fetched for an hour (`not_fetched`; a large transfer that is still running is listed too). The quota of an attempt that has not ended stays reserved. A finished attempt (`done` or `failed`) is listed while its directory could not be removed (`cleanup_failed`) or its job could not be cancelled (`cancel_failed`).
 
-**The system has.** Every minute the tick looks again at attempts nobody has answered for: an unanswered submit older than 5 minutes is looked up by its job name and never submitted twice; a queued or running job is polled and settled when it ends. If no job is found, the attempt is charged its whole reservation (it may have run) and its remote directory is cleaned up. A job that CSC no longer lists, or a Slurm state the code does not know, cannot be polled: the tick records the error and keeps trying.
+**The system has.** Every minute the tick looks again at attempts nobody has answered for: an unanswered submit older than 5 minutes is looked up by its job name and never submitted twice; a queued or running job is polled and settled when it ends. A job that is not in the list has not failed: it may have finished long ago or still be running. The attempt stays open, nothing is charged, its remote directory is kept, and the tick keeps looking; if the job is listed again, the attempt goes on by itself. Until then exactly the same work is refused with `state` (`attempt_unresolved`). A Slurm state the code does not know cannot be polled: the tick records the error and keeps trying. A remote directory is deleted in two cases only: the results were fetched, verified and recorded, or an operator settled the attempt.
 
-**You do.** First check on CSC (MyCSC or `squeue`/`sacct`) what became of the job named `gb-<attempt id>`. If it is gone or cannot be recovered, settle the attempt:
+**You do.** First check on CSC (MyCSC or `squeue`/`sacct`) what became of the job named `gb-<attempt id>`. For `not_fetched`, have the researcher call `fetch_compute_artifacts` again with the attempt id: a job that was seen to complete is fetched by its name, listed or not. A job never seen to complete is not fetched automatically, as half an output could pass for the whole: copy what you need yourself from `gb-<attempt id>/out` under `FIRECREST_WORKDIR`. **Settling deletes that directory, including results that have not been fetched.** Then settle the attempt:
 
 ```http
 POST /wb/compute/attempts/ATTEMPT_ID/settle
 
-{"reason": "job 123456 finished on CSC but is no longer listed; outputs lost"}
+{"reason": "job 123456 finished on CSC but is no longer listed; outputs copied by hand"}
 ```
 
-It needs a re-authentication, which your login covers for its whole 8 hours. The attempt becomes `failed`; if its usage was not charged yet, the whole reservation is charged (the real use is unknown), your name and the reason are stored, and the service tries to cancel the job and remove its directory (what fails is written into the attempt's `error`). Settling twice is refused with `state`. A failed attempt can then be retried by the researcher. If the job's outputs are still on CSC you can instead leave the attempt alone and fix the cause (credentials, network); the tick resumes by itself.
+It needs a re-authentication, which your login covers for its whole 8 hours. The attempt becomes `failed`; if its usage was not charged yet, the whole reservation is charged (the real use is unknown), your name and the reason are stored, and the service tries to cancel the job and remove its directory (what fails is written into the attempt's `error`). If the cleanup or the cancel failed, the attempt stays listed: settle it again (**Clean up again** on the Compute page), which repeats only that step and changes neither the phase nor the charge. Otherwise settling twice is refused with `state`. Nothing retries a failed attempt: if the work is still needed, the researcher submits it as a new job. If the job's outputs are still on CSC you can instead leave the attempt alone and fix the cause (credentials, network); the tick resumes by itself.
 
 ## Compute outputs too large
 

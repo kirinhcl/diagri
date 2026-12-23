@@ -100,9 +100,8 @@ async def test_a_job_nobody_can_find_says_outcome_unknown(env):
 async def test_a_cleanup_that_fails_says_cleanup_failed(env):
     env.backend.lose_receipt = True
     attempt = await submit(env)
-    env.backend.forget_jobs()
     env.backend.fail_cleanup = True
-    await env.service.reconcile(attempt.id)
+    await env.service.settle_attempt(attempt.id, "carol", "gone")
     assert coded(env, attempt.id) == ("cleanup_failed", {})
 
 
