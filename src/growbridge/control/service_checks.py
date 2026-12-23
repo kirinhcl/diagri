@@ -14,7 +14,6 @@ from growbridge.archive.models import (
     below_minimum,
 )
 from growbridge.control import refusals, rights
-from growbridge.control.ledger import META_LAST_IRRIGATION
 from growbridge.ports import ActionRequest, Denied
 
 
@@ -28,12 +27,13 @@ class RequestChecks:
             raise refusals.irrigation_wrong_request()
 
     def _check_cooldown(self) -> None:
-        last = self.ledger.meta(META_LAST_IRRIGATION)
         cooldown = self.bridge.settings.pump_cooldown_seconds
         if self._cycle is not None:
             raise refusals.irrigation_running(self.device_id)
-        if last and self.clock.now() - float(last) < cooldown:
-            raise refusals.irrigation_too_soon(cooldown, float(last), self.clock.now())
+        elapsed = self.cooldown.elapsed()
+        if elapsed is not None and elapsed < cooldown:
+            now = self.clock.now()  # the start as the wall clock reads now: ready_at stays true
+            raise refusals.irrigation_too_soon(cooldown, now - elapsed, now)
 
     def _known(self, request_id: str, fingerprint: str) -> ActionRecord | None:
         found = self.ledger.action(request_id)

@@ -24,6 +24,7 @@ from growbridge.agents.handlers_common import (
     scoped_snapshot,
     unavailable,
 )
+from growbridge.agents.report_rounds import require_covered_round
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.ids import canonical_json, iter_json_lines, json_lines, new_id
 from growbridge.archive.models import (
@@ -68,7 +69,14 @@ UNCHECKED_NOTE = note("manual_tasks_unchecked")
 
 class SnapshotRound(ToolInput):
     snapshot_id: str
-    round: int = Field(ge=1)
+    round: int = Field(
+        ge=1,
+        description=(
+            "The protocol round the snapshot's experiment ran in, counted from 1 over the "
+            "project's rounds of this protocol, aborted ones included. The server compares it "
+            "with its own records and refuses another number."
+        ),
+    )
 
 
 class Flags(ToolInput):
@@ -107,7 +115,13 @@ class PublishInput(ToolInput):
             "writing rules: plain words, local times, no ids or field names."
         ),
     )
-    round_id: str | None = None  # deliver this round when the report is final
+    round_id: str | None = Field(
+        default=None,
+        description=(
+            "Deliver this round when the report is final. At least one cited snapshot must "
+            "belong to it."
+        ),
+    )
     holdout_id: str | None = None  # read this holdout with a registered model ...
     model_sha: str | None = None  # ... identified by this digest
 
@@ -680,6 +694,8 @@ def _admitted(
         _usable(deps, task, snap.id)
     protocol = _data_protocol(deps, task, data, snaps)  # scope first: only then name a round
     frozen = _freeze_inputs(deps, protocol, snaps, stated)
+    if data.round_id is not None:
+        require_covered_round(deps, protocol, frozen.round_of, data.round_id)
     _require_registered_runs(deps, protocol, frozen)
     return task, protocol, frozen, _table(deps, protocol, data, frozen)
 

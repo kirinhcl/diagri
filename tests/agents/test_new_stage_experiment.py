@@ -1,5 +1,6 @@
-"""The experiment id a round's next run sheet is offered is one the workflow accepts: an
-experiment runs in one round, also in a round an earlier version stored with another's."""
+"""What a round's next run sheet is offered is what the workflow accepts: an experiment runs in
+one round, also in a round an earlier version stored with another's, and a round with no stage
+left is offered no new one."""
 
 from __future__ import annotations
 
@@ -8,9 +9,11 @@ from dispatch_env import Env
 
 from growbridge.agents.context import project_context
 from growbridge.archive.db import Database
+from growbridge.ports import Denied, StageEvent, StageEventKind
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.control import FakeControl
 from growbridge.sim.fixtures import make_protocol
+from growbridge.workflow.states import RoundState, StageState
 
 SHARED = "experiment-stage-1"
 
@@ -88,3 +91,123 @@ def test_a_normal_round_keeps_its_first_experiment(env):
     _submit(env, env.round_id, "stage-2", experiment_id="later")
 
     assert _offer(env, env.round_id) == "first"
+
+
+# --- whether a new stage is offered at all -----------------------------------------------------
+
+
+def _new_stage(env) -> dict | None:
+    task = env.task("planner", "ev-plan", input_refs=(f"round:{env.round_id}",))
+    listed = project_context(env.workflow, env.control, "UTC", task, "en")["rounds"][0]
+    assert listed["round_id"] == env.round_id
+    return listed.get("new_stage")
+
+
+def _offer_as_submitted(env) -> bool:
+    """Whether a new stage is offered, once submitting one has given the same answer: under the
+    offered ids it is saved, and with no offer it is refused because the round is full."""
+    offer = _new_stage(env)
+    if offer is None:
+        with pytest.raises(Denied) as caught:
+            _submit(env, env.round_id, "stage-beyond")
+        assert caught.value.reason == "round_stages_full"
+        return False
+    ids = {"id": offer["run_sheet_id"], "experiment_id": offer["experiment_id"]}
+    _submit(env, env.round_id, offer["stage_id"], **ids)
+    return True
+
+
+async def _run(env) -> None:
+    _submit(env, env.round_id, "stage-1")
+    env.workflow.approve("stage-1", env.operator)
+    await env.workflow.start_stage("stage-1", env.operator)
+
+
+async def _stop_then(env, choice: str) -> None:
+    await env.workflow.stop_stage("stage-1", env.operator)
+    await env.workflow.choose_after_stop(env.round_id, choice, env.operator)
+
+
+async def _untouched(env) -> None:
+    pass
+
+
+async def _one_filed(env) -> None:
+    _submit(env, env.round_id, "stage-1")
+
+
+async def _all_filed(env) -> None:
+    for number in (1, 2, 3):
+        _submit(env, env.round_id, f"stage-{number}")
+
+
+async def _stopped(env) -> None:
+    await _run(env)
+    await _stop_then(env, "redo")
+
+
+async def _stopped_in_a_full_round(env) -> None:
+    await _run_with_the_rest_filed(env)
+    await _stop_then(env, "redo")
+
+
+async def _run_with_the_rest_filed(env) -> None:
+    _submit(env, env.round_id, "stage-2")
+    _submit(env, env.round_id, "stage-3")
+    await _run(env)
+
+
+async def _skipped(env) -> None:
+    await _run(env)
+    await _stop_then(env, "next")
+
+
+async def _ended(env) -> None:
+    await _run(env)
+    for kind, detail in (
+        (StageEventKind.END_CONDITION_MET, {}),
+        (StageEventKind.END_ACTIONS, {"confirmed": True}),
+    ):
+        event = StageEvent(
+            kind=kind,
+            stage_id="stage-1",
+            event_id=f"ev-{kind.value}",
+            at=env.clock.now(),
+            detail=detail,
+        )
+        await env.workflow.report(event)
+    assert env.workflow.stage("stage-1").state is StageState.ENDED
+
+
+async def _all_done(env) -> None:
+    env.workflow.store.update_round(env.round_id, state=RoundState.STAGE_REVIEW, stages_done=3)
+
+
+async def _no_stages(env) -> None:
+    env.protocol = make_protocol(id="protocol-no-stages", project_id=env.project_id, stages=())
+    env.workflow.save_protocol(env.protocol, env.operator)
+    env.round_id = env.workflow.create_round(env.project_id, env.protocol.id, env.operator)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "places"),
+    [
+        (_untouched, 3),
+        (_one_filed, 2),
+        (_all_filed, 0),
+        (_stopped, 3),
+        (_stopped_in_a_full_round, 1),
+        (_skipped, 2),
+        (_ended, 2),
+        (_all_done, 0),
+        (_no_stages, 1),
+    ],
+)
+async def test_a_new_stage_is_offered_exactly_while_submitting_one_is_accepted(
+    env, prepare, places
+):
+    await prepare(env)
+
+    offers = [_offer_as_submitted(env) for _ in range(places + 1)]
+
+    assert offers == [True] * places + [False]
