@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import pytest
 from executor_helpers import STAGE
 
-from growbridge.archive.models import Channel, TimedAction
+from growbridge.archive.models import Channel, SamplingPlan, TimedAction
 from growbridge.executor.engine import ExecutorEngine
 from growbridge.ports import StageEventKind
 from growbridge.workflow.states import StageState
@@ -146,6 +146,58 @@ async def test_a_pulse_wholly_inside_an_outage_is_a_due_action(rig):
     await link(rig, up=False, after=30)
     await rig.tick()
     await link(rig, up=True, after=100)
+
+    report = await rig.tick()
+
+    assert report.reported == (AFFECTS,)
+    assert outage_events(rig)[0]["reasons"] == ["due_action"]
+
+
+async def test_a_pulse_late_in_a_long_allowed_outage_is_a_due_action(rig):
+    """Every minute of the outage is looked at, not only the first hour."""
+    pulse = (("08:30", 60), ("08:31", 0))
+    steps = [TimedAction(id=at, channel=Channel.LIGHT, at=at, level=n) for at, n in pulse]
+    ten_hours = SamplingPlan(interval_seconds=60, max_gap_seconds=36_000)
+    await rig.at("06:59")
+    await rig.start(timed_actions=tuple(steps), sampling=ten_hours)
+    await rig.tick()
+    await link(rig, up=False, after=30)
+    await rig.tick()
+    await link(rig, up=True, after=7200)
+
+    report = await rig.tick()
+
+    assert report.reported == (AFFECTS,)
+    assert outage_events(rig)[0]["reasons"] == ["due_action"]
+
+
+async def test_a_switch_in_the_last_part_of_a_minute_is_a_due_action(rig, monkeypatch):
+    """The outage is shorter than a minute: only its end lies after the switch."""
+    await rig.at("05:59")
+    await rig.start()
+    await rig.tick()
+    await rig.pass_time(30)
+    with broken(rig, monkeypatch):
+        await failed_outage(rig, 45)  # 06:00 passes: the light is due on
+        await rig.at("22:01")  # and off again before a tick can judge the outage
+
+    report = await rig.tick()
+
+    assert report.reported == (AFFECTS,)
+    assert outage_events(rig)[0]["reasons"] == ["due_action"]
+
+
+async def test_a_switch_counts_when_the_drop_has_no_trusted_time(rig, monkeypatch):
+    """No time was trusted when the link dropped: only the look at the outage's start, placed on
+    the clock once it is synchronised, lies before the switch."""
+    await rig.at("05:59")
+    rig.clock.synced = False
+    rig.engine = ExecutorEngine(rig.control, rig.svc, rig.clock, idle=rig.svc.idle_runtime)
+    await rig.start()
+    await rig.pass_time(29)
+    with broken(rig, monkeypatch, "stage"):
+        await failed_outage(rig, 45)  # 06:00 passes
+    rig.clock.synced = True
 
     report = await rig.tick()
 
@@ -370,6 +422,32 @@ async def test_an_outage_that_spans_the_start_of_the_stage_pauses_it(rig, monkey
             await next_stage(rig)
             await rig.pass_time(300)
         await failed_tick(rig)
+
+    report = await rig.tick()
+
+    assert report.reported == (AFFECTS,)
+    assert rig.state("stage-2") == "paused"
+
+
+async def test_an_outage_that_ends_after_the_stage_was_first_seen_counts(rig, monkeypatch):
+    """The stage starts, and is first seen, during the outage on a clock an hour fast. The clock
+    is corrected before the link returns, so the outage's end reads earlier than that start."""
+    rig.clock.jump(3600)
+    await rig.start(stages=TWO_STAGES)
+    await rig.tick()
+    with monkeypatch.context() as patch:  # the device stays reachable for the start itself
+        patch.setattr(rig.control, "connected", lambda: False)
+        await rig.pass_time(1)
+        await rig.tick()
+        await next_stage(rig)
+        await rig.pass_time(1)
+        await rig.tick()
+        rig.clock.synced = False
+        rig.clock.jump(-3600)
+        await rig.tick()
+        rig.clock.synced = True  # the host reports a fresh synchronisation
+        await rig.tick()
+        await rig.pass_time(300)
 
     report = await rig.tick()
 
