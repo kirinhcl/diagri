@@ -174,13 +174,12 @@ async def test_create_research_task_takes_dependencies_too(env, tmp_path):
     assert env.tasks.get(body["task_id"]).depends_on == (lit,)
 
 
-def _capped(env, client, seconds: float = 600.0) -> Dispatcher:
+def _capped(env, client, seconds: float = 600.0, prepare=None) -> Dispatcher:
     """The env's dispatcher with every role capped at ``seconds`` (the literature role is the
     only capped one in a real runtime)."""
     roles = {role: RoleModel(max_seconds=seconds) for role in env.roles}
-    return Dispatcher(
-        client, roles, env.tools(), env.tasks, env.budget, env.clock, env.db, archive=env.archive
-    )
+    args = (client, roles, env.tools(), env.tasks, env.budget, env.clock, env.db)
+    return Dispatcher(*args, archive=env.archive, prepare=prepare)
 
 
 async def test_a_queued_literature_task_waits_without_a_deadline(env, tmp_path):
@@ -218,6 +217,26 @@ async def test_a_claim_that_finds_the_trigger_taken_still_starts_the_deadline(en
 
     assert run is None
     assert env.tasks.get(lit.id).deadline == env.clock.now() + 3600.0
+
+
+async def test_a_claimed_task_gets_its_deadline_without_the_long_reads(env):
+    """The same where a run's long reads come before the claim: they are not made for it."""
+    lit = env.task("literature", "ev-lit")
+    asked: list[str] = []
+
+    async def prepare(task):
+        asked.append(task.id)
+        return lambda _task: {}
+
+    dispatcher = _capped(env, ScriptedClient([]), prepare=prepare)
+    env.db.execute(
+        "INSERT INTO dispatch_claims VALUES (?, ?, ?)", (lit.trigger_event_id, lit.id, 0.0)
+    )
+
+    run = await dispatcher.run_task(lit.id)
+
+    assert run is None and asked == []
+    assert env.tasks.get(lit.id).deadline == env.clock.now() + 600.0 + 3000.0
 
 
 async def test_a_retried_literature_task_keeps_its_retry_deadline(env):
