@@ -17,8 +17,6 @@ accepted each one; with a root and no guard, inputs are refused (fail closed).
 
 import asyncio
 import json
-import math
-import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,12 +31,12 @@ from growbridge.compute.backend import (
     ComputeBackend,
     JobTemplate,
     OutputTooLarge,
-    ParamSpec,
     RemoteJob,
     SubmitRejected,
 )
 from growbridge.compute.errors import CLEARED, Problem, coded, is_output_limit
 from growbridge.compute.overview import build_overview
+from growbridge.compute.params import require_amount, validate_inputs, validate_params
 from growbridge.compute.phases import (
     FETCHABLE,
     LIVE,
@@ -50,7 +48,6 @@ from growbridge.compute.phases import (
     TICK_EVERY_SECONDS,
     Phase,
 )
-from growbridge.ports import Denied
 from growbridge.workflow.states import TaskState
 
 REMOTE_PHASE = {
@@ -58,7 +55,6 @@ REMOTE_PHASE = {
     "failed": "failed", "cancelled": "cancelled",
 }  # fmt: skip
 BYTES_PER_GB = 10**9  # storage is reserved in decimal gigabytes
-MAX_TEXT_CHARS = 1000  # no text parameter is longer, whatever its template says
 STEPS = [
     "CREATE TABLE compute_attempts(id TEXT PRIMARY KEY, task_id TEXT NOT NULL,"
     " submitter TEXT NOT NULL, csc_user TEXT NOT NULL, template_id TEXT NOT NULL,"
@@ -124,74 +120,6 @@ class Attempt(Model):
         return f"gb-{self.id}"
 
 
-def _check_text(name: str, spec: ParamSpec, value: str) -> None:
-    limit = min(spec.max_length or MAX_TEXT_CHARS, MAX_TEXT_CHARS)
-    if len(value) > limit:
-        raise refusals.param_too_long(name, limit)
-    if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise refusals.param_bad_characters(name)
-    if spec.pattern is not None and re.fullmatch(spec.pattern, value) is None:
-        raise refusals.param_bad_format(name)
-    if spec.choices is not None and value not in spec.choices:
-        raise refusals.param_not_in_choices(name, spec.choices)
-
-
-def _check_value(name: str, spec: ParamSpec, value: Any) -> Any:
-    ok = {
-        "int": isinstance(value, int) and not isinstance(value, bool),
-        "float": isinstance(value, int | float) and not isinstance(value, bool),
-        "str": isinstance(value, str),
-        "bool": isinstance(value, bool),
-    }[spec.kind]
-    if not ok:
-        raise refusals.param_wrong_type(name, spec.kind)
-    if spec.kind == "float" and not math.isfinite(value):
-        raise refusals.param_not_finite(name)
-    if spec.kind in ("int", "float") and (
-        (spec.minimum is not None and value < spec.minimum)
-        or (spec.maximum is not None and value > spec.maximum)
-    ):
-        raise refusals.param_out_of_range(name, spec.minimum, spec.maximum)
-    if spec.kind == "str":
-        _check_text(name, spec, value)
-    return value
-
-
-def template_problem(template: JobTemplate) -> str | None:
-    """Rules every template must meet, whatever the backend; ``None`` when it meets them."""
-    for name, spec in template.parameters.items():
-        if spec.kind == "str" and spec.choices is None and spec.pattern is None:
-            return f"parameter {name} is free text and must declare a pattern"
-        if spec.default is not None:
-            try:
-                _check_value(name, spec, spec.default)
-            except Denied as error:
-                return f"the default of parameter {name} is not valid: {error}"
-    return None
-
-
-def validate_params(template: JobTemplate, params: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the parameters with defaults filled in, or raise ``Denied("param")``."""
-    unknown = sorted(set(params) - set(template.parameters))
-    if unknown:
-        raise refusals.param_unknown_fields(unknown)
-    result: dict[str, Any] = {}
-    for name, spec in template.parameters.items():
-        if name in params:
-            result[name] = _check_value(name, spec, params[name])
-        elif spec.default is None:
-            raise refusals.param_required(name)
-        else:
-            result[name] = spec.default
-    return result
-
-
-def _require_amount(value: Any, what: str, field: str) -> None:
-    ok = isinstance(value, int | float) and not isinstance(value, bool)
-    if not ok or not math.isfinite(value) or value < 0:
-        raise refusals.param_negative_amount(field, what)
-
-
 def _limit_columns(error: OutputTooLarge) -> dict[str, str]:
     """The code and params of a refused fetch, from the numbers the backend measured: too many
     files is counted in files, every other limit in bytes."""
@@ -205,14 +133,6 @@ def _limit_columns(error: OutputTooLarge) -> dict[str, str]:
 def _describe(error: BaseException) -> str:
     """For a record kept on an attempt. A backend's own errors never carry a credential."""
     return f"{type(error).__name__}: {error}"[:300]
-
-
-def validate_inputs(inputs: Mapping[str, str]) -> dict[str, str]:
-    for name, path in inputs.items():
-        parts = Path(path).parts
-        if not path or Path(path).is_absolute() or ".." in parts:
-            raise refusals.param_bad_input_path(name)
-    return dict(inputs)
 
 
 class ComputeService:
@@ -242,7 +162,7 @@ class ComputeService:
     # -- budgets --------------------------------------------------------------------------
     def set_task_budget(self, task_id: str, cpu_hours: float, storage_gb: float) -> None:
         for field, value in (("cpu_hours", cpu_hours), ("storage_gb", storage_gb)):
-            _require_amount(value, "a task budget", field)
+            require_amount(value, "a task budget", field)
         self.db.execute(
             "INSERT INTO compute_task_budgets VALUES (?, ?, ?) ON CONFLICT(task_id)"
             " DO UPDATE SET cpu_hours = excluded.cpu_hours, storage_gb = excluded.storage_gb",
@@ -251,7 +171,7 @@ class ComputeService:
 
     def record_balance(self, cpu_hours: float, entered_by: str, note: str = "") -> None:
         """An operator's reading of the project's remaining cpu hours (appended, never edited)."""
-        _require_amount(cpu_hours, "a balance", "cpu_hours")
+        require_amount(cpu_hours, "a balance", "cpu_hours")
         self.db.execute(
             "INSERT INTO compute_balances(balance, recorded_at, entered_by, note)"
             " VALUES (?, ?, ?, ?)",
