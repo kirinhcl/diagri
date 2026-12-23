@@ -179,6 +179,71 @@ async def test_a_protocol_without_stages_gives_no_name(env):
     _file(env)
 
 
+async def _stop_both(env, order: tuple[int, int], choice: str) -> None:
+    """File two stages, start the first, stop both in ``order`` and choose once for both."""
+    filed = (_file(env), _file(env))
+    await _start(env, filed[0])
+    await env.workflow.stop_stage(filed[order[0]], env.operator)
+    env.clock.advance(1)
+    await _stop(env, filed[order[1]], choice)
+
+
+@pytest.mark.parametrize(
+    ("order", "choice", "name"),
+    [
+        ((0, 1), "next", None),  # recorded for the second: was the first skipped, or both?
+        ((1, 0), "next", "flowering"),
+        ((0, 1), "redo", "vegetative"),
+        ((1, 0), "redo", "vegetative"),
+    ],
+)
+async def test_one_choice_after_two_stops_names_a_stage_only_when_it_is_clear(
+    env, order, choice, name
+):
+    await _stop_both(env, order, choice)
+
+    assert _new_stage(env)["stage_name"] == name
+
+
+async def test_a_stage_filed_without_a_name_gets_none_when_redone(env):
+    await _stop_both(env, (0, 1), "next")
+    unnamed = _file(env)
+    assert _new_stage(env)["stage_name"] == "ripening"  # whichever of the two it stood for
+
+    await _stop(env, unnamed, "redo")
+
+    assert _new_stage(env)["stage_name"] is None
+
+
+async def test_a_new_version_of_a_run_sheet_keeps_the_stages_place(env):
+    first, second = _file(env), _file(env)
+    await _start(env, first)
+    await _stop(env, first, "redo")
+    stage = env.workflow.store.stage(second)
+    fields = {"id": stage.run_sheet_id, "experiment_id": stage.experiment_id}
+    env.workflow.submit_run_sheet(
+        env.round_id, env.sheet(second, version=2, **fields), env.operator
+    )
+    assert env.workflow.store.stage(second).run_sheet_version == 2
+
+    assert _new_stage(env)["stage_name"] == "vegetative"
+
+
+async def test_a_stage_filed_at_the_instant_of_the_stop_takes_the_freed_place(env):
+    await env.workflow.stop_stage(_file(env), env.operator)
+    await env.workflow.choose_after_stop(env.round_id, "redo", env.operator)
+    _file(env)  # the clock has not moved since the stop
+
+    assert _new_stage(env)["stage_name"] == "flowering"
+
+
+async def test_no_name_is_given_when_a_stage_has_no_stored_filing(env):
+    stage = _file(env)
+    env.db.execute("DELETE FROM wf_run_sheets WHERE stage_id = ?", (stage,))
+
+    assert _new_stage(env)["stage_name"] is None
+
+
 async def test_no_name_is_given_when_the_records_do_not_add_up(env):
     """A skip an earlier version stored without its choice: which stage it was is unknown."""
     stage = _file(env)

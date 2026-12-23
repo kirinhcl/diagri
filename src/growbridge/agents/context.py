@@ -85,14 +85,17 @@ def _next_place(store: Any, round_id: str, stages: Any) -> int | None:
     """The protocol stage (from 1) the next new stage stands for. The workflow only counts stages
     and stores no place, so the places are worked out from its records: each stage took the first
     one free when it was filed, and gives it back when it stops, unless the operator then went on
-    to the next stage. None when that does not add up to the workflow's own count."""
+    to the next stage. None when the records leave it open (``_unclear_places``) or do not add up
+    to the workflow's own count. The order comes from the stored times: a clock set back between a
+    stop and a filing can give a wrong place."""
     rows = store.db.query(
         "SELECT stage_id, MIN(submitted_at) AS at FROM wf_run_sheets"
         " WHERE round_id = ? GROUP BY stage_id",
         (round_id,),
     )
     filed = {row["stage_id"]: row["at"] for row in rows}
-    skipped = {c["stage_id"] for c in store.choices(round_id) if c["choice"] == "next"}
+    choices = store.choices(round_id)
+    skipped = {c["stage_id"] for c in choices if c["choice"] == "next"}
     places: list[tuple[int, float]] = []  # each stage's place, and until when it holds it
     for stage in stages:
         at = filed.get(stage.stage_id)
@@ -104,7 +107,28 @@ def _next_place(store: Any, round_id: str, stages: Any) -> int | None:
     held = {place for place, until in places if until == inf}
     if len(held) != store.round(round_id).stages_done + _waiting(stages):
         return None
-    return _first_free(held)
+    free = _first_free(held)
+    place_of = {stage.stage_id: place for stage, (place, _) in zip(stages, places, strict=True)}
+    return None if free in _unclear_places(stages, place_of, choices) else free
+
+
+def _unclear_places(stages: Any, place_of: dict[str, int], choices: Any) -> set[int]:
+    """The places of which nobody can say whether they were skipped. When several stages stop
+    before the operator chooses, the one choice is stored for the last of them only. If it was to
+    go on, and an earlier place was given back too, "next" may have meant either. A place stays
+    unclear once filed again: that run sheet may stand for the other one."""
+    chosen = {choice["stage_id"] for choice in choices}
+    unclear: set[int] = set()
+    for stage in stages:
+        if stage.state is not StageState.STOPPED or stage.stage_id in chosen:
+            continue
+        answer = next((c for c in choices if c["at"] >= stage.state_at), None)
+        if answer is None or answer["choice"] != "next":
+            continue
+        place = place_of[stage.stage_id]
+        if place < place_of[answer["stage_id"]]:
+            unclear.add(place)
+    return unclear
 
 
 def _new_stage(store: Any, row: dict[str, Any], stages: Any, protocol: Any) -> dict[str, Any]:
