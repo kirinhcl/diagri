@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import pytest
 from executor_helpers import STAGE
 
+from growbridge.executor.outage import CLOCK_JUMP_SECONDS
 from growbridge.ports import StageEventKind
 
 AFFECTS = StageEventKind.DISCONNECT_AFFECTS
@@ -112,7 +113,49 @@ async def test_the_clock_steps_back_before_the_outage(rig, monkeypatch):
     await assert_counts(rig)
 
 
+async def test_the_clock_steps_out_and_back_between_two_ticks(rig, monkeypatch):
+    """No tick sees the step, but the stage started later than the time it is first seen."""
+    await rig.start(stages=TWO_STAGES)
+    await rig.tick()
+    rig.clock.jump(HOUR)
+    await next_stage(rig)
+    rig.clock.jump(-HOUR)
+    with stage_unread(rig, monkeypatch):
+        await failed_outage(rig, 300)
+
+    await assert_counts(rig)
+
+
+async def test_a_step_too_small_to_notice_does_not_make_the_outage_older(rig, monkeypatch):
+    """The clock steps 4 s, a stage starts on it, and the link is back 2 s after that."""
+    await rig.start(stages=TWO_STAGES)
+    await rig.tick()
+    with stage_unread(rig, monkeypatch):
+        rig.sim.connected = False
+        await failed_tick(rig)
+        rig.clock.advance(298)
+        rig.clock.jump(4)
+        await next_stage(rig)
+        rig.clock.advance(2)
+        rig.sim.connected = True
+        await rig.refresh()
+        await failed_tick(rig)
+
+    await assert_counts(rig)
+
+
 # --- the outage is surely older than the stage ----------------------------------------------------
+
+
+async def test_an_outage_older_by_more_than_the_margin_does_not_count(rig, monkeypatch):
+    await rig.start(stages=TWO_STAGES)
+    await rig.tick()
+    with stage_unread(rig, monkeypatch):
+        await failed_outage(rig, 300)
+    await rig.pass_time(CLOCK_JUMP_SECONDS + 1)
+    await next_stage(rig)
+
+    await assert_older(rig)
 
 
 async def test_a_sync_loss_after_the_stage_was_seen_does_not_make_it_count(rig, monkeypatch):
