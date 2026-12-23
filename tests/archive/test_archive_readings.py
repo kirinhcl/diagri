@@ -9,8 +9,14 @@ import pytest
 
 from growbridge.archive import readings
 from growbridge.archive.models import SampleRecord
-from growbridge.archive.readings import MAX_POINTS, bucketed_samples, bucketed_samples_in_thread
+from growbridge.archive.readings import (
+    MAX_POINTS,
+    bucketed_samples,
+    bucketed_samples_in_thread,
+    countable_times,
+)
 from growbridge.archive.store import Archive
+from growbridge.observer.metrics import _counts, _stamp
 
 STUCK_SECONDS = 5.0  # a read that blocks the loop gives up then, so no test can hang
 
@@ -91,6 +97,44 @@ def test_readings_of_a_zero_width_window_include_a_sample_at_that_instant(archiv
     result = bucketed_samples(db, "e1", 50, 50, 600)
     assert [s["timestamp"] for s in result["samples"]] == [50]
     assert result["total_samples"] == 1
+
+
+# --- the times that count toward coverage -------------------------------------------------------
+
+
+def test_countable_times_are_those_the_daily_metrics_count(archive, db):
+    """Planned, clock synced and "ok", in ``[start, end)``, at the capture time or, without one,
+    the time received."""
+    plain = {"captured_at": 50.0, "received_at": 51.0}
+    cases = {
+        "plain": plain,
+        "same-instant": plain,
+        "unsynced": {**plain, "clock_synced": False},
+        "suspect": {**plain, "quality": "suspect"},
+        "query": {**plain, "source": "query"},
+        "no-capture-time": {"captured_at": None, "received_at": 40.0},
+        "at-start": {**plain, "captured_at": 10.0},
+        "before-start": {**plain, "captured_at": 9.999},
+        "at-end": {**plain, "captured_at": 90.0},
+        "before-end": {**plain, "captured_at": 89.999},
+        "other-experiment": {**plain, "experiment_id": "e2"},
+        "no-source": {**plain, "captured_at": 60.0},
+        "no-quality": {**plain, "captured_at": 61.0},
+    }
+    base = {"experiment_id": "e1", "stage_id": "s1", "device_id": "d1", "clock_synced": True}
+    for name, fields in cases.items():
+        archive.append_sample(SampleRecord(**{"id": name, **base, **fields}))
+    for name in ("source", "quality"):  # as a body written without the field
+        db.execute(
+            "UPDATE samples SET body = json_remove(body, ?) WHERE id = ?",
+            (f"$.{name}", f"no-{name}"),
+        )
+
+    found = list(countable_times(db, "e1", 10.0, 90.0))
+
+    counted = [s for s in archive.samples("e1", 10.0, 90.0) if _counts(s) and _stamp(s) < 90.0]
+    assert found == [_stamp(s) for s in counted]
+    assert found == [10.0, 40.0, 50.0, 50.0, 60.0, 61.0, 89.999]
 
 
 # --- in a thread --------------------------------------------------------------------------------

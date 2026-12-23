@@ -31,13 +31,14 @@
    `report_time` 是 24 小时制的 `HH:MM`。`report_timezone` 是 IANA 时区名。默认值是 `08:00` 和 `UTC`。
 3. 启动 `serve`。
 
-之后的行为（[`runtime.py`](../../../src/growbridge/runtime.py) 的 `_daily_report` 和 [`observer/report.py`](../../../src/growbridge/observer/report.py)）：
+之后的行为（[`runtime_report.py`](../../../src/growbridge/runtime_report.py) 的 `daily_report` 和 [`observer/report.py`](../../../src/growbridge/observer/report.py)）：
 
 - 本地时间过了 `report_time`，就生成昨天（按本地日期）的日报。只有在有阶段管着设备时才生成：从一轮里第一个阶段启动开始，到这一轮交付或中止为止。
 - 停机之后会补报漏掉的每一天，从最早的开始，最多补最近七天。
 - 日报包含各项读数的时间加权均值、数据覆盖率和缺口、当天的保护动作和人工干预，还有一节“Frozen readings”（读数冻结），列出当天传感器一直报同一个值的各个时段（例如 `temp stuck at 24 from 08:00 to 10:05`，还没结束的会标 `(still frozen)`；时段是因为传感器被移出检查而结束、并非读数又变了，会再加 `(no longer checked)`；在记录原因之前就关闭的时段标 `(close reason unrecorded)`，不能当作恢复），方便看出哪些数据段不可信。最多列五个时段，还没结束的排在前面，其余按开始时间排；多出的合并成最后一行 `and N more (temp, co2)`，写出被省略时段的传感器名。时间按日报时区显示；不在当天的时间会连日期一起显示，无法显示的时间写作“unknown time”。任何部分都不是模型写的。运行时没有传入范围、作物观察和待办，所以这几部分是空的。
 - 只有当天设备测到了 PPFD，日报才有日累积光量（DLI）这一行，绝不会用灯的档位去估算。如果当天只有一部分时间测到 PPFD，这一行会标明 `partial sum`（部分累计）和测到的时间占全天的比例；没测到的时间不计入总和，所以真实值可能更高。冻结的读数仍然计入均值和 DLI，请对照“Frozen readings”一节来看。
-- 每个项目每个日期只保存一份，存在 `observer.sqlite3` 的 `observer_reports` 表里，并排进每个通知渠道的队列。
+- 每个项目每个日期只保存一份，存在 `observer.sqlite3` 的 `observer_reports` 表里，并在同一步里排进每个通知渠道的队列：要么都完成，要么都不做。
+- 日报在后台生成，期间保护规则和水泵限制照常工作。生成失败，或总共超过 300 秒，会发出一条类型为 `tick_step`、键为 `report` 的告警，5 分钟后再试；已经生成的日报会保留，其余的补齐后告警关闭。
 
 时区名写错，加载配置时不会报错。之后它会表现为一条类型为 `tick_step`、键为 `report` 的告警。
 

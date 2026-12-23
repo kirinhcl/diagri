@@ -1,10 +1,11 @@
-"""Tick steps that wait on a remote service run as background jobs.
+"""Tick steps that wait on a remote service or a long read run as background jobs.
 
 The runtime tick runs once a second and carries the device-safety work: the executor's protection
 rules, the pump watchdog and stage recovery. Notification delivery, the external heartbeat and
-compute recovery wait on services outside this host, so the tick only starts them and goes on: at
-most one job of each name runs at a time, and a job that reaches its time limit is cancelled and
-reported like a failing step. Backups already run this way (``runtime_backup``).
+compute recovery wait on services outside this host, and the daily report on a thread that reads
+a week of samples (``runtime_report``), so the tick only starts them and goes on: at most one job
+of each name runs at a time, and a job that reaches its time limit is cancelled and reported like
+a failing step. No such job writes to a device. Backups already run this way (``runtime_backup``).
 """
 
 import asyncio
@@ -14,7 +15,12 @@ from typing import Any
 
 # The longest each job may run before it is cancelled (seconds). Each remote call inside a job has
 # its own, shorter limit, so a call that never answers is recorded and the work behind it goes on.
-JOB_LIMITS: dict[str, float] = {"outbox": 300.0, "compute": 300.0, "heartbeat": 60.0}
+JOB_LIMITS: dict[str, float] = {
+    "outbox": 300.0,
+    "compute": 300.0,
+    "report": 300.0,
+    "heartbeat": 60.0,
+}
 # At a stop, how long ``close`` waits for the cancelled jobs to end (seconds). The listeners'
 # drains (2 x cli.GRACEFUL_SHUTDOWN_SECONDS) and runtime_auto.SHUTDOWN_HOOK_SECONDS come first;
 # this bound keeps the backup, bridge and database closes inside the service stop timeout (30 s).
@@ -39,6 +45,7 @@ class Background:
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._held_until: dict[str, float] = {}  # event loop time
         self._closed = False
 
     def running(self, name: str) -> bool:
@@ -47,11 +54,20 @@ class Background:
 
     def start(self, name: str, job: Callable[[], Coroutine[Any, Any, Any]]) -> bool:
         """Start ``job`` as ``name``; ``False``, and nothing started, while ``name`` still runs
-        or once ``close`` has been called (the runtime is stopping)."""
-        if self._closed or self.running(name):
+        or is held back (``hold``), or once ``close`` has been called (the runtime is stopping)."""
+        if self._closed or self.running(name) or self._held(name):
             return False
         self._tasks[name] = asyncio.create_task(job(), name=f"growbridge-{name}")
         return True
+
+    def hold(self, name: str, seconds: float) -> None:
+        """Do not start ``name`` again for ``seconds``: a job that failed calls this when trying
+        at every tick would only repeat the work. Its alert stays open meanwhile."""
+        self._held_until[name] = asyncio.get_running_loop().time() + seconds
+
+    def _held(self, name: str) -> bool:
+        until = self._held_until.get(name)
+        return until is not None and asyncio.get_running_loop().time() < until
 
     def _running(self) -> list[asyncio.Task[Any]]:
         return [task for task in self._tasks.values() if not task.done()]

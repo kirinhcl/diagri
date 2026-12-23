@@ -11,11 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from growbridge.agents.context import dependency_context, project_context, task_language
-from growbridge.agents.dispatch import Dispatcher, TraceSettings
+from growbridge.agents.dispatch import ContextOf, Dispatcher, TraceSettings
 from growbridge.agents.handlers import Deps, build_role_tools
 from growbridge.agents.handlers_common import local_time
 from growbridge.agents.llm import ModelClient
-from growbridge.agents.memory import build_history
+from growbridge.agents.memory import HistoryGaps, build_history, read_history_gaps
 from growbridge.agents.memory_sources import MemorySources
 from growbridge.agents.tools import ROLE_TOOLS, Tool
 from growbridge.agents.trace import TRACE_DIR
@@ -132,13 +132,17 @@ def make_dispatcher(
     args = (client, roles, tools, runtime.tasks, budget or runtime.budget, runtime.clock)
     timezone = runtime.settings.report_timezone
 
-    def context(task):
+    async def prepare(task: ResearchTask) -> ContextOf:
+        read = await read_history_gaps(memory_sources(runtime), task.project_id)
+        return lambda claimed: context(claimed, read)
+
+    def context(task: ResearchTask, read: HistoryGaps | None = None) -> dict:
         # the language the dispatcher tells the model to write in, so the names match it
         language = task_language(task, runtime.tasks)
         base = project_context(runtime.workflow, runtime.control, timezone, task, language)
         shown = {item["round_id"] for item in base["rounds"]}
         sources = replace(memory_sources(runtime), language=language)
-        history = build_history(sources, task.project_id, shown)
+        history = build_history(sources, task.project_id, shown, read)
         out = {**base, "history": history}
         if task.depends_on:
             out["dependencies"] = dependency_context(runtime.tasks, runtime.archive, task)
@@ -153,6 +157,7 @@ def make_dispatcher(
         trace=trace_settings(runtime) if tracing else None,
         archive=getattr(runtime, "archive", None),  # a literature follow-up counts its cards
         literature_available=runtime.settings.literature_search,
+        prepare=prepare,
     )
 
 

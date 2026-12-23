@@ -5,12 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from growbridge.agents.memory import HISTORY_CHARS, build_history, trim
+from growbridge.agents.memory import HISTORY_CHARS, build_history, read_history_gaps, trim
 from growbridge.agents.memory_sources import MemorySources
 from growbridge.agents.roles import ROLES
 from growbridge.archive.db import Database
-from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
+from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind, SampleRecord
 from growbridge.archive.store import Archive
+from growbridge.observer import episodes
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.sim.clock import FakeClock
@@ -150,6 +151,63 @@ def test_history_failure_does_not_stop_the_task(world, monkeypatch):
     monkeypatch.setattr(world.store, "round", lambda _id: (_ for _ in ()).throw(RuntimeError()))
 
     assert build_history(world.src(), PROJECT, ()) == {"error": "history unavailable"}
+
+
+def readings_with_a_gap(world) -> None:
+    """A stage of a day with a sample a minute, but none from 06:00 to 09:00."""
+    world.store.run_sheet = lambda *_: SimpleNamespace(
+        sampling=SimpleNamespace(max_gap_seconds=120.0)
+    )
+    world.closed_round("r1")
+    world.stage(T0, T0 + DAY)
+    for minute in range(24 * 60):
+        if not 6 * 60 <= minute < 9 * 60:
+            at = T0 + minute * 60
+            world.archive.append_sample(
+                SampleRecord(
+                    id=f"s-{minute}",
+                    experiment_id="exp-s1",
+                    stage_id="s1",
+                    device_id="ac5-1",
+                    captured_at=at,
+                    received_at=at,
+                    clock_synced=True,
+                )
+            )
+    world.protect(T0 + 14 * HOUR)
+    world.clock.advance(DAY + HOUR)
+
+
+async def test_gaps_read_beforehand_give_the_same_history(world):
+    readings_with_a_gap(world)
+    alone = json.dumps(build_history(world.src(), PROJECT, ()))
+    assert "no countable samples for 179 min" in alone
+
+    read = await read_history_gaps(world.src(), PROJECT)
+
+    assert json.dumps(build_history(world.src(), PROJECT, (), read)) == alone
+
+
+async def test_the_whole_history_is_as_of_the_moment_its_gaps_were_read(world):
+    readings_with_a_gap(world)
+    alone = build_history(world.src(), PROJECT, ())
+    read = await read_history_gaps(world.src(), PROJECT)
+    world.clock.advance(HOUR)
+    world.archive.open_frozen("co2", 400.0, T0 + HOUR)  # found after that moment
+
+    assert build_history(world.src(), PROJECT, (), read) == alone
+    assert build_history(world.src(), PROJECT, ()) != alone
+
+
+@pytest.mark.parametrize("broken", ["gap_windows", "read_gaps"])
+async def test_gaps_that_cannot_be_read_make_the_history_unavailable(world, monkeypatch, broken):
+    readings_with_a_gap(world)
+    monkeypatch.setattr(episodes, broken, lambda *_: (_ for _ in ()).throw(RuntimeError("disk")))
+
+    read = await read_history_gaps(world.src(), PROJECT)
+
+    monkeypatch.undo()
+    assert build_history(world.src(), PROJECT, (), read) == {"error": "history unavailable"}
 
 
 def big_history() -> dict:
