@@ -7,7 +7,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from growbridge.archive.db import Database
-from growbridge.archive.models import Model
+from growbridge.archive.models import ActionRecord, ActionState, Model
+from growbridge.control.device import changed_nothing
 from growbridge.observer.metrics import DailyMetrics
 
 NAMESPACE = "observer_reports"
@@ -82,6 +83,30 @@ def frozen_lines(
         names = ", ".join(dict.fromkeys(p["sensor"] for p in dropped))
         lines.append(f"and {len(dropped)} more ({names})")
     return tuple(lines)
+
+
+def protection_lines(actions: Sequence[ActionRecord]) -> tuple[str, ...]:
+    """One line per protection write, by the last state archived for its request; ``actions`` is
+    in archive order. Only a confirmed write reads as if the level was set."""
+    latest = {a.request_id: a for a in actions if a.trigger.startswith("protect:")}
+    return tuple(
+        f"{a.trigger}: {a.channel.value} -> {a.planned_level}{_unproven(a)}"
+        for a in latest.values()
+    )
+
+
+def _unproven(action: ActionRecord) -> str:
+    """What a protection line adds when the write's own read-back did not show the level."""
+    if action.state is ActionState.CONFIRMED:
+        return ""
+    if action.error_code == "settled_applied":  # unknown at first, then seen on the device
+        return " (confirmed later)"
+    # a write last archived as pending may have gone out: its later states can be missing
+    if action.state is not ActionState.PENDING and changed_nothing(
+        action.state, action.error, action.error_code
+    ):
+        return " (not set)"
+    return " (not confirmed)"
 
 
 def _environment(metrics: DailyMetrics) -> list[str]:
