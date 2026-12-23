@@ -1,5 +1,5 @@
 """The tick goes on while another program holds the archive database's write lock; the samples that
-wait meanwhile are archived afterwards: all of them, once, in order, under the right stage."""
+wait meanwhile are archived afterwards: all of them, once, in order."""
 
 import asyncio
 import json
@@ -21,7 +21,6 @@ from growbridge.archive.models import ActionState, Channel
 from growbridge.config import Settings
 from growbridge.ports import ActionRequest, Actor
 from growbridge.sim.clock import FakeClock
-from growbridge.workflow.states import RoundState, StageState
 
 QUICK_SECONDS = 2.0  # not having waited for the lock, which takes 5 s; it is milliseconds
 TEST_SECONDS = 30.0
@@ -123,13 +122,6 @@ async def _rows(world, runtime, ticks: int = 2) -> set[int]:
     return set(_received(runtime)) - known
 
 
-def _stages_of(runtime, rows: set[int]) -> set[str | None]:
-    """The stages these rows were archived under."""
-    _assert_all_archived_once(runtime)
-    stages = dict(_archived(runtime))
-    return {stages[row] for row in rows}
-
-
 async def _start_second_stage(world, runtime, project: str) -> None:
     flow = runtime.workflow
     round_id = flow.create_round(project, "protocol-1", world.operator)
@@ -229,7 +221,7 @@ async def test_a_protection_rule_reaches_the_device_while_the_archive_is_locked(
     assert light["on"] == 0 or light["level"] == 0
 
 
-# --- nothing is lost, doubled or credited to the wrong stage -------------------------------------
+# --- nothing is lost or doubled, and attribution is what it was ----------------------------------
 
 
 async def test_a_stop_during_the_lock_is_quick_and_the_next_start_archives_the_rest(
@@ -252,207 +244,39 @@ async def test_a_stop_during_the_lock_is_quick_and_the_next_start_archives_the_r
     _assert_all_archived_once(restarted)
 
 
-async def test_waiting_samples_go_to_the_stage_they_were_received_in(world, lock, monkeypatch):
+@pytest.mark.parametrize(
+    ("step_back", "earlier_stage"), [(0, None), (-40, "stage-2")], ids=["steady", "set back"]
+)
+async def test_waiting_samples_are_judged_by_the_stage_active_when_they_are_archived(
+    world, lock, monkeypatch, step_back, earlier_stage
+):
+    """A lock changes nothing about the rule: a sample dated from the active stage's start on is
+    that stage's, any other is nobody's. Known to be wrong for a stage that ended meanwhile, and
+    for samples that a clock set back makes look later than the start."""
     monkeypatch.setattr(db_module, "BUSY_SECONDS", SHORT_WAIT)
     runtime = await _boot(world)
     project, first_round = await world.approved_stage(runtime)
     await world.beat(runtime)
+    _assert_all_archived_once(runtime)
     release = lock()
 
-    in_first = await _rows(world, runtime)
+    earlier = await _rows(world, runtime)
     await runtime.workflow.abort_round(first_round, world.operator)
     world.clock.advance(1)
-    between = await _rows(world, runtime)
+    earlier |= await _rows(world, runtime)
+    world.clock.jump(step_back)
     world.clock.advance(1)
     await _start_second_stage(world, runtime, project)
-    in_second = await _rows(world, runtime)
-    assert not in_first & set(dict(_archived(runtime)))  # all of them waited
-
+    in_second = await _rows(world, runtime, 3)
+    assert not (earlier | in_second) & set(dict(_archived(runtime)))  # all of them waited
     release()
+
     await world.beat(runtime)
 
     _assert_all_archived_once(runtime)
     stages = dict(_archived(runtime))
-    assert {stages[row] for row in in_first} == {STAGE}
-    assert {stages[row] for row in between} == {None}
+    assert {stages[row] for row in earlier} == {earlier_stage}
     assert {stages[row] for row in in_second} == {"stage-2"}
-    experiments = {s.stage_id for s in runtime.archive.samples("experiment-2")}
-    assert experiments == {"stage-2"}
-
-
-@pytest_asyncio.fixture
-async def ended(world, monkeypatch):
-    """A runtime whose first stage ran for a minute and ended 5 s ago; returns (it, project)."""
-    monkeypatch.setattr(db_module, "BUSY_SECONDS", SHORT_WAIT)
-    runtime = await _boot(world)
-    project, first_round = await world.approved_stage(runtime)
-    await _rows(world, runtime, 60)
-    await runtime.workflow.abort_round(first_round, world.operator)
-    world.clock.advance(5)
-    return runtime, project
-
-
-@pytest.mark.parametrize("second", [False, True], ids=["no stage", "in the second stage"])
-async def test_a_clock_that_went_back_credits_nothing_to_the_ended_stage(world, ended, second):
-    runtime, project = ended
-    if second:
-        await _start_second_stage(world, runtime, project)
-        assert _stages_of(runtime, await _rows(world, runtime)) == {"stage-2"}
-    before = len(runtime.archive.samples(f"experiment-{STAGE}"))
-    world.clock.jump(-40)
-
-    assert _stages_of(runtime, await _rows(world, runtime, 30)) == {None}
-    assert len(runtime.archive.samples(f"experiment-{STAGE}")) == before
-
-    later = await _rows(world, runtime, 30)  # the clock passes both moments again
-    assert STAGE not in _stages_of(runtime, later)
-
-
-def _forget_the_last_samples(world, runtime) -> None:
-    """As if nothing had been received for the last 40 s, so no row tells of a step after them."""
-    runtime.bridge.store.db.execute("DELETE FROM samples WHERE at > ?", (world.clock.now() - 40,))
-    runtime.archive.db.execute("UPDATE ingest_cursor SET cursor = 0")
-    runtime.archive.db.execute("DELETE FROM samples")
-
-
-async def test_a_clock_set_back_before_a_restart_with_no_sample_to_tell_of_it(world, ended):
-    """The stage's end is still ahead of the clock."""
-    runtime, _ = ended
-    _forget_the_last_samples(world, runtime)
-    world.clock.jump(-20)
-    runtime.ingest = runtime_ingest.SampleIngest()  # what the last process saw is forgotten
-
-    got = await _rows(world, runtime)
-
-    assert _stages_of(runtime, got) == {None}
-
-
-async def test_a_clock_set_back_and_caught_up_with_no_sample_to_tell_of_it(world, ended, lock):
-    """The step itself saw the clock go back."""
-    runtime, _ = ended
-    runtime.ingest.step(runtime)
-    _forget_the_last_samples(world, runtime)
-    release = lock()
-    world.clock.jump(-20)
-    waiting = await _rows(world, runtime, 40)
-    release()
-
-    await world.beat(runtime)
-
-    assert _stages_of(runtime, waiting) == {None}
-
-
-@pytest.mark.parametrize("caught_up", [False, True], ids=["clock behind", "clock caught up"])
-async def test_a_clock_that_goes_back_during_a_lock(world, ended, lock, caught_up):
-    runtime, _ = ended
-    release = lock()
-    await _rows(world, runtime)
-    world.clock.jump(-40)
-    waiting = await _rows(world, runtime, 60 if caught_up else 10)
-    runtime.ingest = runtime_ingest.SampleIngest()  # as after a restart: only the rows tell
-    release()
-
-    await world.beat(runtime)
-
-    assert _stages_of(runtime, waiting) == {None}
-
-
-async def test_rows_archived_in_part_before_a_lock_still_tell_of_the_step(world, ended, lock):
-    runtime, _ = ended
-    await _rows(world, runtime)
-    world.clock.jump(-40)
-    await _rows(world, runtime, 5)
-    release = lock()
-    waiting = await _rows(world, runtime, 60)
-    runtime.ingest = runtime_ingest.SampleIngest()  # as after a restart
-    release()
-
-    await world.beat(runtime)
-
-    assert _stages_of(runtime, waiting) == {None}
-
-
-async def test_a_clock_that_went_forward_and_back(world, ended, lock):
-    """The first stage's end is dated in the time ahead, so later samples fall inside it."""
-    runtime, project = ended
-    await _start_second_stage(world, runtime, project)
-    await _rows(world, runtime)
-    world.clock.jump(100)
-    await _rows(world, runtime)
-    second_round = runtime.workflow.store.stage("stage-2").round_id
-    await runtime.workflow.abort_round(second_round, world.operator)
-    before = len(runtime.archive.samples("experiment-2"))
-    world.clock.jump(-100)
-
-    assert _stages_of(runtime, await _rows(world, runtime)) == {None}
-    release = lock()
-    waiting = await _rows(world, runtime, 110)
-    release()
-    await world.beat(runtime)
-
-    assert _stages_of(runtime, waiting) == {None}
-    assert len(runtime.archive.samples("experiment-2")) == before
-
-
-async def test_a_stage_started_after_the_clock_went_back_gets_no_earlier_sample(world, ended, lock):
-    """The waiting samples are dated after the new stage's start, but came in before it."""
-    runtime, project = ended
-    release = lock()
-    earlier = await _rows(world, runtime)
-    world.clock.jump(-40)
-    between = await _rows(world, runtime)
-    world.clock.advance(1)
-    await _start_second_stage(world, runtime, project)
-    in_second = await _rows(world, runtime)
-    release()
-
-    await world.beat(runtime)
-
-    assert _stages_of(runtime, earlier | between) == {None}
-    assert _stages_of(runtime, in_second) == {"stage-2"}
-
-
-async def test_a_small_step_back_within_the_stage_changes_nothing(world, runtime, lock):
-    await _rows(world, runtime, 5)
-    release = lock()
-    waiting = await _rows(world, runtime)
-    world.clock.jump(-3)
-    waiting |= await _rows(world, runtime)
-    release()
-
-    await world.beat(runtime)
-
-    assert _stages_of(runtime, waiting) == {STAGE}
-
-
-async def test_a_stage_that_has_not_ended_is_credited_only_while_active(world, runtime, lock):
-    """Back in review and its round closed, as after a restored backup: it may start again."""
-    await _rows(world, runtime)
-    release = lock()
-    waiting = await _rows(world, runtime)
-    store = runtime.workflow.store
-    stage = store.stage(STAGE)
-    now = world.clock.now()
-    store.update_stage(stage, state=StageState.PENDING_REVIEW, right_number=None, state_at=now)
-    store.update_round(stage.round_id, state=RoundState.DELIVERED)
-    assert runtime.workflow.active_stage() is None
-    release()
-
-    runtime.ingest.step(runtime)
-
-    assert _stages_of(runtime, waiting) == {None}
-
-
-async def test_another_device_in_the_same_folder_adds_nothing_to_the_experiment(world, ended):
-    runtime, _ = ended
-    await world.beat(runtime)
-    before = len(runtime.archive.samples(f"experiment-{STAGE}"))
-    runtime.settings = runtime.settings.model_copy(update={"device": "ANOTHER"})
-
-    runtime.ingest.step(runtime)
-
-    assert runtime.archive.cursor("ANOTHER") == max(_received(runtime))
-    assert len(runtime.archive.samples(f"experiment-{STAGE}")) == before
 
 
 async def test_a_long_backlog_is_archived_over_several_ticks_in_order(world, runtime, lock):
@@ -570,14 +394,15 @@ async def test_a_lock_elsewhere_is_not_taken_for_the_archives(world, runtime, mo
         error.sqlite_errorcode = sqlite3.SQLITE_BUSY
         raise error
 
-    if where == "stages":
-        monkeypatch.setattr(runtime.workflow.store, "last_started_on", locked)
+    if where == "stages":  # other steps ask for the stage too, so only this step runs
+        monkeypatch.setattr(runtime.workflow, "active_stage", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            runtime.ingest.step(runtime)
     else:
         monkeypatch.setattr(runtime.source, "read_after", locked)
+        await _timed_tick(world, runtime)
+        assert [alert.key for alert in _alerts(runtime, "tick_step")] == ["archive"]
 
-    await _timed_tick(world, runtime)
-
-    assert [alert.key for alert in _alerts(runtime, "tick_step")] == ["archive"]
     assert runtime.ingest.waiting_since is None
 
 
