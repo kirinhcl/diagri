@@ -70,7 +70,7 @@ export default {
   "msg.alert.source_rewound":
     "The older sample table now ends at row {top_rowid}, before the archive's position at row {cursor}, so new rows cannot be told from old ones.",
   "msg.alert.source_rewound.action":
-    "Stop, ask an administrator to check the old data, and only then start a new run.",
+    "You need not stop. This version adds the waiting readings to the archive by itself and then closes the alert. If it is still open after some minutes, tell an administrator.",
   "msg.alert.samples_waiting":
     "Another program is holding the archive database, and new readings have not reached the archive for over a minute. No reading is lost; they are added once it is free.",
   "msg.alert.samples_waiting.action":
@@ -326,9 +326,9 @@ export default {
   "msg.finding.missing_control.unallocated.action":
     "Allocate the control to the blocks.",
   "msg.finding.no_replication":
-    "These treatments have fewer than two units: {treatments}.",
+    "These treatments run in fewer than two rounds: {treatments}.",
   "msg.finding.no_replication.action":
-    "Repeat every treatment at least twice.",
+    "Run every treatment in at least two rounds. More tents in the same round do not count as repeats.",
   "msg.finding.unbalanced_block":
     "Block {block} does not hold every treatment equally often.",
   "msg.finding.unbalanced_block.action":

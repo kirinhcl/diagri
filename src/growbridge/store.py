@@ -124,7 +124,8 @@ class Store:
             if not clock.synced:
                 return
             # The newest row stays: samples has no AUTOINCREMENT, so an emptied table would
-            # hand out rowids below the archive cursor again and those rows would be lost.
+            # hand out rowids from 1 again. The archive would tell such rows apart by their
+            # receive time, but would go through the file once more and give them longer ids.
             sql = (
                 "DELETE FROM samples WHERE at<? AND rowid<=?"
                 " AND rowid<(SELECT MAX(rowid) FROM samples)"

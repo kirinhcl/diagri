@@ -171,7 +171,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 - **文件。** 每个 CSV 一个 `FileObject`，带它的 SHA-256；每张表一个 `RecordSet`，每列一个 `Field`，带类型和描述。
 - **引用。** `variable_id` 列带指向 `variables.csv` 的 Croissant `references`，`stage_id` 列带指向 `stages.csv` 的；它们各是那张表的键。`treatment_id` 和 `unit` 改在字段描述里写明来源：`treatments.csv` 每个处理每个因子一行，`units.csv` 的键是 `round` 和 `unit` 合起来，按其中任何一个连接都会让记录成倍增加。
 - **溯源。** `prov:wasDerivedFrom` 指向快照和它清单的 SHA-256；`prov:wasGeneratedBy` 写明 `growbridge`、它的版本和命令名。
-- **表的版本。** `additionalProperty` 里的 `table_schema_version`：每当增加、删除、改名某张表或某一列，或改变列的类型，就加一。它从 2 开始，对应加入 `stages.csv` 和 `actions.csv` 的 `stage_id`；没有这一项的导出更早。数据集的 `version` 是另一回事，它是快照的版本。
+- **表的版本。** `additionalProperty` 里的 `table_schema_version`：每当增加、删除、改名某张表或某一列，或改变列的类型，就加一。它从 2 开始，对应加入 `stages.csv` 和 `actions.csv` 的 `stage_id`；没有这一项的导出更早。协议没有写明作物时，结果包的数据文件夹里没有 `croissant.json`，这时看 `stages.csv`：没有它的文件夹更早。数据集的 `version` 是另一回事，它是快照的版本。
 - **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`、`current_catalog_digest`（导出所用目录的摘要，包含已确认的本地条目）、`local_variable_ids`（`variables.csv` 里 `local=true` 的行的 JSON 列表，没有时为 `[]`），以及 `corrected_after_freeze_ids`。
 
 | 计数 | 含义 |
