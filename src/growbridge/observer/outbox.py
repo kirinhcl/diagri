@@ -127,11 +127,12 @@ class Outbox:
             if self.queue_notification(event_id, channel, text):
                 return True
             # nothing accepted yet: keep the age, so a channel that is down is still noticed
+            accepted = queued is not None and self._accepted_unrecorded(event_id, channel, queued)
             self.db.execute(
                 "UPDATE observer_outbox SET text = ?, attempts = 0, next_at = ?, "
-                "created_at = CASE status WHEN 'accepted' THEN ? ELSE created_at END, "
+                "created_at = CASE WHEN status = 'accepted' OR ? THEN ? ELSE created_at END, "
                 "status = 'pending' WHERE event_id = ? AND channel = ?",
-                (text, now, now, event_id, channel),
+                (text, now, accepted, now, event_id, channel),
             )
         return True
 
@@ -187,6 +188,11 @@ class Outbox:
         """The last send of exactly this text: a worse message starts afresh."""
         sends = self._unrecorded.get((event_id, channel), ())
         return sends[-1] if sends and sends[-1].text == text else None
+
+    def _accepted_unrecorded(self, event_id: str, channel: str, text: str) -> bool:
+        """Whether the channel accepted exactly this text and the row does not know of it yet."""
+        last = self._last_unrecorded(event_id, channel, text)
+        return last is not None and last.outcome == "accepted"
 
     def _keep(self, event_id: str, channel: str, text: str, attempts: int, outcome: str) -> None:
         """Remember the outcome of sending ``text`` until ``_record`` has written it."""
@@ -267,11 +273,19 @@ class Outbox:
         """Creation time of the oldest notification that its channel has not accepted yet.
 
         With ``channels``, only notifications on those channels count: one queued for a channel
-        that has no sender stays pending, but nothing can deliver it, so it is not overdue.
+        that has no sender stays pending, but nothing can deliver it, so it is not overdue. One
+        that was accepted does not count either while that outcome waits in memory.
         """
-        query = "SELECT MIN(created_at) AS oldest FROM observer_outbox WHERE status != 'accepted'"
+        query = (
+            "SELECT event_id, channel, text, created_at FROM observer_outbox "
+            "WHERE status != 'accepted'"
+        )
         names = () if channels is None else tuple(channels)
         if channels is not None:
             query += f" AND channel IN ({', '.join('?' * len(names))})"
-        row = self.db.one(query, names)
-        return row["oldest"] if row else None
+        waiting = (
+            created_at
+            for event_id, channel, text, created_at in self.db.query(query, names)
+            if not self._accepted_unrecorded(event_id, channel, text)
+        )
+        return min(waiting, default=None)

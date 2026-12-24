@@ -304,6 +304,65 @@ async def test_a_cancel_that_meets_the_failing_write_keeps_the_outcome(db, outbo
     assert outbox.results("e1", "telegram") == ("accepted",)
 
 
+async def test_an_accepted_notification_is_not_overdue_while_its_record_waits(db, outbox, clock):
+    outbox.queue_notification("e1", "telegram", "first")
+    clock.advance(5)
+    second = clock.now()
+    outbox.queue_notification("e2", "email", "second")
+    fill(db)
+
+    await fails(outbox, {"telegram": FakeChannel("accepted")})
+
+    assert outbox.status("e1", "telegram") == "pending"
+    assert outbox.oldest_undelivered() == second  # the others still count
+    assert outbox.oldest_undelivered(["telegram"]) is None
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "failed"])
+async def test_a_notification_not_accepted_counts_while_its_record_waits(
+    db, outbox, clock, outcome
+):
+    queued_at = clock.now()
+    outbox.queue_notification("e1", "telegram", "hot")
+    fill(db)
+    channel = FakeChannel(outcome, "accepted")
+
+    await fails(outbox, {"telegram": channel})
+    assert outbox.oldest_undelivered() == queued_at
+
+    clock.advance(BASE)
+    await fails(outbox, {"telegram": channel})
+    assert outbox.oldest_undelivered() is None  # the last send is the one that counts
+
+
+async def test_a_worse_message_after_an_unrecorded_accepted_one_starts_a_new_age(db, outbox, clock):
+    outbox.queue_alert("e1", "telegram", "warning", "warm")
+    fill(db)
+    await fails(outbox, {"telegram": FakeChannel("accepted")})
+    make_room(db)
+    clock.advance(5000)
+
+    outbox.queue_alert("e1", "telegram", "critical", "hot")
+
+    assert outbox.oldest_undelivered() == clock.now()  # undelivered, but only since now
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "failed"])
+async def test_a_worse_message_keeps_the_age_when_the_unrecorded_one_was_not_accepted(
+    db, outbox, clock, outcome
+):
+    queued_at = clock.now()
+    outbox.queue_alert("e1", "telegram", "warning", "warm")
+    fill(db)
+    await fails(outbox, {"telegram": FakeChannel(outcome)})
+    make_room(db)
+    clock.advance(5000)
+
+    outbox.queue_alert("e1", "telegram", "critical", "hot")
+
+    assert outbox.oldest_undelivered() == queued_at
+
+
 async def test_a_restart_forgets_the_unrecorded_outcome(db, clock, outbox):
     channel = FakeChannel("accepted")
     outbox.queue_notification("e1", "telegram", "hot")
