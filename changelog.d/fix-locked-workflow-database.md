@@ -17,5 +17,8 @@
 - An unexpected watering, and a pump-off the edge device sent by itself, are no longer missing from
   the stage's records when they happen during such a lock. They are stored afterwards, once, with
   the time they happened.
+- The AI's draft in the guided setup is no longer lost when another program holds the workflow
+  records just as it arrives: it appears once they are free. While they are held no new draft is
+  started, so none is paid for in vain.
 - A stage still pauses when an alert rule asks for it, or a channel stops taking writes, during such
   a lock: it pauses as soon as the lock is over.
