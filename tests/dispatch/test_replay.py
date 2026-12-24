@@ -5,11 +5,13 @@ the same way (other project and round ids) whose clock is the replay clock.
 """
 
 from dataclasses import replace
+from typing import Literal
 
 import pytest
 from dispatch_env import Env
 from dispatch_helpers import call
 from literature_support import FakePapers, literature_deps, paper
+from pydantic import Field, create_model
 
 from growbridge.agents import handlers_common, handlers_literature, handlers_planner
 from growbridge.agents.conversation import ConversationLog
@@ -418,6 +420,34 @@ async def test_an_orchestrator_run_replayed_with_literature_switched_on_warns(
 
     assert "the system prompt differs from the recorded one" in report.warnings
     assert report.exit_code == 0  # warnings never change the exit code
+
+
+async def test_a_trace_from_before_the_sample_size_fields_were_described_still_replays(
+    env, replay_db, tmp_path
+):
+    """New text in a tool's input schema is named as a change; the calls replay the same."""
+    undescribed = create_model(
+        "SampleSizeInput",
+        __base__=handlers_common.ToolInput,
+        effect=(float, Field(gt=0)),
+        sd=(float, Field(gt=0)),
+        alpha=(float, Field(default=0.05, gt=0, lt=1)),
+        power=(float, Field(default=0.8, gt=0, lt=1)),
+        design=(Literal["paired_block", "two_group"], "paired_block"),
+    )
+    old_tools = with_tool(env.tools(), "estimate_sample_size", input_model=undescribed)
+    env.task("planner")
+    asked = call("estimate_sample_size", effect=1.5, sd=1.0, design="two_group")
+    client = ScriptedClient([tool_reply(asked), text_reply("sized")])
+    trace = await record(env, client, tmp_path, tools=old_tools)
+    fresh, clock = fresh_env(replay_db, tmp_path, trace)
+    fresh.task("planner")
+
+    report = await replay_trace(trace, make_for(fresh), clock)
+
+    assert report.warnings == ("the tool definitions differ from the recorded ones",)
+    assert [(s.name, s.same) for s in report.steps] == [("estimate_sample_size", True)]
+    assert report.stopped is None and report.exit_code == 0
 
 
 async def test_newer_state_warns(env, tmp_path):

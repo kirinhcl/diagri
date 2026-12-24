@@ -4,6 +4,7 @@ import pytest
 from dispatch_helpers import call, script_calls
 
 from growbridge.agents.handlers_common import sheet_protocol
+from growbridge.agents.tools import input_schema
 from growbridge.archive.evidence_ledger import EvidenceOrigin, EvidenceRelation
 from growbridge.archive.models import Channel, EvidenceCard
 from growbridge.planning.design import estimate_sample_size
@@ -244,6 +245,22 @@ async def test_estimate_sample_size_counts_two_groups_in_blocks_at_the_asked_lev
 
     assert usual == {"size": 10, "design": "two_group"}
     assert strict["size"] == estimate_sample_size(1.5, 1.0, 0.01, 0.9, "two_group") > 10
+
+
+def test_estimate_sample_size_tells_the_planner_which_sd_each_design_needs(env):
+    (tool,) = (t for t in env.tools()["planner"] if t.name == "estimate_sample_size")
+    fields = input_schema(tool.input_model)["properties"]
+
+    sd = fields["sd"]["description"]
+    paired, two_group = sd.index("`paired_block`"), sd.index("`two_group`")
+    assert paired < two_group
+    assert "difference" in sd[paired:two_group] and "same block" in sd[paired:two_group]
+    assert "same treatment" in sd[two_group:] and "round to round" in sd[two_group:]
+    assert "one tent per treatment" in sd
+    assert "never" in sd and "between plants" in sd
+    assert "guess" in sd and "pilot" in sd  # what to do when it is not known
+    assert "without its sign" in fields["effect"]["description"]  # a decrease is not negative
+    assert "analysis method" in fields["design"]["description"]
 
 
 async def test_estimate_sample_size_rejects_nonsense_as_an_error(env):
