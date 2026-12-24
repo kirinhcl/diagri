@@ -40,7 +40,7 @@ from fastapi import FastAPI
 from growbridge import cli
 
 log = Path(sys.argv[1])
-cli.GRACEFUL_SHUTDOWN_SECONDS = 1  # a request that never ends costs this test one second
+cli.GRACEFUL_SHUTDOWN_SECONDS = float(sys.argv[4])
 
 
 def note(text):
@@ -108,10 +108,11 @@ def request_in_flight(port: int, path: str) -> threading.Thread:
     return asking
 
 
-def stopped_while(tmp_path, path: str, on_site: bool) -> list[str]:
-    """Serve both listeners, have ``path`` in flight on one of them, send SIGTERM: the order."""
+def stopped_while(tmp_path, path: str, on_site: bool, grace: float) -> list[str]:
+    """Serve both listeners, each with ``grace`` seconds to drain, have ``path`` in flight on one
+    of them, send SIGTERM: the order."""
     log, port, lan_port = tmp_path / "order.log", free_port(), free_port()
-    args = [sys.executable, "-c", SERVED, str(log), str(port), str(lan_port)]
+    args = [sys.executable, "-c", SERVED, str(log), str(port), str(lan_port), str(grace)]
     served = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + LIMIT
@@ -135,7 +136,9 @@ def stopped_while(tmp_path, path: str, on_site: bool) -> list[str]:
 
 
 def test_an_on_site_request_is_answered_before_the_bridge_stops(tmp_path):
-    order = stopped_while(tmp_path, "/slow", on_site=True)
+    # A request still open when the grace runs out is cut off, by design. This grace outlasts the
+    # test's own wait for the stop, so a stalled machine cannot use it up and change the order.
+    order = stopped_while(tmp_path, "/slow", on_site=True, grace=LIMIT)
 
     assert order == [
         "bridge started",
@@ -147,7 +150,7 @@ def test_an_on_site_request_is_answered_before_the_bridge_stops(tmp_path):
 
 
 def test_a_request_that_never_ends_does_not_keep_the_hook_from_running(tmp_path):
-    order = stopped_while(tmp_path, "/hang", on_site=False)
+    order = stopped_while(tmp_path, "/hang", on_site=False, grace=1)  # costs the test 1 s
 
     assert order == ["bridge started", "hanging request started", "hook ran", "bridge stopped"]
 
