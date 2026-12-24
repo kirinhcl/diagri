@@ -24,8 +24,13 @@ class Table:
     sort_key: tuple[str, ...]
 
 
+# One more for every table or column added, removed, renamed or given another type; a changed
+# description does not count. An export without the version is older than version 2.
+SCHEMA_VERSION = 2
+
 _VAR = "variables.csv.variable_id"
 _TREATMENT = "treatments.csv.treatment_id"
+_STAGE = "stages.csv.stage_id"
 _OPERATOR = (
     "Pseudonym of the person who recorded this (`op-` plus 12 hex characters), "
     "stable within one installation; the name itself is never exported."
@@ -81,7 +86,7 @@ _STATE_COLUMNS = (
     _t("sample_id", "Identifier of the sample this reading came from; groups readings."),
     _t("device_id", "Device that produced the reading."),
     _t("experiment_id", "Experiment running when the reading was taken. Empty when none."),
-    _t("stage_id", "Stage of the experiment at that time. Empty when none."),
+    _t("stage_id", "Stage of the experiment at that time. Empty when none.", _STAGE),
     _i("round", "Round of the experiment at that time. Empty when none."),
 )
 
@@ -159,6 +164,36 @@ TABLES: tuple[Table, ...] = (
             _t("treatment_id", "Treatment applied to the unit.", _TREATMENT),
         ),
         ("round", "unit"),
+    ),
+    Table(
+        "stages.csv",
+        "Stages the exported rows refer to, and the stage the snapshot froze, with their place "
+        "in the protocol.",
+        (
+            _t(
+                "stage_id",
+                "Identifier of the stage: one run sheet carried out in the round. A stage that "
+                "was stopped and done again has another identifier.",
+            ),
+            _i(
+                "protocol_stage",
+                "Place of this stage among the stages of the protocol version the round ran "
+                "under, counted from 1. No unit. Empty when it was not recorded; it is never "
+                "estimated.",
+            ),
+            _t(
+                "protocol_stage_name",
+                "Name the protocol gives that place, such as a growth phase, exactly as typed; "
+                "not a standard term. Empty when the place was not recorded or has no name.",
+            ),
+            _b(
+                "is_snapshot_stage",
+                "True for the stage whose time window this snapshot froze; the rows of "
+                "measurements.csv were taken in that window or in the short grace period after "
+                "it. Empty in every row when no single stage matches the window.",
+            ),
+        ),
+        ("stage_id",),
     ),
     Table(
         "sensor_readings.csv",
@@ -242,6 +277,7 @@ TABLES: tuple[Table, ...] = (
             ),
             _t("supersedes", "request_id of the request this one replaced. Empty when none."),
             _t("operator", _OPERATOR),
+            _t("stage_id", "Stage the request was made for. Empty when none.", _STAGE),
         ),
         ("created_at", "request_id"),
     ),
@@ -251,7 +287,7 @@ TABLES: tuple[Table, ...] = (
         (
             _t("id", "Identifier of the intervention."),
             _d("time", "Time of the intervention."),
-            _t("stage_id", "Stage it was applied to."),
+            _t("stage_id", "Stage it was applied to.", _STAGE),
             _t("kind", "Kind of intervention."),
             _t(
                 "detail",

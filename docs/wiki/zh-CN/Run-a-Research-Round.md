@@ -405,7 +405,7 @@ curl -s -b wb.cookies -X POST -H "Origin: $BASE" -H 'x-growbridge-ui: 1' "$BASE/
 | `report/report.md`、`report/report.json` | 发布的报告：Markdown 版方便阅读，JSON 版和档案里一模一样。`report.md` 里写着 `report.json` 的 SHA-256。 |
 | `protocol.json` | 这一轮所用的方案版本。 |
 | `analysis/<运行>/` | 这一轮快照上的每次分析运行：`run.json`（何时运行、怎样结束）、`script.py`（冻结的脚本）、`stdout.txt` 和 `stderr.txt`（运行时打印的全部内容）、`outputs/`（脚本写出的文件）。 |
-| `data/stage-<k>-<快照>/` | 每个阶段冻结快照的数据表，和[训练数据集导出](Training-Dataset-Export.md)的文件相同，并附 `croissant.json`。`<k>` 是协议的第几个阶段，所以重做过的阶段，每份快照各有一个序号相同的文件夹；README 写明生长期和第几份运行单。阶段没有记录时，文件夹为 `run-sheet-<n>-<快照>/`。给程序和 AI 模型用这个文件夹。 |
+| `data/stage-<k>-<快照>/` | 每个阶段冻结快照的数据表，和[训练数据集导出](Training-Dataset-Export.md)的文件相同，并附 `croissant.json`。`stages.csv` 写明各行数据属于协议的哪个阶段。`<k>` 是协议的第几个阶段，所以重做过的阶段，每份快照各有一个序号相同的文件夹；README 写明生长期和第几份运行单。阶段没有记录时，文件夹为 `run-sheet-<n>-<快照>/`。给程序和 AI 模型用这个文件夹。 |
 | `spreadsheet/stage-<k>-<快照>/` | 同样的表格，可以放心用 Excel 或 LibreOffice 打开。 |
 
 整个项目的压缩包里有一个 `README.md`，以及每个能导出的轮次各一个文件夹 `round-<n>/`。README 会列出没有放进去的轮次和原因。

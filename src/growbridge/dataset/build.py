@@ -16,7 +16,13 @@ from growbridge.archive.models import ManualMeasurement, ResearchProtocol, Sampl
 from growbridge.dataset.croissant import croissant
 from growbridge.dataset.csvfmt import TableWriter, write_csv
 from growbridge.dataset.pseudonym import Pseudonymizer
-from growbridge.dataset.rows_design import treatment_rows, unit_rows, variable_rows
+from growbridge.dataset.rows_design import (
+    StagePlace,
+    stage_rows,
+    treatment_rows,
+    unit_rows,
+    variable_rows,
+)
 from growbridge.dataset.rows_records import (
     ALL_OUTCOMES,
     ActionRows,
@@ -62,6 +68,7 @@ class ExportInputs:
     url: str | None
     corrected_after_freeze: tuple[str, ...]  # snapshot record ids corrected after the freeze
     software_version: str
+    stages: tuple[StagePlace, ...]  # the experiment's stages, as the workflow recorded them
 
 
 def croissant_problems(inputs: ExportInputs) -> tuple[str, ...]:
@@ -87,6 +94,10 @@ def _variable_ids(*row_sets: Iterable[Mapping[str, object]]) -> set[str]:
     return {str(row["variable_id"]) for rows in row_sets for row in rows if row["variable_id"]}
 
 
+def _stage_ids(*row_sets: Iterable[Mapping[str, object]]) -> set[str]:
+    return {str(row["stage_id"]) for rows in row_sets for row in rows if row["stage_id"]}
+
+
 @dataclass(frozen=True)
 class DatasetTables:
     tables: dict[str, Path]  # every file of ``schema.TABLES``
@@ -98,6 +109,7 @@ class _Written:
     """What is still needed of the samples once their two tables are on disk."""
 
     variables: frozenset[str]
+    stages: frozenset[str]
     unresolved_keys: int
     non_numeric: int
 
@@ -121,6 +133,7 @@ def _write_samples(
     inputs: ExportInputs, samples: SampleFile, folder: Path, sensor_file: str, device_file: str
 ) -> _Written:
     variables: set[str] = set()
+    stages: set[str] = set()
     unresolved = non_numeric = 0
     options = {"encoding": "utf-8", "newline": "", "buffering": CHUNK_BYTES}
     with (
@@ -136,9 +149,10 @@ def _write_samples(
             sensor.write(rows.sensor)
             device.write(rows.device)
             variables |= _variable_ids(rows.sensor)
+            stages |= _stage_ids(rows.sensor, rows.device)
             unresolved += rows.unresolved_keys
             non_numeric += rows.non_numeric
-    return _Written(frozenset(variables), unresolved, non_numeric)
+    return _Written(frozenset(variables), frozenset(stages), unresolved, non_numeric)
 
 
 def _parts(inputs: ExportInputs, folder: Path) -> _Parts:
@@ -174,13 +188,17 @@ def _rows(
     inputs: ExportInputs, p: _Parts, variables: tuple[dict, ...]
 ) -> dict[str, tuple[dict, ...]]:
     """The rows of every table but the samples', which are written already."""
+    interventions = intervention_rows(inputs.data.interventions, inputs.pseudonym)
+    # never from the measurements: a holdout must not show in the stages
+    stages = _stage_ids(p.actions.rows, interventions) | p.trusted.stages | p.untrusted.stages
     return {
         "variables.csv": variables,
         "treatments.csv": p.treatments,
         "units.csv": unit_rows(inputs.protocol),
+        "stages.csv": stage_rows(stages, inputs.stages),
         "measurements.csv": p.measured.rows,
         "actions.csv": p.actions.rows,
-        "interventions.csv": intervention_rows(inputs.data.interventions, inputs.pseudonym),
+        "interventions.csv": interventions,
         "withheld.csv": p.withheld,
     }
 
