@@ -164,6 +164,73 @@ async def test_a_pressed_pump_off_holds_across_a_restart(rig, monkeypatch, where
     assert [record.not_run_reason for record in rig.records()] == [STOPPED_BY_PUMP_OFF]
 
 
+@pytest.mark.parametrize("where", WAITING)
+async def test_a_pressed_pump_off_holds_after_a_crash(rig, monkeypatch, where):
+    await rig.running(automatic())
+    go = await start_waiting_run(rig, monkeypatch, where)
+    off = asyncio.create_task(rig.control.operator_pump_off(press()))
+    await until(lambda: rig.control.receipt("off-1") is not None)
+    go.set()
+    await off
+    await rig.idle()
+    monkeypatch.undo()
+    assert rig.pump_writes() == [0] and rig.records() == []  # the process ends here
+
+    await rig.restart(crash=True)
+    await rig.workflow.on_restart()
+    await rig.workflow.try_exit_recovery(STAGE)
+
+    assert rig.control.interlocked()
+    with pytest.raises(Denied):
+        await rig.workflow.resume_stage(STAGE, rig.op)
+    await rig.tick(2 * AUTO_CHECK_SECONDS, step=AUTO_CHECK_SECONDS / 2)
+    assert rig.pump_writes() == [0]  # still due, and nothing waters
+    assert await rig.control.pump_off() is True  # what the executor's first tick does
+    assert not rig.control.interlocked() and rig.pump_writes() == [0, 0]
+    await rig.workflow.try_exit_recovery(STAGE)
+    await rig.workflow.resume_stage(STAGE, rig.op)
+    assert rig.clock.now() < DUE + ON_TIME_SECONDS  # a new attempt could water
+
+    await long_after(rig)
+
+    assert rig.pump_writes() == [0, 0]
+    assert [record.not_run_reason for record in rig.records()] == [STOPPED_BY_PUMP_OFF]
+
+
+# --- the process dies while the pump runs --------------------------------------------------------
+
+
+async def test_a_watering_cut_off_by_a_crash_is_not_run_a_second_time(rig):
+    await rig.running(automatic())
+    release = rig.hold_pump()  # the old process never gets to its pump-off
+    await rig.at_step(DUE)
+    await until(lambda: rig.pump_writes() == [1] and rig.control.irrigating())
+    old, old_auto = rig.control, rig.auto
+
+    await rig.restart(crash=True)
+    await rig.workflow.on_restart()
+    await rig.workflow.try_exit_recovery(STAGE)
+
+    assert rig.control.interlocked()
+    assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 1  # still on
+    with pytest.raises(Denied):
+        await rig.workflow.resume_stage(STAGE, rig.op)
+    assert await rig.control.pump_off() is True  # what the executor's first tick does
+    assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0 and rig.pump_writes() == [1, 0]
+    assert not rig.control.interlocked()
+    await rig.workflow.try_exit_recovery(STAGE)
+    await rig.workflow.resume_stage(STAGE, rig.op)
+    assert rig.clock.now() < DUE + ON_TIME_SECONDS  # a new attempt could water
+
+    await long_after(rig)
+
+    assert rig.pump_writes() == [1, 0]
+    (record,) = rig.records()
+    assert record.irrigation_request_id == FIRST and record.outcome != "not_run"
+    release.set()  # only now may the old process's task end
+    await until(lambda: not old.irrigating() and not old_auto.running())
+
+
 # --- pressed while the occurrence is due and no run of it is accepted ----------------------------
 
 

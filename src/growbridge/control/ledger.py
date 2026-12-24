@@ -60,8 +60,8 @@ class Ledger:
         db.migrate(NAMESPACE, STEPS)
 
     @contextmanager
-    def transaction(self, late: bool = False) -> Iterator[None]:
-        """Several writes as one step. ``late`` matters to ``LateLedger`` only."""
+    def transaction(self) -> Iterator[None]:
+        """Several writes as one step."""
         with self.db.transaction():
             yield
 

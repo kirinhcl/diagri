@@ -255,6 +255,8 @@ export default {
   "alert.kind.backup_unconfigured": "未配置备份",
   "alert.kind.data_gap": "数据空档",
   "alert.kind.database_locked": "数据库被别的程序占用",
+  "alert.kind.ledger_unwritable": "控制记录写不进去",
+  "alert.kind.spare_ledger": "备用控制记录读不出来",
   "alert.kind.external_monitor": "外部心跳未送达",
   "alert.kind.frozen_reading": "读数冻结",
   "alert.kind.frozen_watch": "冻结读数检查故障",

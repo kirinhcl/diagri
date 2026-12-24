@@ -40,6 +40,7 @@ from growbridge.archive.storage import StorageGuard
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
+from growbridge.control.late_space import RESERVED_BYTES, SIMULATED_BYTES
 from growbridge.control.ledger import Ledger
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
@@ -591,7 +592,8 @@ def build_runtime(
     dbs = {name: Database(data_dir / f"{name}.sqlite3") for name in DATABASES}
     bridge = _GuardedBridge(settings, transport_factory, clock)
     archive = Archive(dbs["archive"], data_dir / "archive", clock)
-    control = ControlService(bridge, dbs["control"], clock, host_id, archive)
+    reserve = SIMULATED_BYTES if isinstance(clock, FakeClock) else RESERVED_BYTES
+    control = ControlService(bridge, dbs["control"], clock, host_id, archive, reserve)
     mirror = InterventionMirror(dbs["archive"], archive)
     bridge.may_open = control.host_registered
     flow = WorkflowService(
