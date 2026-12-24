@@ -98,6 +98,7 @@ class ControlService(RequestChecks, ActionSending):
         self._last_pump_off_id: str | None = None
         self._runs: dict[str, PumpRun] = {}  # accepted pump runs not yet over, held strongly
         self._stopping = False  # set by ``close_for_stop``: no pump run starts any more
+        self._handing = 0  # hand-overs that have not returned yet
         self.ready = False  # False until ``startup`` has finished: ordinary writes are blocked
 
     @property
@@ -200,19 +201,27 @@ class ControlService(RequestChecks, ActionSending):
     def right(self, number: int) -> WriteRight | None:
         return self.ledger.right(number)
 
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        if not self.ready or self._handing or self._runs:
+            return None
+        active = self.ledger.active_rights(self.device_id, self.ledger.recovery())
+        return tuple(right for right in active if right.kind is not RightKind.PROTECTION)
+
     async def handover(self, number: int, reason: str) -> None:
-        now = self.clock.now()
-        self._end_cycle(f"hand-over: {reason}", code="handover")
-        with self.ledger.transaction():
-            self.ledger.revoke(number, now)
-            voided = self._void_queued(
-                f"hand-over: {reason}", code="void_handover", right_number=number
-            )
-            self.ledger.event("handover", {"right": number, "reason": reason}, now)
-        self._publish(voided)
-        # URGENT: waits only for the receipt of the action already on its way
-        async with self.gate.acquire(URGENT):
-            pass
+        now, why = self.clock.now(), f"hand-over: {reason}"
+        self._handing += 1  # until it returns, also refused or cancelled: ``rights_at_rest``
+        try:
+            self._end_cycle(why, code="handover")
+            with self.ledger.transaction():
+                self.ledger.revoke(number, now)
+                voided = self._void_queued(why, code="void_handover", right_number=number)
+                self.ledger.event("handover", {"right": number, "reason": reason}, now)
+            self._publish(voided)
+            # URGENT: waits only for the receipt of the action already on its way
+            async with self.gate.acquire(URGENT):
+                pass
+        finally:
+            self._handing -= 1
 
     # --- safety configuration (7.5) -----------------------------------------------------------
 

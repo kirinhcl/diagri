@@ -101,6 +101,11 @@ class HandControl:
         row = self.db.one("SELECT * FROM hand_controls WHERE session_id = ?", (session_id,))
         return None if row is None else HandSession.model_validate(dict(row))
 
+    def rights_in_use(self) -> tuple[int, ...]:
+        """The write rights of the open sessions (``settle_rights.py``)."""
+        rows = self.db.query("SELECT right_number FROM hand_controls WHERE ended_at IS NULL")
+        return tuple(row["right_number"] for row in rows)
+
     # --- checks (every refusal comes before anything is written or stored) ---------------------
 
     def check_house(self, greenhouse_id: str, actor: Actor) -> Greenhouse:

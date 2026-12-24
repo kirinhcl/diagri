@@ -32,6 +32,7 @@ from growbridge.workflow import device_test_denials as denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.locks import GreenhouseLocks
+from growbridge.workflow.service_rounds import withdraw
 from growbridge.workflow.store import WorkflowStore
 
 log = logging.getLogger(__name__)
@@ -129,6 +130,15 @@ class DeviceTests:
         row = self.db.one("SELECT * FROM device_tests WHERE test_id = ?", (test_id,))
         return None if row is None else _record(row)
 
+    def rights_in_use(self) -> tuple[int, ...]:
+        """The write rights of the tests this process is running now (``settle_rights.py``)."""
+        rows = self.db.query(
+            "SELECT test_id, right_number FROM device_tests"
+            " WHERE state IN (?, ?) AND right_number IS NOT NULL",
+            OPEN_STATES,
+        )
+        return tuple(row["right_number"] for row in rows if row["test_id"] in self._active)
+
     def history(self, greenhouse_id: str, limit: int = HISTORY) -> list[DeviceTestRecord]:
         rows = self.db.query(
             "SELECT * FROM device_tests WHERE greenhouse_id = ?"
@@ -169,6 +179,11 @@ class DeviceTests:
         except _NothingWritten as stop:
             self._drop(record)
             raise stop.error from None
+        except Denied:
+            stored = self.record(record.test_id)
+            if stored is not None and stored.snapshot is None:  # no test right yet: idle care's
+                self._drop(record)  # could not be handed back, so nothing was written
+            raise
         finally:
             self._active.discard(record.test_id)
 
@@ -244,15 +259,17 @@ class DeviceTests:
                 raise _NothingWritten(error) from None
             try:
                 result = await self._run_on(record, right, snapshot, actions)
-            finally:
-                await self.control.handover(right, "device test")
+            finally:  # logged when it fails: the answer is what the device received
+                await withdraw(self.control, (right,), "device test")
         self._finish(record, result)
         return self._reply(record, result, actions)
 
     async def _run_on(
         self, record: DeviceTestRecord, right: int, snapshot: ChannelSnapshot, actions: list[str]
     ) -> str:
-        """Switch on, wait, put back. A refusal before the write means nothing was written."""
+        """Switch on, wait, put back. A refusal before the write means nothing was written. One
+        of the write back for a locked ledger leaves the record ``running``: ``resume`` writes
+        the settings back once the ledger is free, and the answer says so."""
         try:
             switched = await self._switch_on(record, right)
         except Denied as error:
@@ -264,7 +281,10 @@ class DeviceTests:
             await self.sleep(TEST_SECONDS)
         try:
             return await self._put_back(record, right, snapshot, actions)
-        except Denied:
+        except Denied as error:
+            if error.reason == "ledger_locked":
+                where = (record.greenhouse_id, record.channel.value, record.test_id)
+                raise denials.not_put_back(*where) from error
             log.exception("device test %s: restore refused", record.test_id)
             return "restore_failed"
 
@@ -377,8 +397,9 @@ class DeviceTests:
             self._mark_settled(record, actor, note)
 
     async def resume(self) -> None:
-        """Each runtime tick: a restore attempt for every test a restart left running, once the
-        device link is usable. A refusal (still starting, stale link) leaves it for a later tick."""
+        """Each runtime tick: a restore attempt for every test a restart or a locked ledger left
+        running, once the device link is usable. A refusal (still starting, stale link, still
+        locked) leaves it for a later tick."""
         ready = self.control.connected() and self.control.transport_stopped()
         if not ready or self.control.interlocked():
             return
@@ -417,7 +438,7 @@ class DeviceTests:
                 try:
                     result = await self._put_back(record, right, record.snapshot, actions)
                 finally:
-                    await self.control.handover(right, "device test")
+                    await withdraw(self.control, (right,), "device test")
             self._finish(record, result, resolve=True)
             return result
         finally:
