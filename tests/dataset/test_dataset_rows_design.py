@@ -2,7 +2,13 @@ import pytest
 from vocab_support import bare_packaged_text
 
 from growbridge.archive.models import Allocation, Treatment
-from growbridge.dataset.rows_design import treatment_rows, unit_rows, variable_rows
+from growbridge.dataset.rows_design import (
+    StagePlace,
+    stage_rows,
+    treatment_rows,
+    unit_rows,
+    variable_rows,
+)
 from growbridge.dataset.schema import table
 from growbridge.dataset.source import ExportRefused
 from growbridge.sim.fixtures import make_protocol
@@ -68,3 +74,44 @@ def test_unit_rows_other_protocol():
         allocations=(Allocation(round=2, block=1, unit="u", treatment_id="x"),)
     )
     assert [r["round"] for r in unit_rows(protocol)] == [2]
+
+
+def stage_cells(referenced, *places):
+    rows = stage_rows(referenced, places)
+    assert all(set(row) == {c.name for c in table("stages.csv").columns} for row in rows)
+    return [tuple(row.values()) for row in rows]
+
+
+def test_stage_rows_give_the_recorded_place_and_name():
+    places = [
+        StagePlace("s-1", 1, "growth", False),
+        StagePlace("s-2", 2, "growth", True),  # two places of the protocol with one name
+        StagePlace("s-3", 3, None, False),
+        StagePlace("s-4", None, None, False),
+    ]
+    assert stage_cells({"s-1", "s-2", "s-3", "s-4"}, *places) == [
+        ("s-1", 1, "growth", False),
+        ("s-2", 2, "growth", True),
+        ("s-3", 3, None, False),
+        ("s-4", None, None, False),
+    ]
+
+
+def test_a_stage_the_workflow_does_not_know_has_a_row_without_a_place():
+    known = StagePlace("s-1", 1, "growth", True)
+    assert stage_cells({"old", "s-1"}, known)[0] == ("old", None, None, False)
+
+
+def test_no_row_says_whether_it_is_the_snapshot_stage_when_none_is_known_to_be():
+    unmarked = StagePlace("s-1", 1, "growth", None)
+    assert [row[3] for row in stage_cells({"old", "s-1"}, unmarked)] == [None, None]
+
+
+def test_only_the_referenced_stages_and_the_snapshot_stage_are_rows():
+    places = [StagePlace("s-1", 1, "a", True), StagePlace("s-2", 2, "b", False)]
+    assert [row[0] for row in stage_cells((), *places)] == ["s-1"]
+    assert [row[0] for row in stage_cells({"s-2"}, *places)] == ["s-1", "s-2"]
+
+
+def test_an_empty_stage_id_is_not_a_row():
+    assert stage_cells({None, ""}) == []

@@ -184,6 +184,12 @@ def test_a_request_is_one_row_with_its_last_record():
     assert rows[1]["error_code"] == "void_restart"
 
 
+def test_a_request_names_the_stage_of_its_last_record():
+    records = [action("a1", stage_id="s-1"), action("a1", stage_id="s-2"), action("a2")]
+    rows = action_rows(records, P).rows
+    assert [(r["request_id"], r["stage_id"]) for r in rows] == [("a1", "s-2"), ("a2", None)]
+
+
 def test_a_field_the_last_record_lacks_is_not_filled_from_an_earlier_one():
     earlier = action("a1", confirmed_at=3.0, confirmed_level=50)
     (row,) = action_rows([earlier, action("a1", state=ActionState.UNKNOWN)], P).rows

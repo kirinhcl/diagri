@@ -19,6 +19,7 @@ from growbridge.archive.models import ManualMeasurement, ResearchProtocol
 from growbridge.archive.store import Archive
 from growbridge.dataset.build import COUNT_NAMES, METADATA_FILE, ExportInputs, write_dataset
 from growbridge.dataset.pseudonym import Pseudonymizer, load_or_create_key
+from growbridge.dataset.rows_design import StagePlace
 from growbridge.dataset.schema import TABLES
 from growbridge.dataset.source import ExportRefused, SnapshotData, read_snapshot
 from growbridge.research import holdout as holdout_module
@@ -27,6 +28,7 @@ from growbridge.vocab import Catalog, packaged_catalog
 from growbridge.vocab.merge import merged_catalog
 from growbridge.vocab.proposals import read_confirmed_entries
 from growbridge.workflow import store as workflow_store
+from growbridge.workflow.naming import stage_place
 from growbridge.workflow.store import WorkflowStore
 
 DATABASES = ("archive", "workflow", "agents")
@@ -184,8 +186,8 @@ def _keep_all(_record: ManualMeasurement) -> bool:
     return True
 
 
-def _round_protocol(store: WorkflowStore, experiment_id: str) -> tuple[str, int, ResearchProtocol]:
-    """Project id, round number and protocol the experiment runs under."""
+def _round_protocol(store: WorkflowStore, experiment_id: str) -> tuple[str, str, ResearchProtocol]:
+    """Project id, round id and protocol the experiment runs under."""
     project_id = str(_only(store.projects_of_experiment(experiment_id), "project", experiment_id))
     protocol_id, version = _only(
         store.protocol_versions_of(experiment_id), "protocol version", experiment_id
@@ -194,7 +196,26 @@ def _round_protocol(store: WorkflowStore, experiment_id: str) -> tuple[str, int,
     protocol = store.protocol(protocol_id, version)
     if protocol is None:
         raise ExportRefused(f"Protocol {protocol_id} version {version} is not saved.")
-    return project_id, store.round_number(round_id), protocol
+    return project_id, round_id, protocol
+
+
+def _stage_places(
+    store: WorkflowStore, round_id: str, protocol: ResearchProtocol, data: SnapshotData
+) -> tuple[StagePlace, ...]:
+    """The experiment's stages, named by the protocol version the round ran under. The snapshot's
+    own is the only one that started exactly when its window did; the nearest is never taken."""
+    of_experiment = data.snapshot.experiment_id
+    stages = [s for s in store.stages_of_round(round_id) if s.experiment_id == of_experiment]
+    begun = [s.stage_id for s in stages if s.started_at == data.manifest["window"][0]]
+    frozen = begun[0] if len(begun) == 1 else None
+    places = []
+    for stage in stages:
+        place = stage_place(protocol.stages, stage.protocol_stage)
+        is_frozen = None if frozen is None else stage.stage_id == frozen
+        places.append(
+            StagePlace(stage.stage_id, place["stage_index"], place["phase"] or None, is_frozen)
+        )
+    return tuple(places)
 
 
 def assemble_inputs(
@@ -212,11 +233,11 @@ def assemble_inputs(
 ) -> ExportInputs:
     """One snapshot's dataset inputs; no registry exports no holdouts, no catalog the packaged."""
     data = read_snapshot(archive, snapshot_id)
-    project_id, round_number, protocol = _round_protocol(store, data.snapshot.experiment_id)
+    project_id, round_id, protocol = _round_protocol(store, data.snapshot.experiment_id)
     return ExportInputs(
         data=data,
         protocol=protocol,
-        round_number=round_number,
+        round_number=store.round_number(round_id),
         catalog=catalog or packaged_catalog(),
         holdouts=holdouts.holdouts(project_id) if holdouts else (),
         keep=holdouts.development_filter(project_id) if holdouts else _keep_all,
@@ -226,6 +247,7 @@ def assemble_inputs(
         url=url,
         corrected_after_freeze=_corrected_after_freeze(archive, data.snapshot.experiment_id, data),
         software_version=software_version,
+        stages=_stage_places(store, round_id, protocol, data),
     )
 
 
