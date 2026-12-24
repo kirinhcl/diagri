@@ -161,6 +161,82 @@ async def test_email_default_sender_reads_smtp_settings_from_the_environment(mon
     ]
 
 
+@pytest.mark.parametrize(
+    ("step", "error", "expected"),
+    [
+        ("connect", ConnectionRefusedError("refused"), "failed"),
+        ("connect", TimeoutError("timed out"), "failed"),
+        ("connect", smtplib.SMTPConnectError(554, b"no service"), "failed"),  # the greeting
+        ("connect", smtplib.SMTPServerDisconnected("closed"), "failed"),
+        ("starttls", ssl.SSLError("bad certificate"), "failed"),
+        ("login", smtplib.SMTPAuthenticationError(535, b"no"), "failed"),
+        ("login", smtplib.SMTPServerDisconnected("closed"), "failed"),
+        ("send", smtplib.SMTPRecipientsRefused({}), "failed"),
+        ("send", smtplib.SMTPServerDisconnected("closed"), "unknown"),
+        ("send", TimeoutError("timed out"), "unknown"),
+        ("send", smtplib.SMTPDataError(451, b"later"), "unknown"),
+        ("quit", smtplib.SMTPResponseException(500, b"what"), "unknown"),  # after the message
+    ],
+)
+async def test_email_is_failed_only_when_nothing_was_handed_over(
+    monkeypatch, caplog, step, error, expected
+):
+    def reach(name):
+        if name == step:
+            raise error
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            reach("connect")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            reach("quit")
+            return False
+
+        def starttls(self, context=None):
+            reach("starttls")
+
+        def login(self, user, password):
+            reach("login")
+
+        def send_message(self, message):
+            reach("send")
+
+    monkeypatch.setattr(channels.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setenv("GROWBRIDGE_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("GROWBRIDGE_SMTP_USER", "fake-user")
+
+    assert await EmailChannel(["ops@example.invalid"]).send("too hot") == expected
+    assert caplog.text == ""
+
+
+async def test_email_is_failed_when_the_goodbye_fails_after_a_refused_login(monkeypatch):
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):  # smtplib raises this in place of the first error
+            raise smtplib.SMTPResponseException(500, b"what")
+
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            raise smtplib.SMTPAuthenticationError(535, b"no")
+
+    monkeypatch.setattr(channels.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setenv("GROWBRIDGE_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("GROWBRIDGE_SMTP_USER", "fake-user")
+
+    assert await EmailChannel(["ops@example.invalid"]).send("x") == "failed"
+
+
 async def test_email_without_smtp_host_fails(monkeypatch):
     monkeypatch.delenv("GROWBRIDGE_SMTP_HOST", raising=False)
 

@@ -6,4 +6,6 @@
 ### Fixed
 
 - An alert is no longer lost when its channel is down for longer than about nine hours. DiAGRI keeps trying for 7 days, at least every 30 minutes while the channel certainly did not take the message.
+- An alert that gets worse while its earlier message has waited for more than a day is tried for 7 days of its own.
+- An email counts as certainly not sent when the mail server cannot be reached or the login fails. Until now it counted as uncertain unless the server refused the login.
 - A clock that is set back no longer holds up notifications that wait to be sent again.

@@ -83,6 +83,10 @@ class _NotConfigured(Exception):
     pass
 
 
+class _NotSent(Exception):
+    """The connection, its greeting or the login failed, before the message was handed over."""
+
+
 def _smtp_send(message: EmailMessage) -> None:
     host = os.environ.get("GROWBRIDGE_SMTP_HOST")
     if not host:
@@ -91,11 +95,18 @@ def _smtp_send(message: EmailMessage) -> None:
     user = os.environ.get("GROWBRIDGE_SMTP_USER")
     password = os.environ.get("GROWBRIDGE_SMTP_PASSWORD", "")
     message["From"] = os.environ.get("GROWBRIDGE_SMTP_FROM", user or "growbridge@localhost")
-    with smtplib.SMTP(host, port, timeout=REQUEST_TIMEOUT_SECONDS) as smtp:
-        smtp.starttls(context=ssl.create_default_context())
-        if user:
-            smtp.login(user, password)
-        smtp.send_message(message)
+    sending = False
+    try:
+        with smtplib.SMTP(host, port, timeout=REQUEST_TIMEOUT_SECONDS) as smtp:
+            smtp.starttls(context=ssl.create_default_context())
+            if user:
+                smtp.login(user, password)
+            sending = True
+            smtp.send_message(message)
+    except (OSError, smtplib.SMTPException) as error:
+        if sending:
+            raise  # the server may have taken the message
+        raise _NotSent from error
 
 
 class EmailChannel:
@@ -122,7 +133,7 @@ class EmailChannel:
         message = self._message(text)
         try:
             await asyncio.to_thread(self.sender, message)
-        except (_NotConfigured, *SMTP_REFUSALS):
+        except (_NotConfigured, _NotSent, *SMTP_REFUSALS):
             return "failed"
         except (OSError, smtplib.SMTPException):
             return "unknown"

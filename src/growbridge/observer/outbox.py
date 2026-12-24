@@ -35,6 +35,9 @@ NAMESPACE = "observer_outbox"
 DEFAULT_MAX_ATTEMPTS = 20  # at the usual delays while the outcome is unknown
 UNKNOWN_REPEAT_SECONDS = 6 * 3600.0  # after that many: it may have arrived each time
 GIVE_UP_SECONDS = 7 * 86400.0
+# A worse message keeps the age of an undelivered one queued up to this long ago, so the run health
+# still notices a dead channel; beyond it, it gets the full time of its own.
+KEEP_AGE_SECONDS = 86400.0
 # The ``next_at`` of a given-up row. Versions before the status ``given_up`` send every row that
 # is not accepted and is due, so after a rollback this keeps them from sending it.
 NEVER = 1e12
@@ -139,10 +142,11 @@ class Outbox:
         queued = self._row(event_id, channel)
         if queued is not None and not self._worse(event_id, channel, severity, queued["text"]):
             return False
-        # nothing accepted yet: keep the age, so a channel that is down is still noticed
-        new_age = queued is not None and self._over(queued)
         text = f"[{severity}] {message}"
         now = self.clock.now()
+        new_age = queued is not None and (
+            self._over(queued) or now - queued["created_at"] > KEEP_AGE_SECONDS
+        )
         with self.db.transaction():
             if self.queue_notification(event_id, channel, text):
                 return True

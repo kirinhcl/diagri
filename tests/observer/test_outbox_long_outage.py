@@ -247,6 +247,30 @@ async def test_a_worse_message_for_a_given_up_alert_is_sent_as_a_new_one(outbox,
     assert up.texts == ["[critical] hot"]
 
 
+async def test_a_worse_message_for_one_waiting_over_a_day_has_seven_days_of_its_own(outbox, clock):
+    down, up = FakeChannel(clock, "failed"), FakeChannel(clock, "accepted")
+    outbox.queue_alert("e1", "telegram", "warning", "warm")
+    await run(outbox, clock, down, 7 * DAY - HOUR)
+
+    outbox.queue_alert("e1", "telegram", "critical", "hot")
+    assert outbox.oldest_undelivered() == clock.now()
+    await run(outbox, clock, down, 6 * DAY)
+    await run(outbox, clock, up, HOUR)
+
+    assert up.texts == ["[critical] hot"]
+
+
+@pytest.mark.parametrize(("waited", "keeps_age"), [(DAY, True), (DAY + 1, False)])
+def test_a_worse_message_keeps_the_age_of_one_waiting_up_to_a_day(outbox, clock, waited, keeps_age):
+    first = clock.now()
+    outbox.queue_alert("e1", "telegram", "warning", "warm")
+    clock.advance(waited)
+
+    outbox.queue_alert("e1", "telegram", "critical", "hot")
+
+    assert outbox.oldest_undelivered() == (first if keeps_age else clock.now())
+
+
 async def test_outcomes_kept_in_memory_stay_bounded(db, outbox, clock, caplog):
     channel = FakeChannel(clock, "failed")
     outbox.queue_alert("e1", "telegram", "critical", "secret")
