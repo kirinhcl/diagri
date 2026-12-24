@@ -57,6 +57,7 @@ export default {
   "chat.tool.delegate_task": "委派任务",
   "chat.tool.get_task_status": "查看任务状态",
   "chat.tool.read_artifact": "读取产出文件",
+  "chat.tool.list_project_rounds": "列出项目的轮次",
   "chat.tool.read_round_history": "读取以前的轮次",
   "chat.tool.get_device_capabilities": "读取设备能力",
   "chat.tool.find_prior_runs": "查找以往运行",

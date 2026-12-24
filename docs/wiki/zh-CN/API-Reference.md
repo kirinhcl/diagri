@@ -319,7 +319,7 @@
 
 ## 模型角色的工具
 
-来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、[`literature_cards.py`](../../../src/growbridge/agents/literature_cards.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 8 个工具，计划 Agent 有 8 个，研究 Agent 有 9 个，监察 Agent 有 6 个，文献 Agent 有 9 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
+来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、[`literature_cards.py`](../../../src/growbridge/agents/literature_cards.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 9 个工具，计划 Agent 有 9 个，研究 Agent 有 10 个，监察 Agent 有 7 个，文献 Agent 有 10 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
 
 "类别"取值为 `read`、`write`、`web`（结果是不可信的网页内容）或 `sandbox`。一个角色在一次运行里调用过 `web` 工具之后，它的 `write` 和 `sandbox` 工具在这次运行的剩余部分都会被拒绝，只有文献 Agent 的 `propose_evidence_card` 和 `report_no_sources` 例外：卡要对照这次运行存档的原文核对，并以“未核实”保存；报告只改变这个任务自己的记录。输入里有未知字段时校验失败。被拒绝时，模型收到的是一条错误结果，格式为 `Error: denied (<code>): <message>`。
 
@@ -332,6 +332,7 @@
 | orchestrator | `get_task_status` | read | `task_id` | 读取正在运行的任务或它下面委派出去的任务的状态、它的产物 ID，以及它在等待时所等的前置任务（编号、角色、状态、截止时间）。 |
 | orchestrator | `read_artifact` | read | `artifact_id` | 核对摘要后读取一个已登记的文本产物。 |
 | orchestrator | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索、同一段说明；编排 Agent 在派文献搜索之前，用它查已有的卡是否覆盖某个作物和主题。 |
+| orchestrator | `list_project_rounds` | read | 无 | 从最新的开始列出本项目的轮次，每页 `limit` 轮（默认 10，最多 20）；用 `before_round_id` 取下一页。每一轮给出状态、协议、各阶段、数据快照（版本、是否已作废，以及 `confirmatory_run`：`missing`、`pending`、`done`、`failed`、`not_registered` 或 `unknown`），还有报告的结论等级和结论，或者报告为什么不能用。它会写明略去了几个轮次、阶段和快照。见[五个 Agent](The-Five-Agents.md#每个角色都能查到的项目情况)。 |
 | orchestrator | `read_round_history` | read | `round_id` | 读取本项目以前某一轮的完整记录：报告（或它为什么不能用：`invalid`、`held_out`、`unavailable`）、人做的决定，以及该轮运行期间设备上的经历。别的项目的轮次按不存在处理。只作背景。 |
 | planner | `get_device_capabilities` | read | 无 | 读取设备的传感器、通道和档位范围。 |
 | planner | `find_prior_runs` | read | `experiment_id` | 列出一个实验的数据快照和测量条数。 |
@@ -340,6 +341,7 @@
 | planner | `validate_run_sheet` | read | `run_sheet` | 校验运行单，但不保存。带 `round_id` 时，还会像 `save_plan_draft` 一样检查运行单是否执行了本轮分配的处理。 |
 | planner | `query_evidence` | read | 无 | 按 `ids`、`text` 或 `variable` 搜索任务所在项目看得到的证据卡；每张卡标明操作员是否已核实以及它的状态。已被取代、已撤回或依赖失效的卡不出现在搜索结果里，只计入 `hidden_inactive`；按 ID 点名要时，只返回它的状态和替代它的卡。 |
 | planner | `save_plan_draft` | write | `round_id`、`run_sheet` | 提交运行单草稿，等操作员审阅。它不做审批。没有执行本轮分配处理的运行单（`treatment_not_applied`）不会保存。 |
+| planner | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | planner | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | researcher | `inspect_stage_data` | read | `task_id`、`stage_id` | 按冻结会用的时间窗汇总一个已启动阶段的数据（覆盖率、缺口、样本数、各通道取值范围、各指标的人工测量、人工任务是否按时完成、已有快照），不写入任何东西。留出批次的测量只给条数。 |
 | researcher | `freeze_dataset` | write | `task_id`、`stage_id` | 把一个阶段的数据冻结成经过校验的数据快照；带 `round_id` 且快照完整时，还会推进轮次。 |
@@ -349,11 +351,13 @@
 | researcher | `get_compute_job` | read | `task_id`、`attempt_id` | 读取任务所属项目的计算作业的状态。 |
 | researcher | `fetch_compute_artifacts` | write | `task_id`、`attempt_id` | 取回并校验任务所属项目的计算作业的输出。 |
 | researcher | `publish_research_report` | write | `task_id`、`protocol_id`、`treatment_id`、`snapshots` | 发布本轮的报告；带 `round_id` 且报告为最终版时，还会交付轮次。返回 `treatment_check`：设备记录的档位和分配处理不符的轮次（按方案偏离计算），以及样本里没有档位、无法核对的轮次；`manual_task_check`：每轮计划的人工任务数和没有按时完成的次数；`server_notes`：服务器加进报告的每条说明，含中英文。别的项目的留出集 `holdout_id` 按不存在的留出集拒绝，它的那一次读取不会被用掉。 |
+| researcher | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | researcher | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | auditor | `get_project_state` | read | `project_id` | 与编排 Agent 相同。 |
 | auditor | `get_run_status` | read | `stage_id` | 与编排 Agent 相同。 |
 | auditor | `inspect_stage_data` | read | `task_id`、`stage_id` | 与研究 Agent 相同：在冻结会用的时间窗口内汇总一个已开始阶段的数据，不写入任何东西。 |
 | auditor | `get_stage_records` | read | `task_id`、`stage_id` | 读取一个已开始阶段的计划和记录：运行单、人工任务及其状态和记录、测量值，以及该阶段未处理的告警。 |
+| auditor | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | auditor | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | auditor | `raise_audit_finding` | write | `task_id`、`stage_id`、`severity`、`summary` | 发出一条建议性的 `audit_finding` 告警（`info` 或 `warning`），可附若干行 `evidence`。它不暂停任何东西，也不改动别的东西。 |
 | literature | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索，说明也相同。 |
@@ -364,6 +368,7 @@
 | literature | `propose_evidence_card` | write | `task_id`、`source_class`、`citation`、`claim`、`source_id`、`quote` | 存一张“未核实”的证据卡，引用这次运行读过的一份来源（`source_id` 来自 `search_papers` 或 `fetch_source`）；原句必须在这份来源的存档文本里。还可以给出 `value`、`unit`、`variable`、`conditions`、`crop_taxon`、`cultivar`、`growth_stage`（从固定列表里选）、`conditions_note` 和 `doi`。返回 `card_id`、`verified`（总是 false）、三项 `checks` 和一句说明。调用过 `web` 工具之后仍然可用。 |
 | literature | `report_no_sources` | write | `task_id`、`topics` | 记下检索没有找到可用来源的主题（1 到 10 个，每个是列表里的主题，可附目录里的 `variable`、`crop_taxon` 和 `growth_stage`），并把这份报告连同这次运行的检索词一起存档。返回 `report_id` 以及主题数和检索词数。调用过 `web` 工具之后仍然可用。 |
 | literature | `propose_evidence_relation` | write | `task_id`、`kind`、`card_id`、`reason` | 提议一张卡（`card_id`）取代另一张卡（`other_card_id`）或与它矛盾；或者用 `retracts` 提议收回 `card_id` 这张卡，这时不填 `other_card_id`。`supersedes` 里 `card_id` 是新卡，`other_card_id` 是被它取代的旧卡。提议保持待定，操作员确认之前不改变任何卡。调用过 `web` 工具之后不再提供。 |
+| literature | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | literature | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 
 证据卡。`propose_evidence_card` 需要调度器正在运行的任务，而且这个任务必须是文献任务（其他任务以 `wrong_task_kind` 拒绝）；计划 Agent 只读卡、引用卡。不管输入怎么写，卡片都以“未核实”保存，来源记为 `model:literature` 和任务 ID：输入里没有核实字段，多余的字段会被拒绝。卡引用的必须是这次运行自己读过的来源：不是这次运行从 `search_papers` 或 `fetch_source` 得到的 `source_id` 以 `source_not_read_in_run` 拒绝；`quote` 在统一空白之后不足 20 个字符的以 `quote_too_short` 拒绝；`quote`（最多 600 个字符）在统一大小写、空白、换行连字符、引号和破折号之后不在这份来源的存档文本里，以 `quote_not_in_source` 拒绝。原文网址、访问日期，以及原句出自全文还是摘要，都取自这次运行的记录，从不取自输入。另外两项核对只提示、不拒收，存为这张卡的核对记录：`value` 是否按原样出现在原句里；卡的 DOI（输入给的，或者记录本身的）是否是这次运行找到的某篇论文的 DOI，并且那篇论文的标题出现在 `citation` 里。拒绝只说明字段和目录条目，从不复述模型写的文字。输入里也没有 `calibrated` 字段：模型不能声称已校准，所以提议的卡以“未校准”保存，即使操作员核实之后，`uncalibrated` 提示仍然保留，直到操作员核实时用 `calibrated: true` 证明校准过（这个证明随核实记录一起保存；第一次核实为准）。操作员自己录入的卡，保留操作员录入的 `calibrated` 值。模型不能提议 `local` 卡：`source_class` 只能是 `paper` 或 `handbook`，因为只有操作员才能把本地测量记成证据。任何类别的未核实卡，包括 `local`，在运行单的审阅里一律带 `unverified_source` 提示，直到操作员核实。卡 ID 由服务器生成，一个任务最多提议 20 张卡（`quota`）。只有操作员能核实一张卡，经 `POST /wb/evidence/{card_id}/verify`；那会追加一条记录，卡片原文永不改动。提议的卡可以带和操作员录入的卡相同的适用范围字段（`variable`、`conditions`、`crop_taxon`、`cultivar`、从 `germination`、`seedling`、`vegetative`、`flowering`、`fruiting`、`whole_cycle` 里选的 `growth_stage`、`conditions_note`），按目录做同样的检查；检查不通过以 `param` 拒绝。
