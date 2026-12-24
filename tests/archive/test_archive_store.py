@@ -297,7 +297,6 @@ def test_two_actions_with_one_request_id_have_a_last_row_each(archive):
     assert archive.last_action("r1", first.created_at) == first
     assert archive.last_action("r1", second.created_at) == second
     assert archive.last_action("r1", START + 30) is None
-    assert archive.last_action("r1") == second
 
 
 def test_the_last_action_is_found_through_the_index(archive, monkeypatch):

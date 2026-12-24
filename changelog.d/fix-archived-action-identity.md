@@ -16,5 +16,6 @@
   showed only the second action, and a confirmed watering and its measured time were missing. Both
   actions now have a row. Snapshots frozen before are unchanged and hold the records of both:
   export them again to get the missing rows.
+- The daily report lists both protection writes when a request id was used twice on one day.
 - After two restores, the archive no longer gets an outdated record of the first action behind the
   records of the second one.

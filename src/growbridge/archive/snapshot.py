@@ -313,10 +313,11 @@ def _require_synced(clock: Clock) -> None:
         )
 
 
-def _in_order(missing: Iterable[ActionKey | str]) -> list[ActionKey]:
-    """By request id, then time; a bare request id is an action whose time is not known."""
-    keys = [ActionKey(item, None) if isinstance(item, str) else item for item in missing]
-    return sorted(keys, key=lambda k: (k.request_id, k.created_at is not None, k.created_at or 0))
+def _in_order(missing: Iterable[ActionKey]) -> list[ActionKey]:
+    """By request id, then time, one without a time first."""
+    return sorted(
+        missing, key=lambda k: (k.request_id, k.created_at is not None, k.created_at or 0)
+    )
 
 
 def _register(
@@ -325,7 +326,7 @@ def _register(
     request: _Request,
     directory: Path,
     prepared: _Prepared,
-    missing: Collection[ActionKey | str] = (),
+    missing: Collection[ActionKey] = (),
     compared: bool = True,
 ) -> Snapshot:
     """Make the prepared files a snapshot, in one transaction. A measurement corrected since they
@@ -421,7 +422,7 @@ async def freeze_in_thread(
     end: float,
     *limits: Any,
     admit: Callable[[Path], None],
-    missing: Callable[[], Collection[ActionKey | str]] = tuple,
+    missing: Callable[[], Collection[ActionKey]] = tuple,
     compared: Callable[[], bool] = lambda: True,
     **options: Any,
 ) -> Snapshot:

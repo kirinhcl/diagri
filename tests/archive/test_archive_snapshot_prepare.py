@@ -532,11 +532,11 @@ async def test_the_manifest_names_what_was_missing_before_or_after_the_files_wer
     archive, clock, pinned
 ):
     put(archive, 1)
-    missing = {"written-meanwhile", "both"}
+    missing = {ActionKey("written-meanwhile", START), ActionKey("both", START)}
 
     def change():
-        missing.remove("written-meanwhile")
-        missing.add("late")
+        missing.remove(ActionKey("written-meanwhile", START))
+        missing.add(ActionKey("late", START))
 
     shot = await pinned.during(in_thread(archive, clock, missing=lambda: missing), change)
 
@@ -555,7 +555,7 @@ async def test_the_manifest_names_what_was_missing_only_as_the_files_were_read(
 
     shot = await pinned.during(
         in_thread(archive, clock, lambda directory: missing.clear(), missing=lambda: missing),
-        lambda: missing.add("in-between"),
+        lambda: missing.add(ActionKey("in-between", START)),
     )
 
     assert snap.actions_not_archived(archive, shot.id) == ("in-between",)
@@ -563,7 +563,7 @@ async def test_the_manifest_names_what_was_missing_only_as_the_files_were_read(
 
 async def test_the_manifest_tells_two_missing_actions_with_one_request_id_apart(archive, clock):
     put(archive, 1)
-    missing = [ActionKey("b", None), ActionKey("a", 60.5), ActionKey("a", 7.0), "c"]
+    missing = [ActionKey("b", None), ActionKey("a", 60.5), ActionKey("a", 7.0)]
 
     shot = await in_thread(archive, clock, missing=lambda: missing)
 
@@ -572,10 +572,9 @@ async def test_the_manifest_tells_two_missing_actions_with_one_request_id_apart(
         {"request_id": "a", "created_at": 7.0},
         {"request_id": "a", "created_at": 60.5},
         {"request_id": "b", "created_at": None},  # its ledger row could not be read
-        {"request_id": "c", "created_at": None},  # given without its time
     ]
-    assert manifest["actions_not_archived"] == ["a", "a", "b", "c"]  # one for each action
-    assert snap.actions_not_archived(archive, shot.id) == ("a", "a", "b", "c")
+    assert manifest["actions_not_archived"] == ["a", "a", "b"]  # one for each action
+    assert snap.actions_not_archived(archive, shot.id) == ("a", "a", "b")
 
 
 async def test_a_manifest_from_before_the_keys_still_names_its_requests(archive, clock):
