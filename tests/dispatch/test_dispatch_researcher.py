@@ -1,4 +1,6 @@
+import asyncio
 import json
+import sqlite3
 
 import pytest
 from vocab_support import TEST_CATALOG
@@ -359,6 +361,78 @@ async def test_freeze_with_a_round_moves_it_to_analysis(env):
 
     assert env.workflow.round_state(env.round_id) is RoundState.ANALYSIS
     assert body["round_state"] == "analysis"
+
+
+@pytest.fixture
+async def freezing_into_a_lock(env, monkeypatch):
+    """A freeze whose snapshot is stored, and whose round cannot be moved on: another program
+    took the write lock during the hash. ``(the tool call, the release)``."""
+    await _running_stage(env)
+    await _end_stage(env)
+    env.db.never_wait()
+    verify, hashed, other = snapshots.verify_in_thread, asyncio.Event(), []
+
+    async def then_locked(archive, snapshot_id):
+        verified = await verify(archive, snapshot_id)
+        other.append(sqlite3.connect(env.db.path, isolation_level=None))
+        other[0].execute("BEGIN IMMEDIATE")
+        hashed.set()
+        return verified
+
+    monkeypatch.setattr(snapshots, "verify_in_thread", then_locked)
+    fields = {"task_id": _task_id(env), "stage_id": "stage-1", "round_id": env.round_id}
+    call = asyncio.create_task(env.invoke("researcher", "freeze_dataset", **fields))
+    async with asyncio.timeout(10):
+        await hashed.wait()
+        await asyncio.sleep(0.05)
+    yield call, lambda: other[0].close()  # rolls back
+    call.cancel()
+    other[0].close()
+
+
+async def test_a_freeze_waits_for_a_lock_and_moves_the_round_once(env, freezing_into_a_lock):
+    call, release = freezing_into_a_lock
+    assert not call.done() and len(env.archive.snapshots("experiment-stage-1")) == 1
+    assert env.workflow.round_state(env.round_id) is RoundState.DATA_VERIFICATION
+    release()
+
+    async with asyncio.timeout(10):
+        body = _payload(await call)
+
+    assert body["round_state"] == "analysis"
+    rows = env.db.query("SELECT outcome FROM wf_events WHERE kind = 'snapshot_frozen'")
+    assert [row["outcome"] for row in rows] == ["applied"]
+
+
+@pytest.mark.parametrize("change", ["aborted", "corrected"])
+async def test_what_changed_while_a_freeze_waited_is_looked_at_again(
+    env, freezing_into_a_lock, change
+):
+    call, release = freezing_into_a_lock
+    [snapshot] = env.archive.snapshots("experiment-stage-1")
+    release()  # and before the freeze tries again
+    if change == "aborted":
+        await env.workflow.abort_round(env.round_id, env.operator)
+    else:
+        env.archive.is_invalid = lambda snapshot_id: snapshot_id == snapshot.id
+    after = env.workflow.round_state(env.round_id)
+
+    async with asyncio.timeout(10):
+        outcome = await call
+
+    assert outcome.is_error and env.workflow.round_state(env.round_id) is after
+    assert env.db.query("SELECT 1 FROM wf_events WHERE kind = 'snapshot_frozen'") == []
+
+
+async def test_a_run_stopped_while_its_freeze_waits_gets_one_more_try(env, freezing_into_a_lock):
+    call, release = freezing_into_a_lock
+    release()
+    call.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await call
+
+    assert env.workflow.round_state(env.round_id) is RoundState.ANALYSIS
 
 
 async def test_freeze_with_a_round_in_the_wrong_state_is_an_error_and_freezes_nothing(env):

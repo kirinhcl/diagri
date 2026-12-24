@@ -63,6 +63,10 @@ export default {
     "另一个程序占用控制记录已超过 1 分钟。关泵和保护动作照常，其他设备操作都暂停。",
   "msg.alert.database_locked_control.action":
     "如果有人在服务器上用其他软件打开了这个文件，请关掉。一直不关就通知管理员。",
+  "msg.alert.database_locked_workflow":
+    "另一个程序占用实验流程记录已超过 1 分钟。关泵和保护动作照常，阶段的变化和操作员的操作记不下来。",
+  "msg.alert.database_locked_workflow.action":
+    "如果有人在服务器上用其他软件打开了这个文件，请关掉。一直不关就通知管理员。",
   "msg.alert.database_locked_agents":
     "另一个程序占用 AI 助手的记录已超过 1 分钟。设备控制照常，AI 助手的工作暂停，放开后自动继续。",
   "msg.alert.database_locked_agents.action":

@@ -26,6 +26,7 @@ from growbridge.workflow import device_test_denials
 from growbridge.workflow import hand_denials as denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.idle import IdleCare
+from growbridge.workflow.late_interventions import require_writable
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.service_rounds import withdraw
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
@@ -342,10 +343,12 @@ class HandControl:
         return True
 
     async def _open(self, house: Greenhouse, actor: Actor) -> HandSession:
+        require_writable(self.db)  # idle care keeps its right when no session can be stored
         if self.idle is not None:
             await self.idle.hold()
         scope = RightScope(device_id=house.device_id, channels=CHANNELS)
         try:
+            require_writable(self.db)  # again: the hand-over waited
             right = self.control.grant(RightKind.HAND, scope, actor.id)
         except BaseException:
             self._unhold()
@@ -388,6 +391,7 @@ class HandControl:
         self, session: HandSession, reason: str, by: str | None, *, hand_over: bool = True
     ) -> HandSession:
         if hand_over:
+            require_writable(self.db)  # a session that cannot be ended keeps its right
             await self.control.handover(session.right_number, HANDOVER)
         with self.db.transaction():
             self.db.execute(

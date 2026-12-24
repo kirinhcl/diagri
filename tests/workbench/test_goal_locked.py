@@ -7,7 +7,7 @@ import pytest
 from test_workbench_rounds import GOAL, funded
 
 from growbridge.agents.conversation import ConversationLog
-from growbridge.archive.db import Database, is_busy
+from growbridge.archive.db import Database
 
 
 @pytest.fixture
@@ -27,11 +27,12 @@ def test_a_goal_during_a_lock_can_be_submitted_again(bench, operator, agents):
     other = sqlite3.connect(agents.path, isolation_level=None)
     other.execute("BEGIN IMMEDIATE")
     try:
-        with pytest.raises(sqlite3.OperationalError) as caught:
-            bench.post(operator, "/wb/goals", body)
+        refused = bench.post(operator, "/wb/goals", body)
     finally:
         other.close()  # rolls back
-    assert is_busy(caught.value) and bench.tasks.list(project_id) == ()
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["reason"] == "database_locked"
+    assert bench.tasks.list(project_id) == ()
 
     response = bench.post(operator, "/wb/goals", body)
 

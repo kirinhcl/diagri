@@ -26,6 +26,7 @@ from growbridge.agents.handlers_common import (
 )
 from growbridge.agents.report_rounds import require_covered_round
 from growbridge.archive import snapshot as snapshots
+from growbridge.archive.db import is_free
 from growbridge.archive.ids import canonical_json, iter_json_lines, json_lines, new_id
 from growbridge.archive.models import (
     ManualMeasurement,
@@ -715,12 +716,30 @@ def _admitted(
     return task, protocol, frozen, _table(deps, protocol, data, frozen)
 
 
+def _require_writable(deps: Deps) -> None:
+    """Refuse while another program holds a database the report is written to. Only the first read
+    of held-out data may back a confirmatory claim: one spent on a report that then cannot be
+    stored or delivered would make every later report exploratory."""
+    holdout = () if deps.holdout is None else (deps.holdout.db,)
+    if not is_free(*holdout, deps.archive.db, deps.workflow.db):
+        raise Denied(
+            "unavailable",
+            "another program holds a database this report is written to; nothing was published and "
+            "no held-out data was read: call this tool again",
+            reason="database_locked",
+            params={},
+        )
+
+
 async def publish(deps: Deps, data: PublishInput) -> dict:
     """Hashing the cited snapshots and reading their samples give way to other coroutines (the
     executor tick). What they may have changed meanwhile is checked again after each, and from
     the last check to the last write nothing awaits, so a second call sees the first one's report
     and round. A stage never moves to another round, so the protocol and the rounds the samples
-    were checked against are still the ones the last check finds."""
+    were checked against are still the ones the last check finds.
+
+    The read of the held-out data, the report and the round's step are in three databases, written
+    in that order: ``_require_writable`` comes before the first."""
     snaps, stated = await _cited(deps, _precheck(deps, data), data)
     _, protocol, frozen, _ = _admitted(deps, data, snaps, stated)
     context = _check_context(deps, frozen)
@@ -731,6 +750,7 @@ async def publish(deps: Deps, data: PublishInput) -> dict:
     manual = _manual_check(deps, frozen)
     facts = _facts(deps, protocol, data, frozen, table, check, manual)
     decision = _decide(deps, protocol, frozen, facts)
+    _require_writable(deps)
     if data.holdout_id is not None and data.model_sha is not None:
         read = deps.holdout.evaluate(data.holdout_id, ROLE, data.model_sha, task.project_id)
         decision = decision if read == "confirmatory" else _capped(decision, HOLDOUT_NOTE)
