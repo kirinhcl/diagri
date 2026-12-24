@@ -410,6 +410,8 @@ export default {
   "msg.denial.no_model": "{role}角色还没有配置模型。",
   "msg.denial.unknown_role": "“{role}”不是模型角色。",
   "msg.denial.unavailable": "这个工具需要的一项服务在这台服务器上还没有配置。",
+  "msg.denial.database_locked": "另一个程序占用了记录，这次操作没能存下来。",
+  "msg.denial.database_locked.action": "请先看页面现在的状态，稍后再试；一直这样就通知管理员。",
   "msg.denial.snapshot_fails_verification": "这份快照没有通过完整性校验，不能使用。",
   "msg.denial.duplicate_experiment": "同一个实验被列在了两个不同的轮次里。",
   "msg.denial.table_invalid": "这些数据不能整理成合格的分析表。",

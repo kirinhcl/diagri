@@ -6,6 +6,8 @@ ignored. Model roles may read and may submit a draft run sheet, nothing else.
 """
 
 import hmac
+import logging
+import sqlite3
 from collections.abc import Mapping
 from typing import Annotated, Any
 from urllib.parse import urlsplit
@@ -17,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
+from growbridge.archive.db import is_busy
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Entry, ManualMeasurement, RunSheet, SafetyConfig
 from growbridge.archive.store import Archive
@@ -76,6 +79,8 @@ from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.tasks import TaskBoard
 
+log = logging.getLogger(__name__)
+
 COOKIE = "growbridge_operator"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 MIN_ROLE_TOKEN_LENGTH = 32
@@ -85,7 +90,7 @@ STATUS_BY_CODE = {
     "locked": 429,
     "lock_taken": 409,
     "greenhouse_busy": 409,
-    "unavailable": 503,  # an optional store this workbench was built without
+    "unavailable": 503,  # an optional store it was built without, or a locked database
 }
 
 
@@ -182,8 +187,19 @@ def measurement_not_accepted(error: ValueError) -> HTTPException:
     )
 
 
+def database_locked() -> Denied:
+    """No write waits for a lock (``Database.never_wait``), so the person presses again. It does
+    not say that nothing happened: a device test may have run and lack only its record."""
+    return Denied(
+        "unavailable",
+        "another program holds the database, so this could not be recorded; try again",
+        reason="database_locked",
+    )
+
+
 class GuardedRoute(APIRoute):
-    """Turns ``Denied`` raised anywhere in a route (dependencies included) into a response."""
+    """Turns ``Denied`` raised anywhere in a route (dependencies included) into a response, and
+    the error of a database that another program holds into 503."""
 
     def get_route_handler(self):
         handler = super().get_route_handler()
@@ -193,6 +209,13 @@ class GuardedRoute(APIRoute):
                 return await handler(request)
             except Denied as error:
                 return refusal(error)
+            except sqlite3.OperationalError as error:
+                if not is_busy(error):
+                    raise
+                # the route as it is declared: no id and nothing the person sent
+                text = "%s %s answers 503: another program holds a database"
+                log.warning(text, request.method, self.path_format)
+                return refusal(database_locked())
 
         return guarded
 
