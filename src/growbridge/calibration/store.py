@@ -2,8 +2,11 @@
 ``calibration``).
 
 Rows are only added. The one exception is a run's own row, where its end is filled in once. The
-tables are made when a store is opened. Repeating a write with the same content does nothing, so
-a caller may try again after a lock.
+tables are made when a store is opened.
+
+Steps, pump entries and results may be stored again after a lock: while the run is open, the same
+content once more does nothing. ``start_run`` and ``add_mark`` add a row at every call, and
+``end_run`` refuses a run that has ended.
 """
 
 from collections.abc import Mapping, Sequence
@@ -18,6 +21,7 @@ from growbridge.calibration.models import (
     CalibrationResult,
     CalibrationRun,
     Conditions,
+    Constant,
     ExhaustData,
     LightData,
     Mark,
@@ -182,8 +186,8 @@ class CalibrationStore:
     # --- pump amounts --------------------------------------------------------------------------
 
     def add_pump_entry(self, entry: PumpEntry) -> None:
-        """An amount, or the correction of one, while the series is open: the result of a series
-        that has ended would go on showing the old amount."""
+        """An amount, or the correction of one, while the series is open and has no result yet: a
+        result would go on showing the old amount."""
         with self.db.transaction():
             run = self._running(entry.run_id)
             stored = self.db.one(
@@ -193,6 +197,8 @@ class CalibrationStore:
                 if stored["body"] != _body(entry):
                     raise ValueError(f"{entry.entry_id} is already stored with different content")
                 return
+            if self._result_of(entry.run_id, "pump") is not None:
+                raise ValueError(f"calibration {entry.run_id} has a result: no more amounts")
             if entry.seconds not in (run.pump_seconds or ()):
                 raise ValueError("not a duration of this series")
             if entry.corrects is None:
@@ -239,7 +245,7 @@ class CalibrationStore:
         *,
         data: LightData | ExhaustData | PumpData,
         measured_at: float,
-        constants: Mapping[str, float],
+        constants: Mapping[str, Constant],
         steps: Sequence[int],
         conditions: Conditions | None = None,
     ) -> CalibrationResult:
@@ -266,12 +272,8 @@ class CalibrationStore:
                 steps=tuple(steps),
                 data=data,
             )
-            stored = self.db.one(
-                "SELECT body FROM calibration_results WHERE run_id = ? AND part = ?",
-                (run_id, data.part),
-            )
-            if stored is not None:
-                known = CalibrationResult.model_validate_json(stored["body"])
+            known = self._result_of(run_id, data.part)
+            if known is not None:
                 if _body(known, GIVEN_BY_STORE) != _body(result, GIVEN_BY_STORE):
                     raise ValueError(f"{run_id} already has a different {data.part} result")
                 return known
@@ -280,6 +282,12 @@ class CalibrationStore:
                 (run.device_id, data.part, result.version, run_id, _body(result)),
             )
         return result
+
+    def _result_of(self, run_id: str, part: Part) -> CalibrationResult | None:
+        row = self.db.one(
+            "SELECT body FROM calibration_results WHERE run_id = ? AND part = ?", (run_id, part)
+        )
+        return None if row is None else CalibrationResult.model_validate_json(row["body"])
 
     def results(self, device_id: str, part: Part) -> tuple[CalibrationResult, ...]:
         """Every version, the first one first."""

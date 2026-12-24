@@ -126,14 +126,33 @@ def test_exhaust_without_the_last_reference_is_unfinished():
     assert exhaust_data(exhaust_steps()[:1]) == NoResult(reason="unfinished")
 
 
-def test_steps_whose_times_do_not_rise_give_no_result():
-    """The clock was stepped: the reference cannot be interpolated in time."""
-    steps = exhaust_steps()
-    window = {"window_start": 1.0, "window_end": 601.0}
-    done = steps[-1].done
+def with_window(steps, number, start, end):
+    done = steps[number].done
+    window = {"window_start": start, "window_end": end}
     done = done.model_copy(update={"summary": done.summary.model_copy(update=window)})
-    found = exhaust_data((*steps[:-1], steps[-1].model_copy(update={"done": done})))
-    assert found == NoResult(reason="clock_stepped")
+    changed = steps[number].model_copy(update={"done": done})
+    return (*steps[:number], changed, *steps[number + 1 :])
+
+
+@pytest.mark.parametrize(
+    "steps, derive", [(light_steps(), light_data), (exhaust_steps(), exhaust_data)]
+)
+def test_windows_that_go_back_or_overlap_give_no_result(steps, derive):
+    """The clock was stepped: the same samples could count for two steps."""
+    stepped = NoResult(reason="clock_stepped")
+    before, last = steps[-2].done.summary, steps[-1].done.summary
+    length = last.window_end - last.window_start
+    assert derive(with_window(steps, -1 + len(steps), 1.0, 1.0 + length)) == stepped
+    start = before.window_end - 1
+    assert derive(with_window(steps, -1 + len(steps), start, start + length)) == stepped
+    start = before.window_end
+    assert derive(with_window(steps, -1 + len(steps), start, start + length)) != stepped
+
+
+def test_two_visits_with_the_same_samples_are_not_two_measurements():
+    steps = list(light_steps(at_5=370.0, at_7=370.0))
+    steps[7] = steps[7].model_copy(update={"done": steps[5].done})
+    assert light_data(steps) == NoResult(reason="clock_stepped")
 
 
 # --- pump -----------------------------------------------------------------------------------------

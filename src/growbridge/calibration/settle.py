@@ -1,8 +1,9 @@
 """From samples to numbers: whether a step settled, and the points a whole part gives.
 
 Pure, so that a result can be worked out again from the raw samples. The limits below are
-estimates for an ordinary tent, not checked on a real one; changing one that is part of
-``CONSTANTS`` raises ``METHOD_VERSION``.
+estimates for an ordinary tent, not checked on a real one. Whoever changes one that is part of
+``CONSTANTS``, the levels included, raises ``METHOD_VERSION``. The levels also tell ``convert``
+which gaps not to bridge, in older results too: a level taken out here would be bridged in them.
 """
 
 import statistics
@@ -13,6 +14,7 @@ from growbridge.archive.ids import content_digest
 from growbridge.calibration.models import (
     SENSORS,
     AutoPart,
+    Constant,
     ExhaustData,
     ExhaustPoint,
     LightData,
@@ -49,9 +51,10 @@ MIN_EXHAUST_POINTS = 2
 MIN_PUMP_RUNS = 3  # of each duration
 ROUNDING = 1e-9  # a difference of exactly the limit is within it
 
-CONSTANTS: Mapping[Part, Mapping[str, float]] = MappingProxyType(
+CONSTANTS: Mapping[Part, Mapping[str, Constant]] = MappingProxyType(
     {
         "light": {
+            "levels": LIGHT_LEVELS,
             "window_seconds": WINDOW_SECONDS["light"],
             "min_samples": MIN_SAMPLES["light"],
             "min_half_samples": MIN_HALF_SAMPLES["light"],
@@ -62,6 +65,7 @@ CONSTANTS: Mapping[Part, Mapping[str, float]] = MappingProxyType(
             "min_points": MIN_LIGHT_POINTS,
         },
         "exhaust": {
+            "levels": EXHAUST_LEVELS,
             "window_seconds": WINDOW_SECONDS["exhaust"],
             "min_samples": MIN_SAMPLES["exhaust"],
             "min_half_samples": MIN_HALF_SAMPLES["exhaust"],
@@ -142,6 +146,8 @@ def light_data(steps: Sequence[Step]) -> LightData | NoResult:
     summaries = _finished(steps)
     if summaries is None or len(steps) < len(LIGHT_LEVELS):
         return NoResult(reason="unfinished")
+    if not _in_order(summaries):
+        return NoResult(reason="clock_stepped")
     if _stuck("light", summaries):
         return NoResult(reason="no_response")
     points: list[LightPoint] = []
@@ -179,6 +185,15 @@ def _finished(steps: Sequence[Step]) -> list[StepSummary] | None:
     return summaries if len(summaries) == len(steps) else None
 
 
+def _in_order(summaries: Sequence[StepSummary]) -> bool:
+    """Whether each window starts no earlier than the one before it ended. If the clock was
+    stepped, the same samples could count for two steps, and times could not be compared."""
+    return all(s.window_start < s.window_end for s in summaries) and all(
+        later.window_start >= earlier.window_end
+        for earlier, later in zip(summaries, summaries[1:], strict=False)
+    )
+
+
 def _stuck(part: AutoPart, summaries: Sequence[StepSummary]) -> bool:
     """Whether a sensor gave the same value in every sample of the part."""
     for name in SENSORS[part]:
@@ -199,14 +214,14 @@ def exhaust_data(steps: Sequence[Step]) -> ExhaustData | NoResult:
     summaries = _finished(steps)
     if summaries is None or not ended:
         return NoResult(reason="unfinished")
+    if not _in_order(summaries):
+        return NoResult(reason="clock_stepped")
     if _stuck("exhaust", summaries):
         return NoResult(reason="no_response")
     before, after = summaries[0], summaries[-1]
     if not (before.settled and after.settled):
         return NoResult(reason="reference_not_settled")
     times = [(s.window_start + s.window_end) / 2 for s in summaries]
-    if any(later <= earlier for earlier, later in zip(times, times[1:], strict=False)):
-        return NoResult(reason="clock_stepped")
     points: list[ExhaustPoint] = []
     unusable: list[UnusableLevel] = []
     for step, summary, at in reversed(list(zip(steps, summaries, times, strict=True))[1:-1]):

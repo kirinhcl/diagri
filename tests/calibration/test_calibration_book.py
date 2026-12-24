@@ -10,6 +10,7 @@ from calibration_records import (
     exhaust_steps,
     light_steps,
     new_run,
+    pump_entry,
     pump_series,
     store_steps,
 )
@@ -17,7 +18,12 @@ from calibration_records import (
 from growbridge.calibration.book import MAX_AGE_SECONDS, CalibrationBook, DeviceNow
 from growbridge.calibration.convert import ml_for, ppfd_at
 from growbridge.calibration.models import Mark, NoResult
-from growbridge.calibration.settle import CONSTANTS, METHOD_VERSION
+from growbridge.calibration.settle import (
+    CONSTANTS,
+    EXHAUST_LEVELS,
+    LIGHT_LEVELS,
+    METHOD_VERSION,
+)
 from growbridge.calibration.store import CalibrationStore
 
 NOW = T0 + 20_000
@@ -76,6 +82,9 @@ def test_a_result_says_how_it_was_measured(store, book):
     light, exhaust, pump = results["light"], results["exhaust"], results["pump"]
     assert light.method_version == METHOD_VERSION
     assert light.constants == CONSTANTS["light"]
+    # the levels tried decide which gaps are not bridged
+    assert store.latest(DEVICE, "light").constants["levels"] == LIGHT_LEVELS
+    assert store.latest(DEVICE, "exhaust").constants["levels"] == EXHAUST_LEVELS
     assert light.steps == tuple(range(13))
     assert light.measured_at == store.steps(light.run_id)[-1].done.summary.window_end
     assert "sensor" in light.uncertainty_note
@@ -224,6 +233,35 @@ def test_outdated_ranges_convert_nothing(store, book):
     after = book.ranges(HOUSE, NOW)
     assert ppfd_at(after.light.points, 20).reason == "no_points"
     assert ml_for(after.pump.points, 3).reason == "no_points"
+
+
+def test_a_series_with_a_result_takes_no_new_amount(store, book):
+    """The result is made first and the series ended afterwards. In between, a correction would
+    leave the result showing the old amount."""
+    run = store.start_run(new_run("pump"))
+    entries = pump_series(run.run_id)
+    for entry in entries:
+        store.add_pump_entry(entry)
+    result = book.record(run.run_id, "pump")
+    fix = pump_entry(9, 5.0, 90.0, run.run_id, request_id="pump-5", corrects="entry-5")
+    for late in (fix, pump_entry(10, 5.0, 90.0, run.run_id)):
+        with pytest.raises(ValueError, match="has a result"):
+            store.add_pump_entry(late)
+    store.add_pump_entry(entries[-1])  # tried again after a lock
+    assert store.pump_entries(run.run_id) == entries
+    assert book.record(run.run_id, "pump") == result
+    assert ranges(book)["pump"]["ml_per_second"] == pytest.approx(10.0)
+    store.end_run(run.run_id, "finished")
+
+
+def test_a_series_without_enough_amounts_stays_open(store, book):
+    run = store.start_run(new_run("pump"))
+    *most, last = pump_series(run.run_id)
+    for entry in most:
+        store.add_pump_entry(entry)
+    assert book.record(run.run_id, "pump") == NoResult(reason="too_few_points")
+    store.add_pump_entry(last)
+    assert book.record(run.run_id, "pump").version == 1
 
 
 def test_the_pump_runs_without_an_amount_are_listed(store, book):

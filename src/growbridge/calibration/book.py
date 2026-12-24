@@ -59,7 +59,8 @@ class CalibrationBook:
         self, run_id: str, part: Part, unentered: Sequence[str] = ()
     ) -> CalibrationResult | NoResult:
         """Work out a part's result from what the run stored, and store it as the next version.
-        ``unentered``: pump runs of the series that were given no amount."""
+        ``unentered``: pump runs of the series that were given no amount. A pump series takes no
+        more amounts once it has a result; end the run after this."""
         run = self.store.run(run_id)
         if part not in run.parts:
             raise ValueError(f"{part} is not a part of calibration {run_id}")

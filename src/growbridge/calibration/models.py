@@ -44,6 +44,8 @@ NoResultReason = Literal[
     "clock_stepped",
 ]
 
+Constant = float | tuple[int, ...]  # a limit, or the levels tried
+
 MAX_ML = 5000.0
 UNCERTAINTY_NOTE = (
     "The uncertainty is how much the readings varied during the calibration. It does not include"
@@ -267,7 +269,7 @@ class CalibrationResult(Record):
     measured_at: float
     recorded_at: float
     method_version: int
-    constants: dict[str, float]
+    constants: dict[str, Constant]
     capabilities_version: str
     sensor_position: str
     marks_before: int
