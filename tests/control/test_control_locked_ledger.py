@@ -656,7 +656,20 @@ async def test_a_pump_on_that_cannot_be_recorded_on_a_full_disk_tells_the_real_e
     assert not rig.service.interlocked()
 
 
-# --- the edge's reports --------------------------------------------------------------------------
+# --- the edge ------------------------------------------------------------------------------------
+
+
+async def test_the_edge_is_not_armed_for_a_watering_that_cannot_start(edge):
+    request = edge.pump(edge.manual_right())
+    holder = Holder(edge.service.db.path)  # nothing has met the lock yet
+    try:
+        with pytest.raises(Denied) as refused:
+            await edge.service.irrigate(request, PUMP_SECONDS)
+    finally:
+        holder.free()
+
+    assert refused.value.reason == "ledger_locked"
+    assert edge.calls == [] and edge.session.held == []
 
 
 async def test_an_edge_report_waits_on_the_edge_until_it_can_be_recorded(edge):

@@ -14,4 +14,6 @@
 - The pump can be switched off, and protection rules act, while another program holds the control
   records. Before, neither was sent. What was sent meanwhile is recorded in a spare file,
   `control_late.sqlite3`, and added to the control records afterwards.
+- Taking devices over by hand no longer leaves an idle greenhouse without its idle levels when the
+  take-over is refused or cancelled.
 - A pump run whose start cannot be recorded no longer hides the real error behind another one.

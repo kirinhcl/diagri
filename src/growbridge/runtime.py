@@ -74,7 +74,7 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
-from growbridge.runtime_locks import LockedAlerts, LockedLedger
+from growbridge.runtime_locks import LockedAlerts, LockedLedger, waits_for_ledger
 from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
@@ -475,9 +475,15 @@ class Runtime:
                 try:
                     await self.workflow.try_exit_recovery(stage_id)
                 except Exception as error:  # one stage must not keep the others waiting
+                    if waits_for_ledger(error):
+                        continue
                     log.exception("stage %s could not be checked for leaving recovery", stage_id)
                     failures.append(error)
-            await self.workflow.restore_care()
+            try:
+                await self.workflow.restore_care()
+            except Denied as error:
+                if not waits_for_ledger(error):
+                    raise
         finally:
             self._stage_alerts()
         if failures:

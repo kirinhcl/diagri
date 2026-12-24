@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 
 from e2e_support import STAGE, RecordingChannel, World, local
 
-from growbridge.archive.models import ActionState, Channel
+from growbridge.archive.models import ActionState, CareRule, Channel, TimedAction
 from growbridge.config import Settings
 from growbridge.control.ledger import FLAG_INTERLOCK
 from growbridge.ports import ActionRequest, Actor, Denied, PumpOffRequest
@@ -45,7 +45,9 @@ async def world(tmp_path):
 @pytest_asyncio.fixture
 async def runtime(world):
     instance = await world.boot(channels={"email": RecordingChannel()})
-    await world.approved_stage(instance)
+    fan = TimedAction(id="care-fan-on", channel=Channel.FAN, at="06:00", level=1)
+    care = CareRule(id="care-fan", channel=Channel.FAN, schedule=(fan,))
+    await world.approved_stage(instance, care_rules=(care,))
     await world.beat(instance)
     await world.beat(instance)
     return instance
@@ -173,7 +175,9 @@ async def test_a_lock_of_a_minute_is_one_critical_alert(world, runtime, lock):
 
     await world.beat(runtime, 59.0)
     assert [a for a in runtime.book.open() if a.kind == KIND] == []
-    for _ in range(3):
+    await world.beat(runtime, 1.0)  # 60 seconds exactly
+    assert len([a for a in runtime.book.open() if a.kind == KIND]) == 1
+    for _ in range(2):
         await world.beat(runtime, 1.0)
 
     [alert] = [a for a in runtime.book.open() if a.kind == KIND]
@@ -181,6 +185,42 @@ async def test_a_lock_of_a_minute_is_one_critical_alert(world, runtime, lock):
     release()
     await world.beat(runtime)
     assert [a for a in runtime.book.open() if a.kind == KIND] == []
+
+
+async def without_care(world, runtime) -> None:
+    """The stage has ended and the care right that is due has yet to be granted."""
+    await world.run_until_ended(runtime)
+    store = runtime.workflow.store
+    store.drop_care(STAGE, store.stage(STAGE).care_right)
+
+
+async def test_a_care_right_that_is_due_waits_for_the_lock_without_an_alert(world, runtime, lock):
+    await without_care(world, runtime)
+    release = lock()
+
+    for _ in range(3):
+        await world.beat(runtime)
+
+    assert runtime.failing == set() and runtime.workflow.stage(STAGE).care_right is None
+    assert [a for a in runtime.book.open() if a.kind == "tick_step"] == []
+    release()
+    await world.beat(runtime)
+    assert runtime.workflow.stage(STAGE).care_right is not None
+
+
+@pytest.mark.parametrize("error", [Denied("right_held", "held"), RuntimeError("broken")])
+async def test_any_other_error_still_fails_the_step(world, runtime, monkeypatch, error):
+    await without_care(world, runtime)
+
+    def fails(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(runtime.control, "grant", fails)
+
+    await world.beat(runtime)
+
+    assert runtime.failing == {"recovery"}
+    assert [a.key for a in runtime.book.open() if a.kind == "tick_step"] == ["recovery"]
 
 
 async def test_a_stop_writes_what_waits(world, runtime, lock):

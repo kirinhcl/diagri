@@ -5,9 +5,10 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from test_executor_interlock_resend import pump_offs, second
+from test_executor_interlock_resend import pump_offs
 
 from growbridge.archive.models import Channel, RuleAction
+from growbridge.control.service import PUMP_OFF_TRIES
 from growbridge.sim.fixtures import make_safety
 
 
@@ -27,6 +28,20 @@ def lock(rig):
     yield take
     for connection in held:
         connection.close()
+
+
+def switch_offs(rig) -> int:
+    """How many pump-off commands the simulated device received."""
+    return rig.written().count(("O4", 0))
+
+
+async def second(rig) -> int:
+    """A second passes with fresh telemetry, then one tick; how many pump-offs reached the device
+    in it (one that is not confirmed is sent twice)."""
+    before = switch_offs(rig)
+    await rig.pass_time(1)
+    await rig.tick()
+    return switch_offs(rig) - before
 
 
 async def light(rig) -> int:
@@ -71,10 +86,12 @@ async def test_the_stage_is_not_told_that_a_confirmed_pump_off_was_not(rig, lock
     await rig.interlock()
     rig.sim.fail_off = False
     lock()
+    before = switch_offs(rig)
     await rig.pass_time(1)
 
     report = await rig.tick()
 
+    assert switch_offs(rig) == before + 1
     assert pump_offs(rig)[-1]["confirmed"] is True and rig.control.interlocked()
     assert report.reported == () and rig.state() == "paused"
 
@@ -89,9 +106,9 @@ async def test_a_pump_seen_on_or_not_readable_is_switched_off_at_once(rig, lock)
     for _ in range(2):
         await rig.pass_time(1)
         rig.bridge.data = {**rig.bridge.data, "outlet": {}}
-        before = len(pump_offs(rig))
+        before = switch_offs(rig)
         await rig.tick()
-        assert len(pump_offs(rig)) == before + 1
+        assert switch_offs(rig) == before + 1
 
 
 async def test_a_pump_off_that_is_not_confirmed_is_sent_on_every_tick(rig, lock):
@@ -101,7 +118,7 @@ async def test_a_pump_off_that_is_not_confirmed_is_sent_on_every_tick(rig, lock)
     await rig.tick()  # the stage is told before the lock
     lock()
 
-    assert [await second(rig) for _ in range(3)] == [1, 1, 1]
+    assert [await second(rig) for _ in range(3)] == [PUMP_OFF_TRIES] * 3
 
 
 async def test_the_watchdog_switches_a_pump_off(rig, lock):

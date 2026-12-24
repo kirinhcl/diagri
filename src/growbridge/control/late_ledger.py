@@ -161,9 +161,9 @@ class LateLedger(Ledger):
         return True
 
     def require_free(self) -> None:
-        """Refuse at once while the ledger is known to be locked."""
-        if not self.catch_up():
-            raise refusals.ledger_locked()
+        """Refuse now if the ledger is locked, also when nothing has met the lock yet."""
+        with self.transaction():
+            pass
 
     @contextmanager
     def transaction(self, late: bool = False) -> Iterator[None]:

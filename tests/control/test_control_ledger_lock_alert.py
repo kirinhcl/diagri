@@ -43,14 +43,15 @@ def holder(rig):
 async def test_a_lock_is_told_after_60_seconds_and_closed_after_it(rig, runtime, holder):
     step = LockedLedger()
     assert await rig.service.pump_off() is True  # the lock is met here
-    rig.clock.advance(LOCKED_SECONDS - 1)
+    rig.clock.advance(59)
     step.step(runtime)
     assert list(runtime.book.open()) == []
 
-    rig.clock.advance(1)
-    step.step(runtime)
+    rig.clock.advance(1)  # 60 seconds exactly
     step.step(runtime)
 
+    assert len(runtime.book.open()) == 1
+    step.step(runtime)
     [alert] = runtime.book.open()
     assert (alert.kind, alert.key, alert.severity) == ("database_locked", "control", "critical")
     assert (alert.code, alert.params) == ("database_locked_control", {"database": "control"})

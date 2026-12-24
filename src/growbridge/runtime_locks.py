@@ -17,6 +17,7 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.db import is_busy
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.late_alerts import LateNotices
+from growbridge.ports import Denied
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +28,12 @@ CONTROL_MESSAGE = (
     "Another program has held the control records for over a minute. Pump-offs and protection "
     "still work; every other device action is on hold."
 )
+
+
+def waits_for_ledger(error: Exception) -> bool:
+    """A refusal for the locked control ledger: a later tick tries again, and ``LockedLedger``
+    tells of a lock that lasts, so a step need not fail for a short one."""
+    return isinstance(error, Denied) and error.reason == "ledger_locked"
 
 
 class LockedLedger:
