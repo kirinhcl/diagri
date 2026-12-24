@@ -1,0 +1,21 @@
+### Added
+
+- A critical alert says when another program has held the workflow records for a minute. It closes
+  by itself once they are free.
+
+### Changed
+
+- While another program holds a database, what a person does in the workbench is refused at once,
+  and the page says why, instead of waiting up to five seconds or failing with a server error.
+  Press again once the records are free. Switching the pump off still works for whoever is signed
+  in; signing in does not.
+
+### Fixed
+
+- A workflow database held by another program no longer stops protection and the pump's switch-off
+  for about five seconds at a time.
+- An unexpected watering, and a pump-off the edge device sent by itself, are no longer missing from
+  the stage's records when they happen during such a lock. They are stored afterwards, once, with
+  the time they happened.
+- A stage still pauses when an alert rule asks for it, or a channel stops taking writes, during such
+  a lock: it pauses as soon as the lock is over.

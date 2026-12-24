@@ -7,11 +7,12 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 """
 
 import logging
+import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Any, Literal, NamedTuple  # noqa: F401  # Literal: kept importable from here
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, is_busy
 from growbridge.archive.ids import new_id  # noqa: F401  # kept importable; users moved out
 from growbridge.archive.models import (
     Approval,
@@ -57,6 +58,7 @@ from growbridge.workflow.auto_resume import (
 )
 from growbridge.workflow.design_checks import DesignCheckRecorder, DesignCheckStore
 from growbridge.workflow.idle import IdleCare
+from growbridge.workflow.late_interventions import Late, LateRecords, said_once
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import StageRecovery
 from growbridge.workflow.service_approval import ApprovalSteps
@@ -145,12 +147,18 @@ log = logging.getLogger(__name__)
 
 
 class WorkflowService(
-    StageRecovery, DesignCheckRecorder, DesignSteps, ApprovalSteps, StartSteps, RoundSteps
+    StageRecovery,
+    LateRecords,
+    DesignCheckRecorder,
+    DesignSteps,
+    ApprovalSteps,
+    StartSteps,
+    RoundSteps,
 ):
-    """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``; the
-    design, approval, start and round steps are in ``workflow/service_design.py``,
-    ``workflow/service_approval.py``, ``workflow/service_start.py`` and
-    ``workflow/service_rounds.py``."""
+    """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``, what a
+    locked database keeps waiting in ``workflow/late_interventions.py``; the design, approval,
+    start and round steps are in ``workflow/service_design.py``, ``workflow/service_approval.py``,
+    ``workflow/service_start.py`` and ``workflow/service_rounds.py``."""
 
     def __init__(
         self,
@@ -203,6 +211,7 @@ class WorkflowService(
         self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built
         self.hand_control: Any = None  # HandControl (multi-user), set at assembly when built
         self._unsent: list[dict] = []  # saved in a transaction, not yet handed on
+        self.late = Late()  # what waits for a program that holds the database
 
     # --- stage control -------------------------------------------------------------------------
 
@@ -433,6 +442,7 @@ class WorkflowService(
         # read first: if the device cannot be read the stage keeps its manual right
         diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
         self._require_unchanged(stage)  # stopped meanwhile: handing over would end irrigation
+        self._require_writable()
         await self.control.handover(stage.manual_right, "handback")
         detail = {"differences": [diff.model_dump(mode="json") for diff in diffs]}
         record = self._intervention(stage, "accepted", actor, detail)
@@ -461,16 +471,6 @@ class WorkflowService(
             self._unsent.append({**dict(zip(names, args, strict=True)), "detail": detail})
 
         return record
-
-    def record_intervention(self, stage_id: str, kind: str, detail: dict[str, Any]) -> None:
-        """A system intervention (no operator), e.g. the pump watchdog's; handed on after commit."""
-        with self.db.transaction():
-            stage = self.store.stage(stage_id)
-            args = (stage.experiment_id, stage_id, self.clock.now(), kind, None)
-            self.store.add_intervention(*args, detail)
-            names = ("experiment_id", "stage_id", "at", "kind", "operator")
-            self._unsent.append({**dict(zip(names, args, strict=True)), "detail": detail})
-        self._hand_on_interventions()
 
     def _hand_on_interventions(self) -> None:
         """After the commit: a failing receiver is logged and never undoes the transition."""
@@ -559,6 +559,16 @@ class WorkflowService(
         return None if self.idle_care is None else self.idle_care.right
 
     async def report(self, event: StageEvent) -> None:
+        """Raises while another program holds the database, and the reporter says it again; an
+        event nobody would repeat is kept instead (``late_interventions.py``)."""
+        try:
+            await self._take(event)
+        except sqlite3.OperationalError as error:
+            if not (is_busy(error) and said_once(event)):
+                raise
+            self._keep_event(event)
+
+    async def _take(self, event: StageEvent) -> None:
         stage = self.store.find_stage(event.stage_id)
         if stage is None or self.store.event_seen(event.event_id):
             return
@@ -666,6 +676,7 @@ class WorkflowService(
     ) -> StageRow:
         for number in plan.handover:
             self._require_unchanged(stage)  # a late hand-over would end the device's irrigation
+            self._require_writable()  # what follows could not be saved: the right stays
             await self.control.handover(number, plan.reason or plan.event)
         numbers: dict[str, int] = {}
         try:
@@ -677,6 +688,12 @@ class WorkflowService(
             raise
         self._hand_on_interventions()
         return updated
+
+    def _right_to_hand_back(self, round_id: str, handed: set[int]) -> tuple[StageRow, int] | None:
+        """Each hand-over of an abort asks for the next right here: none is handed back while the
+        abort could not be saved."""
+        self._require_writable()
+        return super()._right_to_hand_back(round_id, handed)
 
     def _require_unchanged(self, stage: StageRow) -> StageRow:
         """The stage as stored, refused when it changed since ``stage`` was read."""
@@ -691,6 +708,7 @@ class WorkflowService(
         """No awaits from here to the end: the revision check and the save are one step."""
         fresh = self._require_unchanged(stage)
         sheet = plan.sheet or self._sheet(fresh)
+        self._require_writable()  # before a right is granted that could not be saved
         for grant in plan.grants:
             self._grant(fresh, sheet, grant, numbers)
         now = self.clock.now()

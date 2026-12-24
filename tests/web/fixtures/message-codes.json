@@ -140,6 +140,12 @@
       ],
       "action": true
     },
+    "database_locked_workflow": {
+      "params": [
+        "database"
+      ],
+      "action": true
+    },
     "database_locked_agents": {
       "params": [
         "database"
@@ -2512,6 +2518,11 @@
     "unavailable": {
       "params": [],
       "action": false,
+      "of": "unavailable"
+    },
+    "database_locked": {
+      "params": [],
+      "action": true,
       "of": "unavailable"
     },
     "snapshot_fails_verification": {

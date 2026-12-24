@@ -12,8 +12,11 @@ the ledger once it is free and tells of a lock that lasts. With a full disk or a
 control ledger works the same way; the alert database has no such help yet.
 
 The AI roles' records do not wait either: a model run does not start during a lock, and one that
-was paid for already stores its work after it (``when_free``). ``LockedRecords`` tells of a lock
-that lasts.
+was paid for already stores its work after it (``when_free``).
+
+The workflow records do not wait either: a stage change or a person's operation is refused before
+it touches a write right, and what nobody would repeat stays in memory
+(``workflow/late_interventions.py``). ``LockedRecords`` tells of a lock that lasts on either.
 """
 
 import logging
@@ -28,7 +31,8 @@ from growbridge.ports import Denied
 log = logging.getLogger(__name__)
 
 LOCKED_KIND = "database_locked"
-CONTROL, AGENTS = "control", "agents"  # the alert's key and param: the database's name
+# the alert's key and param: the database's name
+CONTROL, AGENTS, WORKFLOW = "control", "agents", "workflow"
 LOCKED_SECONDS = 60.0  # how long a lock lasts before it is told
 CONTROL_MESSAGE = (
     "Another program has held the control records for over a minute. Pump-offs and protection "
@@ -37,6 +41,10 @@ CONTROL_MESSAGE = (
 AGENTS_MESSAGE = (
     "Another program has held the AI roles' records for over a minute. Device control still works; "
     "the AI roles' work is paused and continues by itself afterwards."
+)
+WORKFLOW_MESSAGE = (
+    "Another program has held the workflow records for over a minute. Protection still works; "
+    "stage changes and operator actions cannot be saved."
 )
 UNWRITABLE_KIND = "ledger_unwritable"
 UNWRITABLE_MESSAGE = (
@@ -112,20 +120,31 @@ class LockedLedger:
 
 
 class LockedRecords:
-    """Tells of a lock on the AI roles' records that lasts. A warning: device control needs none of
-    them, and the work that waits (``when_free``) goes on by itself."""
+    """Tells of a lock that lasts on the AI roles' records or on the workflow records.
 
-    def __init__(self) -> None:
-        code = "database_locked_agents"
-        self._told = _Told(LOCKED_KIND, code, AGENTS_MESSAGE, "warning", AGENTS)
+    The AI roles': a warning, since device control needs none of them and the work that waits
+    (``when_free``) goes on by itself; counted from the first write that met the lock. The workflow
+    records: critical, since a stage cannot pause or end meanwhile. A quiet stage writes nothing
+    there, so every step looks for a lock itself: a person hears of it before they need to act."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._told = (
+            _Told(LOCKED_KIND, "database_locked_workflow", WORKFLOW_MESSAGE, key=WORKFLOW)
+            if name == WORKFLOW
+            else _Told(LOCKED_KIND, "database_locked_agents", AGENTS_MESSAGE, "warning", AGENTS)
+        )
 
     def step(self, runtime: Any) -> None:
-        db = runtime.agents_db
+        looks = self.name == WORKFLOW
+        db = runtime.workflow.db if looks else runtime.agents_db
         # with no work waiting, nothing but this look would find out that the lock is over
-        if db.locked_since is None or is_free(db):
+        if (db.locked_since is None and not looks) or is_free(db):
             self._told.show(runtime, None)
-        elif runtime.clock.monotonic() - db.locked_since >= LOCKED_SECONDS:
-            self._told.show(runtime, {"database": AGENTS})
+            return
+        since = db.locked_since
+        if since is not None and runtime.clock.monotonic() - since >= LOCKED_SECONDS:
+            self._told.show(runtime, {"database": self.name})
 
 
 class LockedAlerts:
@@ -139,24 +158,25 @@ class LockedAlerts:
         """Store the alerts and notifications that wait, all or none, and find out whether the
         lock is over. A lock leaves them waiting; any other error too, but it is raised."""
         db = self.book.db
-        if not (self.book.late or self.notices.waiting or db.locked_since is not None):
+        with db.lock:  # an alert raised from a thread waits: it is not cleared unstored
+            if not (self.book.late or self.notices.waiting or db.locked_since is not None):
+                self._failing_since = None
+                return
+            try:
+                with db.transaction(wait=False):
+                    self.book.write_late()
+                    self.notices.write_waiting()
+            except Exception as error:
+                if self._failing_since is None:
+                    self._failing_since = self.clock.monotonic()
+                if not is_busy(error):
+                    raise
+                return
+            if self.book.late:
+                log.info("%d alerts kept in memory are stored now", len(self.book.late))
+            self.book.late.clear()
+            self.notices.waiting.clear()
             self._failing_since = None
-            return
-        try:
-            with db.transaction(wait=False):
-                self.book.write_late()
-                self.notices.write_waiting()
-        except Exception as error:
-            if self._failing_since is None:
-                self._failing_since = self.clock.monotonic()
-            if not is_busy(error):
-                raise
-            return
-        if self.book.late:
-            log.info("%d alerts kept in memory are stored now", len(self.book.late))
-        self.book.late.clear()
-        self.notices.waiting.clear()
-        self._failing_since = None
 
     def age(self) -> float:
         """For how many seconds alerts could not be stored; 0 when they can."""
@@ -174,5 +194,5 @@ class LockedAlerts:
         if self.book.late:
             names = ", ".join(f"{alert.kind} {alert.key}" for alert in self.book.late.values())
             log.error("%d alerts were not stored and are lost: %s", len(self.book.late), names)
-        elif self.notices.waiting:
+        if self.notices.waiting:
             log.error("%d notifications were not queued and are lost", len(self.notices.waiting))
