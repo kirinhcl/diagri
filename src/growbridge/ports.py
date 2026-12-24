@@ -516,6 +516,11 @@ class ControlPort(Protocol):
 
     def interlocked(self) -> bool: ...
 
+    def ledger_locked(self) -> bool:
+        """Another program holds the control ledger now. A pump-off and a protection write still
+        go out; every other write is refused, and the interlock cannot be cleared."""
+        ...
+
     async def onsite_check(self, operator: str, note: str) -> None:
         """An operator checked the device on site: settle unknown actions and the interlock."""
         ...

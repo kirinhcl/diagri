@@ -2,11 +2,12 @@
 
 ``build_runtime`` creates one SQLite file per owner under ``settings.data_dir`` and wires the
 services together through their public surfaces. ``Runtime.tick`` is the once-a-second loop:
-archive ingestion, executor, recovery follow-ups, observer, task deadlines, backups and the
-run-health check, in order. Notification delivery, compute recovery and the external heartbeat
-wait on services outside this host and the daily report on a long read, so the tick only starts
-them as background jobs (``runtime_background``). Every step runs on its own: a failing step
-raises an alert and the later steps still run. ``tick`` never calls a model.
+archive ingestion, what a locked control ledger left waiting, executor, recovery follow-ups,
+observer, task deadlines, backups and the run-health check, in order. Notification delivery,
+compute recovery and the external heartbeat wait on services outside this host and the daily report
+on a long read, so the tick only starts them as background jobs (``runtime_background``). Every
+step runs on its own: a failing step raises an alert and the later steps still run. ``tick`` never
+calls a model.
 """
 
 import asyncio
@@ -73,7 +74,7 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
-from growbridge.runtime_locks import LockedAlerts
+from growbridge.runtime_locks import LockedAlerts, LockedLedger
 from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
@@ -236,6 +237,7 @@ class Runtime:
     last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
+    locked_ledger: LockedLedger = field(default_factory=LockedLedger)
     action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
@@ -295,6 +297,8 @@ class Runtime:
         for db in self.databases:
             if db is self.book.db:
                 self.locked_alerts.close()
+            elif db is self.control.db:
+                self.control.ledger.close()  # nothing is sent any more
             db.close()
 
     def workbench(
@@ -372,6 +376,7 @@ class Runtime:
         (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", lambda: self.ingest.step(self)),
+            ("ledger", lambda: self.locked_ledger.step(self)),
             ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),

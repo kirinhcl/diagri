@@ -296,6 +296,7 @@ export default {
   "tickStep.executor": "executor",
   "tickStep.recovery": "recovery check",
   "tickStep.auto": "automatic resume and irrigation",
+  "tickStep.ledger": "completing the control records",
   "tickStep.device_tests": "device tests",
   "tickStep.observer": "observer",
   "tickStep.outbox": "notification delivery",

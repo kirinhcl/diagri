@@ -296,6 +296,7 @@ export default {
   "tickStep.executor": "执行器",
   "tickStep.recovery": "恢复检查",
   "tickStep.auto": "自动恢复和自动浇水",
+  "tickStep.ledger": "补写控制记录",
   "tickStep.device_tests": "设备测试",
   "tickStep.observer": "观察器",
   "tickStep.outbox": "通知发送",
