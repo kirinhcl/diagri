@@ -23,7 +23,7 @@ Into the new directory `--out`:
 | `sensor_readings.csv`, `sensor_readings_untrusted.csv` | sensor key in a sample |
 | `device_states.csv`, `device_states_untrusted.csv` | actuator state key in a sample |
 | `measurements.csv` | manual measurement (the latest version of each) |
-| `actions.csv` | actuation request |
+| `actions.csv` | action (`request_id` and `created_at` together) |
 | `interventions.csv` | intervention |
 | `withheld.csv` | held-out batch and outcome variable |
 | `croissant.json` | the description of all of the above |
@@ -132,9 +132,13 @@ A measurement is refused (the whole export is refused) when its name is not in t
 
 ### `actions.csv` and `interventions.csv`
 
-`actions.csv`: `request_id`, `channel`, `outlet` (the power outlet a switch request turned on or off, its `planned_level` 1 for on and 0 for off; empty for every other request), `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes`, `operator` and `stage_id` (the stage the request was made for; empty when none). The `trigger` is cleaned: see [Free text](#free-text-and-names).
+`actions.csv`: `request_id`, `channel`, `outlet` (the power outlet a switch request turned on or off, its `planned_level` 1 for on and 0 for off; empty for every other request), `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes` (the `request_id` of the action this one replaced), `operator`, `stage_id` (the stage the request was made for; empty when none) and `supersedes_created_at`. The `trigger` is cleaned: see [Free text](#free-text-and-names).
 
-The archive and the snapshot's `actions.jsonl` keep one record for every state change of a request; `actions.csv` has one row per request, taken whole from the record archived last, whatever the clock said. A field that record leaves empty is empty in the row, even when an earlier record had a value. `state` is therefore the last state the request had reached when the snapshot was frozen: normally the final one, but `pending` or `maybe_sent` for a request that was still open at that moment.
+The archive and the snapshot's `actions.jsonl` keep one record for every state change of an action; `actions.csv` has one row per action, taken whole from its record archived last, whatever the clock said. A field that record leaves empty is empty in the row, even when an earlier record had a value. `state` is therefore the last state the action had reached when the snapshot was frozen: normally the final one, but `pending` or `maybe_sent` for one that was still open at that moment.
+
+**What names an action.** `request_id` and `created_at` together. No later state changes `created_at`. After a restore from an older backup the control service can take a `request_id` a second time, for another action; the table then has two rows with that id, and each keeps its own outcome and `ran_seconds`. So never look a row up, or remove duplicates, by `request_id` alone.
+
+`supersedes_created_at` is the `created_at` of the action named in `supersedes`, so the two columns together lead to its row. The record of an action holds only the `request_id` of the one it replaced. The time is therefore filled in only when exactly one action in the dataset used that id and was created no later than this one. Otherwise it stays empty and `supersedes` alone does not say which action was meant.
 
 `interventions.csv`: `id`, `time`, `stage_id`, `kind`, `detail` (what the system recorded, as JSON with sorted keys) and `operator`.
 
@@ -171,7 +175,7 @@ The metadata follows Croissant 1.1 and conforms to `http://mlcommons.org/croissa
 - **Files.** One `FileObject` per CSV, with its SHA-256, and one `RecordSet` per table with a `Field` per column, its type and its description.
 - **References.** `variable_id` columns carry a Croissant `references` to `variables.csv`, and `stage_id` columns one to `stages.csv`; each is the key of that table. `treatment_id` and `unit` name their source in the field description instead: `treatments.csv` has one row per treatment and factor, and `units.csv` is keyed by `round` and `unit` together, so a join on either would multiply records.
 - **Provenance.** `prov:wasDerivedFrom` names the snapshot and the SHA-256 of its manifest; `prov:wasGeneratedBy` names `growbridge`, its version and the command.
-- **Version of the tables.** `table_schema_version` in `additionalProperty` rises by one whenever a table or column is added, removed, renamed or given another type. It started at 2, with `stages.csv` and the `stage_id` of `actions.csv`; an export without it is older. A data folder of a result package has no `croissant.json` when the protocol does not describe its crop; there `stages.csv` tells: a folder without it is older. The dataset's `version` is another thing: the version of the snapshot.
+- **Version of the tables.** `table_schema_version` in `additionalProperty` rises by one whenever a table or column is added, removed, renamed or given another type. It started at 2, with `stages.csv` and the `stage_id` of `actions.csv`; an export without it is older. Version 3 added `supersedes_created_at` to `actions.csv` and gave that table a row per action; before, only the last action that used a `request_id` had one. To get the missing rows, export the snapshot again. A data folder of a result package has no `croissant.json` when the protocol does not describe its crop; there the files tell: without `stages.csv` it is older than version 2, without the column `supersedes_created_at` older than version 3. The dataset's `version` is another thing: the version of the snapshot.
 - **Counts.** `additionalProperty` holds the counts below, the `cultivar`, `facility_type`, the snapshot's coverage and gaps, `snapshot_catalog_version`, `current_catalog_version`, `current_catalog_digest` (the digest of the catalog the export resolved against, which includes the confirmed local entries), `local_variable_ids` (a JSON list of the `variables.csv` rows with `local=true`, `[]` when there are none), and `corrected_after_freeze_ids`.
 
 | Count | Meaning |
@@ -183,8 +187,8 @@ The metadata follows Croissant 1.1 and conforms to `http://mlcommons.org/croissa
 | `withheld_at_export` | Measurements left out now by the holdout registry. |
 | `superseded_records` | Measurements replaced by a correction in the snapshot. |
 | `corrected_after_freeze` | Snapshot measurements corrected after the freeze; the export has the value as frozen. |
-| `notes_dropped` | Requests whose trigger had an operator note cut off. |
-| `other_triggers` | Requests whose trigger is exported as `other`. |
+| `notes_dropped` | Actions whose trigger had an operator note cut off. |
+| `other_triggers` | Actions whose trigger is exported as `other`. |
 | `unplaced_measurements` | Measurements whose position matched no unit. |
 
 ## Crop species

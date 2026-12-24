@@ -23,7 +23,7 @@
 | `sensor_readings.csv`、`sensor_readings_untrusted.csv` | 一个样本里的一个传感器键 |
 | `device_states.csv`、`device_states_untrusted.csv` | 一个样本里的一个执行器状态键 |
 | `measurements.csv` | 一次人工测量（每条取最新版本） |
-| `actions.csv` | 一次执行请求 |
+| `actions.csv` | 一个动作（由 `request_id` 和 `created_at` 一起确定） |
 | `interventions.csv` | 一次干预 |
 | `withheld.csv` | 一个被留出的批次和结局变量 |
 | `croissant.json` | 以上所有文件的描述 |
@@ -132,9 +132,13 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 ### `actions.csv` 和 `interventions.csv`
 
-`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes`、`operator` 和 `stage_id`（请求是为哪个阶段发出的；没有时为空）。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
+`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes`（这个动作取代的那个动作的 `request_id`）、`operator`、`stage_id`（请求是为哪个阶段发出的；没有时为空）和 `supersedes_created_at`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
 
-档案和快照里的 `actions.jsonl` 为请求的每次状态变化各存一条记录；`actions.csv` 每个请求只有一行，整行取自最后存入档案的那条记录，不看时钟上的时间。那条记录里为空的字段，在这一行里也为空，即使更早的记录有值。所以 `state` 是快照冻结时请求已经到达的最后状态：通常就是最终状态，但冻结时还没有结束的请求会是 `pending` 或 `maybe_sent`。
+档案和快照里的 `actions.jsonl` 为动作的每次状态变化各存一条记录；`actions.csv` 每个动作只有一行，整行取自它最后存入档案的那条记录，不看时钟上的时间。那条记录里为空的字段，在这一行里也为空，即使更早的记录有值。所以 `state` 是快照冻结时动作已经到达的最后状态：通常就是最终状态，但冻结时还没有结束的动作会是 `pending` 或 `maybe_sent`。
+
+**一个动作由什么确定。** 由 `request_id` 和 `created_at` 一起确定。之后的状态变化从不改 `created_at`。从较旧的备份恢复之后，控制服务可能把同一个 `request_id` 再用于另一个动作；这时表里有两行用这个 ID，各自保留自己的结局和 `ran_seconds`。所以不要只按 `request_id` 查找一行或去除重复。
+
+`supersedes_created_at` 是 `supersedes` 所指动作的 `created_at`，两列合起来就能找到那一行。动作的记录里只存了被取代动作的 `request_id`，所以只有当数据集里恰好一个动作用过这个 ID、而且它的创建时间不晚于本动作时，才填这个时间。否则留空，单凭 `supersedes` 说不出指的是哪个动作。
 
 `interventions.csv`：`id`、`time`、`stage_id`、`kind`、`detail`（系统记录的内容，JSON，键有序）和 `operator`。
 
@@ -171,7 +175,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 - **文件。** 每个 CSV 一个 `FileObject`，带它的 SHA-256；每张表一个 `RecordSet`，每列一个 `Field`，带类型和描述。
 - **引用。** `variable_id` 列带指向 `variables.csv` 的 Croissant `references`，`stage_id` 列带指向 `stages.csv` 的；它们各是那张表的键。`treatment_id` 和 `unit` 改在字段描述里写明来源：`treatments.csv` 每个处理每个因子一行，`units.csv` 的键是 `round` 和 `unit` 合起来，按其中任何一个连接都会让记录成倍增加。
 - **溯源。** `prov:wasDerivedFrom` 指向快照和它清单的 SHA-256；`prov:wasGeneratedBy` 写明 `growbridge`、它的版本和命令名。
-- **表的版本。** `additionalProperty` 里的 `table_schema_version`：每当增加、删除、改名某张表或某一列，或改变列的类型，就加一。它从 2 开始，对应加入 `stages.csv` 和 `actions.csv` 的 `stage_id`；没有这一项的导出更早。协议没有写明作物时，结果包的数据文件夹里没有 `croissant.json`，这时看 `stages.csv`：没有它的文件夹更早。数据集的 `version` 是另一回事，它是快照的版本。
+- **表的版本。** `additionalProperty` 里的 `table_schema_version`：每当增加、删除、改名某张表或某一列，或改变列的类型，就加一。它从 2 开始，对应加入 `stages.csv` 和 `actions.csv` 的 `stage_id`；没有这一项的导出更早。版本 3 给 `actions.csv` 加了 `supersedes_created_at`，并让每个动作各占一行；以前同一个 `request_id` 只有最后用它的那个动作有一行。重新导出快照就能得到缺的行。协议没有写明作物时，结果包的数据文件夹里没有 `croissant.json`，这时看文件本身：没有 `stages.csv` 的早于版本 2，没有 `supersedes_created_at` 这一列的早于版本 3。数据集的 `version` 是另一回事，它是快照的版本。
 - **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`、`current_catalog_digest`（导出所用目录的摘要，包含已确认的本地条目）、`local_variable_ids`（`variables.csv` 里 `local=true` 的行的 JSON 列表，没有时为 `[]`），以及 `corrected_after_freeze_ids`。
 
 | 计数 | 含义 |
@@ -183,8 +187,8 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 | `withheld_at_export` | 现在被留出登记去掉的测量。 |
 | `superseded_records` | 在快照中被更正取代的测量。 |
 | `corrected_after_freeze` | 冻结之后又被更正的快照测量；导出里是冻结时的值。 |
-| `notes_dropped` | trigger 里被去掉操作员备注的请求数。 |
-| `other_triggers` | trigger 导出为 `other` 的请求数。 |
+| `notes_dropped` | trigger 里被去掉操作员备注的动作数。 |
+| `other_triggers` | trigger 导出为 `other` 的动作数。 |
 | `unplaced_measurements` | 位置对不上任何单位的测量。 |
 
 ## 作物物种

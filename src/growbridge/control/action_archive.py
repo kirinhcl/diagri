@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import ActionRecord, ActionState
 from growbridge.control.ledger import Ledger
-from growbridge.ports import RecordSink
+from growbridge.ports import ActionKey, RecordSink
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +38,19 @@ LATE_EVENT = "actions_archived_late"
 
 
 @dataclass(frozen=True)
+class Waiting:
+    """A request whose present record has to be compared with the archive, and written."""
+
+    experiment_id: str | None
+    created_at: float | None  # None when the ledger's row cannot be read
+
+
+@dataclass(frozen=True)
 class Refusal:
     """A record the archive does not take."""
 
     experiment_id: str | None
+    created_at: float | None
     error: str
 
 
@@ -57,7 +66,8 @@ class ActionArchive:
         self.sink = sink
         self.clock = clock
         self.timer = timer
-        self.waiting: dict[str, str | None] = {}  # request id to experiment id, oldest first
+        # both by request id, which the ledger holds once
+        self.waiting: dict[str, Waiting] = {}  # oldest first
         self.refused: dict[str, Refusal] = {}  # tried again with its next state or a new process
         self.missed: set[str] = set()  # copies that failed and that no alert has told of yet
         self.stuck = False  # the archive took nothing the last time it was tried
@@ -74,7 +84,7 @@ class ActionArchive:
             return
         for record in records:
             if self.waiting:
-                self.waiting[record.request_id] = record.experiment_id
+                self.waiting[record.request_id] = _waiting(record)
                 if self.stuck:
                     self.missed.add(record.request_id)
                 continue
@@ -83,7 +93,7 @@ class ActionArchive:
                     self.sink.append_action(record)
             except Exception as error:
                 self._failed(error)
-                self.waiting[record.request_id] = record.experiment_id
+                self.waiting[record.request_id] = _waiting(record)
                 self.missed.add(record.request_id)
             else:
                 self.refused.pop(record.request_id, None)
@@ -121,22 +131,25 @@ class ActionArchive:
         while self.step():
             await asyncio.sleep(0)
 
-    def unarchived(self, experiment_id: str) -> tuple[str, ...]:
-        """The experiment's requests whose present record is known to be missing, sorted."""
-        waiting = {key for key, owner in self.waiting.items() if owner == experiment_id}
-        refused = {k for k, item in self.refused.items() if item.experiment_id == experiment_id}
-        return tuple(sorted(waiting | refused))
+    def unarchived(self, experiment_id: str) -> tuple[ActionKey, ...]:
+        """The experiment's actions whose present record is known to be missing, by request id."""
+        missing = {
+            request_id: ActionKey(request_id, item.created_at)
+            for request_id, item in (*self.refused.items(), *self.waiting.items())
+            if item.experiment_id == experiment_id
+        }
+        return tuple(missing[request_id] for request_id in sorted(missing))
 
     # --- one record ---------------------------------------------------------------------------
 
     def _write(self, request_id: str, late: list[str]) -> bool:
         """Write the ledger's present record unless the archive has it. False when the archive
         takes nothing now; a record it refuses is set aside, so the others pass."""
-        experiment_id = self.waiting[request_id]
+        item = self.waiting[request_id]
         try:
             found = self.ledger.action(request_id)
         except ValueError as error:  # a ledger row that cannot be read as a record
-            self._refuse(request_id, experiment_id, error)
+            self._refuse(request_id, item, error)
             return True
         try:
             if found is not None and self._is_missing(found[0]):
@@ -146,7 +159,7 @@ class ActionArchive:
             if _unavailable(error):
                 self._failed(error)
                 return False
-            self._refuse(request_id, experiment_id, error)
+            self._refuse(request_id, item, error)
             return True
         self.refused.pop(request_id, None)
         self._done(request_id)
@@ -160,12 +173,12 @@ class ActionArchive:
             try:
                 record = ActionRecord.model_validate_json(body)
                 if self._is_missing(record):
-                    self.waiting[request_id] = record.experiment_id
+                    self.waiting[request_id] = _waiting(record)
             except Exception as error:
                 if _unavailable(error):
                     self._failed(error)
                     return False
-                self._refuse(request_id, _experiment_of(body), error)
+                self._refuse(request_id, _unreadable(body), error)
             self._rowid = rowid
             if self.timer() >= deadline:
                 return True
@@ -179,9 +192,9 @@ class ActionArchive:
         unknown result was settled: how the device is found later does not say what happened, and
         the settlement archived first is the nearest to it. No void follows a command that may
         have gone out. A restored ledger can take a request id again: another ``created_at``,
-        which no later state changes, is another action, and nothing archived covers it."""
-        archived = self.sink.last_action(record.request_id)
-        if archived is None or archived.created_at != record.created_at:
+        which no later state changes, is another action. Each is compared with its own rows."""
+        archived = self.sink.last_action(record.request_id, record.created_at)
+        if archived is None:
             return True
         if record.state is ActionState.VOID:
             return _progress(archived) < SENT
@@ -189,10 +202,10 @@ class ActionArchive:
             return _progress(archived) < _progress(record)
         return archived != record and _progress(archived) <= _progress(record)
 
-    def _refuse(self, request_id: str, experiment_id: str | None, error: Exception) -> None:
+    def _refuse(self, request_id: str, item: Waiting, error: Exception) -> None:
         if request_id not in self.refused:
             log.error("the archive lacks the record of action %s", request_id, exc_info=error)
-        self.refused[request_id] = Refusal(experiment_id, _text(error))
+        self.refused[request_id] = Refusal(item.experiment_id, item.created_at, _text(error))
         self._done(request_id)
 
     def _done(self, request_id: str) -> None:
@@ -236,13 +249,18 @@ def _written_afterwards(record: ActionRecord) -> bool:
     return record.settled_at is not None or record.error_code in CLOSED_UNFINISHED
 
 
-def _experiment_of(body: str) -> str | None:
-    """The experiment named in a ledger row that is no valid record, when it still can be read."""
+def _waiting(record: ActionRecord) -> Waiting:
+    return Waiting(record.experiment_id, record.created_at)
+
+
+def _unreadable(body: str) -> Waiting:
+    """The same for a ledger row that is no valid record: its experiment, when that still can be
+    read. Its time is not taken from such a row."""
     try:
         found = json.loads(body).get("experiment_id")
     except (ValueError, AttributeError):
-        return None
-    return found if isinstance(found, str) else None
+        found = None
+    return Waiting(found if isinstance(found, str) else None, None)
 
 
 def _text(error: Exception) -> str:

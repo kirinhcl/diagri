@@ -276,15 +276,39 @@ def test_every_action_state_change_appends_a_row(archive):
 
 
 def test_the_last_action_is_the_row_stored_last(archive):
-    assert archive.last_action("r1") is None
+    at = action().created_at
+    assert archive.last_action("r1", at) is None
     archive.append_action(action(ActionState.PENDING))
     archive.append_action(action(ActionState.CONFIRMED))
     archive.append_action(action(request_id="r2"))
 
-    assert archive.last_action("r1") == action(ActionState.CONFIRMED)
+    assert archive.last_action("r1", at) == action(ActionState.CONFIRMED)
 
     archive.db.execute("UPDATE actions SET body = '{}' WHERE seq = 2")
-    assert archive.last_action("r1") is None  # one that cannot be read counts as missing
+    assert archive.last_action("r1", at) is None  # one that cannot be read counts as missing
+
+
+def test_two_actions_with_one_request_id_have_a_last_row_each(archive):
+    first = action(created_at=START + 0.1 + 0.2)  # a time that is not a round number
+    second = action(ActionState.VOID, created_at=START + 60)
+    archive.append_action(first)
+    archive.append_action(second)
+
+    assert archive.last_action("r1", first.created_at) == first
+    assert archive.last_action("r1", second.created_at) == second
+    assert archive.last_action("r1", START + 30) is None
+    assert archive.last_action("r1") == second
+
+
+def test_the_last_action_is_found_through_the_index(archive, monkeypatch):
+    asked = []
+    real = archive.db.one
+    monkeypatch.setattr(archive.db, "one", lambda *call: asked.append(call) or real(*call))
+    archive.last_action("r1", START)
+
+    ((sql, values),) = asked
+    (step,) = archive.db.query(f"EXPLAIN QUERY PLAN {sql}", values)
+    assert step["detail"].startswith("SEARCH actions USING INDEX actions_by_request")
 
 
 def test_an_action_record_does_not_wait_for_a_locked_archive(archive):
@@ -328,7 +352,7 @@ def test_an_archive_from_before_the_action_index_gets_it(archive, clock):
         "EXPLAIN QUERY PLAN SELECT body FROM actions WHERE request_id = 'r1' ORDER BY seq DESC"
     )
     assert "actions_by_request" in plan[0]["detail"]
-    assert again.last_action("r1") == action()
+    assert again.last_action("r1", START) == action()
 
 
 def test_correction_is_a_new_record_and_original_is_unchanged(archive):

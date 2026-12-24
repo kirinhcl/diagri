@@ -10,9 +10,9 @@ from growbridge.archive.db import Database
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.archive.store import Archive
 from growbridge.control import action_archive
-from growbridge.control.action_archive import ActionArchive
+from growbridge.control.action_archive import ActionArchive, Waiting
 from growbridge.control.service import ControlService
-from growbridge.ports import PumpOffRequest
+from growbridge.ports import ActionKey, PumpOffRequest
 from growbridge.sim.fixtures import make_safety
 
 QUICK_SECONDS = 2.0  # not having waited for the lock, which takes 5 s; it is milliseconds
@@ -40,12 +40,16 @@ class Sink:
             raise sqlite3.IntegrityError("constraint failed")
         self.actions.append(record)
 
-    def last_action(self, request_id):
-        found = [record for record in self.actions if record.request_id == request_id]
+    def last_action(self, request_id, created_at):
+        key = (request_id, created_at)
+        found = [record for record in self.actions if (record.request_id, record.created_at) == key]
         return found[-1] if found else None
 
     def append_sample(self, record):
         raise AssertionError("no samples here")
+
+    def last(self, request_id):
+        return [record for record in self.actions if record.request_id == request_id][-1]
 
     def states(self, request_id):
         return [r.state.value for r in self.actions if r.request_id == request_id]
@@ -79,6 +83,11 @@ def record(request_id, state=ActionState.CONFIRMED, **fields) -> ActionRecord:
         experiment_id="experiment-1",
     )
     return ActionRecord(**{**base, **fields})
+
+
+def keys(*request_ids) -> tuple[ActionKey, ...]:
+    """How ``unarchived`` names the actions that ``record`` makes."""
+    return tuple(ActionKey(request_id, 1000.0) for request_id in request_ids)
 
 
 def store(rig, *records) -> None:
@@ -133,7 +142,7 @@ async def test_a_missed_confirmation_is_written_once(rig, sink):
         rig.service.action_archive.step()
 
     assert sink.states("a") == ["pending", "maybe_sent", "confirmed"]
-    assert sink.last_action("a") == rig.service.receipt("a")
+    assert sink.last("a") == rig.service.receipt("a")
     events = rig.service.ledger.events("actions_archived_late")
     assert events == [{"request_ids": ["a"]}]
 
@@ -154,7 +163,7 @@ def test_a_request_the_archive_already_has_adds_no_row(rig, sink):
     store(rig, record("a"))
     sink.actions.append(record("a"))
     copy = keeper(rig, sink)
-    copy.waiting["a"] = "experiment-1"
+    copy.waiting["a"] = Waiting("experiment-1", 1000.0)
 
     copy.step()
 
@@ -220,14 +229,14 @@ async def test_a_refused_record_lets_the_others_pass_and_is_tried_with_its_next_
 
     assert sink.states("good") == ["confirmed"] and not copy.waiting
     assert list(copy.refused) == ["bad"] and "constraint failed" in copy.refused["bad"].error
-    assert copy.unarchived("experiment-1") == ("bad",)
+    assert copy.unarchived("experiment-1") == keys("bad")
     assert copy.unarchived("experiment-2") == ()
     assert len([t for t in sink.tried if t[0] == "bad"]) == 2  # the copy and one retry
     sink.refuse = set()
     settled = record("bad", settled_at=2000.0)
     rig.service.ledger.update_action(settled)
     copy.publish([settled])
-    assert not copy.refused and sink.last_action("bad") == settled
+    assert not copy.refused and sink.last("bad") == settled
 
 
 # --- 8 and 9: the check at a start ---------------------------------------------------------------
@@ -257,7 +266,7 @@ def test_a_new_process_makes_good_what_earlier_ones_lost(rig, sink):
     assert sink.states("same") == ["confirmed"]
     assert [r for r in sink.actions if r.request_id == "ahead"] == [settled]
     assert sink.states("last") == ["confirmed"]
-    assert list(copy.refused) == ["broken"]
+    assert list(copy.refused) == ["broken"] and copy.refused["broken"].created_at is None
     assert not copy.missed  # an old gap made good on the spot is no new failure
 
 
@@ -296,7 +305,7 @@ def test_an_archive_that_cannot_be_read_stops_the_check_where_it_is(rig, sink, m
     store(rig, record("a"))
     copy = keeper(rig, sink)
 
-    def unreadable(request_id):
+    def unreadable(request_id, created_at):
         raise sqlite3.OperationalError("disk I/O error")
 
     with monkeypatch.context() as patch:
@@ -321,7 +330,7 @@ async def test_the_check_finds_every_gap_while_nothing_can_be_written(rig, sink)
     await copy.catch_up()
 
     assert copy.checked and copy.stuck
-    assert copy.unarchived("experiment-1") == tuple(names)
+    assert copy.unarchived("experiment-1") == keys(*names)
     sink.down = None
     copy.step()
     assert sink.actions
@@ -345,7 +354,7 @@ def test_the_check_goes_on_even_when_a_failed_write_uses_the_time_up(rig, sink):
     assert steps > 1 and copy.checked and len(copy.waiting) == 5
 
 
-def _unreadable(request_id):
+def _unreadable(request_id, created_at):
     raise sqlite3.OperationalError("disk I/O error")
 
 
@@ -466,8 +475,8 @@ async def test_a_result_settled_later_still_reaches_the_archive(rig, sink, waits
     sink.down = None
     rig.service.action_archive.step()
 
-    assert sink.last_action("a") == rig.service.receipt("a")
-    assert sink.last_action("a").settled_at is not None
+    assert sink.last("a") == rig.service.receipt("a")
+    assert sink.last("a").settled_at is not None
 
 
 async def _settled(rig, sink, settled_by, path, *archived, early=ActionState.MAYBE_SENT) -> list:
@@ -534,7 +543,7 @@ async def test_settling_reads_the_archive_only_after_the_device_write(rig, sink,
     rig.sim.commands.clear()
     reads = []
 
-    def last_action(request_id):
+    def last_action(request_id, created_at):
         reads.append((request_id, len(rig.writes())))
 
     monkeypatch.setattr(sink, "last_action", last_action)
@@ -556,7 +565,7 @@ def test_a_result_that_arrives_after_a_start_closed_its_action_is_archived(
     sink.actions.append(record("a", ActionState.UNKNOWN, **closed))
     copy = keeper(rig, sink)
     if path == "waiting":
-        copy.waiting["a"] = "experiment-1"
+        copy.waiting["a"] = Waiting("experiment-1", 1000.0)
     elif path == "direct":
         copy.publish([record("a")])
 
@@ -593,7 +602,7 @@ async def test_an_irrigation_written_later_keeps_the_measured_time(rig, sink):
     rig.service.action_archive.step()
 
     assert done.ran_seconds is not None
-    assert sink.last_action("pump").ran_seconds == done.ran_seconds
+    assert sink.last("pump").ran_seconds == done.ran_seconds
 
 
 # --- another program holds the archive's lock ----------------------------------------------------
@@ -633,7 +642,7 @@ async def test_a_locked_archive_is_compared_in_full_without_waiting(rig, locked)
     await copy.catch_up()
 
     assert time.monotonic() - started < 2 * QUICK_SECONDS  # a single wait takes 5 s
-    assert copy.checked and copy.unarchived("experiment-1") == tuple(names)
+    assert copy.checked and copy.unarchived("experiment-1") == keys(*names)
     blocker.execute("ROLLBACK")
 
 

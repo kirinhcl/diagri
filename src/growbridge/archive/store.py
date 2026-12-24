@@ -364,10 +364,13 @@ class Archive:
             )
             self._touch()
 
-    def last_action(self, request_id: str) -> ActionRecord | None:
-        """The request's row stored last; None when there is none, or none that can be read."""
+    def last_action(self, request_id: str, created_at: float | None = None) -> ActionRecord | None:
+        """The action's row stored last; None when there is none, or none that can be read.
+        Without ``created_at`` it is the last row of any action that used the request id."""
         row = self.db.one(
-            "SELECT body FROM actions WHERE request_id = ? ORDER BY seq DESC LIMIT 1", (request_id,)
+            "SELECT body FROM actions WHERE request_id = ? AND created_at = COALESCE(?, created_at)"
+            " ORDER BY seq DESC LIMIT 1",
+            (request_id, created_at),
         )
         if row is None:
             return None

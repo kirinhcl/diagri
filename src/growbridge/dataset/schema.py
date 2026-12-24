@@ -26,7 +26,7 @@ class Table:
 
 # One more for every table or column added, removed, renamed or given another type; a changed
 # description does not count. An export without the version is older than version 2.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _VAR = "variables.csv.variable_id"
 _TREATMENT = "treatments.csv.treatment_id"
@@ -250,9 +250,14 @@ TABLES: tuple[Table, ...] = (
     ),
     Table(
         "actions.csv",
-        "Actuation requests and their outcome, one row per request.",
+        "Actuation requests and their outcome, one row per action, which "
+        "(`request_id`, `created_at`) names together.",
         (
-            _t("request_id", "Identifier of the request."),
+            _t(
+                "request_id",
+                "Identifier of the request. Not always unique: after a restore from a backup a "
+                "second action can have the same one, with another created_at.",
+            ),
             _t("channel", "Actuator channel: light, exhaust, fan or pump."),
             _i(
                 "outlet",
@@ -278,6 +283,12 @@ TABLES: tuple[Table, ...] = (
             _t("supersedes", "request_id of the request this one replaced. Empty when none."),
             _t("operator", _OPERATOR),
             _t("stage_id", "Stage the request was made for. Empty when none.", _STAGE),
+            _d(
+                "supersedes_created_at",
+                "created_at of the action this one replaced; with `supersedes` it names that "
+                "action's row. Empty when none, or when the row cannot be told: it is not in "
+                "this dataset, or two actions used its request_id.",
+            ),
         ),
         ("created_at", "request_id"),
     ),

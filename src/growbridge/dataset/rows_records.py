@@ -117,12 +117,16 @@ def withheld_rows(holdouts: Sequence[Holdout], catalog: Catalog) -> tuple[dict, 
 
 
 def action_rows(actions: Sequence[ActionRecord], pseudonym: Pseudonymizer) -> ActionRows:
-    """One row per request, taken whole from its last record; ``actions`` is in archive order.
+    """One row per action, taken whole from its last record; ``actions`` is in archive order.
 
     The archive appends a full record at every state change. The last one appended counts, never
-    the one with the latest time: the clock can be set back between two states.
+    the one with the latest time: the clock can be set back between two states. The request id
+    alone does not name an action: after a restore of an older ledger it can be used again.
     """
-    latest = {action.request_id: action for action in actions}
+    latest = {(action.request_id, action.created_at): action for action in actions}
+    used_at: dict[str, list[float]] = {}
+    for request_id, created_at in latest:
+        used_at.setdefault(request_id, []).append(created_at)
     rows: list[dict] = []
     notes = other = 0
     for action in latest.values():
@@ -147,9 +151,17 @@ def action_rows(actions: Sequence[ActionRecord], pseudonym: Pseudonymizer) -> Ac
                 "supersedes": action.supersedes,
                 "operator": pseudonym(action.operator),
                 "stage_id": action.stage_id,
+                "supersedes_created_at": _superseded_at(action, used_at),
             }
         )
     return ActionRows(tuple(rows), notes, other)
+
+
+def _superseded_at(action: ActionRecord, used_at: Mapping[str, Sequence[float]]) -> float | None:
+    """When the action this one replaced was created. Its record gives only the request id, so
+    None, not a guess, unless a single action used that id and was there already."""
+    found = used_at.get(action.supersedes, ()) if action.supersedes is not None else ()
+    return found[0] if len(found) == 1 and found[0] <= action.created_at else None
 
 
 def intervention_rows(

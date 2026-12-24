@@ -76,7 +76,7 @@
     {
       "@type": "sc:PropertyValue",
       "name": "table_schema_version",
-      "value": 2
+      "value": 3
     },
     {
       "@type": "sc:PropertyValue",
@@ -260,7 +260,7 @@
       "contentUrl": "actions.csv",
       "encodingFormat": "text/csv",
       "name": "actions.csv",
-      "sha256": "e97343f17ec36a71a62e27e4e84680b17bddc7b76efee050145465a53262611a"
+      "sha256": "618b245d47515a917d652901fe81b47e906136863eeff92c699b7d0380ec5a66"
     },
     {
       "@id": "interventions.csv",
@@ -1736,13 +1736,13 @@
     {
       "@id": "actions",
       "@type": "cr:RecordSet",
-      "description": "Actuation requests and their outcome, one row per request.",
+      "description": "Actuation requests and their outcome, one row per action, which (`request_id`, `created_at`) names together.",
       "field": [
         {
           "@id": "actions/request_id",
           "@type": "cr:Field",
           "dataType": "sc:Text",
-          "description": "Identifier of the request.",
+          "description": "Identifier of the request. Not always unique: after a restore from a backup a second action can have the same one, with another created_at.",
           "name": "request_id",
           "source": {
             "extract": {
@@ -1977,6 +1977,21 @@
           "source": {
             "extract": {
               "column": "stage_id"
+            },
+            "fileObject": {
+              "@id": "actions.csv"
+            }
+          }
+        },
+        {
+          "@id": "actions/supersedes_created_at",
+          "@type": "cr:Field",
+          "dataType": "sc:DateTime",
+          "description": "created_at of the action this one replaced; with `supersedes` it names that action's row. Empty when none, or when the row cannot be told: it is not in this dataset, or two actions used its request_id. UTC time, millisecond precision.",
+          "name": "supersedes_created_at",
+          "source": {
+            "extract": {
+              "column": "supersedes_created_at"
             },
             "fileObject": {
               "@id": "actions.csv"

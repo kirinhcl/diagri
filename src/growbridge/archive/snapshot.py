@@ -25,12 +25,13 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.ids import CHUNK_BYTES, canonical_json, file_digest, new_id
 from growbridge.archive.models import ManualMeasurement, Model, SampleRecord, Snapshot
 from growbridge.archive.store import Archive
-from growbridge.ports import Denied
+from growbridge.ports import ActionKey, Denied
 from growbridge.vocab import Catalog, packaged_catalog
 
 MANIFEST = "manifest.json"
 CATALOG_FILE = "catalog.json"
-NOT_ARCHIVED = "actions_not_archived"  # in the manifest, only when there were any
+NOT_ARCHIVED = "actions_not_archived"  # in the manifest, only when there were any: request ids
+NOT_ARCHIVED_KEYS = "actions_not_archived_keys"  # the same actions, each with its ``created_at``
 NOT_COMPARED = "actions_not_fully_compared"  # likewise: true, or not there
 STOP_CHECK_ROWS = 1000  # how many rows a thread may still handle after its caller was cancelled
 SAMPLE_ID_BATCH = 2000  # sample ids per transaction: the most the loop waits for the archive
@@ -312,13 +313,19 @@ def _require_synced(clock: Clock) -> None:
         )
 
 
+def _in_order(missing: Iterable[ActionKey | str]) -> list[ActionKey]:
+    """By request id, then time; a bare request id is an action whose time is not known."""
+    keys = [ActionKey(item, None) if isinstance(item, str) else item for item in missing]
+    return sorted(keys, key=lambda k: (k.request_id, k.created_at is not None, k.created_at or 0))
+
+
 def _register(
     archive: Archive,
     clock: Clock,
     request: _Request,
     directory: Path,
     prepared: _Prepared,
-    missing: Collection[str] = (),
+    missing: Collection[ActionKey | str] = (),
     compared: bool = True,
 ) -> Snapshot:
     """Make the prepared files a snapshot, in one transaction. A measurement corrected since they
@@ -346,7 +353,9 @@ def _register(
         if request.schedule is not None:  # the manual tasks are judged with the records of then
             extra["manual_tasks_judged_at"] = prepared.created_at
         if missing:
-            extra[NOT_ARCHIVED] = sorted(missing)
+            keys = _in_order(missing)
+            extra[NOT_ARCHIVED] = [key.request_id for key in keys]
+            extra[NOT_ARCHIVED_KEYS] = [key._asdict() for key in keys]
         if not compared:
             extra[NOT_COMPARED] = True
         manifest = directory / MANIFEST
@@ -412,7 +421,7 @@ async def freeze_in_thread(
     end: float,
     *limits: Any,
     admit: Callable[[Path], None],
-    missing: Callable[[], Collection[str]] = tuple,
+    missing: Callable[[], Collection[ActionKey | str]] = tuple,
     compared: Callable[[], bool] = lambda: True,
     **options: Any,
 ) -> Snapshot:
@@ -677,7 +686,8 @@ def load(archive: Archive, snapshot_id: str) -> Snapshot:
 
 
 def actions_not_archived(archive: Archive, snapshot_id: str) -> tuple[str, ...]:
-    """The actions the manifest says ``actions.jsonl`` may lack the latest record of."""
+    """The actions the manifest says ``actions.jsonl`` may lack the latest record of, one request
+    id for each, also in manifests from before their times were kept."""
     return tuple(_manifest(archive, snapshot_id).get(NOT_ARCHIVED, ()))
 
 
