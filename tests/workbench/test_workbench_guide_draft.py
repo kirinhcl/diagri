@@ -463,11 +463,11 @@ def test_a_kept_analysis_sizes_the_drafted_scale(bench, operator, sid, raw):
         "sd_basis": "Earlier lettuce runs.",
         "effect": 1.0,
         "design": "two_group",
-        "count": 16,  # two groups, effect 1.0, sd 1.0: estimate_sample_size gives 16 per group
+        "count": 18,  # two groups, effect 1.0, sd 1.0: estimate_sample_size gives 18 blocks
         "pilot": False,
     }
     scale = blocks_of(view)["scale"]
-    assert scale["origin"] == "draft" and scale["answer"]["blocks"] == 16
+    assert scale["origin"] == "draft" and scale["answer"]["blocks"] == 18
     assert scale["sizing"] == sizing
     assert block_events(bench, sid)["scale"]["sizing"] == sizing  # recorded for provenance
 

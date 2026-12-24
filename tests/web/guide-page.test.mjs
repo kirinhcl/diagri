@@ -341,13 +341,16 @@ test("an estimate above the layout's limit is not filled in and says what to che
 });
 
 test("the standard deviation's hint and the estimate button follow the layout and the method", async () => {
-  const hints = { paired_block: /两个处理各取一顶帐篷，主要终点之差/, two_group: /同一处理的一顶帐篷，主要终点在各轮之间/ };
-  for (const [method, hint] of Object.entries(hints)) {
+  const hints = {
+    paired_block: [/同一区组里，两个处理的主要终点之差.*不是单个处理的标准差/, /两个处理各取一顶帐篷，主要终点之差/],
+    two_group: [/同一处理下，主要终点在各轮之间的标准差.*不是株与株之间的/, /同一处理的一顶帐篷，主要终点在各轮之间/],
+  };
+  for (const [method, [seriesHint, hint]] of Object.entries(hints)) {
     const view = session(BEFORE.scale, { answers: { analysis: { ...ANSWERS.analysis, method } } });
     const { element } = await open("scale", { view });
     const label = () => byClass(element, "guide-estimate")[0].textContent;
     const inSeries = () => {
-      assert.match(text(element), /主要终点的标准差，来自以前的工作/);
+      assert.match(text(element), seriesHint);
       assert.equal(label(), "估算区组数");
     };
     inSeries();
