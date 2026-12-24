@@ -6,6 +6,7 @@ ignored. Model roles may read and may submit a draft run sheet, nothing else.
 """
 
 import hmac
+import logging
 import sqlite3
 from collections.abc import Mapping
 from typing import Annotated, Any
@@ -77,6 +78,8 @@ from growbridge.workflow.operator_pump_off import OperatorPumpOff
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.tasks import TaskBoard
+
+log = logging.getLogger(__name__)
 
 COOKIE = "growbridge_operator"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -209,6 +212,9 @@ class GuardedRoute(APIRoute):
             except sqlite3.OperationalError as error:
                 if not is_busy(error):
                     raise
+                # the route as it is declared: no id and nothing the person sent
+                text = "%s %s answers 503: another program holds a database"
+                log.warning(text, request.method, self.path_format)
                 return refusal(database_locked())
 
         return guarded

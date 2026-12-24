@@ -292,10 +292,11 @@ class WorkflowService(
 
     def auto_resume_reason_for(self, stage_id: str) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
-        since the stage stopped running (it arrived while the stage could not act on it), and
-        None in a finished round, where only a person resumes."""
+        since the stage stopped running (it arrived while the stage could not act on it) or still
+        waits in memory for a locked database, and None in a finished round, where only a person
+        resumes."""
         rnd = self.store.round(self.store.stage(stage_id).round_id)
-        if rnd.state in ROUND_TERMINAL:
+        if rnd.state in ROUND_TERMINAL or self._waits_in_memory(stage_id):
             return None
         return self._outage_reason(stage_id, auto_resume_reason)
 
@@ -379,6 +380,10 @@ class WorkflowService(
                 self._renewing(stage, renewal),
             ),
         )
+        # an alert may have come in while the device was read; nothing is awaited from here to the
+        # save, since a resume hands no right back
+        if by is None and self.auto_resume_reason_for(stage.stage_id) is None:
+            raise denials.not_auto_resumable(stage.stage_id)
         return self._runtime(await self._apply(stage, plan))
 
     async def stop_stage(self, stage_id: str, actor: Actor) -> StageRuntime:

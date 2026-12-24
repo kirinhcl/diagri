@@ -327,28 +327,52 @@ async def test_a_channel_that_takes_no_write_pauses_the_stage_after_the_lock(wor
 # --- rights ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("action", ["pause", "takeover", "stop", "abort"])
+@pytest.fixture
+def cut_off(lock, monkeypatch):
+    """``cut_off(runtime, request, n)``: the lock begins right after the ``n``-th hand-over of
+    ``request``, which then fails. Returns the release."""
+
+    async def run(runtime, request, n=1):
+        handover, handed, releases = runtime.control.handover, [], []
+
+        async def locked_meanwhile(number, reason):
+            await handover(number, reason)
+            handed.append(number)
+            if len(handed) == n:
+                releases.append(lock(runtime))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime.control, "handover", locked_meanwhile)
+            with pytest.raises(sqlite3.OperationalError):
+                await request
+        return releases[0]
+
+    return run
+
+
+def rights(runtime) -> list[int]:
+    return [right.number for right in runtime.control.rights_at_rest()]
+
+
+@pytest.mark.parametrize(
+    ("action", "n"),
+    [("pause", 1), ("takeover", 1), ("takeover", 2), ("stop", 1), ("abort", 1), ("switch", 1)],
+)
 async def test_a_lock_between_a_hand_over_and_its_record_heals_by_itself(
-    world, runtime, lock, monkeypatch, action
+    world, runtime, cut_off, action, n
 ):
     """The one gap a look at the lock beforehand leaves. The stage no longer holds the right it
     names, so it writes nothing; after the lock it pauses, and a person can go on."""
-    flow, handover, releases = runtime.workflow, runtime.control.handover, []
-
-    async def locked_meanwhile(number, reason):
-        await handover(number, reason)
-        releases.append(lock(runtime))
-
+    flow, operator = runtime.workflow, world.operator
+    second = runtime.workflow.stage(STAGE).run_sheet.model_copy(update={"version": 2})
     calls = {
-        "pause": lambda: flow.pause_stage(STAGE, world.operator, "look"),
-        "takeover": lambda: flow.takeover(STAGE, world.operator),
-        "stop": lambda: flow.stop_stage(STAGE, world.operator),
-        "abort": lambda: flow.abort_round(flow.store.stage(STAGE).round_id, world.operator),
+        "pause": lambda: flow.pause_stage(STAGE, operator, "look"),
+        "takeover": lambda: flow.takeover(STAGE, operator),
+        "stop": lambda: flow.stop_stage(STAGE, operator),
+        "abort": lambda: flow.abort_round(flow.store.stage(STAGE).round_id, operator),
+        "switch": lambda: flow.switch_run_sheet(STAGE, second, operator),
     }
-    with monkeypatch.context() as patch:
-        patch.setattr(runtime.control, "handover", locked_meanwhile)
-        with pytest.raises(sqlite3.OperationalError):
-            await calls[action]()
+    releases = [await cut_off(runtime, calls[action](), n)]
     await beats(world, runtime, 3)
     assert state(runtime) is StageState.RUNNING
     releases[0]()
@@ -357,11 +381,57 @@ async def test_a_lock_between_a_hand_over_and_its_record_heals_by_itself(
 
     assert state(runtime) is StageState.PAUSED and events(runtime)[-1] == "right_lost"
     row = flow.store.stage(STAGE)
-    assert [right.number for right in runtime.control.rights_at_rest()] == [row.care_right]
+    assert rights(runtime) == [row.care_right]
     assert runtime.failing == set() and len(told(runtime, "stage_waiting")) == 1
     await flow.resume_stage(STAGE, world.operator)
     await beats(world, runtime, 2)
     assert state(runtime) is StageState.RUNNING
+
+
+async def test_a_hand_back_cut_off_by_a_lock_returns_the_stage_to_its_operator(
+    world, runtime, cut_off
+):
+    flow = runtime.workflow
+    await flow.takeover(STAGE, world.operator)
+    release = await cut_off(runtime, flow.handback(STAGE, world.operator, False))
+    await beats(world, runtime, 3)
+    assert state(runtime) is StageState.MANUAL and rights(runtime) == []
+    release()
+
+    await beats(world, runtime, 4)
+
+    row = flow.store.stage(STAGE)
+    assert row.state is StageState.MANUAL and row.manual_operator == world.operator.id
+    assert rights(runtime) == [row.manual_right] and "right_lost" in events(runtime)
+    await flow.handback(STAGE, world.operator, False)
+    assert state(runtime) is StageState.RUNNING
+
+
+async def test_a_start_cut_off_by_a_lock_leaves_idle_care_and_can_be_pressed_again(
+    settings, cut_off
+):
+    """A start hands idle care's right back first."""
+    more = {"idle": {"exhaust": 10}}
+    world = World(settings.model_copy(update=more), FakeClock(now=local("10:00")))
+    try:
+        runtime = await world.boot(channels={})
+        world.designed_stage(runtime)
+        flow = runtime.workflow
+        flow.approve(STAGE, world.operator)
+        await world.beat(runtime)
+        assert rights(runtime) == [flow.idle_care.right]
+        release = await cut_off(runtime, flow.start_stage(STAGE, world.operator))
+        assert rights(runtime) == []
+        await world.beat(runtime)
+        assert state(runtime) is StageState.PENDING_REVIEW
+        assert rights(runtime) == [flow.idle_care.right]  # needs no record: back during the lock
+        release()
+
+        await flow.start_stage(STAGE, world.operator)
+
+        assert state(runtime) is StageState.RUNNING
+    finally:
+        await world.shutdown()
 
 
 async def test_care_that_is_due_gets_no_right_until_the_lock_is_over(world, runtime, lock):
@@ -375,8 +445,7 @@ async def test_care_that_is_due_gets_no_right_until_the_lock_is_over(world, runt
 
     await beats(world, runtime, 3)
 
-    rights = [right.number for right in runtime.control.rights_at_rest()]
-    assert rights == [] and store.stage(STAGE).care_right is None
+    assert rights(runtime) == [] and store.stage(STAGE).care_right is None
     release()
     await world.beat(runtime)
     again = store.stage(STAGE).care_right

@@ -20,17 +20,23 @@ any other error is raised as before.
 
 import json
 import logging
-import sqlite3
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database, is_busy
 from growbridge.ports import StageEvent, StageEventKind
-from growbridge.workflow.store import WorkflowStore
+from growbridge.workflow.store import Plan, StageRow, WorkflowStore
 
 log = logging.getLogger(__name__)
+
+
+def require_writable(db: Database) -> None:
+    """Raises the lock's own error (``is_busy``) while another program holds ``db``. Whoever hands
+    a write right back and then records it here calls this directly before the hand-over."""
+    with db.transaction():
+        pass
 
 
 @dataclass
@@ -58,11 +64,12 @@ class LateRecords:
     _unsent: list[dict]
     _hand_on_interventions: Callable[[], None]
     _take: Callable[[StageEvent], Awaitable[None]]
+    _plan_event: Callable[[StageRow, StageEvent], Plan | None]
+    _drop: Callable[[StageEvent, StageRow], None]
+    _commit: Callable[[StageRow, Plan, StageEvent | None, dict[str, int]], StageRow]
 
     def _require_writable(self) -> None:
-        """Raises the lock's own error (``is_busy``) while another program holds the database."""
-        with self.db.transaction():
-            pass
+        require_writable(self.db)
 
     # --- system interventions ------------------------------------------------------------------
 
@@ -114,24 +121,58 @@ class LateRecords:
     # --- afterwards ----------------------------------------------------------------------------
 
     async def catch_up(self) -> None:
-        """Each runtime tick: store what waits, unless the lock still lasts."""
+        """Each runtime tick: store what waits, unless the lock still lasts. Each item is tried on
+        its own, so one that fails holds up no other; the first error is raised at the end."""
+        failed: Exception | None = None
         try:
             self._store_interventions()
-            for event in tuple(self.late.events.values()):
+        except Exception as error:
+            if is_busy(error):
+                return
+            failed = error
+        for event in tuple(self.late.events.values()):
+            try:
                 await self._take(event)
-                self.late.events.pop(event.event_id, None)
-        except sqlite3.OperationalError as error:
-            if not is_busy(error):
-                raise
+            except Exception as error:
+                if is_busy(error):
+                    break
+                failed = failed or error
+                continue
+            self.late.events.pop(event.event_id, None)
+        if failed is not None:
+            raise failed
+
+    def _waits_in_memory(self, stage_id: str) -> bool:
+        """Whether an event of the stage has yet to be stored: until then the database does not
+        show that a person has to look at it, so the stage does not resume by itself."""
+        return any(event.stage_id == stage_id for event in self.late.events.values())
 
     def close_late(self) -> None:
-        """The last try before the process stops; it never raises. An event is not tried: the next
-        start checks every live stage anyway."""
+        """The last try before the process stops; it never raises."""
         try:
             self._store_interventions()
         except Exception as error:
             log.error("the interventions kept in memory are lost: %s", type(error).__name__)
+        for event in tuple(self.late.events.values()):
+            try:
+                self._store_at_stop(event)
+            except Exception as error:
+                log.error("a stage event kept in memory is lost: %s", type(error).__name__)
+                continue
+            self.late.events.pop(event.event_id, None)
         lost = [(item["kind"], item["stage_id"], item["at"]) for item in self.late.interventions]
         lost += [(e.kind.value, e.stage_id, e.at) for e in self.late.events.values()]
         for kind, stage_id, at in lost:
             log.error("%s of stage %s at %.0f was not stored", kind, stage_id, at)
+
+    def _store_at_stop(self, event: StageEvent) -> None:
+        """Pause the stage in the records alone, so that the next process does not resume it by
+        itself: nothing is sent any more, and its start voids every write right."""
+        stage = self.store.stage(event.stage_id)
+        if self.store.event_seen(event.event_id):
+            return
+        plan = self._plan_event(stage, event)
+        if plan is None:
+            self._drop(event, stage)
+        else:
+            self._commit(stage, replace(plan, handover=()), event, {})

@@ -22,6 +22,7 @@ from growbridge.archive.db import Database
 from growbridge.config import Greenhouse
 from growbridge.ports import ControlPort, Denied
 from growbridge.workflow import device_test_denials
+from growbridge.workflow.late_interventions import require_writable
 from growbridge.workflow.store import WorkflowStore
 
 NAMESPACE = "greenhouse_locks"
@@ -186,12 +187,14 @@ class GreenhouseLocks:
         if not force:
             _require_plants_removed(greenhouse_id, plants_removed)
             note = PLANTS_REMOVED_NOTE
+        require_writable(self.db)  # refused before the hand session ends or care is handed back
         if self.hand is not None:  # every check passed: the hand session ends with the release
             await self.hand.end_for_release(self.greenhouse(greenhouse_id).device_id, actor)
         holder = self.store.care_holder(self.greenhouse(greenhouse_id).device_id)
         if holder is None or holder.care_right is None:
             self._finish_release(greenhouse_id, actor, force, note)
             return
+        require_writable(self.db)  # again: ending the hand session waited
         await self.control.handover(holder.care_right, "release")
         released = False
         try:

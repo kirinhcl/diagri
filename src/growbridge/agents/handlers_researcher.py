@@ -33,6 +33,7 @@ from growbridge.agents.handlers_report import (
 )
 from growbridge.agents.tools import Tool
 from growbridge.archive import snapshot as snapshots
+from growbridge.archive.db import when_free
 from growbridge.archive.ids import new_id
 from growbridge.compute import refusals as compute_refusals
 from growbridge.planning import manual_tasks
@@ -271,6 +272,25 @@ def _may_freeze(deps: Deps, data: FreezeInput) -> tuple:
     return task, stage
 
 
+async def _advance(
+    deps: Deps, round_id: str, project_id: str, snapshot_id: str, whole: bool
+) -> str:
+    """Move the round on to analysis. The snapshot is stored by now, so a program that holds the
+    workflow database is waited out; one event id moves the round at most once. What other
+    coroutines may have changed during the hash or this wait is checked in the same step."""
+    if not whole:
+        return deps.workflow.round_state(round_id).value
+    event = f"snapshot_frozen:{round_id}:{snapshot_id}"
+
+    def move() -> str:
+        require_round(deps, round_id, RoundState.DATA_VERIFICATION, project_id)
+        refuse_invalidated(deps, snapshot_id)
+        return deps.workflow.mark_snapshot_frozen(round_id, snapshot_id, event).value
+
+    what = f"the step of round {round_id} to analysis with snapshot {snapshot_id}"
+    return await when_free(deps.workflow.db, move, what)
+
+
 async def _freeze(deps: Deps, data: FreezeInput) -> dict:
     """The files are written in a thread. ``admit`` checks everything again right before the
     snapshot is registered: a refusal then leaves no snapshot behind. Action records the archive
@@ -302,9 +322,6 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
     )
     verified = await snapshots.verify_in_thread(deps.archive, shot.id)
     whole = shot.complete and verified
-    if data.round_id is not None and whole:  # again: other coroutines ran during the hash
-        require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
-        refuse_invalidated(deps, shot.id)
     body = {
         "snapshot_id": shot.id,
         "experiment_id": shot.experiment_id,
@@ -319,15 +336,9 @@ async def _freeze(deps: Deps, data: FreezeInput) -> dict:
     if verified and not snapshots.actions_compared(archive, shot.id):
         body["actions_not_fully_compared"] = True
     if data.round_id is not None:
-        body["round_state"] = _advance(deps, data.round_id, shot.id, whole)
+        where = (data.round_id, task.project_id, shot.id)
+        body["round_state"] = await _advance(deps, *where, whole)
     return body
-
-
-def _advance(deps: Deps, round_id: str, snapshot_id: str, whole: bool) -> str:
-    if not whole:
-        return deps.workflow.round_state(round_id).value
-    event = f"snapshot_frozen:{round_id}:{snapshot_id}"
-    return deps.workflow.mark_snapshot_frozen(round_id, snapshot_id, event).value
 
 
 def _compute(deps: Deps):

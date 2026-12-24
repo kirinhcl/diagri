@@ -1,6 +1,7 @@
 """What a person's request answers while another program holds the database it writes to: 503 with
 the reason ``database_locked`` and nothing changed, except that a pump-off still goes out."""
 
+import logging
 import sqlite3
 
 import pytest
@@ -74,6 +75,18 @@ def test_other_writes_are_refused_the_same_way(bench, operator, lock):
     assert operator.get("/wb/alerts").status_code == 200  # reading goes on
     release()
     assert bench.post(operator, f"/wb/alerts/{alert.event_id}/read").status_code == 200
+
+
+def test_the_log_names_the_route_and_nothing_the_person_sent(bench, operator, lock, caplog):
+    alert = bench.alerts.raise_alert("demo", "key", "warning", "look")
+    lock()
+
+    with caplog.at_level(logging.WARNING, logger="growbridge.workbench.api"):
+        bench.post(operator, f"/wb/alerts/{alert.event_id}/read", {"note": "my own words"})
+
+    [text] = [r.getMessage() for r in caplog.records if r.name == "growbridge.workbench.api"]
+    assert "POST /wb/alerts/{event_id}/read" in text
+    assert alert.event_id not in text and "my own words" not in text
 
 
 def test_another_database_error_stays_a_server_error(bench, operator, monkeypatch):

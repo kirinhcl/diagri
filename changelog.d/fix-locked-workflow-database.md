@@ -23,5 +23,8 @@
 - A research report asked for while another program holds the records no longer uses up the one
   confirmatory reading of the held-out data. It is refused first, and the next try can still be
   confirmatory.
+- Freezing a round's data waits for the records and then moves the round on, instead of leaving a
+  snapshot behind and the round where it was.
 - A stage still pauses when an alert rule asks for it, or a channel stops taking writes, during such
-  a lock: it pauses as soon as the lock is over.
+  a lock: it pauses as soon as the lock is over. A stage already paused for an outage does not
+  resume by itself when such an alert came meanwhile.
