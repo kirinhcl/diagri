@@ -7,6 +7,7 @@ import sqlite3
 import pytest
 from full_disk_support import IOERR, Faulty, break_db, damage
 from test_executor_locked_ledger import switch_offs
+from test_executor_unwritable_ledger import damage_actions
 
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.control.ledger import FLAG_INTERLOCK
@@ -179,6 +180,60 @@ async def test_a_stored_pump_action_counts_until_it_is_settled(rig, settled):
     Faulty(rig.control.db, IOERR, lambda sql, _params: "control_meta" in sql)
 
     assert await second(rig) == (0 if settled else 1)
+
+
+def damage_found(rig, flag: str) -> None:
+    """The ledger is known to be damaged, but its flags can still be read: the interlock's stored
+    value is ``flag``."""
+    ledger = rig.control.ledger
+    damage_actions(rig.control.db)
+    with pytest.raises(sqlite3.DatabaseError):
+        rig.control.db.query("SELECT * FROM control_actions")
+    assert ledger.damaged()
+    assert ledger.meta(FLAG_INTERLOCK, "0") == flag
+
+
+@OFF
+async def test_damage_alone_sends_nothing_while_the_flag_reads_clear(rig):
+    await second(rig)
+    damage_found(rig, flag="0")
+
+    assert [await second(rig) for _ in range(35)] == [0] * 35
+    assert rig.written() == []
+
+
+@OFF
+async def test_a_flag_stored_as_set_sends_from_a_damaged_ledger(rig):
+    """Written past the control service, so that only the stored flag says it."""
+    await second(rig)
+    rig.control.db.execute(
+        "INSERT OR REPLACE INTO control_meta VALUES (?, ?)", (FLAG_INTERLOCK, "1")
+    )
+    damage_found(rig, flag="1")
+
+    assert await second(rig) == 1
+
+
+@OFF
+async def test_an_interlock_this_run_knows_sends_though_a_damaged_ledger_reads_clear(rig):
+    """What a damaged file says may be wrong. So an interlock cleared just before, which no tick
+    has read since, still counts too."""
+    await second(rig)
+    rig.control.ledger.set_flag(FLAG_INTERLOCK, True)
+    rig.control.ledger.set_flag(FLAG_INTERLOCK, False)
+    damage_found(rig, flag="0")
+
+    assert await second(rig) == 1
+
+
+@OFF
+@pytest.mark.parametrize("state", [ActionState.MAYBE_SENT, ActionState.UNKNOWN])
+async def test_an_unsettled_pump_action_sends_though_a_damaged_ledger_reads_clear(rig, state):
+    await second(rig)
+    damage_found(rig, flag="0")
+    rig.control.ledger.insert_action(pump_action(rig, state), "print")
+
+    assert await second(rig) == 1
 
 
 @OFF
