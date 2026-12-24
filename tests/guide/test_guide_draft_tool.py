@@ -15,7 +15,7 @@ from growbridge.guide.draft_tool import (
     read_draft,
 )
 from growbridge.guide.ncbi import MAX_NAME_LENGTH
-from growbridge.guide.steps import MAX_BLOCKS, PILOT_COUNT
+from growbridge.guide.steps import MAX_BLOCKS, MAX_ROUNDS, PILOT_COUNT
 from growbridge.vocab import load_catalog, packaged_text
 
 FULL = {
@@ -253,6 +253,62 @@ def test_an_estimate_over_the_limit_drops_the_scale_and_says_why(catalog):
     assert f"more than the guide allows ({MAX_BLOCKS})" in scale.dropped
 
 
+def treatments_of(count):
+    rows = [
+        {"id": f"t{n}", "name": f"T{n}", "description": "", "factors": {"light": 100 * n}}
+        for n in range(1, count + 1)
+    ]
+    return {"treatments": rows, "control_treatment_id": "t1", "reason": "r"}
+
+
+@pytest.mark.parametrize(("treatments", "tents"), [(2, 2), (2, 4), (3, 3), (3, 6)])
+def test_rounds_do_not_depend_on_the_tents_or_treatments(catalog, treatments, tents):
+    raw = variant(
+        treatments=treatments_of(treatments), scale={"layout": "tents", "unit_count": tents}
+    )
+    scale = read(raw, catalog)[0]["scale"]
+    assert scale.answer["rounds"] == 34 and len(scale.answer["units"]) == tents
+
+
+@pytest.mark.parametrize(
+    ("layout", "field", "count"), [("tents", "rounds", 18), ("series", "blocks", 16)]
+)
+def test_two_groups_are_counted_by_layout(catalog, layout, field, count):
+    raw = variant(
+        analysis={"method": "two_group", "target_effect": 1.0},
+        scale={"layout": layout, "unit_count": 2},
+    )
+    scale = read(raw, catalog)[0]["scale"]
+    assert scale.answer[field] == scale.sizing.count == count
+    assert scale.sizing.sd == 1.0  # the model's own value, not the one the count converts it to
+
+
+def test_tents_have_the_limit_of_rounds(catalog):
+    def drafted(layout, sd):
+        raw = variant(
+            analysis={"target_effect": 1.0}, scale={"layout": layout, "unit_count": 2, "sd": sd}
+        )
+        return read(raw, catalog)[0]["scale"]
+
+    assert drafted("tents", 4.9).answer["rounds"] == 191
+    assert f"more than the guide allows ({MAX_BLOCKS})" in drafted("series", 4.9).dropped
+    over = drafted("tents", 5.1)
+    assert over.answer is None
+    assert f"207 rounds, more than the guide allows ({MAX_ROUNDS})" in over.dropped
+
+
+@pytest.mark.parametrize("tents", [None, 3])
+def test_tents_that_do_not_fit_two_treatments_are_dropped(catalog, tents):
+    raw = variant(scale={"layout": "tents", "unit_count": tents})
+    assert "multiple of the 2 treatments" in read(raw, catalog)[0]["scale"].dropped
+
+
+def test_a_pilot_in_tents_is_two_rounds_however_many_tents(catalog):
+    raw = variant(scale={"layout": "tents", "unit_count": 4, "sd": None})
+    scale = read(raw, catalog)[0]["scale"]
+    assert scale.answer["rounds"] == PILOT_COUNT == 2 and scale.sizing.pilot
+
+
 @pytest.mark.parametrize("sd", [0, -1.0, "wide"])
 def test_an_sd_that_is_not_a_positive_number_drops_the_scale(catalog, sd):
     assert read(variant(scale={"sd": sd}), catalog)[0]["scale"].dropped
@@ -268,7 +324,11 @@ def test_the_tool_asks_for_an_sd_and_for_no_counts():
     assert {"sd", "sd_basis"} <= set(scale["properties"])
     assert not {"blocks", "rounds"} & set(scale["properties"])
     assert "sd" in scale["required"]
-    assert "not between plants inside one tent" in scale["properties"]["sd"]["description"]
+    said = scale["properties"]["sd"]["description"]
+    assert "never between plants inside one tent" in said
+    assert "one tent of each of two treatments in the same round" in said
+    assert "one tent under the same treatment" in said
+    assert "never smaller because `unit_count` is larger" in said
 
 
 def test_texts_are_cut_to_their_limits(catalog):

@@ -94,7 +94,28 @@ def test_prompt_says_when_tents_side_by_side_fit():
 def test_prompt_asks_for_an_sd_with_its_basis_and_for_no_counts():
     assert "`sd`" in SYSTEM_PROMPT and "`sd_basis`" in SYSTEM_PROMPT
     assert "Give null when you cannot estimate it" in SYSTEM_PROMPT
-    between_rounds = "how much whole rounds differ from each other, not how much plants inside"
-    assert f"{between_rounds} one tent differ" in SYSTEM_PROMPT
+    assert "never how much plants inside one tent differ" in SYSTEM_PROMPT
     assert "If you only know the spread between plants, give null" in SYSTEM_PROMPT
     assert "Do not count the experiment's blocks or rounds" in SYSTEM_PROMPT
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "`series` with `paired_block`: of the difference between two treatments within a block",
+        "`series` with `two_group`: of the values of whole rounds under the same treatment",
+        "`tents` with `paired_block`: of the difference between one tent of each of two "
+        "treatments in the same round, from round to round",
+        "`tents` with `two_group`: of the value of one tent under the same treatment, from round "
+        "to round",
+    ],
+)
+def test_prompt_defines_the_sd_by_layout_and_method(definition):
+    assert definition in SYSTEM_PROMPT
+
+
+def test_prompt_asks_for_the_sd_of_one_tent_per_treatment():
+    assert "always for one tent per treatment" in SYSTEM_PROMPT
+    assert "never make it smaller because `unit_count` is larger" in SYSTEM_PROMPT
+    only_rounds = "If you only know how much whole rounds differ, not how much tents in the same"
+    assert f"{only_rounds} round differ, give null for `paired_block`" in SYSTEM_PROMPT
