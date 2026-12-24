@@ -405,7 +405,7 @@ A round's zip holds:
 | `report/report.md`, `report/report.json` | The published report, as Markdown for reading and exactly as archived. `report.md` gives the SHA-256 of `report.json`. |
 | `protocol.json` | The protocol version the round ran under. |
 | `analysis/<run>/` | Each analysis run on the round's snapshots: `run.json` (when it ran and how it ended), `script.py` (the frozen script), `stdout.txt` and `stderr.txt` (everything it printed) and `outputs/` (the files it wrote). |
-| `data/stage-<k>-<snapshot>/` | The data tables of each stage's frozen snapshot, the same files as [Training dataset export](Training-Dataset-Export.md), with `croissant.json`. `<k>` is the stage of the protocol, so a redone stage has one folder for each of its snapshots under the same number; the README names the growth phase and the run sheet. A stage that was not recorded is in `run-sheet-<n>-<snapshot>/` instead. Give these to programs and AI models. |
+| `data/stage-<k>-<snapshot>/` | The data tables of each stage's frozen snapshot, the same files as [Training dataset export](Training-Dataset-Export.md), with `croissant.json`. `stages.csv` says which stage of the protocol the rows belong to. `<k>` is the stage of the protocol, so a redone stage has one folder for each of its snapshots under the same number; the README names the growth phase and the run sheet. A stage that was not recorded is in `run-sheet-<n>-<snapshot>/` instead. Give these to programs and AI models. |
 | `spreadsheet/stage-<k>-<snapshot>/` | The same tables, safe to open in Excel or LibreOffice. |
 
 The project's zip has a `README.md` and one folder `round-<n>/` per round that can be exported. The README names the rounds left out and why.
