@@ -232,6 +232,7 @@ async def test_a_lock_of_a_minute_is_one_warning_that_closes_by_itself(world, ru
 
     [alert] = told(runtime)
     assert (alert.key, alert.severity, alert.count) == ("agents", "warning", 1)
+    assert (alert.code, alert.params) == ("database_locked_agents", {"database": "agents"})
     assert "Device control still works" in alert.message
     assert runtime.failing == set()
     lock.free()

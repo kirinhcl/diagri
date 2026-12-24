@@ -63,7 +63,7 @@ class _Told:
     def __init__(
         self,
         kind: str,
-        code: str | None,
+        code: str,
         message: str,
         severity: str = "critical",
         key: str = CONTROL,
@@ -116,8 +116,8 @@ class LockedRecords:
     them, and the work that waits (``when_free``) goes on by itself."""
 
     def __init__(self) -> None:
-        # no message code yet: the console has this text in the alert's technical details only
-        self._told = _Told(LOCKED_KIND, None, AGENTS_MESSAGE, "warning", AGENTS)
+        code = "database_locked_agents"
+        self._told = _Told(LOCKED_KIND, code, AGENTS_MESSAGE, "warning", AGENTS)
 
     def step(self, runtime: Any) -> None:
         db = runtime.agents_db

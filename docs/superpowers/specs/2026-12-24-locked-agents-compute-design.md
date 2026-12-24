@@ -127,7 +127,7 @@ async def when_free(db: Database, write: Callable[[], T], what: str | None) -> T
 
 - `src/growbridge/archive/db.py`、`src/growbridge/runtime.py`、`src/growbridge/runtime_agents.py`、`src/growbridge/runtime_locks.py`
 - `src/growbridge/agents/` 的 `budget.py`、`dispatch.py`、`tools.py`、`handlers_literature.py`；`src/growbridge/guide/advisor.py`、`src/growbridge/research/analysis.py`、`src/growbridge/workbench/rounds.py`
-- 第 7 节的告警文字需要消息码 `database_locked_agents`：`src/growbridge/codes.py`、`src/growbridge/web/workbench/i18n/` 的 `messages.en.js`、`messages.zh.js`、`tests/web/fixtures/message-codes.json`，以及 `docs/wiki/{en,zh-CN}/Denial-Codes-and-Events.md`。写设计时漏了后面几个文件，所以还没有加；在那之前告警没有登记的消息码，控制台显示“未知”，种类和英文说明在技术详情里
+- 第 7 节的告警文字需要消息码 `database_locked_agents`：`src/growbridge/codes.py`、`src/growbridge/web/workbench/i18n/` 的 `messages.en.js`、`messages.zh.js`、`tests/web/fixtures/message-codes.json`，以及 `docs/wiki/{en,zh-CN}/Denial-Codes-and-Events.md`
 - `tests/archive/test_archive_when_free.py`（新）、`tests/dispatch/test_dispatch_locked.py`（新）、`tests/guide/test_guide_advisor.py`、`tests/research/test_analysis_locked.py`（新）、`tests/workbench/test_goal_locked.py`（新）、`tests/test_runtime_locked_agents.py`（新）、`tests/test_runtime_locked_observer.py`（哪些库不等锁的断言）
 - `docs/wiki/{en,zh-CN}/` 的 `Status-and-Known-Limitations.md`、`Troubleshooting-Runbook.md`、`Code-Structure-and-Extension-Points.md`
 - `changelog.d/fix-locked-agents-database.md`（新）
