@@ -53,7 +53,8 @@ export default {
     "请看服务器日志里这一步的报错；反复失败就重启服务器，并通知管理员。",
   "msg.alert.source_rewound":
     "旧的采样表现在只到第 {top_rowid} 行，比存档记录的第 {cursor} 行还靠前，新的行无法和旧的区分。",
-  "msg.alert.source_rewound.action": "请先停下，让管理员检查旧数据，再开始新的运行。",
+  "msg.alert.source_rewound.action":
+    "不用停下。这一版会自动把等着的读数补进存档，补齐后告警自动关闭；几分钟后还开着，就通知管理员。",
   "msg.alert.samples_waiting":
     "存档数据库被别的程序占用，新的采样数据已超过 1 分钟没能写进存档。数据没有丢，恢复后会自动补上。",
   "msg.alert.samples_waiting.action":
@@ -284,9 +285,9 @@ export default {
   "msg.finding.missing_control.unallocated.action":
     "把对照分进区组。",
   "msg.finding.no_replication":
-    "这些处理的单元不足两个：{treatments}。",
+    "这些处理做的轮数不足两轮：{treatments}。",
   "msg.finding.no_replication.action":
-    "每个处理至少重复两次。",
+    "每个处理至少做两轮；同一轮里多加帐篷不算重复。",
   "msg.finding.unbalanced_block":
     "区组{block}里各处理出现的次数不一样。",
   "msg.finding.unbalanced_block.action":
