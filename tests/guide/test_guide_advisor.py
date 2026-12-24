@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import time
 
 import pytest
@@ -10,6 +11,8 @@ from growbridge.config import RoleModel
 from growbridge.guide.advisor import GuideAdvisor
 from growbridge.guide.draft_tool import DRAFT_TOOL
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
+
+TEST_SECONDS = 30.0
 
 
 @pytest.fixture
@@ -44,6 +47,48 @@ async def test_a_call_reserves_and_charges(budget):
     assert client.requests[0]["tools"] == [DRAFT_TOOL]
     usage = budget.usage("p1")
     assert usage.used_calls == 1 and usage.used_cost == pytest.approx(asked.cost)
+
+
+async def test_a_cost_that_meets_a_lock_is_charged_once_after_it(budget, db):
+    budget.set("p1", Budget(max_calls=5, max_cost=1.0))
+    db.never_wait()
+    blocker = sqlite3.connect(db.path, isolation_level=None)
+
+    class LocksMeanwhile(ScriptedClient):
+        async def create(self, **request) -> ModelReply:
+            blocker.execute("BEGIN IMMEDIATE")
+            return await super().create(**request)
+
+    advisor = GuideAdvisor(LocksMeanwhile([_draft_reply()]), budget)
+    asking = asyncio.create_task(advisor.ask("p1", "{}", DRAFT_TOOL))
+    try:
+        async with asyncio.timeout(TEST_SECONDS):
+            while db.locked_since is None:
+                await asyncio.sleep(0)
+            assert not asking.done() and budget.usage("p1").used_cost == 0
+            blocker.close()  # rolls back
+            asked = await asking
+    finally:
+        blocker.close()
+
+    usage = budget.usage("p1")
+    assert asked.ok and usage.used_calls == 1
+    assert usage.used_cost == pytest.approx(asked.cost) and asked.cost > 0
+
+
+async def test_a_lock_before_the_call_fails_at_once_and_costs_nothing(budget, db):
+    budget.set("p1", Budget(max_calls=5, max_cost=1.0))
+    db.never_wait()
+    client = ScriptedClient([_draft_reply()])
+    blocker = sqlite3.connect(db.path, isolation_level=None)
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            await GuideAdvisor(client, budget).ask("p1", "{}", DRAFT_TOOL)
+    finally:
+        blocker.close()
+
+    assert client.requests == [] and budget.usage("p1").used_calls == 0
 
 
 async def test_no_budget_means_no_call(budget):

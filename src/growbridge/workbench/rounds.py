@@ -11,6 +11,7 @@ import asyncio
 import json
 import pathlib
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, Path, Query
@@ -478,18 +479,22 @@ def _model_routes(
         require_round(body.round_id, actor)
         require_budget_left(budget, body.project_id)
         task = goal_task(body, actor, workflow)
-        stored = tasks.create(task)  # one task per trigger: a repeat returns the first
-        reused = stored.id != task.id
-        if reused and not same_goal(stored, task):
-            raise Denied(
-                "state",
-                "this request id was already used for another goal",
-                reason="request_id_reused_for_other_goal",
-                params={"task_id": stored.id, "request_id": body.request_id},
-            )
-        if conversation is not None and not reused:
-            detail = {"operator": actor.id, "round_id": body.round_id}
-            conversation.add(body.project_id, "user", "message", body.goal, stored.id, detail)
+        # both databases are locked before either is written, and neither is waited for: a lock of
+        # another program leaves no task whose words are missing, and a repeat makes both
+        words = nullcontext() if conversation is None else conversation.db.transaction(wait=False)
+        with words, tasks.db.transaction(wait=False):
+            stored = tasks.create(task)  # one task per trigger: a repeat returns the first
+            reused = stored.id != task.id
+            if reused and not same_goal(stored, task):
+                raise Denied(
+                    "state",
+                    "this request id was already used for another goal",
+                    reason="request_id_reused_for_other_goal",
+                    params={"task_id": stored.id, "request_id": body.request_id},
+                )
+            if conversation is not None and not reused:
+                detail = {"operator": actor.id, "round_id": body.round_id}
+                conversation.add(body.project_id, "user", "message", body.goal, stored.id, detail)
         return {"task_id": stored.id, "state": stored.state.value, "reused": reused}
 
     if conversation is None:
