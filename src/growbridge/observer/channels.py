@@ -11,7 +11,7 @@ import smtplib
 import ssl
 from collections.abc import Callable, Sequence
 from email.message import EmailMessage
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 import httpx
 
@@ -30,6 +30,17 @@ SMTP_REFUSALS = (
 
 class NotifyChannel(Protocol):
     async def send(self, text: str) -> Outcome: ...
+
+
+@runtime_checkable
+class PartialChannel(Protocol):
+    """A channel with several recipients that can leave out those who have the message."""
+
+    async def send_missing(self, text: str, reached: set[int]) -> Outcome:
+        """Send to every recipient whose place in the channel's list is not in ``reached``, and
+        add each one that accepts at once, since the send may be cut off. The outcome covers all
+        recipients, so it is never ``failed`` once one has accepted."""
+        ...
 
 
 def _http_outcome(response: httpx.Response) -> Outcome:
@@ -65,15 +76,23 @@ class TelegramChannel:
         self.client = client
 
     async def send(self, text: str) -> Outcome:
+        return await self.send_missing(text, set())
+
+    async def send_missing(self, text: str, reached: set[int]) -> Outcome:
         token = os.environ.get(TELEGRAM_TOKEN_ENV, "").strip()
         if not token or not self.chat_ids:
-            return "failed"
+            return "unknown" if reached else "failed"
         url = f"{TELEGRAM_API}/bot{token}/sendMessage"
         client = self.client or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
+        outcomes: list[Outcome] = ["accepted"] * len(reached)
         try:
-            outcomes = [
-                await _post(client, url, {"chat_id": c, "text": text}) for c in self.chat_ids
-            ]
+            for place, chat_id in enumerate(self.chat_ids):
+                if place in reached:
+                    continue
+                outcome = await _post(client, url, {"chat_id": chat_id, "text": text})
+                if outcome == "accepted":
+                    reached.add(place)
+                outcomes.append(outcome)
         finally:
             if self.client is None:
                 await client.aclose()
