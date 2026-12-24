@@ -1,7 +1,9 @@
 ### Added
 
-- `actions.csv` has a new last column, `supersedes_created_at`. Together with `supersedes` it names
-  the row of the action that was replaced. It is empty when the records do not say which one it was.
+- `actions.csv` has a new last column, `supersedes_created_at`: when the action that `supersedes`
+  refers to was created. It is filled in when exactly one action in the dataset used that request id
+  and was created no later. It sees only the snapshot's own actions, so after a restore from a
+  backup it can belong to another action.
 - When a snapshot lacks action records, its manifest also gives the time each of those actions was
   created, in `actions_not_archived_keys`.
 

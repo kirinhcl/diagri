@@ -1937,7 +1937,7 @@
           "@id": "actions/supersedes",
           "@type": "cr:Field",
           "dataType": "sc:Text",
-          "description": "request_id of the request this one replaced. Empty when none.",
+          "description": "request_id of the action this one replaced. Empty when none.",
           "name": "supersedes",
           "source": {
             "extract": {
@@ -1987,7 +1987,7 @@
           "@id": "actions/supersedes_created_at",
           "@type": "cr:Field",
           "dataType": "sc:DateTime",
-          "description": "created_at of the action this one replaced; with `supersedes` it names that action's row. Empty when none, or when the row cannot be told: it is not in this dataset, or two actions used its request_id. UTC time, millisecond precision.",
+          "description": "created_at of the action in this dataset that `supersedes` refers to. Filled in when exactly one action in this dataset used that request_id and was created no later than this one; empty otherwise. An action with the same request_id outside the snapshot's window, or missing from the archive, is not seen, so after a restore from a backup the time can belong to another action. UTC time, millisecond precision.",
           "name": "supersedes_created_at",
           "source": {
             "extract": {

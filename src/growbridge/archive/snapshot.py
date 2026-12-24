@@ -313,11 +313,13 @@ def _require_synced(clock: Clock) -> None:
         )
 
 
-def _in_order(missing: Iterable[ActionKey]) -> list[ActionKey]:
-    """By request id, then time, one without a time first."""
-    return sorted(
-        missing, key=lambda k: (k.request_id, k.created_at is not None, k.created_at or 0)
-    )
+def _in_order(missing: Collection[ActionKey]) -> list[ActionKey]:
+    """By request id, then time. A key without a time (the action's record could not be read when
+    the freeze asked) is left out when the same request id is also there with one: it is the same
+    action, read at another moment."""
+    timed = {key.request_id for key in missing if key.created_at is not None}
+    kept = [k for k in missing if k.created_at is not None or k.request_id not in timed]
+    return sorted(kept, key=lambda k: (k.request_id, k.created_at or 0))
 
 
 def _register(

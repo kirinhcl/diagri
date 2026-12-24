@@ -577,6 +577,29 @@ async def test_the_manifest_tells_two_missing_actions_with_one_request_id_apart(
     assert snap.actions_not_archived(archive, shot.id) == ("a", "a", "b")
 
 
+@pytest.mark.parametrize("known_first", [True, False])
+async def test_an_action_named_with_and_without_its_time_counts_once(
+    archive, clock, pinned, known_first
+):
+    """Its ledger row could be read at one of the moments the freeze asks, and not at another."""
+    put(archive, 1)
+    answers = [ActionKey("a", 7.0), ActionKey("a", None)]
+    missing = {answers[not known_first]}
+
+    def change():
+        missing.clear()
+        missing.update({answers[known_first], ActionKey("b", None)})
+
+    shot = await pinned.during(in_thread(archive, clock, missing=lambda: missing), change)
+
+    manifest = json.loads((folder(archive, shot.id) / "manifest.json").read_text())
+    assert manifest["actions_not_archived_keys"] == [
+        {"request_id": "a", "created_at": 7.0},
+        {"request_id": "b", "created_at": None},
+    ]
+    assert manifest["actions_not_archived"] == ["a", "b"]
+
+
 async def test_a_manifest_from_before_the_keys_still_names_its_requests(archive, clock):
     put(archive, 1)
     shot = await in_thread(archive, clock)

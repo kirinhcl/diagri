@@ -138,7 +138,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 **一个动作由什么确定。** 由 `request_id` 和 `created_at` 一起确定。之后的状态变化从不改 `created_at`。从较旧的备份恢复之后，控制服务可能把同一个 `request_id` 再用于另一个动作；这时表里有两行用这个 ID，各自保留自己的结局和 `ran_seconds`。所以不要只按 `request_id` 查找一行或去除重复。
 
-`supersedes_created_at` 是 `supersedes` 所指动作的 `created_at`，两列合起来就能找到那一行。动作的记录里只存了被取代动作的 `request_id`，所以只有当数据集里恰好一个动作用过这个 ID、而且它的创建时间不晚于本动作时，才填这个时间。否则留空，单凭 `supersedes` 说不出指的是哪个动作。
+`supersedes_created_at` 是 `supersedes` 在本数据集里所指动作的 `created_at`。动作的记录里只存了被取代动作的 `request_id`，所以这个时间是推出来的：本数据集里恰好一个动作用过这个 ID、而且它的创建时间不晚于本动作时才填，否则留空。用同一个 ID、但在快照时间窗之外或档案里缺失的动作，这里看不到。所以从备份恢复之后，这个时间可能属于另一个动作，而不是真正被取代的那个。
 
 `interventions.csv`：`id`、`time`、`stage_id`、`kind`、`detail`（系统记录的内容，JSON，键有序）和 `operator`。
 

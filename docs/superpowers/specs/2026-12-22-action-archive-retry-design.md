@@ -75,7 +75,7 @@
 | 历史摘要、每日报告 | 按 `created_at` 选时间段 | 正确，补写不改 `created_at` |
 | 快照的 `actions.jsonl` | 按写入存档的顺序列出每一行 | 同一请求内顺序正确；**不同请求之间**，补写的行可能排在更晚的动作后面。文档写明跨请求要按时间字段排序 |
 
-恢复后请求编号可能再用一次，所以读者要用 `request_id` 和 `created_at` 一起认动作。`actions.csv` 两个动作各有一行；`supersedes` 只存了请求编号，所以另有一列 `supersedes_created_at`，只在能确定是哪个动作时才填。清单里的 `actions_not_archived` 仍只写请求编号，新的 `actions_not_archived_keys` 写明每个动作的 `created_at`。每日报告的保护动作一节也按两个字段认动作，两次写入都列出。
+恢复后请求编号可能再用一次，所以读者要用 `request_id` 和 `created_at` 一起认动作。`actions.csv` 两个动作各有一行；`supersedes` 只存了请求编号，所以另有一列 `supersedes_created_at`，只在本数据集里恰好一个动作用过这个编号、且创建不晚于本动作时才填；时间窗之外或存档里缺失的同编号动作看不到，所以恢复之后它可能指错。清单里的 `actions_not_archived` 仍只写请求编号，新的 `actions_not_archived_keys` 写明每个动作的 `created_at`。每日报告的保护动作一节也按两个字段认动作，两次写入都列出。
 
 ## 新模块 `control/action_archive.py`
 

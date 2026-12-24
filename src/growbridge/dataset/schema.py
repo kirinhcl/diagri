@@ -280,14 +280,16 @@ TABLES: tuple[Table, ...] = (
             _t(
                 "ended_early_code", "Registered code for why it ended early. Empty when it did not."
             ),
-            _t("supersedes", "request_id of the request this one replaced. Empty when none."),
+            _t("supersedes", "request_id of the action this one replaced. Empty when none."),
             _t("operator", _OPERATOR),
             _t("stage_id", "Stage the request was made for. Empty when none.", _STAGE),
             _d(
                 "supersedes_created_at",
-                "created_at of the action this one replaced; with `supersedes` it names that "
-                "action's row. Empty when none, or when the row cannot be told: it is not in "
-                "this dataset, or two actions used its request_id.",
+                "created_at of the action in this dataset that `supersedes` refers to. Filled in "
+                "when exactly one action in this dataset used that request_id and was created no "
+                "later than this one; empty otherwise. An action with the same request_id outside "
+                "the snapshot's window, or missing from the archive, is not seen, so after a "
+                "restore from a backup the time can belong to another action.",
             ),
         ),
         ("created_at", "request_id"),

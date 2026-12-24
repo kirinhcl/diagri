@@ -138,7 +138,7 @@ The archive and the snapshot's `actions.jsonl` keep one record for every state c
 
 **What names an action.** `request_id` and `created_at` together. No later state changes `created_at`. After a restore from an older backup the control service can take a `request_id` a second time, for another action; the table then has two rows with that id, and each keeps its own outcome and `ran_seconds`. So never look a row up, or remove duplicates, by `request_id` alone.
 
-`supersedes_created_at` is the `created_at` of the action named in `supersedes`, so the two columns together lead to its row. The record of an action holds only the `request_id` of the one it replaced. The time is therefore filled in only when exactly one action in the dataset used that id and was created no later than this one. Otherwise it stays empty and `supersedes` alone does not say which action was meant.
+`supersedes_created_at` is the `created_at` of the action in this dataset that `supersedes` refers to. The record of an action holds only the `request_id` of the one it replaced, so the time is worked out: it is filled in when exactly one action in this dataset used that id and was created no later than this one, and empty otherwise. An action with the same id outside the snapshot's window, or missing from the archive, is not seen. After a restore from a backup the time can therefore belong to another action than the one that was replaced.
 
 `interventions.csv`: `id`, `time`, `stage_id`, `kind`, `detail` (what the system recorded, as JSON with sorted keys) and `operator`.
 

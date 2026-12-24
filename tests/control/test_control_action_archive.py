@@ -317,6 +317,20 @@ def test_an_archive_that_cannot_be_read_stops_the_check_where_it_is(rig, sink, m
     assert copy.checked and sink.states("a") == ["confirmed"]
 
 
+def test_a_readable_record_refused_by_the_check_keeps_its_time(rig, sink, monkeypatch):
+    store(rig, record("a"))
+    copy = keeper(rig, sink)
+
+    def refusing(request_id, created_at):
+        raise RuntimeError("no reason that has to do with the archive's file")
+
+    monkeypatch.setattr(sink, "last_action", refusing)
+    copy.step()
+
+    assert copy.checked and list(copy.refused) == ["a"]
+    assert copy.unarchived("experiment-1") == keys("a")
+
+
 MANY = 2 * action_archive.CHECK_ROWS + 500
 
 

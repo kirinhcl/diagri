@@ -159,7 +159,8 @@ def action_rows(actions: Sequence[ActionRecord], pseudonym: Pseudonymizer) -> Ac
 
 def _superseded_at(action: ActionRecord, used_at: Mapping[str, Sequence[float]]) -> float | None:
     """When the action this one replaced was created. Its record gives only the request id, so
-    None, not a guess, unless a single action used that id and was there already."""
+    None unless a single action here used that id and was there already. Only the snapshot's
+    actions are seen: one with the same id outside its window can be the one that was meant."""
     found = used_at.get(action.supersedes, ()) if action.supersedes is not None else ()
     return found[0] if len(found) == 1 and found[0] <= action.created_at else None
 

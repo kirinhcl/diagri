@@ -170,15 +170,17 @@ class ActionArchive:
         the archive cannot be read now."""
         rows = self.ledger.actions_after(self._rowid, CHECK_ROWS)
         for rowid, request_id, body in rows:
+            item = None
             try:
                 record = ActionRecord.model_validate_json(body)
+                item = _waiting(record)
                 if self._is_missing(record):
-                    self.waiting[request_id] = _waiting(record)
+                    self.waiting[request_id] = item
             except Exception as error:
                 if _unavailable(error):
                     self._failed(error)
                     return False
-                self._refuse(request_id, _unreadable(body), error)
+                self._refuse(request_id, item or _unreadable(body), error)
             self._rowid = rowid
             if self.timer() >= deadline:
                 return True
