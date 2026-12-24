@@ -88,7 +88,7 @@ Where to look up an identifier: data models are in [`archive/models.py`](../../.
 | Term | 中文 | In code | Meaning |
 | --- | --- | --- | --- |
 | experimental unit | 实验单位 | `Allocation.unit` | What a treatment is actually applied to. For treatments controlled by the AC5, such as light, it is the whole tent. |
-| independent replicate | 独立重复 | none | A separate experimental unit, or a separate round of the same unit, that received the same treatment. |
+| independent replicate | 独立重复 | none | A round in which the treatment ran. Several tents in the same round count as one. |
 | block | 区组 | `Allocation.block` | A group of rounds that are compared with each other. |
 | primary endpoint | 主要终点 | `AnalysisPlan.primary_endpoint` | The one outcome the confirmatory analysis is about, fixed before the experiment starts. |
 | locked variable | 锁定变量 | none | An environmental variable the protocol requires to stay the same across treatments. A concept of the architecture document; it has no field of its own. |
