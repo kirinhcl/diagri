@@ -17,9 +17,9 @@
   could be left out of its experiment or be added to the next one.
 - After a change to another device and back, the readings of one device are no longer archived as
   the other's.
-- When the database of received readings was lost and starts again, its readings are all archived
-  once it is longer than the lost one was, and none is deleted before that. Before, the first ones
-  were left out. Those that an earlier version left out and that are still there are added too.
+- When the database of received readings was lost and starts again, none of its readings is left out
+  of the archive, and none is deleted before it is archived. Before, the first ones were left out.
+  Those that an earlier version left out and that are still there are added too.
 - An old reading is deleted from the database of received readings only after it has been found in
   the archive. What this cannot tell: after an older copy of that database was put back and the
   clock was set back, a new reading can be taken for an archived one of the same number and time.

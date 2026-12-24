@@ -14,8 +14,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from growbridge.archive.db import is_busy
-from growbridge.archive.source import SourceRewound
-from growbridge.ports import RawSample
+from growbridge.ports import WHOLE_FILE, RawSample
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +22,9 @@ BATCH = 500
 BATCHES_PER_TICK = 10
 WARN_SECONDS = 60.0  # monotonic; a shorter lock is ordinary and tells nobody
 KIND, KEY = "samples_waiting", "archive"
+# Earlier versions raised it and stopped archiving when the collection file had been replaced; one
+# may still be open. It is closed once per process, when no reading waits any more.
+OLD_ALERT = ("source_rewound", "legacy_samples")
 MESSAGE = (
     "Another program is holding the archive database, and new readings have not reached the "
     "archive for over a minute. No reading is lost; they are added once it is free."
@@ -35,30 +37,36 @@ class SampleIngest:
     def __init__(self) -> None:
         self.waiting_since: float | None = None  # monotonic; None while the archive takes samples
         self.alert_open: bool | None = None  # None: unknown, as when the last process left one
+        self.old_alert_closed = False  # ``OLD_ALERT``, which this program never raises
 
     def step(self, runtime: Any) -> None:
         """Archive what was received since the last tick, up to a limit. A lock on the archive
         ends the step without an error; any other failure is the tick's to report."""
-        stored_any, locked = False, False
+        stored_any, locked, none_waiting = False, False, False
         try:
-            archive, source = runtime.archive, runtime.source
-            source.check(archive.progress.lines().get(runtime._device, 0))
+            progress, source = runtime.archive.progress, runtime.source
             for _ in range(BATCHES_PER_TICK):
-                batch = source.read_after(archive.progress.reached(source), BATCH)
+                after = progress.reached(source)
+                unmatched = 0 if after else progress.lines().get(WHOLE_FILE, 0)
+                batch = source.read_after(after, BATCH)
                 locked = not self._store(runtime, batch)
                 if locked:
                     break
                 stored_any = True
+                if unmatched and batch:  # once: the batch has moved the line
+                    log.warning(
+                        "the collection file does not match the archive's progress (row %d); "
+                        "archiving went on from the first row the file has",
+                        unmatched,
+                    )
                 if len(batch) < BATCH:
+                    none_waiting = True
                     break
-        except SourceRewound as error:
-            params = {"top_rowid": error.top_rowid, "cursor": error.cursor}
-            runtime.alert(
-                "source_rewound", "legacy_samples", str(error), code="source_rewound", params=params
-            )
-        finally:
-            if stored_any:  # once a step: closing the alert may wait for the alert database
+        finally:  # each alert once a step: closing it may wait for the alert database
+            if stored_any:
                 self._written(runtime)
+            if none_waiting and not self.old_alert_closed:
+                self.old_alert_closed = runtime.resolve_alert(*OLD_ALERT)
         if locked:
             self._locked(runtime)
 
