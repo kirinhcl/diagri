@@ -11,6 +11,7 @@ import { table } from "../ui/table.js";
 import { reviewChecklist } from "../ui/rules.js";
 import { conversationSection } from "./conversation.js";
 import { guideButton } from "./guide-entry.js";
+import { autonomySection } from "./project-autonomy.js";
 import { budgetForm, holdoutEditor, protocolEditor, startRoundForm } from "./project-forms.js";
 import { findingsList } from "./stage-actions.js";
 
@@ -180,6 +181,7 @@ export async function render(ctx, params) {
     ),
     section(ctx.t("project.budget.title"), budgetView(ctx, project), budgetForm(ctx, project)),
     holdoutsBlock(ctx, project, read),
+    autonomySection(ctx, project),
   );
   return { element, refresh: chat.refresh, pollSeconds: POLL_SECONDS };
 }

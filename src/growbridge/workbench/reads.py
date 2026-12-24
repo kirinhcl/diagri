@@ -26,6 +26,7 @@ from growbridge.export.readiness import export_state
 from growbridge.observer.alerts import Alert, AlertBook, awaits_reading
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.ports import Actor, ControlPort, Denied
+from growbridge.workbench.autonomy import autonomy_view
 from growbridge.workbench.device_notes import add_device_note_routes
 from growbridge.workbench.environment import add_environment_routes, powered_readings
 from growbridge.workbench.rounds import PathId, ProjectBudget
@@ -428,8 +429,12 @@ def _project_routes(router, operator, workflow, tasks, budget, access=None, arch
             )
         listed = () if tasks is None else tasks.list(project_id)[:TASK_LIMIT]
         waiting = {} if tasks is None else tasks.waiting_for(listed)
+        switch = {}  # left out where the deployment has no such switch
+        if workflow.autonomy is not None:
+            switch = {"autonomy": autonomy_view(workflow.autonomy, project_id, actor)}
         return {
             **_with_export(workflow.store, archive, detail),
+            **switch,
             "budget": _budget_view(budget, project_id),
             "tasks": [
                 {

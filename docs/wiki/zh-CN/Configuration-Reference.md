@@ -18,7 +18,7 @@
 
 ## `Settings` 字段
 
-共 43 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
+共 44 个字段。"必填"表示没有默认值。最后一列说明该字段是否只在 DiAGRI 模式下起作用。
 
 | 字段 | 类型 | 默认值 | 允许的取值 | 作用 | 仅 DiAGRI |
 | --- | --- | --- | --- | --- | --- |
@@ -47,6 +47,7 @@
 | `ble_ssh_known_hosts` | 路径或不设置 | 不设置 | 任意路径；`~` 会展开 | 固定边缘设备主机密钥的 known_hosts 文件。连接始终使用严格的主机密钥检查。 | 否 |
 | `auto_research` | 布尔 | `false` | `true`、`false` | 把守护进程切换到 DiAGRI 模式：启动运行时和工作台路由，三个桥接写入路由返回 403，MCP 服务只提供读取工具。 | 它就是开关 |
 | `multi_user` | 布尔 | `false` | `true`、`false` | 与 `auto_research` 一起打开工作台的多用户：带角色的账号、温室锁定、项目所有者、每人只看自己的（见[多用户](#多用户)）。关闭时工作台与以前一样。 | 是 |
+| `autonomy_enabled` | 布尔 | `false` | `true`、`false`；为 `true` 时必须有 `multi_user = true` | 给每个项目的所有者显示一个开关，用途是让模型角色在 1 到 30 天内自己补上研究设计里的缺口。**这个开关现在还没有任何作用：没有模型工具会用到它。** 关闭时没有这个开关，也没有它的路由。建议：等有版本加入它所允许的改动之后再打开。关掉再打开这个设置，还没到截止时间的项目开关会恢复。退回旧版本之前，要先从文件里删掉这个键：旧版本拒绝未知的键，无法启动。见[项目的自主开关](The-Five-Agents.md#项目的自主开关)。 | 是 |
 | `greenhouses` | 表的列表 | `[]` | 每项 `{id, name, device_id}`，可选 `idle`；`id` 形如 `[a-z0-9][a-z0-9-]{0,31}`；编号与设备各不重复；`device` 必须在其中 | 操作员可以锁定的温室。为空时只有一个温室 `gh-01`，对应 `device`。 | 是 |
 | `idle` | 表 | 无 | `light` 0–100、`exhaust` 0 或 `exhaust_min_level` 到 100、`fan` 0–10；不能写 `pump` | `greenhouses` 为空时那个隐式温室的空闲档位（登记了温室时，在每个温室上写 `idle`）。见[多用户](#多用户)。 | 是 |
 | `lan_hosts` | 字符串列表 | `[]` | 主机名或地址；端口部分会被忽略 | 局域网入口的地址。它们会加入受信任主机和允许的浏览器来源。 | 是 |
@@ -166,7 +167,7 @@
 | 1 | 指定路径或默认路径上有这个文件（`~` 会展开）。 | `FileNotFoundError` |
 | 2 | 文件是合法的 TOML。 | `tomllib.TOMLDecodeError` |
 | 3 | 有 `data_dir`。 | `KeyError` |
-| 4 | 每个字段符合上面两张表的类型、范围和模式，并且没有未知的键。`report_timezone` 是已知时区。使用非默认模型的角色写明了两个单价。本机设备空闲档位里的 `exhaust` 是 0 或不低于 `exhaust_min_level`。 | `pydantic.ValidationError` |
+| 4 | 每个字段符合上面两张表的类型、范围和模式，并且没有未知的键。`report_timezone` 是已知时区。使用非默认模型的角色写明了两个单价。本机设备空闲档位里的 `exhaust` 是 0 或不低于 `exhaust_min_level`。`autonomy_enabled` 只能和 `multi_user` 一起打开。 | `pydantic.ValidationError` |
 | 5 | `pump_outlet`、`light_outlet`、`exhaust_outlet`、`fan_outlet` 是四个不同的编号。 | `ValueError: Each device must have a separate outlet` |
 
 `load` 不读取模板文件，`serve` 在启动时检查它们。`load` 不检查这些：`data_dir`、`backup_dir` 和 `compute_templates_dir` 是否存在，`lan_bind` 和 `lan_port` 是否成对设置，`roles` 里的角色名，以及 `tools` 里的工具名。

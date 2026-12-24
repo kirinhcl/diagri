@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_workbench_actions import safety_body
 from test_workbench_analysis import freeze, latest, nothing_ran, run, snapshot_of
+from test_workbench_autonomy import switch, with_autonomy
 from test_workbench_catalog import propose, review
 from test_workbench_compute import BALANCE, budget_path, settle_path
 from test_workbench_devices import BASE, CAPABILITIES
@@ -43,6 +44,7 @@ class Guarded:
     untouched: Callable[[Bench, Any], bool]
     multi_user: bool = False
     who: str = "alice"
+    autonomy: bool = False  # the bench has the autonomy switch
 
 
 def nothing(bench: Bench, client: TestClient) -> None:
@@ -99,6 +101,10 @@ def alice_holds_gh_02(bench: Bench, client: TestClient) -> None:
 
 def unowned_project(bench: Bench, client: TestClient) -> str:
     return bench.workflow.create_project("legacy", bench.designer)
+
+
+def owned_project(bench: Bench, client: TestClient) -> str:
+    return bench.workflow.create_project("alice's", bench.actor("alice"))
 
 
 def has_no_call_budget(bench: Bench, project_id: str) -> bool:
@@ -193,6 +199,13 @@ GUARDED = {
     "device panel take": Guarded(
         outlets_held, lambda b, c, _: b.post(c, f"{BASE}/hand"), panel_closed, multi_user=True
     ),
+    "autonomy switch": Guarded(
+        owned_project,
+        lambda b, c, project_id: switch(b, c, {"on": True, "days": 14}, project_id),
+        lambda b, project_id: not b.workflow.autonomy_on(project_id),
+        multi_user=True,
+        autonomy=True,
+    ),
     "admin add operator": Guarded(
         nothing,
         lambda b, c, _: b.post(c, "/wb/admin/operators", {"name": "eve", "secret": SECRET}),
@@ -266,6 +279,8 @@ def signed_in(bench: Bench, name: str) -> TestClient:
 @pytest.mark.parametrize("case", GUARDED.values(), ids=GUARDED.keys())
 def test_a_guarded_route_asks_again_once_the_window_is_tightened(benches, monkeypatch, case):
     bench = benches(case.multi_user)
+    if case.autonomy:
+        with_autonomy(bench)
     client = signed_in(bench, case.who)
     state = case.arrange(bench, client)
     monkeypatch.setattr(permissions, "REAUTH_SECONDS", TIGHTENED)
