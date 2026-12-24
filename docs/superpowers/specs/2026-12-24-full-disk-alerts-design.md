@@ -80,7 +80,9 @@
 - 从第一次失败满 60 秒才发，短暂的锁或一次磁盘抖动不打扰人。收下就停，没收下按待发列表的间隔再试，满 7 天停。
 - **先把这次尝试写进标记，再发**，发完再补结果。中途被结束也不会每 10 秒发一次。
 - 最近一次失败在 10 分钟以前，就算新的故障，重新计时。所以正常启动时不必删它。
-- **没有地方放标记**（没有内存盘，临时目录也满）：进程不马上退出。等 60 秒，发出，然后留住最多 1 小时；期间每 60 秒试放一次标记，放成就退出，放不成就再调用一次启动失败时的关泵。没收下的在这段时间里按间隔再试。这样最多每小时一条。停止信号照常立即结束它。
+- 标记里另有一个带密钥的摘要，只用来看出收件人列表变了没有；变了就当作新渠道，因为“已收下的位置”那时指的是别人。
+- 所有渠道同时发，合计最多 15 秒；停止信号立即结束它，卡住的邮件或域名查询也拖不住进程退出。
+- **没有地方放标记**（没有内存盘，临时目录也满，实际上就是磁盘已满的 Mac；Linux 服务器有内存盘）：不发通知，日志写明，进程照常马上退出。进程从不为了等待而留住：故障修好后迟迟不重启，比少一条通知更糟。
 
 通知内容（英文，与其他通知一致）：
 
@@ -116,7 +118,7 @@
 
 - `src/growbridge/observer/alerts.py`、`src/growbridge/observer/late_alerts.py`（改为存放内存里的通知行，`LateNotices` 并入 `Outbox`）、`src/growbridge/observer/outbox.py`、`src/growbridge/observer/health.py`
 - `src/growbridge/runtime_locks.py`、`src/growbridge/runtime.py`（只接线）
-- `src/growbridge/start_notice.py`（新）、`src/growbridge/start_pump_off.py`（只公开放标记的位置，并在只读锁的路径上调用通知）、`src/growbridge/cli.py`（只加一次调用）
+- 启动失败的通知单独一个 PR（分支 `feat/start-failure-notice`，决定 9 和 10，测试 14 到 17）：`src/growbridge/start_notice.py`（新）、`src/growbridge/start_pump_off.py`（公开放标记的位置，关泵结束后调用通知；`serve` 的两条失败路径都经过这里，所以 `cli.py` 不用改）
 - `src/growbridge/web/workbench/i18n/codes.en.js`、`codes.zh.js`，`tests/web/fixtures/known-codes.json`
 - `tests/observer/` 的 `test_observer_late_alerts.py`、`test_outbox_unrecorded.py`、`test_outbox_late_rows.py`（新）、`test_observer_health.py`、`test_alert_reopened.py`（新）
 - `tests/test_runtime_full_disk.py`、`tests/test_runtime_full_disk_alerts.py`（新）、`tests/test_runtime_locked_observer.py`、`tests/test_start_notice.py`（新）、`tests/test_start_pump_off.py`、`tests/test_serve_start_fails.py`、`tests/full_disk_support.py`
@@ -143,7 +145,7 @@
 12. 每 3 秒坏一次、好一次，共 10 分钟：同一参数只发一条；参数不同再发；30 分钟后再发；水泵告警每次都发；重新打开后等人读。
 13. 起得来的重启：每条最多多发一次。
 14. **起不来，连续 60 次、每次隔 10 秒：** 前 60 秒不发，之后每个渠道恰好一条；渠道拒收时按间隔再试；发送途中进程被结束，不会每次都发；11 分钟后再失败，重新计时。
-15. 放不下标记：1 小时最多一条，期间关泵照样再试，磁盘好了就退出；停止信号立即结束。用可注入的等待函数。
+15. 放不下标记：一条也不发，日志写明，进程不留住。发送中收到停止信号立即结束，渠道不应答也按时结束。
 16. 不发：配置错误、程序错误、启动完成以后、锁被别的服务拿着、没有渠道、`auto_research` 关闭。
 17. `serve` 子进程：先关泵后通知，退出码和原来的错误不变；日志和标记里没有令牌、会话编号或地址。
 
@@ -152,7 +154,7 @@
 ## 8. 安全审查重点
 
 - 告警路径上没有新的等待，任何一处失败都不能挡住 tick 里的关泵和保护写入。直接发送只在后台任务里。
-- 启动失败时关泵在通知之前完成；留住进程期间仍会再试关泵，一直持有 `daemon.lock`，并能被停止信号结束。
+- 启动失败时关泵在通知之前完成，通知不重复它，也不改变它发什么；通知期间一直持有 `daemon.lock`，有 15 秒的总时限，能被停止信号立即结束，进程从不为了等待而留住。
 - 告警钩子返回“成功”仍不等于已经落盘，没有安全动作拿它当证据。
 - 用最近一次读到的告警代替读不出的内容，会不会使某个调用者误以为问题已解除。
 - 3.3 的三种以外，没有告警因此少发；参数比较不会把两件不同的事当成一件。
@@ -169,6 +171,7 @@
 - 不为告警库预留空间：只对“满”有用，另外三种仍要靠内存。
 - 不自动修复或替换损坏的告警库；其他模块仍可能写它。
 - 恢复后不发“已解除”。只有桥的模式没有通知。
+- 服务起不来、又没有地方放标记时（实际上就是磁盘已满的 Mac），没有通知，只有日志。这是已知限制。
 - 标记已读在故障中失败时的说明文字，另开任务。
 
 ## 10. 决定
@@ -182,5 +185,5 @@
 7. `alert_write` 计入所有写不进的原因，上限仍是 600 秒；新增 `control_write`，60 秒，包括被锁。
 8. `tick_step`、`ledger_unwritable`、`run_health` 在关闭后 30 分钟内以相同参数再出现，重新打开原事件，不再通知。
 9. 服务因数据库或磁盘起不来满 60 秒，每个渠道发一条严重通知，次数记在内存盘的标记里；间隔 10 分钟以上算新故障。
-10. 放不下标记时，进程留住最多 1 小时再退出，期间继续再试关泵。
+10. 放不下标记时不发通知，日志写明；进程从不为了等待而留住。
 11. 与低空间预警互不等待；在 `fix/locked-workflow-database` 之后开发。

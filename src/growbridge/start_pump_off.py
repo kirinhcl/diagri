@@ -84,11 +84,24 @@ def after_failed_start(settings: Settings, error: BaseException, begun: bool = F
     ``daemon.lock``, and the event loop of the failed start has ended. Raises no error.
 
     ``begun``: the control service of that start was ready. The ledger's mark is then this start's
-    own; a doubt about the run before was stored as the interlock."""
+    own; a doubt about the run before was stored as the interlock.
+
+    Only when the pump is done with are people told (``start_notice``)."""
     try:
         _after_failed_start(settings, error, begun)
     except Exception:
         log.exception("the service cannot start, and the pump-off failed; check the pump on site")
+    _tell(settings, error)
+
+
+def _tell(settings: Settings, error: BaseException) -> None:
+    """Raises no error. The log gets its type only: its text may hold a secret address."""
+    try:
+        from . import start_notice  # here, so that nothing about it can hold the pump-off back
+
+        start_notice.after_failed_start(settings, error)
+    except (Exception, asyncio.CancelledError) as failed:
+        log.error("the notice that the service cannot start failed: %s", type(failed).__name__)
 
 
 def without_lock_file(settings: Settings, path: Path, error: OSError) -> None:
@@ -381,9 +394,13 @@ def _key(settings: Settings) -> str:
     return hashlib.sha256(f"{data_dir}\n{settings.device}".encode()).hexdigest()[:16]
 
 
+def memory_folders(settings: Settings, name: str) -> list[Path]:
+    """One folder of that name per data folder and device, in each place; none is made here."""
+    return [root / f"{name}-{_key(settings)}" for root in _roots()]
+
+
 def _folders(settings: Settings) -> list[Path]:
-    """One folder per data folder and device, in each place."""
-    return [root / f"growbridge-start-{_key(settings)}" for root in _roots()]
+    return memory_folders(settings, "growbridge-start")
 
 
 def _mark_text(settings: Settings, facts: Facts) -> str:
