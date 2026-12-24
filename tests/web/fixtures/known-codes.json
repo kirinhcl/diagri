@@ -28,8 +28,8 @@
   "history.reason": ["due_action", "device_differs", "unknown_result", "gap_too_long", "restart", "pump_off_cleared"],
   "alert.kind": [
     "action_archive", "agent_task", "audit_finding", "audit_schedule", "audit_task", "backup", "backup_unconfigured", "data_gap", "database_locked",
-    "external_monitor", "frozen_reading", "frozen_watch", "intervention_mirror", "light_dark", "light_watch",
-    "measurement_missing",
+    "external_monitor", "frozen_reading", "frozen_watch", "intervention_mirror", "ledger_unwritable", "light_dark", "light_watch",
+    "measurement_missing", "spare_ledger",
     "measurement_outside_window", "model_client", "monitor_unconfigured", "notify_unconfigured",
     "pump_unexpected", "pump_unreadable", "pump_watchdog", "run_health", "runtime", "samples_waiting", "source_rewound",
     "stage_checks", "stage_waiting", "task_deadline", "task_missed", "threshold", "tick_step", "write_refused", "safety_below_minimum",
