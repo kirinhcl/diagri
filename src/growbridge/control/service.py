@@ -55,6 +55,7 @@ from growbridge.control.service_checks import RequestChecks
 from growbridge.control.settle import readback_verdict
 from growbridge.control.snapshots import check_snapshot, snapshot_digest
 from growbridge.ports import (
+    ActionKey,
     ActionRequest,
     Capabilities,
     ChannelSnapshot,
@@ -756,7 +757,7 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
     async def catch_up_archive(self) -> None:
         await self.action_archive.catch_up()
 
-    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+    def unarchived_actions(self, experiment_id: str) -> tuple[ActionKey, ...]:
         return self.action_archive.unarchived(experiment_id)
 
     def actions_compared(self) -> bool:

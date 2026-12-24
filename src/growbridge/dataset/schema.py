@@ -26,7 +26,7 @@ class Table:
 
 # One more for every table or column added, removed, renamed or given another type; a changed
 # description does not count. An export without the version is older than version 2.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _VAR = "variables.csv.variable_id"
 _TREATMENT = "treatments.csv.treatment_id"
@@ -250,9 +250,14 @@ TABLES: tuple[Table, ...] = (
     ),
     Table(
         "actions.csv",
-        "Actuation requests and their outcome, one row per request.",
+        "Actuation requests and their outcome, one row per action, which "
+        "(`request_id`, `created_at`) names together.",
         (
-            _t("request_id", "Identifier of the request."),
+            _t(
+                "request_id",
+                "Identifier of the request. Not always unique: after a restore from a backup a "
+                "second action can have the same one, with another created_at.",
+            ),
             _t("channel", "Actuator channel: light, exhaust, fan or pump."),
             _i(
                 "outlet",
@@ -275,9 +280,17 @@ TABLES: tuple[Table, ...] = (
             _t(
                 "ended_early_code", "Registered code for why it ended early. Empty when it did not."
             ),
-            _t("supersedes", "request_id of the request this one replaced. Empty when none."),
+            _t("supersedes", "request_id of the action this one replaced. Empty when none."),
             _t("operator", _OPERATOR),
             _t("stage_id", "Stage the request was made for. Empty when none.", _STAGE),
+            _d(
+                "supersedes_created_at",
+                "created_at of the action in this dataset that `supersedes` refers to. Filled in "
+                "when exactly one action in this dataset used that request_id and was created no "
+                "later than this one; empty otherwise. An action with the same request_id outside "
+                "the snapshot's window, or missing from the archive, is not seen, so after a "
+                "restore from a backup the time can belong to another action.",
+            ),
         ),
         ("created_at", "request_id"),
     ),

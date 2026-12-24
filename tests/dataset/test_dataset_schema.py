@@ -28,7 +28,7 @@ COLUMNS = {
     "actions.csv": (
         "request_id channel outlet state trigger planned_level confirmed_level created_at sent_at "
         "confirmed_at ran_seconds error_code ended_early_code supersedes operator "
-        "stage_id"
+        "stage_id supersedes_created_at"
     ).split(),
     "interventions.csv": "id time stage_id kind detail operator".split(),
     "withheld.csv": "holdout_id batch variable_id".split(),
@@ -77,12 +77,13 @@ def test_data_types():
 
 def test_a_change_of_the_tables_needs_a_new_schema_version():
     """Raise SCHEMA_VERSION whenever COLUMNS above has to change."""
-    assert SCHEMA_VERSION == 2
+    assert SCHEMA_VERSION == 3
 
 
-def test_actions_describe_one_row_per_request():
+def test_actions_describe_one_row_per_action():
     actions = table("actions.csv")
-    assert "one row per request" in actions.description
+    assert "one row per action" in actions.description
+    assert "(`request_id`, `created_at`)" in actions.description
     (state,) = (c for c in actions.columns if c.name == "state")
     assert "when the snapshot was frozen" in state.description
 
