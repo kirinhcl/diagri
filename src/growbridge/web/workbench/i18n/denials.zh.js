@@ -191,6 +191,8 @@ export default {
   "msg.denial.still_starting.action": "请稍等片刻再试。",
   "msg.denial.serve_stopping": "服务器正在停止，现在不会开始浇水。",
   "msg.denial.serve_stopping.action": "等服务器重新运行后再开始浇水。",
+  "msg.denial.ledger_locked": "另一个程序占用了控制记录，这次操作没有发给设备。",
+  "msg.denial.ledger_locked.action": "请稍后再试；一直这样就通知管理员。",
   "msg.denial.old_path_running": "之前的控制路径还没有确认停下。",
   "msg.denial.old_path_running.action": "请等服务切换完成，再试一次。",
   "msg.denial.unknown_result": "之前有 {count} 条指令的结果还不清楚。",

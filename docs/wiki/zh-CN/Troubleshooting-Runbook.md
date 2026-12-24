@@ -255,6 +255,7 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `runtime`，键 `write_host` | 这台机器不是登记的写入主机，BLE 不会打开。 | 见[启用 DiAGRI](Enable-DiAGRI.md)第 3 步，然后重启。 |
 | `run_health` | 消息里列出没通过的探测项：`growbridge_response`、`executor_evaluation`、`capture`、`archive_write`、`alert_write`、`oldest_undelivered_alert`、`offsite_backup`。 | 按探测项去查：设备连接、守护进程、通知或备份。`alert_write`：告警已有 600 秒存不进 `observer.sqlite3`。工作台上看得到这些告警，但文件能写之前一条也不会发给你。关掉服务器上打开着这个文件的其他程序，并检查磁盘空间。不要先重启服务：崩溃会丢掉等待中的告警，文件仍被锁着时停止服务也会。 |
 | `tick_step` | 每秒评估里的某一步报错，键就是那一步的名字。其他步骤照常执行。 | 看日志。这一步恢复正常后告警自动解除。 |
+| `database_locked`（键 `control`） | 别的程序占着 `control.sqlite3` 的写锁已满 60 秒，例如有改动没保存的数据库工具。严重级。关泵和保护照常发到设备，它们的记录先放在 `control_late.sqlite3`；其他设备操作都被拒绝（`ledger_locked`）。 | 关掉服务器上打开着这个文件的其他程序。下一个 tick 补进记录，告警自动解除。不要删除或修改 `control_late.sqlite3`：里面可能有某次关泵的唯一记录。 |
 | `samples_waiting`（键 `archive`） | 别的程序占着 `archive.sqlite3` 的写锁已满 60 秒，新样本还没进项目档案。样本仍在 `growbridge.sqlite3` 里，不会丢。警告级。样本归档和备份检查不等这把锁，所以不会拖住 tick 和水泵的关泵。 | 关掉服务器上打开着档案文件的其他程序。样本会在几个 tick 内补进档案，告警随后自动解除。满 600 秒后，`run_health` 也会点名 `archive_write`。 |
 | `action_archive`（键 `waiting`） | 设备动作记录没能抄进 `archive.sqlite3`：文件被锁，或者磁盘满了、写不进去。记录在 `control.sqlite3` 里是安全的，设备命令不等这次抄写，也不会因为它失败。警告级。 | 自动关闭就不用管：档案一能写，tick 就补上。一直不关时，检查磁盘空间，并关掉打开着档案文件的其他程序。 |
 | `action_archive`（键 `refused`） | 档案拒收了个别动作记录，或者 `control.sqlite3` 里的这一行读不出来。研究数据里缺这几条；技术详情里列出最多 20 个请求和第一个错误。警告级。 | 把技术详情发给管理员。这个动作有新状态时，以及每次重启后，会再试一次；没有被拒收的记录后告警自动解除。 |

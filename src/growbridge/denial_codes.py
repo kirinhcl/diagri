@@ -156,6 +156,7 @@ _register(
     "unsettled",
     ("still_starting", ()),
     ("serve_stopping", ()),
+    ("ledger_locked", ()),
     ("old_path_running", ()),
     ("unknown_result", ("count",)),
 )

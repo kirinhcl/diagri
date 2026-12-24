@@ -84,11 +84,16 @@ class IdleCare:
 
     async def hold(self) -> None:
         """A hand session takes the device: the idle right is handed back and none is granted or
-        used until ``unhold``. Not stored: a restart ends the session and its hold."""
+        used until ``unhold``. Not stored: a restart ends the session and its hold. When the
+        hand-over is refused, fails or is cancelled, nothing is held."""
         self._held = True
-        if self._valid():
-            assert self._right is not None
-            await self.control.handover(self._right, "hand control")
+        try:
+            if self._valid():
+                assert self._right is not None
+                await self.control.handover(self._right, "hand control")
+        except BaseException:  # a cancelled request too: no session follows that would unhold
+            self.unhold()
+            raise
 
     def unhold(self) -> None:
         """The hand session ended; ``restore`` grants a fresh right on the next tick."""
