@@ -32,6 +32,19 @@
 
 系统提示词在 [`agents/roles.py`](../../../src/growbridge/agents/roles.py) 里。提示词会把这些限制再告诉模型一遍，但限制本身不依赖模型是否照做。
 
+### 每个角色都能查到的项目情况
+
+任务记录的 `context` 最多只有三个轮次，`history` 最多有五个已结束的轮次。每个角色另有两个只读工具，范围是正在运行的任务所在的项目（[`agents/handlers_memory.py`](../../../src/growbridge/agents/handlers_memory.py)）：`list_project_rounds` 说明有哪些轮次，`read_round_history` 读取其中一轮的完整记录。别的项目的轮次按不存在的轮次回答。
+
+`list_project_rounds` 从最新的轮次列起，每页默认 10 轮，最多 20 轮。`rounds_in_project` 和 `older_rounds_left_out` 说明一共有几轮、还有几轮没列出；`next_before_round_id` 就是下一页要传的 `before_round_id`。每一轮给出：
+
+- 状态、研究协议，以及它是本项目该协议的第几轮；
+- 最新的 6 个阶段，各带工作流存下的协议阶段序号、这个生长阶段的名称和第几次尝试。停止后重做的阶段会在同一序号下列出两次。从未记录过的序号留空，不猜；
+- 最新的 5 份数据快照，各带版本、是否完整（`complete`）、是否被之后的更正作废，以及 `confirmatory_run`，即它唯一一次预先登记的分析的状态：`missing`（操作员还没有启动）、`pending`（正在运行）、`done`（完成）、`failed`（失败）、`not_registered`（该协议版本没有登记脚本）或 `unknown`（无法得知）。不完整的快照无法启动这次分析。标有 `experiment_in_several_rounds` 的快照，用它发布报告会被拒绝；轮次标有 `snapshots_unavailable`，表示其中有实验同时被别的项目占用，它的快照任何工具都读不到；
+- 报告的结论等级和结论，或者报告为什么不能用（`invalid`、`held_out`、`unavailable`）。
+
+关于留出数据，除了这个 `held_out` 标记，它什么也不说：不给数值，也不给快照略去了多少行。它不打开任何快照文件。
+
 ## 编排 Agent
 
 **做什么用。** 用户目标的统一入口。判断用户想做什么，创建研究任务，交给计划 Agent、研究 Agent 或文献 Agent，并把校验通过的运行单提交审阅。
