@@ -248,9 +248,11 @@ class Runtime:
 
     async def start(self) -> None:
         """Bring the services up. Until that is done a write may wait a few seconds for a locked
-        database; afterwards the tick runs, and none waits for the alert database."""
+        database; afterwards the tick runs, and none waits for the alert database or the control
+        ledger (its spare one never does)."""
         await self._start()
         self.book.db.never_wait(self.clock.monotonic)
+        self.control.db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
         protect_history(self.bridge.store, lambda: self.archive.cursor(self._device), self.clock)
