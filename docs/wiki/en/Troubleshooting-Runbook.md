@@ -150,7 +150,7 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 Light, exhaust and fan stay as they were, and no protection rule acts. See "When the service cannot start at all" in the [Control and safety model](Control-and-Safety-Model.md).
 
-**You do.** Go to the pump first and check that it is off, unless the log says it was read back off. This matters most when the log says that this computer could not be read as the device's write host: `control.sqlite3` is then too damaged to show whose the device is, and nothing was sent. The same goes for `no pump-off is sent without the lock`. With the radio directly on the server, nothing else switches the pump off; an edge computer sends the pump-off it holds when its session ends. Then read the last error in the log. Free disk space, make the files writable, or close the program that holds a database locked. For a damaged file, keep a copy of the whole data directory and follow "Restore from backup or a new write host" below; `growbridge.sqlite3` is in no backup, and step 2 there says where to read what to do about it. The next good start switches the pump off once more, and stages that were running resume by themselves as after any restart. After a restore they do not: they need a new approval (step 7 there).
+**You do.** Go to the pump first and check that it is off, unless the log says it was read back off. This matters most when the log says that this computer could not be read as the device's write host: `control.sqlite3` is then too damaged to show whose the device is, and nothing was sent. The same goes for `no pump-off is sent without the lock`. With the radio directly on the server, nothing else switches the pump off; an edge computer sends the pump-off it holds when its session ends. Then read the last error in the log. Free disk space, make the files writable, or close the program that holds a database locked. For a damaged file, keep a copy of the whole data directory first. If only `growbridge.sqlite3` is damaged, restore nothing: do what "Only the collection file is lost or damaged" says at the start of "Restore from backup or a new write host" below. For any other database, follow the steps there. The next good start switches the pump off once more, and stages that were running resume by themselves as after any restart. After those steps they do not: they need a new approval (step 7 there).
 
 ## Device control switched off
 
@@ -170,10 +170,16 @@ Light, exhaust and fan stay as they were, and no protection rule acts. See "When
 
 ## Restore from backup or a new write host
 
-Both end with a higher recovery number, which voids every earlier write right, approval and session.
+**Only the collection file is lost or damaged** (`growbridge.sqlite3`, which is in no backup). Restore nothing and skip the steps below. Stop the service, move away together what is left of `growbridge.sqlite3` and its `-wal` and `-shm` files, and start the service again. Leave the six databases and the files whose names begin with `control_late` alone, and do not raise the recovery number. Only the readings that were not archived yet are lost.
+
+A restore of the other databases and a new write host both end with a higher recovery number, which voids every earlier write right, approval and session.
 
 1. Stop the daemon. For a new host, first make sure the old host can no longer write: remove its service and its configuration ([architecture document](../../diagri-agent-architecture.zh-CN.md), section 12.2). The code does not do or check this.
-2. Put the databases back. There is no restore command. Move the old `*.sqlite3` files of the six databases and the `-wal` and `-shm` files next to them out of the data directory, then copy the six backup files in. Leave a sound `growbridge.sqlite3` and its `-wal` and `-shm` files where they are: they hold the readings received since the backup. Leave the files whose names begin with `control_late` too: they may hold the only record of a pump-off. For a new machine, or when `growbridge.sqlite3` is lost or damaged, see step 3 of "Restore a backup" in [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md), which also has the file list and the integrity check. Not verified.
+2. Put the databases back. There is no restore command. Move the old `*.sqlite3` files of the six databases and the `-wal` and `-shm` files next to them out of the data directory, then copy the six backup files in. Two more files are in no backup: `growbridge.sqlite3` holds the readings received since the backup, and `control_late.sqlite3` may hold the only record of a pump-off, of an unknown result or of the pump interlock.
+   - **Same machine:** leave a sound `growbridge.sqlite3`, `control_late.sqlite3` and the `-wal` and `-shm` files next to them where they are.
+   - **New machine:** once the old service is stopped and can no longer write, copy both files from the old machine, each together with its `-wal` and `-shm` files. Do it before step 3, the first command that opens the control records and takes over what `control_late.sqlite3` holds. If the old machine cannot be read, go to the pump and check that it is off.
+
+   The file list, the integrity check and what to do when `growbridge.sqlite3` is damaged as well are under "Restore a backup" in [Notifications, daily reports and backup](Notifications-Reports-and-Backup.md). Not verified.
 3. Raise the recovery number:
 
    ```sh

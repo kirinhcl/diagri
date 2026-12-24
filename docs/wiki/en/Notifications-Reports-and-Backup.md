@@ -151,7 +151,7 @@ How it works ([`runtime_backup.py`](../../../src/growbridge/runtime_backup.py), 
 - **One generation.** Each backup replaces the one before. Keeping older copies is up to you.
 - **Failure.** The alert `backup` is raised with the error, and the next attempt waits 300 seconds. With no `backup_dir`, the warning `backup_unconfigured` stays open.
 
-**Not in the backup:** the bridge sample history `growbridge.sqlite3`, the files under `archive/` in the data directory (data snapshot files), the files under `agent_work/` (research report files), the `host_id` file and the configuration file. The databases keep the records and digests of those files, not the files.
+**Not in the backup:** the bridge sample history `growbridge.sqlite3`, the spare control records `control_late.sqlite3`, the files under `archive/` in the data directory (data snapshot files), the files under `agent_work/` (research report files), the `host_id` file and the configuration file. The databases keep the records and digests of those files, not the files.
 
 To check a backup by hand, compare the file with its manifest, for example with `shasum -a 256 /absolute/path/to/backup/control.sqlite3`. This uses a tool outside the product.
 
@@ -159,11 +159,18 @@ To check a backup by hand, compare the file with its manifest, for example with 
 
 There is no restore command. The steps below are not covered by a test, apart from one that opens a backup file and finds the same records ([`tests/archive/test_archive_storage_backup.py`](../../../tests/archive/test_archive_storage_backup.py)).
 
+**If only `growbridge.sqlite3` is lost or damaged, restore nothing.** Stop the daemon, move away together what is left of `growbridge.sqlite3` and its `-wal` and `-shm` files, and start `serve` again. Leave the six databases and the files whose names begin with `control_late` alone, and do not raise the recovery number. The service makes a new file, and new readings are archived at once. Only the readings that were not archived yet are lost. If you find the original file later, stop the service, exchange all three files together and keep the ones you take out; no archived reading is added twice.
+
+In every other case:
+
 1. Stop the daemon. For a new machine, first do step 1 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
 2. Check each backup file against its manifest.
 3. Move the old `*.sqlite3` files of the six databases, and the `-wal` and `-shm` files next to them, out of the data directory. Copy the six backup files in.
 
-   Move away only the files of these six databases. Leave the files whose names begin with `control_late` where they are: they may hold the only record of a pump-off. If `growbridge.sqlite3` and its `-wal` and `-shm` files are sound, leave them where they are: they still hold the readings received since the backup, which are added to the archive after the start. For a new machine, stop the service on the old one and copy these three files together. If the file is lost or damaged, move away together what is left of the three and do nothing else: the service makes a new file, and new readings are archived at once. Readings from between the backup and the loss cannot be recovered. If you find the original file later, stop the service, exchange all three files together and keep the ones you take out; no archived reading is added twice.
+   Two more files are in no backup. `growbridge.sqlite3` holds the readings received since the backup, which are added to the archive after the start. `control_late.sqlite3` may hold the only record of a pump-off, of an unknown result or of the pump interlock. Each belongs together with the `-wal` and `-shm` files next to it.
+
+   - **On the same machine**, move away only the files of the six databases and leave these two where they are. If `growbridge.sqlite3` is lost or damaged as well, move away together what is left of its three files. The readings from between the backup and the loss cannot be recovered then, unless you find the original file later (see above).
+   - **On a new machine**, copy both from the old machine's data directory, each together with its `-wal` and `-shm` files, once the old service is stopped and can no longer write. Do it before step 4: that command is the first to open the control records, and it takes over what `control_late.sqlite3` holds. If the old machine cannot be read, go to the pump and check that it is off.
 4. Raise the recovery number:
 
    ```sh
