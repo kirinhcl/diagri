@@ -763,7 +763,8 @@ async def test_random_device_tests_and_hand_sessions(world, idle_house, lock, se
     level = world.sim.config["device"]["light"]["mLevel"]
 
     async def pause(_seconds):
-        await asyncio.sleep(0.005)
+        for _ in range(8):  # not a time: a seed gives the same run every time
+            await asyncio.sleep(0)
 
     parts.tests.sleep = pause
 

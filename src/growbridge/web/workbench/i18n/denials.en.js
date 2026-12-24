@@ -519,7 +519,7 @@ export default {
   "msg.denial.device_test_unsettled.action": "On the Greenhouses page, retry the restore, or confirm you checked the device on site.",
   "msg.denial.device_test_not_put_back": "The test value was written and the earlier settings are not back yet, because another program is holding the control records: {channel}.",
   "msg.denial.device_test_not_put_back.action": "The system puts them back by itself once the control records are free. If that does not happen, check the device on site and tell an administrator.",
-  "msg.denial.device_test_protected":"A safety rule controls this channel right now, so it cannot be tested: {channel}.",
+  "msg.denial.device_test_protected": "A safety rule controls this channel right now, so it cannot be tested: {channel}.",
   "msg.denial.device_test_protected.action": "Wait until the safety rule lets go, then test again.",
   "msg.denial.outlet_not_switchable": "Outlet O{outlet} is not switched by hand: it runs the pump, switches with the light, or has no device assigned.",
   "msg.denial.outlet_not_switchable.action": "Use the light slider or “Run pump” instead; an unassigned outlet needs a device in the settings first.",

@@ -1,8 +1,8 @@
 ### Changed
 
-- A stage whose takeover, abort, pause or run-sheet switch stopped halfway, for example because
-  another program held the control records, now pauses after about two seconds and says why. Before,
-  it stayed "running" without being able to write to the device. A refused hand-back returns to
+- A stage whose takeover, stop, abort, pause or run-sheet switch was cut off halfway, for example
+  because another program held the control records, now pauses after about two seconds and says why.
+  Before, it stayed "running" without being able to write to the device. A refused hand-back returns to
   manual control by itself.
 
 ### Fixed

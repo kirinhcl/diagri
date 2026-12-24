@@ -146,11 +146,11 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 ## An operation stopped halfway (`right_lost`)
 
-**You see.** A takeover, abort, pause or run-sheet switch was refused (often with `ledger_locked`), and about two seconds later the stage is `paused` with the alert `stage_waiting` and the event `right_lost`. After a refused handback the stage is in `recovery_check` for a moment and then `manual` again.
+**You see.** A takeover, stop, abort, pause or run-sheet switch was refused (often with `ledger_locked`), and about two seconds later the stage is `paused` with the alert `stage_waiting` and the event `right_lost`. After a refused handback the stage is in `recovery_check` for a moment and then `manual` again.
 
 **The system has.** Taken back the stage's write right before the operation could finish, so the run sheet no longer writes. The device keeps its last state; care starts again within a few ticks once the control records are free, and protection rules and pump-offs work all the time.
 
-**You do.** Press what you wanted again: take over, abort or resume. The stage never resumes from this pause by itself. If the refusal comes back, see `database_locked` below.
+**You do.** Press what you wanted again: take over, stop, abort or resume. The stage never resumes from this pause by itself. If the refusal comes back, see `database_locked` below.
 
 ## Restore from backup or a new write host
 

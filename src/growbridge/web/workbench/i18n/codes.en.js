@@ -184,7 +184,7 @@ export default {
   "history.event.recovery_exit": "The stage left the recovery check",
   "history.event.onsite_check": "An on-site check was recorded",
   "history.event.right_lost": "An operation was not completed, and the stage's write right was taken back",
-  "history.event.disconnect_affects":"A device disconnection affected the stage",
+  "history.event.disconnect_affects": "A device disconnection affected the stage",
   "history.event.readings_stale": "Readings went stale; the stage paused",
   "history.event.external_change": "The device differs from what was expected; the stage paused",
   "history.event.clock_anomaly": "The clock could not be trusted; the stage paused",

@@ -184,7 +184,7 @@ export default {
   "history.event.recovery_exit": "阶段离开恢复核对",
   "history.event.onsite_check": "已记录一次现场核对",
   "history.event.right_lost": "一次操作没有做完，阶段的写入权已被收回",
-  "history.event.disconnect_affects":"设备断线影响了阶段",
+  "history.event.disconnect_affects": "设备断线影响了阶段",
   "history.event.readings_stale": "读数过时，阶段已暂停",
   "history.event.external_change": "设备状态与预期不符，阶段已暂停",
   "history.event.clock_anomaly": "时钟不可信，阶段已暂停",

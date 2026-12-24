@@ -146,11 +146,11 @@ POST /wb/stages/STAGE_ID/onsite-check
 
 ## 一次操作停在中间（`right_lost`）
 
-**你会看到。** 接管、中止、暂停或切换运行单被拒绝（常见原因 `ledger_locked`），约两秒后阶段变成 `paused`，告警是 `stage_waiting`，事件是 `right_lost`。交还被拒绝时，阶段会短暂处于 `recovery_check`，然后回到 `manual`。
+**你会看到。** 接管、停止、中止、暂停或切换运行单被拒绝（常见原因 `ledger_locked`），约两秒后阶段变成 `paused`，告警是 `stage_waiting`，事件是 `right_lost`。交还被拒绝时，阶段会短暂处于 `recovery_check`，然后回到 `manual`。
 
 **系统已经做了。** 操作没做完，阶段的写入权已先被收回，所以运行单不再写设备。设备保持最后的状态；控制记录空出来后，养护在几个 tick 内恢复；保护规则和关泵一直照常。
 
-**你要做的。** 把刚才想做的再按一次：接管、中止或续跑。阶段不会从这种暂停自己恢复。如果又被拒绝，见下面的 `database_locked`。
+**你要做的。** 把刚才想做的再按一次：接管、停止、中止或续跑。阶段不会从这种暂停自己恢复。如果又被拒绝，见下面的 `database_locked`。
 
 ## 从备份恢复或更换写入主机
 
