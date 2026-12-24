@@ -1,8 +1,9 @@
-"""Rows for variables.csv, treatments.csv and units.csv."""
+"""Rows for variables.csv, treatments.csv, units.csv and stages.csv."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from growbridge.archive.models import ResearchProtocol
@@ -68,3 +69,34 @@ def unit_rows(protocol: ResearchProtocol) -> tuple[dict, ...]:
         {"round": a.round, "block": a.block, "unit": a.unit, "treatment_id": a.treatment_id}
         for a in protocol.allocations
     )
+
+
+@dataclass(frozen=True)
+class StagePlace:
+    """A stage the workflow knows. ``protocol_stage`` and ``name`` are None when not recorded,
+    ``is_snapshot_stage`` when no single stage matches the snapshot's window."""
+
+    stage_id: str
+    protocol_stage: int | None
+    name: str | None
+    is_snapshot_stage: bool | None
+
+
+def stage_rows(referenced: Iterable[str | None], places: Sequence[StagePlace]) -> tuple[dict, ...]:
+    """One row for each stage the exported rows name and for the snapshot's own stage. The other
+    stages of ``places`` are left out: a run sheet filed after the freeze must not change the
+    export. A stage the workflow does not know has a row too, so every ``stage_id`` is found."""
+    known = {place.stage_id: place for place in places}
+    frozen = {place.stage_id for place in places if place.is_snapshot_stage}
+    rows = []
+    for stage_id in sorted({s for s in referenced if s} | frozen):
+        place = known.get(stage_id)
+        rows.append(
+            {
+                "stage_id": stage_id,
+                "protocol_stage": place.protocol_stage if place else None,
+                "protocol_stage_name": place.name if place else None,
+                "is_snapshot_stage": stage_id in frozen if frozen else None,
+            }
+        )
+    return tuple(rows)

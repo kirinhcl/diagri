@@ -5,9 +5,10 @@ import json
 
 import mlcroissant as mlc
 import rdflib
-from dataset_support import build_fixture, read_rows
+from dataset_support import build_fixture, read_rows, sample_file
 
 from growbridge.dataset.build import build_dataset
+from growbridge.dataset.rows_design import StagePlace
 from growbridge.dataset.schema import TABLES
 from growbridge.vocab.catalog import Catalog
 
@@ -29,6 +30,35 @@ def test_mlcroissant_reads_every_record_set(archive, clock, monkeypatch, tmp_pat
     for t in TABLES:
         records = list(dataset.records(record_set=t.file.removesuffix(".csv")))
         assert len(records) == len(read_rows(files[t.file])), t.file
+
+
+def test_mlcroissant_keeps_every_row_when_stages_are_empty_or_unknown(
+    archive, clock, monkeypatch, tmp_path
+):
+    """``stage_id`` is a reference: joining on it must neither drop nor multiply a row."""
+    inputs = build_fixture(archive, clock, monkeypatch)
+    action = inputs.data.actions[0]
+    data = dataclasses.replace(
+        inputs.data,
+        samples=sample_file(tmp_path / "a.jsonl", "s-1", None, "s-old", "s-1"),
+        samples_untrusted=sample_file(tmp_path / "b.jsonl", None, "s-old"),
+        actions=(
+            action.model_copy(update={"stage_id": None}),
+            action.model_copy(update={"request_id": "r-x", "stage_id": "s-1"}),
+        ),
+    )
+    places = (StagePlace("s-1", 1, "vegetative", True),)
+    files = build_dataset(dataclasses.replace(inputs, data=data, stages=places))
+    (tmp_path / "out").mkdir()
+    dataset = mlc.Dataset(jsonld=_write(files, tmp_path / "out"))
+
+    read = {t.file: list(dataset.records(record_set=t.file.removesuffix(".csv"))) for t in TABLES}
+    assert {name: len(rows) for name, rows in read.items()} == {
+        t.file: len(read_rows(files[t.file])) for t in TABLES
+    }
+    unknown = [r for r in read["stages.csv"] if r["stages/protocol_stage"] is None]
+    assert {r["stages/stage_id"] for r in unknown} == {b"s-old", b"vegetative"}
+    assert [r["actions/stage_id"] for r in read["actions.csv"]].count(None) == 1
 
 
 def test_crop_taxon_expands_to_its_obo_iri(archive, clock, monkeypatch, tmp_path):

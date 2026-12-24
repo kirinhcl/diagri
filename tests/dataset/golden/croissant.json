@@ -75,6 +75,11 @@
   "additionalProperty": [
     {
       "@type": "sc:PropertyValue",
+      "name": "table_schema_version",
+      "value": 2
+    },
+    {
+      "@type": "sc:PropertyValue",
       "name": "cultivar",
       "value": "Grand Rapids"
     },
@@ -202,6 +207,14 @@
       "sha256": "e36c5a844d537b1f97dc7ba3c686ea201a6daefacd924b4f6eb9cb0934cde9d2"
     },
     {
+      "@id": "stages.csv",
+      "@type": "cr:FileObject",
+      "contentUrl": "stages.csv",
+      "encodingFormat": "text/csv",
+      "name": "stages.csv",
+      "sha256": "9278e6663c04417bacee0818c962dec6a73e61ae3b824cae92c705da05471d49"
+    },
+    {
       "@id": "sensor_readings.csv",
       "@type": "cr:FileObject",
       "contentUrl": "sensor_readings.csv",
@@ -247,7 +260,7 @@
       "contentUrl": "actions.csv",
       "encodingFormat": "text/csv",
       "name": "actions.csv",
-      "sha256": "7afbb12ff95a96f145d96b6be0b085e31d3f28092dbbd17a15c48ebe3ec76784"
+      "sha256": "e97343f17ec36a71a62e27e4e84680b17bddc7b76efee050145465a53262611a"
     },
     {
       "@id": "interventions.csv",
@@ -633,6 +646,74 @@
       "name": "units"
     },
     {
+      "@id": "stages",
+      "@type": "cr:RecordSet",
+      "description": "Stages the exported rows refer to, and the stage the snapshot froze, with their place in the protocol.",
+      "field": [
+        {
+          "@id": "stages/stage_id",
+          "@type": "cr:Field",
+          "dataType": "sc:Text",
+          "description": "Identifier of the stage: one run sheet carried out in the round. A stage that was stopped and done again has another identifier.",
+          "name": "stage_id",
+          "source": {
+            "extract": {
+              "column": "stage_id"
+            },
+            "fileObject": {
+              "@id": "stages.csv"
+            }
+          }
+        },
+        {
+          "@id": "stages/protocol_stage",
+          "@type": "cr:Field",
+          "dataType": "sc:Integer",
+          "description": "Place of this stage among the stages of the protocol version the round ran under, counted from 1. No unit. Empty when it was not recorded; it is never estimated.",
+          "name": "protocol_stage",
+          "source": {
+            "extract": {
+              "column": "protocol_stage"
+            },
+            "fileObject": {
+              "@id": "stages.csv"
+            }
+          }
+        },
+        {
+          "@id": "stages/protocol_stage_name",
+          "@type": "cr:Field",
+          "dataType": "sc:Text",
+          "description": "Name the protocol gives that place, such as a growth phase, exactly as typed; not a standard term. Empty when the place was not recorded or has no name.",
+          "name": "protocol_stage_name",
+          "source": {
+            "extract": {
+              "column": "protocol_stage_name"
+            },
+            "fileObject": {
+              "@id": "stages.csv"
+            }
+          }
+        },
+        {
+          "@id": "stages/is_snapshot_stage",
+          "@type": "cr:Field",
+          "dataType": "sc:Boolean",
+          "description": "True for the stage whose time window this snapshot froze; the rows of measurements.csv were taken in that window or in the short grace period after it. Empty in every row when no single stage matches the window.",
+          "name": "is_snapshot_stage",
+          "source": {
+            "extract": {
+              "column": "is_snapshot_stage"
+            },
+            "fileObject": {
+              "@id": "stages.csv"
+            }
+          }
+        }
+      ],
+      "name": "stages"
+    },
+    {
       "@id": "sensor_readings",
       "@type": "cr:RecordSet",
       "description": "Sensor readings in long format, one row per reading and variable.",
@@ -733,6 +814,11 @@
           "dataType": "sc:Text",
           "description": "Stage of the experiment at that time. Empty when none.",
           "name": "stage_id",
+          "references": {
+            "field": {
+              "@id": "stages/stage_id"
+            }
+          },
           "source": {
             "extract": {
               "column": "stage_id"
@@ -941,6 +1027,11 @@
           "dataType": "sc:Text",
           "description": "Stage of the experiment at that time. Empty when none.",
           "name": "stage_id",
+          "references": {
+            "field": {
+              "@id": "stages/stage_id"
+            }
+          },
           "source": {
             "extract": {
               "column": "stage_id"
@@ -1149,6 +1240,11 @@
           "dataType": "sc:Text",
           "description": "Stage of the experiment at that time. Empty when none.",
           "name": "stage_id",
+          "references": {
+            "field": {
+              "@id": "stages/stage_id"
+            }
+          },
           "source": {
             "extract": {
               "column": "stage_id"
@@ -1322,6 +1418,11 @@
           "dataType": "sc:Text",
           "description": "Stage of the experiment at that time. Empty when none.",
           "name": "stage_id",
+          "references": {
+            "field": {
+              "@id": "stages/stage_id"
+            }
+          },
           "source": {
             "extract": {
               "column": "stage_id"
@@ -1861,6 +1962,26 @@
               "@id": "actions.csv"
             }
           }
+        },
+        {
+          "@id": "actions/stage_id",
+          "@type": "cr:Field",
+          "dataType": "sc:Text",
+          "description": "Stage the request was made for. Empty when none.",
+          "name": "stage_id",
+          "references": {
+            "field": {
+              "@id": "stages/stage_id"
+            }
+          },
+          "source": {
+            "extract": {
+              "column": "stage_id"
+            },
+            "fileObject": {
+              "@id": "actions.csv"
+            }
+          }
         }
       ],
       "name": "actions"
@@ -1906,6 +2027,11 @@
           "dataType": "sc:Text",
           "description": "Stage it was applied to.",
           "name": "stage_id",
+          "references": {
+            "field": {
+              "@id": "stages/stage_id"
+            }
+          },
           "source": {
             "extract": {
               "column": "stage_id"

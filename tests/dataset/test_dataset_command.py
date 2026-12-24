@@ -34,6 +34,7 @@ from growbridge.sim.clock import START, FakeClock
 from growbridge.sim.control import FakeControl
 from growbridge.sim.fixtures import make_run_sheet
 from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.states import StageState
 
 WAL_FILES = {".sqlite3-wal", ".sqlite3-shm"}
 ARGS = ("CC-BY-4.0", "Lab", None, "0.0.0-test")
@@ -225,6 +226,159 @@ def test_each_request_is_one_row_with_its_state_at_the_freeze(world, tmp_path):
     assert after["req-late"]["state"] == "confirmed"
     assert after["req-late"]["confirmed_level"] == "40"
     assert before.keys() == after.keys()
+
+
+def exported_files(world, out, snapshot_id=None):
+    export_dataset(world.data_dir, snapshot_id or world.snapshot_id, out, *ARGS)
+    return {path.name: path.read_bytes() for path in out.iterdir()}
+
+
+def stage_cells(files):
+    return [tuple(row.values()) for row in read_rows(files["stages.csv"])]
+
+
+def started(world, stage_id, at, state=StageState.STOPPED):
+    store = world.service.store
+    store.update_stage(store.stage(stage_id), started_at=at, state=state)
+
+
+def next_sheet(world, stage_id):
+    """Another run sheet of the same experiment, filed in its round."""
+    (round_id,) = world.service.store.round_ids_of_experiment(EXPERIMENT)
+    sheet = make_run_sheet(
+        id=f"sheet-{stage_id}",
+        project_id=world.project_id,
+        experiment_id=EXPERIMENT,
+        stage_id=stage_id,
+    )
+    world.service.submit_run_sheet(round_id, sheet, world.operator)
+
+
+def test_a_redone_stage_has_its_own_id_and_the_same_place(world, tmp_path):
+    from dataset_support import _sample
+
+    started(world, STAGE, START)
+    next_sheet(world, "again")
+    begun = 2 * WINDOW
+    started(world, "again", START + begun)
+    for number in range(3):
+        at = begun + 60 * number
+        sample = _sample(f"s-again-{number}", at, {"temp": 24.0 + number}, stage_id="again")
+        world.archive.append_sample(sample)
+    window = (START + begun, START + begun + 120)
+    second = snap.freeze(
+        world.archive,
+        EXPERIMENT,
+        world.clock,
+        *window,
+        60,
+        90,
+        declared=PROTOCOL.variables,
+        catalog=CURRENT_CATALOG,
+    )
+
+    first = stage_cells(exported_files(world, tmp_path / "first"))
+    again = stage_cells(exported_files(world, tmp_path / "second", second.id))
+
+    assert first == [(STAGE, "1", "vegetative", "true")]
+    assert again == [("again", "1", "vegetative", "true")]
+
+
+def test_names_come_from_the_protocol_version_the_round_ran_under(world, tmp_path):
+    before = exported_files(world, tmp_path / "before")
+    renamed = PROTOCOL.model_copy(
+        update={
+            "project_id": world.project_id,
+            "version": PROTOCOL.version + 1,
+            "stages": ("seedling", "vegetative growth"),
+        }
+    )
+    world.service.save_protocol(renamed, world.operator)
+    assert world.service.store.latest_protocol(PROTOCOL.id, world.project_id) == renamed
+
+    after = exported_files(world, tmp_path / "after")
+
+    assert [cells[:3] for cells in stage_cells(after)] == [(STAGE, "1", "vegetative")]
+    assert after == before
+
+
+def test_a_place_that_was_not_recorded_stays_empty(world, tmp_path):
+    before = exported_files(world, tmp_path / "before")
+    world.service.db.execute("UPDATE wf_stages SET protocol_stage = NULL")
+
+    after = exported_files(world, tmp_path / "after")
+
+    assert stage_cells(after) == [(STAGE, "", "", "")]
+    changed = {name for name in before if before[name] != after[name]}
+    assert changed == {"stages.csv", "croissant.json"}
+
+
+def test_a_later_run_sheet_does_not_change_the_export_of_a_snapshot(world, tmp_path):
+    started(world, STAGE, START)
+    before = exported_files(world, tmp_path / "before")
+    next_sheet(world, "later")
+    started(world, "later", START + 2 * WINDOW, StageState.RUNNING)
+
+    assert exported_files(world, tmp_path / "after") == before
+
+
+@pytest.mark.parametrize(
+    ("starts", "marked"),
+    [
+        ((START,), "true"),
+        ((START + 0.001,), ""),  # the nearest start is not taken
+        ((None,), ""),
+        ((START, START + 1), "true"),
+        ((START, START), ""),
+    ],
+    ids=["equal", "near", "not_started", "one_of_two", "both"],
+)
+def test_the_snapshot_stage_is_the_only_one_that_started_with_the_window(
+    world, tmp_path, starts, marked
+):
+    started(world, STAGE, starts[0])
+    if len(starts) == 2:
+        next_sheet(world, "other")
+        started(world, "other", starts[1])
+    cells = stage_cells(exported_files(world, tmp_path / "out"))
+    assert cells == [(STAGE, "1", "vegetative", marked)]
+
+
+def test_a_snapshot_whose_rows_name_no_stage_still_lists_its_own(world, tmp_path):
+    """The window alone says which stage was frozen; other stages of the round are not listed."""
+    started(world, STAGE, START + 3 * WINDOW)
+    empty = snap.freeze(
+        world.archive,
+        EXPERIMENT,
+        world.clock,
+        START + 3 * WINDOW,
+        START + 4 * WINDOW,
+        60,
+        90,
+        declared=PROTOCOL.variables,
+        catalog=CURRENT_CATALOG,
+    )
+    files = exported_files(world, tmp_path / "out", empty.id)
+    assert read_rows(files["sensor_readings.csv"]) == []
+    assert stage_cells(files) == [(STAGE, "1", "vegetative", "true")]
+
+
+def test_a_holdout_does_not_show_in_the_stages(world, tmp_path):
+    before = exported_files(world, tmp_path / "before")
+    agents_db = Database(world.data_dir / "agents.sqlite3")
+    try:
+        registry = HoldoutRegistry(agents_db, world.clock, None, CURRENT_CATALOG)
+        held = ["batch-2"]
+        registry.register(world.project_id, "holdout-new", held, [OUTCOME], ["batch-1", "batch-3"])
+    finally:
+        agents_db.close()
+
+    after = exported_files(world, tmp_path / "after")
+
+    assert after["measurements.csv"] != before["measurements.csv"]
+    assert after["stages.csv"] == before["stages.csv"]
+    for text in ("batch-h1", "batch-h2", "batch-2", *HELD_RECORD_IDS):
+        assert text.encode() not in after["stages.csv"]
 
 
 def test_export_writes_nothing_but_the_key(world, tmp_path):

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from growbridge.archive.ids import file_digest
 from growbridge.dataset.csvfmt import format_time
-from growbridge.dataset.schema import TABLES, Column, Table, table
+from growbridge.dataset.schema import SCHEMA_VERSION, TABLES, Column, Table, table
 from growbridge.vocab.curie import context_prefixes
 
 if TYPE_CHECKING:
@@ -164,6 +164,7 @@ def _properties(
     snapshot = inputs.data.snapshot
     gaps = [[format_time(start), format_time(end)] for start, end in snapshot.gaps]
     return [
+        _property("table_schema_version", SCHEMA_VERSION),
         _property("cultivar", inputs.protocol.cultivar),
         _property("facility_type", FACILITY),
         _property("snapshot_catalog_version", inputs.data.catalog_record["version"]),

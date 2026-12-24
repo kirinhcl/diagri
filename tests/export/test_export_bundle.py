@@ -1,6 +1,8 @@
 """Round and project zips: their layout, what is left out and why, and when nothing is exported."""
 
+import csv
 import hashlib
+import io
 import json
 import zipfile
 
@@ -24,6 +26,7 @@ from growbridge.export import bundle
 from growbridge.export.service import ExportService, ExportSources, slug
 from growbridge.ports import Denied
 from growbridge.sim.clock import START
+from growbridge.sim.fixtures import make_protocol
 from growbridge.workflow.states import StageState
 
 KEY = b"k" * 32
@@ -337,6 +340,43 @@ def test_a_redone_stage_is_exported_as_the_same_stage(bench, experiment):
         folder = f"stage-1-{snap.id.removeprefix('snap_')[:8]}"
         assert f"data/{folder}/measurements.csv" in zipped.namelist()
         assert f"Stage 1 · vegetative (run sheet {sheet} of the round): `{snap.id}`" in text
+
+
+def stage_table(zipped: zipfile.ZipFile, folder: str, kind: str = "data") -> list[dict]:
+    text = zipped.read(f"{kind}/{folder}/stages.csv").decode("utf-8-sig")
+    return list(csv.DictReader(io.StringIO(text, newline="")))
+
+
+@pytest.mark.parametrize("experiment", ["experiment-stage-1", "experiment-stage-2"])
+def test_the_snapshot_stage_has_the_place_its_folder_is_named_by(bench, experiment):
+    round_id, *snaps = redone_round(bench, experiment)
+    zipped = opened(service(bench).round_zip(round_id, "en"))
+    for stage_id, snap in zip(("stage-1", "stage-2"), snaps, strict=True):
+        rows = stage_table(zipped, f"stage-1-{snap.id.removeprefix('snap_')[:8]}")
+        assert [r for r in rows if r["is_snapshot_stage"] == "true"] == [
+            {
+                "stage_id": stage_id,
+                "protocol_stage": "1",
+                "protocol_stage_name": "vegetative",
+                "is_snapshot_stage": "true",
+            }
+        ]
+
+
+def test_a_stage_name_like_a_formula_is_escaped_only_in_the_spreadsheet_copy(bench):
+    workflow, designer = bench.workflow, bench.designer
+    bench.project_id = workflow.create_project("lettuce light series", designer)
+    protocol = make_protocol(
+        project_id=bench.project_id, stages=("=1+1",), variables=("canopy_area_growth",)
+    )
+    workflow.save_protocol(protocol, designer)
+    bench.round_id = workflow.create_round(bench.project_id, protocol.id, designer)
+    round_id, snap = frozen_round(bench)
+    zipped = opened(service(bench).round_zip(round_id, "en"))
+    folder = f"stage-1-{snap.id.removeprefix('snap_')[:8]}"
+    assert [r["protocol_stage_name"] for r in stage_table(zipped, folder)] == ["=1+1"]
+    copied = stage_table(zipped, folder, "spreadsheet")
+    assert [r["protocol_stage_name"] for r in copied] == ["'=1+1"]
 
 
 def test_a_stage_that_was_not_recorded_is_exported_as_its_run_sheet(bench):
