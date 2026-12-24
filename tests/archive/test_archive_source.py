@@ -1,4 +1,5 @@
 import json
+import random
 import time
 
 import pytest
@@ -228,6 +229,107 @@ def test_after_a_rollback_and_a_new_update_no_row_is_missing_or_twice(archive, s
 
     assert [name for name, _ in archived(archive)] == [f"A:{n}" for n in range(1, 26)]
     assert [at for _, at in archived(archive)] == times(store)
+
+
+@pytest.mark.parametrize("step_first", [True, False])
+@pytest.mark.parametrize("rollback", [False, True])
+def test_a_file_lost_while_the_program_before_ran_loses_no_row_after_the_update(
+    archive, store, new_file, clock, rollback, step_first
+):
+    """That program went on at row 101 of the new file and left its first 100 rows out."""
+    receive(store, 100, "A" if rollback else None)
+    if rollback:
+        now_step(archive, store, clock, "A")
+    else:
+        before(archive, store, "A")
+    receive(new_file, 60, start=LATER)
+    with pytest.raises(SourceRewound):
+        before(archive, new_file, "A")
+    receive(new_file, 60, start=LATER)
+    before(archive, new_file, "A")
+    received = times(new_file)
+    assert [at for _, at in archived(archive)[100:]] == received[100:]
+
+    source = LegacySampleSource(new_file, clock)  # the update
+    protect_history(new_file, lambda: archive.cursor(source), clock)
+    clock.advance(50 * DAY)  # 40 days after they were received
+    if step_first:
+        now_step(archive, new_file, clock, "A")
+    new_file.prune(30)
+    assert len(remaining(new_file)) == (1 if step_first else 120)
+    now_step(archive, new_file, clock, "A")
+
+    found = [at for _, at in archived(archive)[100:]]
+    assert sorted(found) == received
+    assert archive.cursor(source) == 120
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_random_losses_and_rollbacks_neither_miss_nor_repeat_a_reading(
+    archive, tmp_path, clock, seed
+):
+    """One device. Both programs take turns, and the file is lost now and then. Only this program
+    prunes here: the one before deletes by its own cursor."""
+    rng = random.Random(seed)
+    files, updated, count = [Store(tmp_path / "0" / "growbridge.db")], False, 0
+
+    def numbers(file) -> set[int]:
+        return {json.loads(data)["n"] for (data,) in file.db.execute("SELECT data FROM samples")}
+
+    def in_archive() -> list[int]:
+        rows = archive.db.query("SELECT body FROM samples")
+        return [json.loads(row["body"])["data"]["n"] for row in rows]
+
+    def take(rows: int) -> None:
+        nonlocal count
+        for _ in range(rows):
+            count += 1
+            clock.advance(3600)
+            owner = RowOwner("A", True, "exp-1", "veg") if updated else None
+            files[-1].sample({"n": count}, clock.now(), owner)
+
+    def step(batches: int) -> None:
+        source = LegacySampleSource(files[-1], clock)
+        try:
+            if not updated:
+                before(archive, files[-1], "A")
+                return
+            source.check(archive.progress.lines().get("A", 0))
+            for _ in range(batches):
+                archive.ingest(source.read_after(archive.cursor(source), 5), "A")
+        except SourceRewound:
+            pass  # goes on once the file is longer
+
+    def prune() -> None:
+        file, source = files[-1], LegacySampleSource(files[-1], clock)
+        protect_history(file, lambda: archive.cursor(source), clock)
+        clock.advance(rng.choice([0, 40 * DAY]))
+        held = numbers(file)
+        file.prune(30)
+        assert held - numbers(file) <= set(in_archive())
+
+    for _ in range(60):
+        action = rng.choices(["take", "step", "swap", "lose", "prune"], [8, 8, 3, 2, 3])[0]
+        if action == "take":
+            take(rng.randint(1, 12))
+        elif action == "step":
+            step(rng.randint(1, 3))
+        elif action == "swap":
+            updated = not updated
+        elif action == "lose":
+            files.append(Store(tmp_path / str(len(files)) / "growbridge.db"))
+        elif updated:
+            prune()
+
+    updated = True
+    take(1 + archive.progress.lines().get("A", 0))  # longer than any file before it
+    step(count)
+    prune()
+    found = in_archive()
+    assert len(found) == len(set(found))
+    assert numbers(files[-1]) <= set(found)
+    for file in files:
+        file.close()
 
 
 def test_an_older_copy_of_the_file_is_not_archived_again(archive, store, new_file, clock):

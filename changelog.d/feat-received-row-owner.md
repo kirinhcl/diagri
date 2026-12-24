@@ -16,4 +16,8 @@
   the other's.
 - When the database of received readings was lost and starts again, its readings are all archived
   once it is longer than the lost one was, and none is deleted before that. Before, the first ones
-  were left out.
+  were left out. Those that an earlier version left out and that are still there are added too.
+  Two cases are not noticed: when the loss happened under an earlier version and an older copy of
+  the database was put back, or another device was used first, some readings can still be left out
+  and deleted when they are old; and after an older copy was put back and the clock was set back, a
+  new reading can be taken for an archived one of the same number and time.

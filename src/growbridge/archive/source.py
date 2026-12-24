@@ -99,9 +99,17 @@ class FileProgress:
     The program before this one kept a cursor for each device, and none says which file it counts
     in: ``growbridge.sqlite3`` is in no backup, so it may be a new one that starts at row 1. A
     cursor therefore counts only when the row it stands on is in the archive, received at the same
-    moment; the highest that counts is the progress, as every cursor began at the first row. The
-    line ``WHOLE_FILE`` is the progress in the present file; the devices' lines never go back and
-    are kept up for a program that reads one device's line only.
+    moment. Below the line ``WHOLE_FILE``, which only this program writes, no row was left out.
+    Below a device's line some may be: that program went on from it in a new file too, and left
+    the rows before it out. So the highest line that counts is the progress only if the first row
+    left above ``WHOLE_FILE`` (or above 0, when that line does not count) is archived; if not, the
+    rows are taken from there. The devices' lines never go back and are kept up for a program that
+    reads one device's line only.
+
+    Limits: rows left out behind an archived first row are not noticed. That takes a loss while
+    the program before this one ran, and then an older copy put back or another device used first.
+    And after an older copy was put back and the clock set back, a new row with the number and the
+    time of an archived one is taken for that one.
     """
 
     def __init__(self, db: Database):
@@ -113,12 +121,21 @@ class FileProgress:
 
     def reached(self, source: SampleSource) -> int:
         lines, top = self.lines(), source.top()
-        for cursor in sorted({line for line in lines.values() if line <= top}, reverse=True):
+
+        def counts(cursor: int) -> bool:
             at = source.received_at(cursor)
             # a row that is gone was deleted as archived: a new file has all its rows
-            if at is None or at in self._stored({cursor: at}, lines).values():
-                return cursor
-        return 0
+            return at is None or self._has(cursor, at, lines)
+
+        present = sorted({line for line in lines.values() if line <= top}, reverse=True)
+        cursor = next((line for line in present if counts(line)), 0)
+        whole = lines.get(WHOLE_FILE, 0)
+        floor = whole if whole in present and counts(whole) else 0
+        if cursor > floor:
+            first = source.read_after(floor, 1)[0]
+            if first.cursor <= cursor and not self._has(first.cursor, first.received_at, lines):
+                return floor  # ``ids`` passes over the rows above it that are archived
+        return cursor
 
     def ids(self, batch: Sequence[RawSample]) -> list[str | None]:
         """The id of each row's record; None: the archive has the row already. Ordinarily
@@ -147,6 +164,9 @@ class FileProgress:
                 " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
                 (device, cursor),
             )
+
+    def _has(self, cursor: int, received_at: float, devices: Iterable[str]) -> bool:
+        return received_at in self._stored({cursor: received_at}, devices).values()
 
     def _stored(self, rows: dict[int, float], devices: Iterable[str]) -> dict[str, float]:
         """Record id and time of every record that has the number of one of the rows, given as
