@@ -16,6 +16,15 @@ async def test_fake_control_answers_the_pump_watchdog_methods():
     assert await control.pump_off() is True
 
 
+def test_fake_control_says_whether_the_control_ledger_is_locked():
+    control = FakeControl()
+    assert control.ledger_locked() is False
+
+    control.locked = True
+
+    assert control.ledger_locked() is True
+
+
 async def test_fake_control_has_no_action_records_to_archive():
     control = FakeControl()
 

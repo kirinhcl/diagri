@@ -67,7 +67,7 @@ The reason is recovery. If two parts could both change a stage's state, a crash 
 | Projects, protocols, rounds, stages, approvals, stage history | workflow service | `WorkflowService`, `WorkflowStore` | `workflow.sqlite3` |
 | Research tasks | the workflow service's task board | `TaskBoard` | `workflow.sqlite3` |
 | Operators and their sessions | workbench | `Operators` | `workflow.sqlite3` |
-| Write host, recovery number, write rights, action ledger, safety configuration, interlock flag | control service | `ControlService`, `Ledger` | `control.sqlite3` |
+| Write host, recovery number, write rights, action ledger, safety configuration, interlock flag | control service | `ControlService`, `LateLedger` | `control.sqlite3`; records made while another program holds it locked wait in `control_late.sqlite3`, which is otherwise empty |
 | Samples, action records, measurements, evidence cards, snapshots, artifacts | project archive | `Archive` | `archive.sqlite3` and the `archive/` folder |
 | Alerts, notification outbox, daily reports | observer and notifier | `AlertBook`, `Outbox`, `ReportStore` | `observer.sqlite3` |
 | Model-call budget, dispatch claims, confirmatory runs, holdout registry | the model-role runtime | `CallBudget`, `Dispatcher`, `ConfirmatoryRunner`, `HoldoutRegistry` | `agents.sqlite3` |

@@ -134,6 +134,12 @@
       "params": [],
       "action": true
     },
+    "database_locked_control": {
+      "params": [
+        "database"
+      ],
+      "action": true
+    },
     "action_archive_waiting": {
       "params": [
         "count",
@@ -1686,6 +1692,11 @@
       "of": "unsettled"
     },
     "serve_stopping": {
+      "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "ledger_locked": {
       "params": [],
       "action": true,
       "of": "unsettled"

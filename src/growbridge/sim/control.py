@@ -44,6 +44,7 @@ class FakeControl:
         self.max_pump_seconds: float | None = None  # the pump limit; None: not stated, not checked
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
+        self.locked = False  # ledger_locked(): another program holds the control ledger
         self.stopping = False  # close_for_stop() was called
         self._last_pump_off: str | None = None
         self.pump_off_presses: list[float] = []  # when an operator's pump-off was asked for
@@ -241,6 +242,9 @@ class FakeControl:
 
     def interlocked(self) -> bool:
         return self.interlock
+
+    def ledger_locked(self) -> bool:
+        return self.locked
 
     def controls_enabled(self) -> bool:
         return self.controls

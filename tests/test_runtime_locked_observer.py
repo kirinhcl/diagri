@@ -124,9 +124,10 @@ def _stored(runtime, kind) -> list:
     )
 
 
-async def test_after_the_start_only_the_alert_database_never_waits(runtime):
+async def test_after_the_start_only_the_alert_database_and_the_control_ledger_never_wait(runtime):
     waiting = {Path(db.path).stem: db.one("PRAGMA busy_timeout")[0] for db in runtime.databases}
     assert waiting.pop("observer") == 0
+    assert waiting.pop("control") == 0
     assert set(waiting.values()) == {5000}
 
 
