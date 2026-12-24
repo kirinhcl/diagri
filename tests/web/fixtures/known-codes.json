@@ -27,7 +27,7 @@
   "history.onExpiry": ["stop", "stay_paused"],
   "history.reason": ["due_action", "device_differs", "unknown_result", "gap_too_long", "restart", "pump_off_cleared"],
   "alert.kind": [
-    "action_archive", "agent_task", "audit_finding", "audit_schedule", "audit_task", "backup", "backup_unconfigured", "data_gap",
+    "action_archive", "agent_task", "audit_finding", "audit_schedule", "audit_task", "backup", "backup_unconfigured", "data_gap", "database_locked",
     "external_monitor", "frozen_reading", "frozen_watch", "intervention_mirror", "light_dark", "light_watch",
     "measurement_missing",
     "measurement_outside_window", "model_client", "monitor_unconfigured", "notify_unconfigured",
@@ -76,7 +76,7 @@
     "stage_review", "stage_manual", "stage_recovery", "stage_paused", "round_choice", "alert", "compute_stuck", "task", "catalog_proposal"
   ],
   "tickStep": [
-    "archive", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "actions", "report", "backup", "health", "heartbeat"
+    "archive", "ledger", "executor", "recovery", "auto", "device_tests", "observer", "outbox", "tasks", "compute", "actions", "report", "backup", "health", "heartbeat"
   ],
   "autoResume.condition": [
     "link_down", "readings_stale", "interlocked", "controls_disabled", "auto_irrigation_disabled", "clock", "device_unreadable", "unsettled", "refused", "window"

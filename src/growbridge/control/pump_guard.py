@@ -23,7 +23,7 @@ from typing import Any
 from growbridge.archive.clock import Clock
 from growbridge.control import refusals
 from growbridge.control.ledger import Ledger
-from growbridge.ports import PUMP_OFF_MAY_BE_ARMED
+from growbridge.ports import PUMP_OFF_MAY_BE_ARMED, Denied
 from growbridge.service import Bridge
 
 log = logging.getLogger(__name__)
@@ -117,21 +117,25 @@ class PumpGuard:
         return tuple(self._ledger.events(EVENT))
 
     async def take_events(self) -> tuple[dict[str, Any], ...]:
-        """The edge's new reports, each recorded once before the edge is told to forget them."""
+        """The edge's new reports, each recorded once before the edge is told to forget them.
+        While the control ledger is locked none is taken: the edge keeps them for a later call."""
         transport = self._bridge.transport
         reported = tuple(transport.edge_events) if transport is not None else ()
         if not reported:
             return ()
         now, new = self._clock.now(), []
-        with self._ledger.db.transaction():
-            seen = {_key(detail) for detail in self._ledger.events(EVENT)}
-            left = {detail.get("request_id") for detail in self._ledger.events(LEFT_ARMED)}
-            for raw in reported:
-                event = _clean(raw, now, left)
-                if _key(event) not in seen:
-                    seen.add(_key(event))
-                    self._ledger.event(EVENT, event, now)
-                    new.append(event)
+        try:
+            with self._ledger.transaction():
+                seen = {_key(detail) for detail in self._ledger.events(EVENT)}
+                left = {detail.get("request_id") for detail in self._ledger.events(LEFT_ARMED)}
+                for raw in reported:
+                    event = _clean(raw, now, left)
+                    if _key(event) not in seen:
+                        seen.add(_key(event))
+                        self._ledger.event(EVENT, event, now)
+                        new.append(event)
+        except Denied:  # the ledger is locked
+            return ()
         if transport.connected:  # otherwise the next session reports them again
             try:
                 await transport.ack_events()

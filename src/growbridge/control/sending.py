@@ -13,13 +13,16 @@ from growbridge.archive.ids import content_digest
 from growbridge.archive.models import ActionRecord, ActionState, Channel
 from growbridge.control import refusals, rights
 from growbridge.control.device import Outcome, guarded
+from growbridge.control.late_ledger import NotRecorded
+from growbridge.control.ledger import (
+    FLAG_INTERLOCK,
+    # the end code of a pump run that a pump-off ended, and the event an operator's leaves
+    PUMP_OFF_COMMAND,
+)
 from growbridge.control.priority_gate import URGENT
-from growbridge.ports import PumpOffRequest
+from growbridge.ports import Denied, PumpOffRequest
 
 log = logging.getLogger(__name__)
-
-# the end code of a pump run that a pump-off ended, and the kind of the event an operator's leaves
-PUMP_OFF_COMMAND = "pump_off_command"
 
 
 class ActionSending:
@@ -77,9 +80,28 @@ class ActionSending:
         pending = [item for item in self.ledger.unsettled() if item.channel is Channel.PUMP]
         return pending[-1].request_id if pending else None
 
+    def _mark_sent(self, record: ActionRecord, starts_pump: bool = False) -> ActionRecord:
+        """Store "maybe sent", the last thing before the bytes leave; a pump run's start counts for
+        the cooldown in the same step. When neither ledger may take it nothing is sent, so the
+        action is void."""
+        now = self.clock.now()
+        sent = record.model_copy(update={"state": ActionState.MAYBE_SENT, "sent_at": now})
+        try:
+            if starts_pump:
+                with self.ledger.transaction():
+                    self.cooldown.start(now)
+                    self.ledger.update_action(sent)
+            else:
+                self.ledger.update_action(sent)
+        except (Denied, NotRecorded) as error:
+            refused = error if isinstance(error, Denied) else refusals.ledger_locked()
+            self._void_denied(record, refused)
+            raise
+        self._publish([sent])
+        return sent
+
     async def _send(self, record: ActionRecord) -> ActionRecord:
-        update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
-        sent = self._save(record.model_copy(update=update))
+        sent = self._mark_sent(record)
         pump_off = sent.channel is Channel.PUMP and sent.planned_level == 0
         confirmed = False
         try:
@@ -108,3 +130,21 @@ class ActionSending:
         if outcome.state is ActionState.CONFIRMED:
             update.update(confirmed_at=self.clock.now(), confirmed_level=record.planned_level)
         return self._save(record.model_copy(update=update))
+
+    # --- the interlock and a locked ledger ------------------------------------------------------
+
+    def ledger_locked(self) -> bool:
+        """Another program holds the control ledger now. Asking writes what waits for it."""
+        return not self.ledger.catch_up()
+
+    def _clear_interlock(self) -> None:
+        """The pump is confirmed off: settle its unknown actions and clear the interlock. With the
+        ledger locked both stay as they are, until a pump-off confirmed after the lock."""
+        try:
+            with self.ledger.transaction():
+                settled = self._settle_unknown(self.clock.now(), pump_only=True)
+                self.ledger.set_flag(FLAG_INTERLOCK, False)
+        except Denied:
+            log.warning("the pump is off; the interlock stays while the control ledger is locked")
+            return
+        self._publish(settled)
