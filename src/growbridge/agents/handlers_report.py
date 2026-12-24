@@ -260,15 +260,13 @@ def _data_rounds(frozen: Frozen, metric: str, catalog: Catalog) -> set[int]:
     return {frozen.round_of[m.experiment_id] for m in frozen.rows if catalog.same(m.metric, metric)}
 
 
-def _replicates(
-    protocol: ResearchProtocol, compared: tuple[str, str], blocks: set[int], rounds: set[int]
-) -> int:
+def _replicates(table: UnitTable, compared: tuple[str, str], blocks: set[int]) -> int:
     """The replicates behind the estimate: at most its complete ``blocks``, so a round and its
-    make-up round are one, and at most the ``rounds`` with data either treatment ran in within
-    them. As in the design check, tents of one round share its conditions and add none."""
-    used = [a for a in protocol.allocations if a.block in blocks and a.round in rounds]
-    ran = (len({a.round for a in used if a.treatment_id == t}) for t in compared)
-    return min(len(blocks), *ran)
+    make-up round are one, and at most the rounds in which either treatment has a value of its
+    own within them. As in the design check, tents of one round share its conditions and add
+    none."""
+    measured = (len({r for b in blocks for r in table.rounds[(b, t)]}) for t in compared)
+    return min(len(blocks), *measured)
 
 
 def _confounded(protocol: ResearchProtocol, rounds: set[int]) -> bool:
@@ -557,7 +555,7 @@ def _facts(
     )
     flags = data.flags
     return AnalysisFacts(
-        independent_replicates=_replicates(protocol, (control, data.treatment_id), blocks, rounds),
+        independent_replicates=_replicates(table, (control, data.treatment_id), blocks),
         confounded_with_time=_confounded(protocol, rounds),
         missing_fraction=missing,
         changed_after_outcomes=flags.changed_after_outcomes,
