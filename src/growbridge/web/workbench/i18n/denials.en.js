@@ -191,6 +191,8 @@ export default {
   "msg.denial.still_starting.action": "Wait a moment and try again.",
   "msg.denial.serve_stopping": "The server is stopping, so no irrigation starts now.",
   "msg.denial.serve_stopping.action": "Start the irrigation again once the server runs again.",
+  "msg.denial.ledger_locked": "Another program is holding the control records, so nothing was sent to the device.",
+  "msg.denial.ledger_locked.action": "Try again in a moment. If it stays like this, tell an administrator.",
   "msg.denial.old_path_running": "The previous control path is not confirmed stopped yet.",
   "msg.denial.old_path_running.action": "Wait for the service to finish switching over, then try again.",
   "msg.denial.unknown_result": "Earlier commands with an unknown result: {count}.",

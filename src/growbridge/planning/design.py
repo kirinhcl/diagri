@@ -15,6 +15,7 @@ from growbridge.planning.findings import treatment_name
 from growbridge.ports import Finding
 
 MIN_SAMPLE_SIZE = 2
+SD_OF_DIFFERENCE = math.sqrt(2)  # of two independent values, in units of the sd of one
 
 
 def _check_treatments(treatment_ids: Sequence[str]) -> None:
@@ -74,11 +75,11 @@ def make_up_allocation(protocol: ResearchProtocol, failed_round: int) -> Allocat
     return failed.model_copy(update={"round": newest + 1})
 
 
-def _unit_counts(protocol: ResearchProtocol) -> Counter[str]:
-    """Experimental units (a round in a tent) per known treatment."""
+def _replicate_counts(protocol: ResearchProtocol) -> Counter[str]:
+    """Rounds per known treatment. Tents of one round share its conditions: they add none."""
     known = {t.id for t in protocol.treatments}
-    seen = {(a.round, a.unit, a.treatment_id) for a in protocol.allocations}
-    return Counter(treatment for _, _, treatment in seen if treatment in known)
+    seen = {(a.round, a.treatment_id) for a in protocol.allocations}
+    return Counter(treatment for _, treatment in seen if treatment in known)
 
 
 def _check_membership(protocol: ResearchProtocol, counts: Counter[str]) -> list[Finding]:
@@ -117,7 +118,7 @@ def _check_replication(protocol: ResearchProtocol, counts: Counter[str]) -> list
     if not thin:
         return []
     ids = [t.id for t in thin]
-    message = f"treatments without two or more units: {ids}"
+    message = f"treatments that run in fewer than two rounds: {ids}"
     names = [treatment_name(t) for t in thin]
     return [_block("no_replication", message, treatments=names, treatment_ids=ids)]
 
@@ -181,7 +182,7 @@ def check_experimental_design(
     """
     kept = tuple(a for a in protocol.allocations if a.round not in set(failed_rounds))
     effective = protocol.model_copy(update={"allocations": kept})
-    counts = _unit_counts(effective)
+    counts = _replicate_counts(effective)
     return (
         *_check_membership(effective, counts),
         *_check_replication(effective, counts),
@@ -216,3 +217,26 @@ def estimate_sample_size(
     n += normal.inv_cdf(1 - alpha / 2) ** 2 / 2
     resolution_floor = math.ceil(1 + math.log2(1 / alpha) - 1e-9)
     return max(MIN_SAMPLE_SIZE, resolution_floor, math.ceil(n))
+
+
+def estimate_rounds(
+    effect: float,
+    sd: float,
+    alpha: float = 0.05,
+    power: float = 0.8,
+    design: Literal["paired_block", "two_group"] = "paired_block",
+) -> int:
+    """Rounds for treatments side by side in tents, where every round is one block.
+
+    ``sd`` is always for one tent per treatment, from round to round: for ``paired_block`` of the
+    difference between one tent of each of two treatments in the same round, for ``two_group`` of
+    one tent's value under the same treatment. The report pairs the treatments within a round for
+    both, so a ``two_group`` sd is first turned into that of a difference; tents of one round that
+    vary together only make the true one smaller.
+
+    The result is not divided by the tents per treatment. Tents of one treatment in one round share
+    that round's batch, season and handling, and the report averages them into one value: the
+    evidence is the number of rounds. More tents add power but never replace a round.
+    """
+    sd_of_difference = sd * SD_OF_DIFFERENCE if design == "two_group" else sd
+    return estimate_sample_size(effect, sd_of_difference, alpha, power, "paired_block")

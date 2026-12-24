@@ -4,16 +4,62 @@ Writes on the event loop must not wait for such a lock: the protection rules and
 switch-off run on the same loop. Once the runtime has started, the alert database never waits
 (``Database.never_wait``). Alerts and their notifications stay in memory meanwhile (``AlertBook``,
 ``LateNotices``), and ``LockedAlerts`` stores them as soon as the file is free.
+
+The control ledger does not wait either: a pump-off and a protection write are then recorded in
+the spare ledger (``control/late_ledger.py``) and sent. ``LockedLedger`` writes those records into
+the ledger once it is free and tells of a lock that lasts.
 """
 
 import logging
+from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import is_busy
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.late_alerts import LateNotices
+from growbridge.ports import Denied
 
 log = logging.getLogger(__name__)
+
+LOCKED_KIND = "database_locked"
+CONTROL = "control"  # the alert's key and param: the database's name
+LOCKED_SECONDS = 60.0  # how long a lock lasts before it is told
+CONTROL_MESSAGE = (
+    "Another program has held the control records for over a minute. Pump-offs and protection "
+    "still work; every other device action is on hold."
+)
+
+
+def waits_for_ledger(error: Exception) -> bool:
+    """A refusal for the locked control ledger: a later tick tries again, and ``LockedLedger``
+    tells of a lock that lasts, so a step need not fail for a short one."""
+    return isinstance(error, Denied) and error.reason == "ledger_locked"
+
+
+class LockedLedger:
+    """A step of every tick, before the executor's: the records of a lock go into the control
+    ledger first, so that the interlock can clear in the same tick."""
+
+    def __init__(self) -> None:
+        self._told: bool | None = None  # None: the last process may have left the alert open
+
+    def step(self, runtime: Any) -> None:
+        """Raises when what waits cannot be written for another reason than the lock."""
+        ledger = runtime.control.ledger
+        if ledger.catch_up():
+            if self._told is not False and runtime.resolve_alert(LOCKED_KIND, CONTROL):
+                self._told = False
+            return
+        since = ledger.db.locked_since
+        if self._told or since is None or runtime.clock.monotonic() - since < LOCKED_SECONDS:
+            return
+        self._told = runtime._alert(  # ``alert`` does not tell whether it was stored
+            LOCKED_KIND,
+            CONTROL,
+            CONTROL_MESSAGE,
+            code="database_locked_control",
+            params={"database": CONTROL},
+        )
 
 
 class LockedAlerts:

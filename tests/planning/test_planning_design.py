@@ -8,11 +8,13 @@ import pytest
 from growbridge.archive.models import Allocation, Treatment
 from growbridge.planning.design import (
     check_experimental_design,
+    estimate_rounds,
     estimate_sample_size,
     make_up_allocation,
     randomize_series,
     randomize_tents,
 )
+from growbridge.research.stats import paired_block_estimate
 from growbridge.sim.fixtures import make_protocol
 
 TREATMENTS = ("control", "high", "mid")
@@ -291,6 +293,79 @@ def test_sample_size_monotonic_in_inputs():
 def test_sample_size_rejects_invalid_inputs(kwargs):
     with pytest.raises(ValueError):
         estimate_sample_size(**kwargs)
+
+
+# --- estimate_rounds ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("design", "effect", "sd", "rounds"),
+    [
+        ("paired_block", 0.5, 1.0, 34),
+        ("paired_block", 0.8, 1.0, 15),
+        ("paired_block", 0.15, 0.05, 6),  # the floor
+        ("paired_block", 1.0, 4.9, 191),
+        ("paired_block", 1.0, 5.1, 207),
+        ("two_group", 0.5, 1.0, 65),
+        ("two_group", 1.0, 1.0, 18),
+        ("two_group", 2.0, 1.0, 6),  # units per group would give 4, which can never conclude
+    ],
+)
+def test_rounds_side_by_side_worked_examples(design, effect, sd, rounds):
+    assert estimate_rounds(effect, sd, design=design) == rounds
+
+
+def test_rounds_for_paired_treatments_are_the_paired_blocks():
+    assert estimate_rounds(0.5, 1.0) == estimate_sample_size(0.5, 1.0)
+    stricter = {"alpha": 0.01, "power": 0.9}
+    assert estimate_rounds(0.5, 1.0, **stricter) == estimate_sample_size(0.5, 1.0, **stricter)
+
+
+@pytest.mark.parametrize("design", ["paired_block", "two_group"])
+def test_rounds_never_fall_below_what_the_test_needs_to_conclude(design):
+    assert estimate_rounds(100.0, 0.1, design=design) == 6
+    assert estimate_rounds(100.0, 0.1, alpha=0.01, design=design) == 8
+
+
+@pytest.mark.parametrize("design", ["paired_block", "two_group"])
+@pytest.mark.parametrize("numbers", [(0, 1), (-1, 1), (1, 0), (1, -1)])
+def test_rounds_reject_invalid_numbers(design, numbers):
+    with pytest.raises(ValueError):
+        estimate_rounds(*numbers, design=design)
+
+
+def test_four_rounds_can_never_reach_five_percent():
+    values = {(block, arm): float(arm == "high") for block in range(4) for arm in ("low", "high")}
+    assert paired_block_estimate(values, "low", "high").p_value == 0.125
+
+
+def _simulated_power(rounds, tents, shared, effect=1.2, runs=600):
+    """How often the report's own test finds ``effect`` when one tent against one tent differs
+    with sd 1 between rounds. ``shared`` is the part of that variance all tents of a treatment
+    share in a round, which averaging over ``tents`` cannot remove."""
+    rng = random.Random(20261224)
+    shared_sd, tent_sd = math.sqrt(shared / 2), math.sqrt((1 - shared) / 2)
+
+    def cell(mean):
+        in_round = rng.gauss(mean, shared_sd)
+        return sum(rng.gauss(in_round, tent_sd) for _ in range(tents)) / tents
+
+    found = 0
+    for _ in range(runs):
+        values = {}
+        for block in range(rounds):
+            values[(block, "low")] = cell(0.0)
+            values[(block, "high")] = cell(effect)
+        found += paired_block_estimate(values, "low", "high").p_value <= 0.05
+    return found / runs
+
+
+@pytest.mark.parametrize("shared", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize("tents", [1, 2, 4])
+def test_counted_rounds_keep_their_power_however_many_tents(tents, shared):
+    rounds = estimate_rounds(1.2, 1.0)
+    assert rounds == 8
+    assert _simulated_power(rounds, tents, shared) >= 0.75
 
 
 # --- failed rounds ------------------------------------------------------------------------------

@@ -58,6 +58,10 @@ export default {
     "存档数据库被别的程序占用，新的采样数据已超过 1 分钟没能写进存档。数据没有丢，恢复后会自动补上。",
   "msg.alert.samples_waiting.action":
     "如果有人在用其他软件打开服务器上的存档文件，请先关掉。补齐后告警自动关闭；一直不关就通知管理员。",
+  "msg.alert.database_locked_control":
+    "另一个程序占用控制记录已超过 1 分钟。关泵和保护动作照常，其他设备操作都暂停。",
+  "msg.alert.database_locked_control.action":
+    "如果有人在服务器上用其他软件打开了这个文件，请关掉。一直不关就通知管理员。",
   "msg.alert.action_archive_waiting":
     "有 {count} 条设备动作记录没能及时写进存档。设备控制不受影响，系统会自动补写。",
   "msg.alert.action_archive_waiting.action":
