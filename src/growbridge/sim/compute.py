@@ -9,6 +9,7 @@ from typing import Any
 from growbridge.compute.backend import (
     BackendError,
     BackendUnavailable,
+    JobNotListed,
     JobTemplate,
     OutputTooLarge,
     RemoteJob,
@@ -23,7 +24,6 @@ class FakeBackend:
         self.jobs: dict[str, RemoteJob] = {}
         self.submit_calls: list[str] = []
         self.submit_inputs: list[dict[str, str]] = []
-        self.cleaned: list[str] = []
         self.cleaned_names: list[str] = []
         self.fail_cleanup = False
         self.fetch_limits: list[int] = []  # the max_bytes each fetch was given
@@ -41,7 +41,8 @@ class FakeBackend:
         self.entered: dict[str, asyncio.Event] = {}  # operation -> set when a call arrives
 
     def hold(self, operation: str) -> None:
-        """Make ``submit`` or ``status`` wait (on arrival) until ``release`` is called."""
+        """Make the next ``submit``, ``find_by_name``, ``status``, ``fetch``, ``cancel`` or
+        ``cleanup_by_name`` wait (on arrival) until ``release`` is called."""
         self.released[operation] = self.gates[operation] = asyncio.Event()
         self.entered[operation] = asyncio.Event()
 
@@ -100,6 +101,7 @@ class FakeBackend:
         return job_id
 
     async def find_by_name(self, job_name: str) -> RemoteJob | None:
+        await self._pause("find_by_name")
         return next((job for job in self.jobs.values() if job.name == job_name), None)
 
     async def status(self, job_id: str) -> RemoteJob:
@@ -108,11 +110,12 @@ class FakeBackend:
         if snapshot is not None:
             return snapshot
         if job_id not in self.jobs:
-            raise BackendError(f"unknown job {job_id}")
+            raise JobNotListed(f"unknown job {job_id}")
         return self.jobs[job_id]
 
-    async def fetch(self, job_id: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
+    async def fetch(self, job_name: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
         self.fetch_limits.append(max_bytes)
+        await self._pause("fetch")
         total = sum(len(content) for content in self.artifacts.values())
         if total > max_bytes:
             raise OutputTooLarge(
@@ -129,15 +132,14 @@ class FakeBackend:
             sums[name] = WRONG_CHECKSUM if self.wrong_checksums else real
         return sums
 
-    async def cleanup(self, job_id: str) -> None:
-        self.cleaned.append(job_id)
-
     async def cleanup_by_name(self, job_name: str) -> None:
+        await self._pause("cleanup_by_name")
         if self.fail_cleanup:
             raise BackendError("cleanup failed")
         self.cleaned_names.append(job_name)
 
     async def cancel(self, job_id: str) -> None:
+        await self._pause("cancel")
         self.cancelled.append(job_id)
         if job_id in self.jobs:  # a job that is no longer listed is accepted and ignored
             self.jobs[job_id] = self.jobs[job_id].model_copy(update={"state": "cancelled"})

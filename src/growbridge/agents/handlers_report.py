@@ -260,9 +260,15 @@ def _data_rounds(frozen: Frozen, metric: str, catalog: Catalog) -> set[int]:
     return {frozen.round_of[m.experiment_id] for m in frozen.rows if catalog.same(m.metric, metric)}
 
 
-def _unit_count(protocol: ResearchProtocol, treatment: str, rounds: set[int]) -> int:
-    units = {(a.round, a.unit) for a in protocol.allocations if a.treatment_id == treatment}
-    return len({key for key in units if key[0] in rounds})
+def _replicates(
+    protocol: ResearchProtocol, compared: tuple[str, str], blocks: set[int], rounds: set[int]
+) -> int:
+    """The replicates behind the estimate: at most its complete ``blocks``, so a round and its
+    make-up round are one, and at most the ``rounds`` with data either treatment ran in within
+    them. As in the design check, tents of one round share its conditions and add none."""
+    used = [a for a in protocol.allocations if a.block in blocks and a.round in rounds]
+    ran = (len({a.round for a in used if a.treatment_id == t}) for t in compared)
+    return min(len(blocks), *ran)
 
 
 def _confounded(protocol: ResearchProtocol, rounds: set[int]) -> bool:
@@ -300,9 +306,8 @@ def _missing_fraction(
     return 1 - len(present) / len(planned) if planned else 1.0
 
 
-def _complete_blocks(table: UnitTable, control: str, treatment: str) -> int:
-    blocks = {b for b, t in table.values if t == control}
-    return len({b for b in blocks if (b, treatment) in table.values})
+def _complete_blocks(table: UnitTable, control: str, treatment: str) -> set[int]:
+    return {b for b, t in table.values if t == control and (b, treatment) in table.values}
 
 
 @dataclass(frozen=True)
@@ -505,6 +510,20 @@ def _manual_check(deps: Deps, frozen: Frozen) -> ManualCheck:
     return ManualCheck(frozenset(deviated), tuple(details))
 
 
+def _unarchived_notes(deps: Deps, frozen: Frozen) -> list[Note]:
+    """The limitations of each snapshot frozen while the archive lacked action records, or while
+    it was not known whether it did. The label stays as it is: whether a treatment ran is checked
+    against the samples."""
+    notes = []
+    for shot in frozen.snaps:
+        number = frozen.round_of[shot.experiment_id]
+        if requests := snapshots.actions_not_archived(deps.archive, shot.id):
+            notes.append(note("actions_not_archived", round=number, count=len(requests)))
+        if not snapshots.actions_compared(deps.archive, shot.id):
+            notes.append(note("actions_not_fully_compared", round=number))
+    return notes
+
+
 def _deviation(deps: Deps, frozen: Frozen, check: TreatmentCheck, manual: ManualCheck) -> float:
     """The share of experiments with an intervention, a treatment not applied, or too many
     manual tasks not done in time."""
@@ -529,9 +548,7 @@ def _facts(
     metric = protocol.analysis.primary_endpoint
     rounds = _data_rounds(frozen, metric, deps.workflow.catalog)
     control = protocol.control_treatment_id
-    replicates = min(
-        _unit_count(protocol, control, rounds), _unit_count(protocol, data.treatment_id, rounds)
-    )
+    blocks = _complete_blocks(table, control, data.treatment_id)
     worst_coverage = min(s.coverage for s in frozen.snaps)
     started = deps.workflow.store.started_round_numbers(protocol.project_id, protocol.id)
     missing = max(
@@ -540,13 +557,13 @@ def _facts(
     )
     flags = data.flags
     return AnalysisFacts(
-        independent_replicates=replicates,
+        independent_replicates=_replicates(protocol, (control, data.treatment_id), blocks, rounds),
         confounded_with_time=_confounded(protocol, rounds),
         missing_fraction=missing,
         changed_after_outcomes=flags.changed_after_outcomes,
         deviation_fraction=max(_deviation(deps, frozen, check, manual), flags.deviation_fraction),
         planned_sample_size=protocol.blocks,
-        achieved_sample_size=_complete_blocks(table, control, data.treatment_id),
+        achieved_sample_size=len(blocks),
         early_terminated=flags.early_terminated,
     )
 
@@ -725,7 +742,7 @@ async def publish(deps: Deps, data: PublishInput) -> dict:
     notes = [note("unallocated_measurements", count=len(table.dropped))] if table.dropped else []
     if table.unresolved:
         notes.append(note("unresolved_metrics", count=len(table.unresolved)))
-    notes += check.notes() + manual.notes()
+    notes += check.notes() + manual.notes() + _unarchived_notes(deps, frozen)
     weakest = min(frozen.snaps, key=lambda s: (s.complete, s.coverage))
     artifact, state = publish_research_report(
         deps.archive,

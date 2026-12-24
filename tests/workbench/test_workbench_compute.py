@@ -356,6 +356,48 @@ def test_the_overview_lists_the_stuck_attempt_until_it_is_settled(bench, operato
     assert operator.get(OVERVIEW).json()["stuck"] == []
 
 
+def leave_a_directory(bench):
+    """An attempt an operator settled whose directory could not be removed from the cluster."""
+    compute = bench.compute
+    compute.set_task_budget("task-ev-1", 40.0, 20.0)
+    compute.record_balance(500.0, "alice")
+    attempt = bench.run(
+        compute.submit_compute_job("task-ev-1", "researcher", "segment", {"epochs": 3}, {})
+    )
+    compute.backend.fail_cleanup = True
+    bench.run(compute.settle_attempt(attempt.id, "alice", "gone"))
+    compute.backend.fail_cleanup = False
+    return attempt
+
+
+def test_a_leftover_directory_is_cleaned_up_again_on_the_same_route(bench, operator):
+    attempt = leave_a_directory(bench)
+    (item,) = operator.get(OVERVIEW).json()["stuck"]
+    assert (item["phase"], item["error_code"]) == ("failed", "cleanup_failed")
+
+    response = bench.post(operator, settle_path(attempt.id), {"reason": "try again"})
+
+    assert response.status_code == 200
+    assert response.json()["error_code"] == "settled_by_operator"
+    assert response.json()["used_cpu"] == 10.0  # charged once
+    assert bench.compute.backend.cleaned_names == [attempt.job_name]
+    assert operator.get(OVERVIEW).json()["stuck"] == []
+
+
+def test_a_model_or_a_member_cannot_clean_up_again(tmp_path):
+    bench = Bench(tmp_path, compute_factory=make_compute, multi_user=True)
+    attempt = leave_a_directory(bench)
+    body = {"reason": "again"}
+
+    by_model = bench.lan.post(settle_path(attempt.id), json=body, headers=bench.model())
+    by_member = bench.post(bench.user("bob"), settle_path(attempt.id), body)
+
+    assert by_model.status_code == 403 and detail(by_model)["code"] == "model_role"
+    assert by_member.status_code == 403
+    assert bench.compute.backend.cleaned_names == []
+    bench.db.close()
+
+
 def test_compute_task_unknown_carries_the_task(bench, operator):
     response = bench.post(operator, budget_path("no-such-task"), {"cpu_hours": 1, "storage_gb": 1})
 

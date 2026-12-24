@@ -16,16 +16,23 @@ export function taskLabel(ctx, taskId) {
   return ctx.t("compute.taskLabel", { fingerprint: shortDigest(id.slice(id.indexOf("_") + 1)) });
 }
 
+// A finished attempt is listed only for what it left on the cluster: the same route then repeats
+// the cleanup and charges nothing.
+const isFinished = (row) => row.phase === "done" || row.phase === "failed";
+
 function settleLines(ctx, row, reason) {
-  return [
-    ctx.t("compute.settleWhat", { attempt: displayName(ctx, "attempt", row), task: taskLabel(ctx, row.task_id) }),
-    ctx.t("compute.settleCharge"),
-    ctx.t("compute.settleReason", { reason }),
-  ];
+  const names = { attempt: displayName(ctx, "attempt", row), task: taskLabel(ctx, row.task_id) };
+  // The results of a "done" attempt are stored here; a failed one's files may exist only there.
+  const unfetched = row.phase === "failed" ? [ctx.t("compute.settleDeletes")] : [];
+  const what = isFinished(row)
+    ? [ctx.t("compute.cleanAgainWhat", names), ...unfetched]
+    : [ctx.t("compute.settleWhat", names), ctx.t("compute.settleDeletes"), ctx.t("compute.settleCharge")];
+  return [...what, ctx.t("compute.settleReason", { reason })];
 }
 
 function settleControl(ctx, row) {
-  const label = ctx.t("compute.settle");
+  const finished = isFinished(row);
+  const label = ctx.t(finished ? "compute.cleanAgain" : "compute.settle");
   const inputAttrs = { type: "text", maxlength: 500, "aria-label": ctx.t("compute.reason") };
   const input = h("input", { class: "input", attrs: inputAttrs });
   const button = h("button", { class: "button button-danger", attrs: { type: "button" }, text: label });
@@ -38,7 +45,7 @@ function settleControl(ctx, row) {
       box.hidden = false;
       return;
     }
-    const title = ctx.t("compute.settleTitle");
+    const title = ctx.t(finished ? "compute.cleanAgainTitle" : "compute.settleTitle");
     if (!(await confirmAction(ctx.t, { title, lines: settleLines(ctx, row, reason), confirmLabel: label }))) return;
     button.disabled = true;
     try {
@@ -48,7 +55,7 @@ function settleControl(ctx, row) {
       button.disabled = false;
       return;
     }
-    afterWrite(ctx, ctx.t("compute.settled", { id: displayName(ctx, "attempt", row) }));
+    afterWrite(ctx, ctx.t(finished ? "compute.cleanAgainDone" : "compute.settled", { id: displayName(ctx, "attempt", row) }));
   });
   return h("div", { class: "action" }, h("div", { class: "inline-control" }, input, button), box);
 }

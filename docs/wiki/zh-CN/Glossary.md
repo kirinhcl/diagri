@@ -88,7 +88,7 @@
 | 术语 | English | 代码中 | 含义 |
 | --- | --- | --- | --- |
 | 实验单位 | experimental unit | `Allocation.unit` | 处理实际施加在什么上面。由 AC5 控制的处理（例如光照）作用于整顶帐篷。 |
-| 独立重复 | independent replicate | 无 | 接受同一处理的另一个实验单位，或同一单位的另一轮。 |
+| 独立重复 | independent replicate | 无 | 该处理做过的一轮；同一轮里有几顶帐篷也只算一次。 |
 | 区组 | block | `Allocation.block` | 相互比较的一组轮次。 |
 | 主要终点 | primary endpoint | `AnalysisPlan.primary_endpoint` | 确认性分析针对的那一个结果指标，实验开始前就固定下来。 |
 | 锁定变量 | locked variable | 无 | 协议规定在各处理之间保持一致的环境变量。这是架构文档里的概念，代码里没有单独的字段。 |

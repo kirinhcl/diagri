@@ -156,6 +156,8 @@ _register(
     "unsettled",
     ("still_starting", ()),
     ("serve_stopping", ()),
+    ("ledger_locked", ()),
+    ("device_test_not_put_back", ("greenhouse_id", "channel", "test_id")),
     ("old_path_running", ()),
     ("unknown_result", ("count",)),
 )
@@ -241,9 +243,11 @@ _register(
 )
 _register(
     "state",
+    ("attempt_unresolved", ("attempt_id",)),
     ("attempt_already_final", ("attempt_id", "phase")),
     ("attempt_settled_by_operator", ("attempt_id",)),
     ("attempt_not_cancellable", ("attempt_id", "phase")),
+    ("attempt_fetch_running", ("attempt_id",)),
     ("attempt_nothing_to_fetch", ("attempt_id", "phase")),
     ("attempt_outputs_over_limit", ("attempt_id",)),
     ("attempt_no_storage_limit", ("attempt_id", "template_id")),

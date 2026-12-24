@@ -144,6 +144,14 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You do.** Set `controls_enabled = true` in the configuration (or start with `--enable-controls`) and restart. The alert for a channel closes when that channel is written again or the stage is no longer running; the startup alert closes at the next start with control on. Then resume or hand back.
 
+## An operation stopped halfway (`right_lost`)
+
+**You see.** A takeover, stop, abort, pause or run-sheet switch was refused (often with `ledger_locked`), and about two seconds later the stage is `paused` with the alert `stage_waiting` and the event `right_lost`. After a refused handback the stage is in `recovery_check` for a moment and then `manual` again.
+
+**The system has.** Taken back the stage's write right before the operation could finish, so the run sheet no longer writes. The device keeps its last state; care starts again within a few ticks once the control records are free, and protection rules and pump-offs work all the time.
+
+**You do.** Press what you wanted again: take over, stop, abort or resume. The stage never resumes from this pause by itself. If the refusal comes back, see `database_locked` below.
+
 ## Restore from backup or a new write host
 
 Both end with a higher recovery number, which voids every earlier write right, approval and session.
@@ -164,19 +172,19 @@ Both end with a higher recovery number, which voids every earlier write right, a
 
 ## A stuck compute attempt
 
-**You see.** `GET /wb/compute` lists the attempt under `stuck` with a `reason`: waiting for reconciliation (the outcome of a submit is unknown), an error from the last poll, or no refresh for an hour. Its quota stays reserved.
+**You see.** `GET /wb/compute` lists the attempt under `stuck` with a `reason`: waiting for reconciliation (the outcome of a submit is unknown), an error from the last poll (`outcome_unknown`: the cluster's job list does not show the job), no refresh for an hour, or results nobody has fetched for an hour (`not_fetched`; a large transfer that is still running is listed too). The quota of an attempt that has not ended stays reserved. A finished attempt (`done` or `failed`) is listed while its directory could not be removed (`cleanup_failed`) or its job could not be cancelled (`cancel_failed`).
 
-**The system has.** Every minute the tick looks again at attempts nobody has answered for: an unanswered submit older than 5 minutes is looked up by its job name and never submitted twice; a queued or running job is polled and settled when it ends. If no job is found, the attempt is charged its whole reservation (it may have run) and its remote directory is cleaned up. A job that CSC no longer lists, or a Slurm state the code does not know, cannot be polled: the tick records the error and keeps trying.
+**The system has.** Every minute the tick looks again at attempts nobody has answered for: an unanswered submit older than 5 minutes is looked up by its job name and never submitted twice; a queued or running job is polled and settled when it ends. A job that is not in the list has not failed: it may have finished long ago or still be running. The attempt stays open, nothing is charged, its remote directory is kept, and the tick keeps looking; if the job is listed again, the attempt goes on by itself. Until then exactly the same work is refused with `state` (`attempt_unresolved`). A Slurm state the code does not know cannot be polled: the tick records the error and keeps trying. A remote directory is deleted in two cases only: the results were fetched, verified and recorded, or an operator settled the attempt.
 
-**You do.** First check on CSC (MyCSC or `squeue`/`sacct`) what became of the job named `gb-<attempt id>`. If it is gone or cannot be recovered, settle the attempt:
+**You do.** First check on CSC (MyCSC or `squeue`/`sacct`) what became of the job named `gb-<attempt id>`. For `not_fetched`, first make sure that no transfer of this attempt is still running (two fetches at once write to the same folder); only then have the researcher call `fetch_compute_artifacts` again with the attempt id: a job that was seen to complete is fetched by its name, listed or not. A job never seen to complete is not fetched automatically, as half an output could pass for the whole: copy what you need yourself from `gb-<attempt id>/out` under `FIRECREST_WORKDIR`. **Settling deletes that directory, including results that have not been fetched.** Then settle the attempt:
 
 ```http
 POST /wb/compute/attempts/ATTEMPT_ID/settle
 
-{"reason": "job 123456 finished on CSC but is no longer listed; outputs lost"}
+{"reason": "job 123456 finished on CSC but is no longer listed; outputs copied by hand"}
 ```
 
-It needs a re-authentication, which your login covers for its whole 8 hours. The attempt becomes `failed`; if its usage was not charged yet, the whole reservation is charged (the real use is unknown), your name and the reason are stored, and the service tries to cancel the job and remove its directory (what fails is written into the attempt's `error`). Settling twice is refused with `state`. A failed attempt can then be retried by the researcher. If the job's outputs are still on CSC you can instead leave the attempt alone and fix the cause (credentials, network); the tick resumes by itself.
+It needs a re-authentication, which your login covers for its whole 8 hours. The attempt becomes `failed`; if its usage was not charged yet, the whole reservation is charged (the real use is unknown), your name and the reason are stored, and the service tries to cancel the job and remove its directory (what fails is written into the attempt's `error`). If the cleanup or the cancel failed, the attempt stays listed: settle it again (**Clean up again** on the Compute page), which repeats only that step and changes neither the phase nor the charge. Otherwise settling twice is refused with `state`. Nothing retries a failed attempt: if the work is still needed, the researcher submits it as a new job. If the job's outputs are still on CSC you can instead leave the attempt alone and fix the cause (credentials, network); the tick resumes by itself.
 
 ## Compute outputs too large
 
@@ -184,7 +192,7 @@ It needs a re-authentication, which your login covers for its whole 8 hours. The
 
 **The system has.** Refused before any download when the listing already breaks a limit, or when one file alone does not fit in what is left. Each download is watched: a quarter of a second at a time the size of the file on disk is checked, and the transfer is cancelled as soon as it passes the limit; then everything that fetch had downloaded is deleted, so the disk of the daemon's machine (which also holds the archive) is not filled. The remote files stay on CSC. Expect the disk to briefly hold somewhat more than the limit before the watchdog reacts: at most what the link carries in 0.25 seconds (about 31 MB at 1 Gbit/s) plus a chunk, and it is deleted again at once.
 
-**You do.** Look at the job's output directory on CSC (`FIRECREST_WORKDIR/gb-<attempt id>/out`). If the size is a mistake in the template or a parameter, fix that and let the researcher retry after you settle. If the outputs are really needed, fetch what you need by hand and then settle. To close the attempt:
+**You do.** Look at the job's output directory on CSC (`FIRECREST_WORKDIR/gb-<attempt id>/out`). If the size is a mistake in the template or a parameter, fix that and settle the attempt. Nothing retries a failed attempt: if the work is still needed, the researcher submits it as a new job. If the outputs are really needed, fetch what you need by hand and then settle. To close the attempt:
 
 ```http
 POST /wb/compute/attempts/ATTEMPT_ID/settle
@@ -253,9 +261,12 @@ If every tool answers `unavailable`, the service is not set up: `literature_sear
 | Alert kind | Meaning | What to do |
 | --- | --- | --- |
 | `runtime`, key `write_host` | This machine is not the registered write host. BLE stays closed. | [Enable DiAGRI](Enable-DiAGRI.md), step 3, then restart. |
-| `run_health` | The message names the failing probes: `growbridge_response`, `executor_evaluation`, `capture`, `archive_write`, `oldest_undelivered_alert`, `offsite_backup`. | Follow the probe: device link, daemon, notifications or backups. |
+| `run_health` | The message names the failing probes: `growbridge_response`, `executor_evaluation`, `capture`, `archive_write`, `alert_write`, `oldest_undelivered_alert`, `offsite_backup`. | Follow the probe: device link, daemon, notifications or backups. `alert_write`: alerts could not be stored in `observer.sqlite3` for 600 seconds. They show on the workbench, but none is sent to you until the file can be written. Close any other program that has it open on the server, and check the disk space. Do not restart the service first: a crash loses the alerts that wait, and so does a stop while the file is still locked. |
 | `tick_step` | One step of the tick raised an error; the key is the step. The other steps still run. | Read the log. The alert resolves when the step succeeds again. |
+| `database_locked` (key `control`) | Another program has held the write lock of `control.sqlite3` for 60 seconds or more, for example a database tool with a change it has not saved. Critical. Pump-offs and protection still reach the device; their records wait in `control_late.sqlite3`. Every other device action is refused (`ledger_locked`). | Close any other program that has the file open on the server. The next tick adds the records and the alert resolves. Do not delete or edit `control_late.sqlite3`: it may hold the only record of a pump-off. |
 | `samples_waiting` (key `archive`) | Another program has held the write lock of `archive.sqlite3` for 60 seconds or more, so new samples are not in the archive yet. They stay in `growbridge.sqlite3` and none is lost. Warning. The archiving and the backup check do not wait for the lock, so they do not hold up the tick or the pump's switch-off. | Close any other program that has the archive file open on the server. The samples are added within a few ticks, and the alert resolves. After 600 seconds `run_health` names `archive_write` as well. |
+| `action_archive` (key `waiting`) | Copies of device action records into `archive.sqlite3` failed: the file is locked, or the disk is full or cannot be written. The records are safe in `control.sqlite3`, and no device command waits for the copy or fails with it. Warning. | Nothing if it closes by itself: the tick writes the records as soon as the archive takes them. If it stays open, check the disk space and close any other program that has the archive file open. |
+| `action_archive` (key `refused`) | The archive refuses single action records, or their row in `control.sqlite3` cannot be read. The research data lacks them; the technical details name up to 20 requests and the first error. Warning. | Send the technical details to an administrator. A record is tried again when its action changes and after each restart; the alert resolves once none is refused. |
 | `pump_unexpected` (key `pump`) | The pump read back as on while DiAGRI was not irrigating. The text says whether the switch-off was confirmed. | Critical. Check the pump and the panel: someone or a panel timer switched it on. If the text says unconfirmed, the interlock is set; do an on-site check. |
 | `pump_unreadable` (key `pump`) | The pump outlet cannot be read from the device status, so the watchdog cannot tell whether the pump is on. Warning. | Check the device link and that the status contains the outlet block (a firmware or format difference). It resolves when a status can be read again. Latched: see below the table. |
 | `pump_watchdog` (key `step` or `intervention`) | `step`: the watchdog itself failed. `intervention`: the `unexpected_watering` intervention could not be recorded (the pump was still switched off). Critical. | Read the log. `step` resolves after a step that read the pump; `intervention` after a later intervention is recorded. Latched: see below the table. |

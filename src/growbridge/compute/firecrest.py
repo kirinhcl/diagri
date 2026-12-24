@@ -18,9 +18,11 @@ the documentation is silent (each one fails closed with a ``BackendError`` when 
 * Slurm takes the job name from ``#SBATCH --job-name`` (``submit`` has no name argument), so the
   generated name is inserted after the interpreter line; a template that sets its own is refused.
 * ``job_info(name=...)`` is filtered again here for an exact match. Whether it also finds a job
-  that has already finished is not documented: a finished job it cannot find reads as absent.
-  The same goes for a finished job whose id ``job_info`` no longer lists: ``status``, ``fetch``
-  and ``cleanup`` then fail with "not listed" instead of guessing.
+  that has already finished is not documented, so a job it does not list is only that: not
+  listed, never failed (``status`` raises ``JobNotListed``). ``fetch`` and ``cleanup_by_name``
+  go by the directory, which is named after the job, and do not ask ``job_info``.
+* ``rm`` of a directory that is already gone may fail. ``FIRECREST_WORKDIR`` is then listed: a
+  readable list without the directory's name means there was nothing left to remove.
 
 The API reports no CPU or storage usage and has no billing balance: ``status`` returns no usage
 (the service then charges the attempt's whole reservation) and ``balance`` is unavailable. A
@@ -43,6 +45,7 @@ from typing import Any
 from growbridge.compute.backend import (
     BackendError,
     BackendUnavailable,
+    JobNotListed,
     JobTemplate,
     OutputTooLarge,
     RemoteJob,
@@ -280,8 +283,10 @@ class FirecrestBackend:
             "job_info", self._client.job_info(system_name=self.system, jobid=str(job_id))
         )
         jobs = [job for job in self._jobs(reply) if job.job_id == str(job_id)]
-        if len(jobs) != 1:
-            raise BackendError(f"job {job_id} is not listed by FirecREST (found {len(jobs)})")
+        if not jobs:
+            raise JobNotListed(f"job {job_id} is not listed by FirecREST")
+        if len(jobs) > 1:
+            raise BackendError(f"job {job_id} is listed {len(jobs)} times by FirecREST")
         return jobs[0]
 
     @staticmethod
@@ -406,9 +411,8 @@ class FirecrestBackend:
         return await self._job(job_id)
 
     # -- results --------------------------------------------------------------------------
-    async def fetch(self, job_id: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
-        job = await self._job(job_id)
-        remote = f"{self._job_dir(job.name)}/out"
+    async def fetch(self, job_name: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
+        remote = f"{self._job_dir(job_name)}/out"
         listing = await self._call(
             "list_files", self._client.list_files(system_name=self.system, path=remote)
         )
@@ -505,15 +509,29 @@ class FirecrestBackend:
             )
         return size
 
-    async def cleanup(self, job_id: str) -> None:
-        job = await self._job(job_id)
-        path = self._job_dir(job.name)  # only a directory of this service is ever removed
-        await self._call("rm", self._client.rm(system_name=self.system, path=path))
-
     async def cleanup_by_name(self, job_name: str) -> None:
-        """For a job whose id is not known: its directory is named after the job."""
-        path = self._job_dir(job_name)
-        await self._call("rm", self._client.rm(system_name=self.system, path=path))
+        """Remove the job's directory, which is named after the job."""
+        path = self._job_dir(job_name)  # only a directory of this service is ever removed
+        try:
+            await self._call("rm", self._client.rm(system_name=self.system, path=path))
+        except BackendError:
+            if not await self._is_gone(job_name):
+                raise
+
+    async def _is_gone(self, job_name: str) -> bool:
+        """Whether the work directory was listed and clearly holds nothing of this name; anything
+        that cannot be read or compared counts as still there."""
+        try:
+            listing = await self._call(
+                "list_files", self._client.list_files(system_name=self.system, path=self.workdir)
+            )
+        except BackendError:
+            return False
+        if not isinstance(listing, list):
+            return False
+        names = [entry.get("name") if isinstance(entry, dict) else None for entry in listing]
+        plain = all(isinstance(name, str) and name and "/" not in name for name in names)
+        return plain and job_name not in names
 
     async def cancel(self, job_id: str) -> None:
         reply = self._client.cancel_job(system_name=self.system, jobid=str(job_id))

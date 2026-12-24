@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import DAY_START
+from observer_support import DAY_START
 
 from growbridge.archive.models import ManualMeasurement, ManualTask, TaskRecord
 from growbridge.archive.store import Archive

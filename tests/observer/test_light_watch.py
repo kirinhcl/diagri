@@ -2,7 +2,7 @@
 (design 2026-12-01-light-dark-alert). It informs only, and only a lit sample closes it."""
 
 import pytest
-from conftest import DAY_START
+from observer_support import DAY_START
 
 from growbridge.archive.store import Archive
 from growbridge.observer.alerts import AlertBook

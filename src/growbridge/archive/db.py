@@ -5,13 +5,16 @@ Never ``await`` inside ``transaction()``: every coroutine of the process shares 
 so a suspended transaction would absorb another coroutine's writes.
 """
 
+import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "synchronous=FULL")
 BUSY_SECONDS = 5.0  # how long a write waits while another connection holds the file's write lock
@@ -26,6 +29,10 @@ def is_busy(error: BaseException) -> bool:
 
 
 class Database:
+    ended_by: BaseException | None = None  # what ended the transaction while its block still runs
+    locked_since: float | None = None  # after ``never_wait``: when a write first met a lock
+    _monotonic: Callable[[], float] | None = None  # set by ``never_wait``
+
     def __init__(self, path: Path | str):
         self.path = str(path)
         self.connection = sqlite3.connect(
@@ -64,37 +71,104 @@ class Database:
 
         While another connection holds the file's write lock, the outermost transaction waits up
         to ``BUSY_SECONDS`` for it, and the event loop with it. ``wait=False`` raises at once
-        instead (``is_busy`` tells that error from others); nested use has the lock already."""
+        instead (``is_busy`` tells that error from others); nested use has the lock already. After
+        ``never_wait`` no transaction waits.
+
+        A full disk and some other errors make SQLite roll back the whole transaction at once. An
+        outer block that catches such an error cannot go on: its next statement, or its end,
+        raises that error again, since the statement would be committed on its own."""
         with self.lock:
             savepoint = f"sp{self.depth}"
             outermost = self.depth == 0
             if outermost:
                 self._begin(wait)
             else:
+                self._check_open()
                 self.connection.execute(f"SAVEPOINT {savepoint}")
             self.depth += 1
             try:
                 yield
-            except BaseException:
+                self._check_open()
+                self.connection.execute("COMMIT" if outermost else f"RELEASE {savepoint}")
+            except BaseException as error:
+                self._undo(None if outermost else savepoint, error)
+                raise
+            finally:
                 self.depth -= 1
                 if outermost:
-                    self.connection.execute("ROLLBACK")
-                else:
+                    self.ended_by = None
+
+    def _undo(self, savepoint: str | None, error: BaseException) -> None:
+        """Roll back to ``savepoint`` (None: everything) after ``error``, which stays the error
+        the caller gets: a rollback that fails too is only noted on it."""
+        try:
+            if savepoint is not None and self.connection.in_transaction:
+                try:
                     self.connection.execute(f"ROLLBACK TO {savepoint}")
                     self.connection.execute(f"RELEASE {savepoint}")
-                raise
-            self.depth -= 1
-            self.connection.execute("COMMIT" if outermost else f"RELEASE {savepoint}")
+                    return
+                except sqlite3.Error as failed:  # the outer block must not commit these rows
+                    error.add_note(f"rolling back the inner block failed: {failed}")
+            if self.connection.in_transaction:
+                self.connection.execute("ROLLBACK")
+        except sqlite3.Error as failed:
+            error.add_note(f"the rollback failed: {failed}")
+        if self.ended_by is None:
+            self.ended_by = error
+
+    def _check_open(self) -> None:
+        """Raise what ended the transaction if a block is still running without one."""
+        if self.depth == 0:
+            return
+        if self.ended_by is not None:
+            raise self.ended_by
+        if not self.connection.in_transaction:
+            raise sqlite3.OperationalError("the transaction was rolled back before its block ended")
+
+    def _run(self, sql: str, params: Sequence[Any]) -> sqlite3.Cursor:
+        self._check_open()
+        try:
+            return self.connection.execute(sql, params)
+        except sqlite3.Error as error:
+            if self.depth and not self.connection.in_transaction:
+                self.ended_by = error
+            self._met(error)
+            raise
+
+    def never_wait(self, monotonic: Callable[[], float] = time.monotonic) -> None:
+        """From now on every write on this connection, a single statement too, fails at once while
+        another connection holds the file's write lock. Its callers must be able to try again.
+        ``locked_since`` then tells, on the clock ``monotonic``, since when that has been so."""
+        with self.lock:
+            self.connection.execute("PRAGMA busy_timeout = 0")
+            self._monotonic = monotonic
+
+    def _met(self, error: sqlite3.Error) -> None:
+        if self._monotonic is None or self.locked_since is not None or not is_busy(error):
+            return
+        self.locked_since = self._monotonic()
+        log.warning("%s is locked by another program", Path(self.path).name)
+
+    def _free(self) -> None:
+        if self._monotonic is None or self.locked_since is None:
+            return
+        held = self._monotonic() - self.locked_since
+        self.locked_since = None
+        log.info("%s is free again after %.0f s", Path(self.path).name, held)
 
     def _begin(self, wait: bool) -> None:
-        if wait:
-            self.connection.execute("BEGIN IMMEDIATE")
-            return
-        self.connection.execute("PRAGMA busy_timeout = 0")
+        without_wait = not wait and self._monotonic is None
+        if without_wait:
+            self.connection.execute("PRAGMA busy_timeout = 0")
         try:
             self.connection.execute("BEGIN IMMEDIATE")
+        except sqlite3.Error as error:
+            self._met(error)
+            raise
         finally:
-            self.connection.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+            if without_wait:
+                self.connection.execute(f"PRAGMA busy_timeout = {round(BUSY_SECONDS * 1000)}")
+        self._free()
 
     @contextmanager
     def transaction_in_thread(self) -> Iterator[None]:
@@ -116,15 +190,15 @@ class Database:
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Cursor:
         with self.lock:
-            return self.connection.execute(sql, params)
+            return self._run(sql, params)
 
     def query(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self.lock:
-            return self.connection.execute(sql, params).fetchall()
+            return self._run(sql, params).fetchall()
 
     def one(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Row | None:
         with self.lock:
-            return self.connection.execute(sql, params).fetchone()
+            return self._run(sql, params).fetchone()
 
     @contextmanager
     def reader(self) -> Iterator["Database"]:

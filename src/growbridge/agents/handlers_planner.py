@@ -127,7 +127,7 @@ def build_planner_tools(deps: Deps) -> list[Tool]:
         Tool("check_experimental_design", "Check a saved protocol's design.", DesignInput, design),
         Tool(
             "estimate_sample_size",
-            "Estimate the number of blocks or units needed.",
+            "Estimate the number of blocks (rounds, side by side) needed.",
             SampleSizeInput,
             sample_size,
         ),

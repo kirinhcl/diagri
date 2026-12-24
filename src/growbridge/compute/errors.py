@@ -15,6 +15,9 @@ OUTPUT_LIMIT_MARK = "output limit:"  # how an oversized fetch was written before
 OUTPUT_LIMIT = "output_limit"
 TOO_MANY_FILES = "too_many_files"
 OUTPUT_LIMIT_CODES = frozenset({OUTPUT_LIMIT, TOO_MANY_FILES})  # a fetch refused for its size
+# Kept in the error_params of a queued or running attempt whose job is not listed: when a look at
+# the list first missed it. For the overview's ``since``; it is not a param of the message.
+MISSING_SINCE = "missing_since"
 CLEARED: dict[str, str] = {"error": "", "error_code": "", "error_params": "{}"}
 
 

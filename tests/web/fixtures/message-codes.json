@@ -134,6 +134,27 @@
       "params": [],
       "action": true
     },
+    "database_locked_control": {
+      "params": [
+        "database"
+      ],
+      "action": true
+    },
+    "action_archive_waiting": {
+      "params": [
+        "count",
+        "error"
+      ],
+      "action": true
+    },
+    "action_archive_refused": {
+      "params": [
+        "count",
+        "request_ids",
+        "error"
+      ],
+      "action": true
+    },
     "intervention_mirror": {
       "params": [
         "intervention_kind"
@@ -898,6 +919,12 @@
       "action": true
     },
     "not_refreshed": {
+      "params": [
+        "age_seconds"
+      ],
+      "action": true
+    },
+    "not_fetched": {
       "params": [
         "age_seconds"
       ],
@@ -1669,6 +1696,20 @@
       "action": true,
       "of": "unsettled"
     },
+    "ledger_locked": {
+      "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "device_test_not_put_back": {
+      "params": [
+        "greenhouse_id",
+        "channel",
+        "test_id"
+      ],
+      "action": true,
+      "of": "unsettled"
+    },
     "old_path_running": {
       "params": [],
       "action": true,
@@ -2033,6 +2074,13 @@
       "action": true,
       "of": "param"
     },
+    "attempt_unresolved": {
+      "params": [
+        "attempt_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
     "attempt_already_final": {
       "params": [
         "attempt_id",
@@ -2052,6 +2100,13 @@
       "params": [
         "attempt_id",
         "phase"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "attempt_fetch_running": {
+      "params": [
+        "attempt_id"
       ],
       "action": true,
       "of": "state"

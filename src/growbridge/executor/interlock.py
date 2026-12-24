@@ -1,7 +1,8 @@
 """How often the executor sends the interlock's pump-off.
 
 The interlock can outlive a confirmed pump-off: while the old write path is not confirmed stopped,
-an old switch-on may still be queued. The pump-off is then repeated every ``REPEAT_SECONDS``
+an old switch-on may still be queued, and while another program holds the control ledger's lock,
+the interlock cannot be cleared. The pump-off is then repeated every ``REPEAT_SECONDS``
 instead of on every tick, and only while everything still speaks for the pump being off. Whatever
 is unknown, unreadable or new sends it at once. Leaving one out is never evidence of anything: it
 confirms nothing, clears nothing and reports nothing.
@@ -92,7 +93,7 @@ class InterlockPumpOff:
         last, control, now = self._last, self._control, self._clock.monotonic()
         if last is None or now - last.at >= REPEAT_SECONDS:
             return False
-        if control.transport_stopped():
+        if control.transport_stopped() and not control.ledger_locked():
             return False  # the next confirmed pump-off clears the interlock
         if not control.connected() or control.irrigating():
             return False

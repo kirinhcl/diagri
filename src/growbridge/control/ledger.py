@@ -7,6 +7,8 @@ the same row, and every restart or hand-over leaves an event behind (spec 7.1, 7
 
 import json
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -46,6 +48,7 @@ META_RECOVERY = "recovery"
 META_LAST_IRRIGATION = "last_irrigation_at"
 EDGE_PUMP_OFF = "edge_pump_off"  # the edge's reports, recorded by pump_guard.py (its EVENT)
 INTERLOCK, PUMP_OFF, ONSITE_CHECK = "interlock", "pump_off", "onsite_check"  # their events
+PUMP_OFF_COMMAND = "pump_off_command"  # an operator's "pump off", kept by sending.py
 CHAIN_LIMIT = 50  # supersedes steps from an interlock's action back to its pump run
 Event = tuple[float, str, dict[str, Any]]  # a control event: server time, kind, detail
 Timed = tuple[float, dict[str, Any]]  # one of them without its kind
@@ -55,6 +58,12 @@ class Ledger:
     def __init__(self, db: Database):
         self.db = db
         db.migrate(NAMESPACE, STEPS)
+
+    @contextmanager
+    def transaction(self, late: bool = False) -> Iterator[None]:
+        """Several writes as one step. ``late`` matters to ``LateLedger`` only."""
+        with self.db.transaction():
+            yield
 
     # --- host and flags -----------------------------------------------------------------------
 
@@ -190,6 +199,20 @@ class Ledger:
             (record.state.value, record.model_dump_json(), record.request_id),
         )
 
+    def put_action(self, record: ActionRecord, fingerprint: str) -> None:
+        """The record as it is now, whether the ledger knows the action already or not."""
+        self.db.execute(
+            "INSERT INTO control_actions VALUES (?, ?, ?, ?, ?) ON CONFLICT(request_id)"
+            " DO UPDATE SET state = excluded.state, record = excluded.record",
+            (
+                record.request_id,
+                fingerprint,
+                record.state.value,
+                record.right_number,
+                record.model_dump_json(),
+            ),
+        )
+
     def actions_in(
         self, *states: ActionState, right_number: int | None = None
     ) -> list[ActionRecord]:
@@ -200,6 +223,16 @@ class Ledger:
             (*(state.value for state in states), right_number, right_number),
         )
         return [ActionRecord.model_validate_json(row["record"]) for row in rows]
+
+    def actions_after(self, rowid: int, limit: int) -> list[tuple[int, str, str]]:
+        """The next actions as (rowid, request id, record as stored), oldest first. Not parsed:
+        one row that cannot be read must not hide the others."""
+        rows = self.db.query(
+            "SELECT rowid AS at, request_id, record FROM control_actions WHERE rowid > ?"
+            " ORDER BY rowid LIMIT ?",
+            (rowid, limit),
+        )
+        return [(int(row["at"]), str(row["request_id"]), str(row["record"])) for row in rows]
 
     def unsettled(self) -> list[ActionRecord]:
         return [r for r in self.actions_in(ActionState.UNKNOWN) if r.settled_at is None]

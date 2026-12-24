@@ -160,6 +160,14 @@ def attempt_not_cancellable(attempt_id: str, phase: str) -> Denied:
     )
 
 
+def attempt_unresolved(attempt_id: str) -> Denied:
+    message = (
+        f"the outcome of attempt {attempt_id}, with exactly this work, is not known yet:"
+        " wait for it, or have an operator settle it"
+    )
+    return Denied("state", message, reason="attempt_unresolved", params={"attempt_id": attempt_id})
+
+
 def attempt_already_final(attempt_id: str, phase: str) -> Denied:
     message = f"an attempt in phase {phase} is already final"
     return Denied(
@@ -167,6 +175,13 @@ def attempt_already_final(attempt_id: str, phase: str) -> Denied:
         message,
         reason="attempt_already_final",
         params={"attempt_id": attempt_id, "phase": phase},
+    )
+
+
+def attempt_fetch_running(attempt_id: str) -> Denied:
+    message = "a fetch of this attempt is still running: wait for it to end"
+    return Denied(
+        "state", message, reason="attempt_fetch_running", params={"attempt_id": attempt_id}
     )
 
 

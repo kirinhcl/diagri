@@ -15,6 +15,8 @@ from growbridge.planning.findings import treatment_name
 from growbridge.ports import Finding
 
 MIN_SAMPLE_SIZE = 2
+SD_OF_DIFFERENCE = math.sqrt(2)  # of two independent values, in units of the sd of one
+SMALL_COUNT = 2  # times the fewest blocks that can conclude: up to here one block is added
 
 
 def _check_treatments(treatment_ids: Sequence[str]) -> None:
@@ -74,11 +76,11 @@ def make_up_allocation(protocol: ResearchProtocol, failed_round: int) -> Allocat
     return failed.model_copy(update={"round": newest + 1})
 
 
-def _unit_counts(protocol: ResearchProtocol) -> Counter[str]:
-    """Experimental units (a round in a tent) per known treatment."""
+def _replicate_counts(protocol: ResearchProtocol) -> Counter[str]:
+    """Rounds per known treatment. Tents of one round share its conditions: they add none."""
     known = {t.id for t in protocol.treatments}
-    seen = {(a.round, a.unit, a.treatment_id) for a in protocol.allocations}
-    return Counter(treatment for _, _, treatment in seen if treatment in known)
+    seen = {(a.round, a.treatment_id) for a in protocol.allocations}
+    return Counter(treatment for _, treatment in seen if treatment in known)
 
 
 def _check_membership(protocol: ResearchProtocol, counts: Counter[str]) -> list[Finding]:
@@ -117,7 +119,7 @@ def _check_replication(protocol: ResearchProtocol, counts: Counter[str]) -> list
     if not thin:
         return []
     ids = [t.id for t in thin]
-    message = f"treatments without two or more units: {ids}"
+    message = f"treatments that run in fewer than two rounds: {ids}"
     names = [treatment_name(t) for t in thin]
     return [_block("no_replication", message, treatments=names, treatment_ids=ids)]
 
@@ -181,7 +183,7 @@ def check_experimental_design(
     """
     kept = tuple(a for a in protocol.allocations if a.round not in set(failed_rounds))
     effective = protocol.model_copy(update={"allocations": kept})
-    counts = _unit_counts(effective)
+    counts = _replicate_counts(effective)
     return (
         *_check_membership(effective, counts),
         *_check_replication(effective, counts),
@@ -198,21 +200,39 @@ def estimate_sample_size(
     power: float = 0.8,
     design: Literal["paired_block", "two_group"] = "paired_block",
 ) -> int:
-    """Sample size: blocks (``paired_block``) or units per group (``two_group``).
+    """Blocks needed to find ``effect`` with the report's sign-flip test. Side by side in tents,
+    every round is one block.
 
-    Normal approximation. For ``paired_block`` (``sd`` is the sd of within-block differences) the
-    Guenther small-sample correction ``+ z_(1-alpha/2)^2 / 2`` is added, and the result is floored
-    at the smallest n whose exact sign-flip permutation test can reach ``alpha``: 2^(1-n) <= alpha.
+    ``sd`` is always for one tent per treatment: for ``paired_block`` of the difference between
+    two treatments in the same block, from block to block; for ``two_group`` of the value under
+    the same treatment, from round to round. The report pairs the treatments within a block for
+    both, so a ``two_group`` sd is first turned into that of a difference; values of one block
+    that vary together only make the true one smaller.
+
+    The count is the normal approximation with Guenther's small-sample correction
+    ``+ z_(1-alpha/2)^2 / 2``, and never below the fewest blocks whose test can reach ``alpha``:
+    2^(1-n) <= alpha. With exactly that many the test concludes only when every difference has the
+    same sign, so they are enough when that is likely enough. Otherwise the approximation falls
+    short by up to about one block while the count is small (``SMALL_COUNT``), and one is added.
+
+    The stated power assumes nearly normal differences, independent blocks, a true ``sd`` and that
+    every planned block is completed.
+
+    The result is not divided by the tents per treatment. Tents of one treatment in one round share
+    that round's batch, season and handling, and the report averages them into one value: the
+    evidence is the number of rounds. More tents add power but never replace a round.
     """
     if effect <= 0 or sd <= 0:
         raise ValueError("effect and sd must be positive")
     if not 0 < alpha < 1 or not 0 < power < 1:
         raise ValueError("alpha and power must lie strictly between 0 and 1")
+    sd_of_difference = sd * SD_OF_DIFFERENCE if design == "two_group" else sd
     normal = NormalDist()
-    z_total = normal.inv_cdf(1 - alpha / 2) + normal.inv_cdf(power)
-    n = (z_total * sd / effect) ** 2
-    if design == "two_group":
-        return max(MIN_SAMPLE_SIZE, math.ceil(2 * n))
-    n += normal.inv_cdf(1 - alpha / 2) ** 2 / 2
-    resolution_floor = math.ceil(1 + math.log2(1 / alpha) - 1e-9)
-    return max(MIN_SAMPLE_SIZE, resolution_floor, math.ceil(n))
+    z_alpha = normal.inv_cdf(1 - alpha / 2)
+    z_total = z_alpha + normal.inv_cdf(power)
+    approximate = math.ceil((z_total * sd_of_difference / effect) ** 2 + z_alpha**2 / 2)
+    fewest = max(MIN_SAMPLE_SIZE, math.ceil(1 + math.log2(1 / alpha) - 1e-9))
+    blocks = max(fewest, approximate)
+    if normal.cdf(effect / sd_of_difference) ** fewest >= power:
+        return blocks
+    return blocks + 1 if blocks <= SMALL_COUNT * fewest else blocks

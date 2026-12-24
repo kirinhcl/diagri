@@ -75,6 +75,18 @@ export default {
     "Another program is holding the archive database, and new readings have not reached the archive for over a minute. No reading is lost; they are added once it is free.",
   "msg.alert.samples_waiting.action":
     "If someone has the archive file open in another program on the server, close it. The alert closes once the readings are added; if it stays open, tell an administrator.",
+  "msg.alert.database_locked_control":
+    "Another program has held the control records for over a minute. Pump-offs and protection still work; every other device action is on hold.",
+  "msg.alert.database_locked_control.action":
+    "If someone has this file open in another program on the server, close it. If the alert stays open, tell an administrator.",
+  "msg.alert.action_archive_waiting":
+    "{count} device action records could not be written to the archive in time. Device control is not affected; the system writes them again by itself.",
+  "msg.alert.action_archive_waiting.action":
+    "The alert closes once they are written. If it stays open, check the server's disk space and tell an administrator.",
+  "msg.alert.action_archive_refused":
+    "The archive refused {count} device action records. Device control is not affected, but the research data lacks them.",
+  "msg.alert.action_archive_refused.action":
+    "Send the technical details to an administrator. They are written again after a fix and a restart.",
   "msg.alert.intervention_mirror":
     "A manual intervention could not be copied to the archive.",
   "msg.alert.intervention_mirror.action":
@@ -422,26 +434,32 @@ export default {
     "You can wait a little longer, or settle it if you are sure nothing will come back.",
   "msg.compute_stuck.not_refreshed": "This computation has not been refreshed for {age_seconds}.",
   "msg.compute_stuck.not_refreshed.action":
-    "Check the cluster scheduler; if the job is no longer there, settle it.",
+    "Check the job on the cluster. If it is gone, take the results you need from its directory first, then settle it.",
+  "msg.compute_stuck.not_fetched": "The computation has ended, but its files have not been fetched for {age_seconds}.",
+  "msg.compute_stuck.not_fetched.action":
+    "Large files may still be on their way. Otherwise have the researcher fetch them again by the attempt's id. If they are not needed, use “Settle” in this row, or “Clean up again” if the job failed; both delete them on the cluster.",
   "msg.compute_stuck.error": "This computation hit an error (the specific error is on the next line).",
   "msg.compute_error.submit_rejected": "The cluster refused the submission.",
   "msg.compute_error.submit_rejected.action": "Check the job settings, then try again.",
   "msg.compute_error.submit_failed": "Something went wrong while submitting, so the cluster may or may not have the job.",
   "msg.compute_error.submit_failed.action": "Try again in a while.",
   "msg.compute_error.orphan_not_cancelled": "A job is still on the cluster and could not be cancelled.",
-  "msg.compute_error.orphan_not_cancelled.action": "Ask an administrator to deal with it.",
+  "msg.compute_error.orphan_not_cancelled.action": "Have an administrator clean it up again; that also tries to cancel the job again.",
   "msg.compute_error.late_cancelled": "A job that arrived late on the cluster was cancelled.",
   "msg.compute_error.backend_error": "Talking to the cluster failed.",
   "msg.compute_error.backend_error.action": "Try fetching again in a while.",
   "msg.compute_error.cancelled_no_job": "Cancelled; the cluster has no such job.",
   "msg.compute_error.cancel_unknown": "Cancelling was requested, but the job's state on the cluster is not known.",
-  "msg.compute_error.cancel_unknown.action": "Look again in a while.",
-  "msg.compute_error.outcome_unknown": "The outcome is not known, so the whole reservation was charged.",
-  "msg.compute_error.outcome_unknown.action": "If you need the real usage, look at the job on the cluster.",
+  "msg.compute_error.cancel_unknown.action":
+    "Find out on the cluster whether the job still runs and take the files you need, then clean it up again; that deletes its directory on the cluster.",
+  "msg.compute_error.outcome_unknown":
+    "The cluster's job list does not show this job. It may have run, or still be running; the quota stays reserved and all its files on the cluster are kept.",
+  "msg.compute_error.outcome_unknown.action":
+    "Find out on the cluster what became of the job and take the results you need, then settle it; settling deletes its directory on the cluster.",
   "msg.compute_error.cancel_failed": "Cancelling the job on the cluster failed.",
-  "msg.compute_error.cancel_failed.action": "Ask an administrator to deal with it.",
+  "msg.compute_error.cancel_failed.action": "Clean it up again.",
   "msg.compute_error.cleanup_failed": "Cleaning up on the cluster failed.",
-  "msg.compute_error.cleanup_failed.action": "Ask an administrator to deal with it.",
+  "msg.compute_error.cleanup_failed.action": "Clean it up again.",
   "msg.compute_error.settled_by_operator": "An operator settled this attempt.",
   "msg.compute_error.output_limit": "The outputs go over the limit ({bytes} against {limit}).",
   "msg.compute_error.output_limit.action": "Settle it; it is charged as unknown use.",

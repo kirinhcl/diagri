@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import sqlite3
 
 import pytest
 
+from growbridge.archive.db import is_busy
 from growbridge.observer import outbox as outbox_module
 from growbridge.observer.outbox import Outbox
 
@@ -33,6 +35,28 @@ def test_queue_is_idempotent_per_event_and_channel(outbox):
     assert outbox.queue_notification("e1", "telegram", "hot again") is False
     assert outbox.queue_notification("e1", "email", "hot") is True
     assert outbox.queue_notification("e2", "telegram", "cold") is True
+
+
+def test_an_alert_queued_already_and_not_worse_needs_no_lock(outbox, db):
+    outbox.queue_alert("e1", "telegram", "warning", "hot")
+    outbox.queue_notification("e2", "telegram", "opens with no severity")
+    db.never_wait()
+    blocker = sqlite3.connect(db.path, isolation_level=None)
+    try:
+        blocker.execute("BEGIN IMMEDIATE")
+        assert outbox.queue_alert("e1", "telegram", "warning", "hot") is False
+        assert outbox.queue_alert("e1", "telegram", "info", "warm") is False
+        assert outbox.queue_alert("e2", "telegram", "critical", "hot") is False
+        assert db.locked_since is None  # no write was tried
+
+        for event_id in ("e1", "new"):  # worse, and not queued yet
+            with pytest.raises(sqlite3.OperationalError) as caught:
+                outbox.queue_alert(event_id, "telegram", "critical", "very hot")
+            assert is_busy(caught.value)
+    finally:
+        blocker.close()
+    assert outbox.queue_alert("e1", "telegram", "critical", "very hot") is True
+    assert outbox.queue_alert("new", "telegram", "critical", "very hot") is True
 
 
 async def test_accepted_notification_is_not_sent_twice(outbox):
@@ -113,16 +137,19 @@ async def test_unconfigured_channel_is_left_pending(outbox):
     assert outbox.oldest_undelivered() is not None
 
 
-async def test_attempts_stop_at_the_configured_limit(db, clock):
+@pytest.mark.parametrize(("outcome", "sends"), [("failed", 5), ("unknown", 2)])
+async def test_only_unknown_outcomes_slow_down_at_the_configured_attempts(
+    db, clock, outcome, sends
+):
     limited = Outbox(db, clock, base_seconds=BASE, cap_seconds=CAP, max_attempts=2)
-    channel = FakeChannel("failed")
+    channel = FakeChannel(outcome)
     limited.queue_notification("e1", "telegram", "hot")
 
     for _ in range(5):
         await limited.deliver({"telegram": channel})
         clock.advance(CAP)
 
-    assert len(channel.sent) == 2
+    assert len(channel.sent) == sends
     assert limited.oldest_undelivered() is not None  # still reported as undelivered
 
 

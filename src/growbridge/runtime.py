@@ -2,11 +2,12 @@
 
 ``build_runtime`` creates one SQLite file per owner under ``settings.data_dir`` and wires the
 services together through their public surfaces. ``Runtime.tick`` is the once-a-second loop:
-archive ingestion, executor, recovery follow-ups, observer, task deadlines, backups and the
-run-health check, in order. Notification delivery, compute recovery and the external heartbeat
-wait on services outside this host and the daily report on a long read, so the tick only starts
-them as background jobs (``runtime_background``). Every step runs on its own: a failing step
-raises an alert and the later steps still run. ``tick`` never calls a model.
+archive ingestion, what a locked control ledger left waiting, executor, recovery follow-ups,
+observer, task deadlines, backups and the run-health check, in order. Notification delivery,
+compute recovery and the external heartbeat wait on services outside this host and the daily report
+on a long read, so the tick only starts them as background jobs (``runtime_background``). Every
+step runs on its own: a failing step raises an alert and the later steps still run. ``tick`` never
+calls a model.
 """
 
 import asyncio
@@ -48,6 +49,7 @@ from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.observer.health import ExternalMonitor, Heartbeat, RunHealth, RunHealthCheck
+from growbridge.observer.late_alerts import LateNotices
 from growbridge.observer.outbox import Outbox
 from growbridge.observer.report import ReportStore
 from growbridge.observer.service import Observer, build_observer
@@ -72,7 +74,8 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
-from growbridge.runtime_mirror import InterventionMirror
+from growbridge.runtime_locks import LockedAlerts, LockedLedger, waits_for_ledger
+from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
 from growbridge.service import Bridge
@@ -84,6 +87,7 @@ from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.settle_rights import SettleRights
 from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
 
@@ -103,6 +107,7 @@ HEALTH_LIMITS = {
     "growbridge_response": 60.0,
     "executor_evaluation": 30.0,
     "archive_write": 600.0,
+    "alert_write": 600.0,
     "oldest_undelivered_alert": 900.0,
 }
 TELEGRAM_TOKEN_ENV = "GROWBRIDGE_TELEGRAM_TOKEN"
@@ -225,6 +230,7 @@ class Runtime:
     agents_db: Database
     conversation: ConversationLog
     backups: Backups
+    locked_alerts: LockedAlerts
     databases: tuple[Database, ...] = ()
     failing: set[str] = field(default_factory=set)
     stopped: bool = False
@@ -232,6 +238,9 @@ class Runtime:
     last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
+    locked_ledger: LockedLedger = field(default_factory=LockedLedger)
+    settle_rights: SettleRights = field(default_factory=SettleRights)
+    action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
@@ -240,6 +249,14 @@ class Runtime:
     # --- life cycle ----------------------------------------------------------------------------
 
     async def start(self) -> None:
+        """Bring the services up. Until that is done a write may wait a few seconds for a locked
+        database; afterwards the tick runs, and none waits for the alert database or the control
+        ledger (its spare one never does)."""
+        await self._start()
+        self.book.db.never_wait(self.clock.monotonic)
+        self.control.db.never_wait(self.clock.monotonic)
+
+    async def _start(self) -> None:
         protect_history(self.bridge.store, lambda: self.archive.cursor(self._device), self.clock)
         self.runner.settle_interrupted()  # a run the last process left open cannot be running
         if self.backups.directory is None:
@@ -282,6 +299,10 @@ class Runtime:
         await self.backups.close()
         await self.bridge.stop()
         for db in self.databases:
+            if db is self.book.db:
+                self.locked_alerts.close()
+            elif db is self.control.db:
+                self.control.ledger.close()  # nothing is sent any more
             db.close()
 
     def workbench(
@@ -359,7 +380,9 @@ class Runtime:
         (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", lambda: self.ingest.step(self)),
+            ("ledger", lambda: self.locked_ledger.step(self)),
             ("executor", lambda: execute_step(self)),
+            ("rights", lambda: self.settle_rights.step(self.workflow)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
             ("device_tests", device_test_step(self.access_parts)),
@@ -367,6 +390,7 @@ class Runtime:
             ("outbox", self._deliver),
             ("tasks", self._expire),
             ("compute", self._recover_compute),
+            ("actions", lambda: self.action_copies.step(self)),
             ("report", lambda: daily_report(self)),
             ("backup", self.backups.step),
             ("health", self._check_health),
@@ -422,7 +446,8 @@ class Runtime:
         code: str | None = None,
         params: Mapping[str, object] | None = None,
     ) -> bool:
-        """Raise an alert and queue its notification; never raises. True when it was stored."""
+        """Raise an alert and queue its notification; never raises. True when it was stored, or is
+        kept in memory until the locked alert database is free."""
         try:
             alert = self.book.raise_alert(
                 kind, key, severity, message, scope, code=code, params=params
@@ -440,7 +465,7 @@ class Runtime:
     def _announce(self, alert: Alert) -> None:
         """At every raise: a rise may be over before the tick; the outbox drops the repeats."""
         for channel in self.observer.notify_channels:
-            self.outbox.queue_alert(alert.event_id, channel, alert.severity, alert.message)
+            self.observer.outbox.queue_alert(alert.event_id, channel, alert.severity, alert.message)
 
     # --- the steps -----------------------------------------------------------------------------
 
@@ -453,9 +478,15 @@ class Runtime:
                 try:
                     await self.workflow.try_exit_recovery(stage_id)
                 except Exception as error:  # one stage must not keep the others waiting
+                    if waits_for_ledger(error):
+                        continue
                     log.exception("stage %s could not be checked for leaving recovery", stage_id)
                     failures.append(error)
-            await self.workflow.restore_care()
+            try:
+                await self.workflow.restore_care()
+            except Denied as error:
+                if not waits_for_ledger(error):
+                    raise
         finally:
             self._stage_alerts()
         if failures:
@@ -484,6 +515,7 @@ class Runtime:
         self.last_health = (
             None  # a check that raises leaves nothing to beat with: silence is noticed
         )
+        self._safely(self.locked_alerts.step)  # first: the check asks since when alerts wait
         self.health.limits["capture"] = self._capture_limit()
         health = self.last_health = self.health.check()
         if health.ok:
@@ -508,6 +540,7 @@ def _probes(
     outbox: Outbox,
     backups: Backups,
     channels: Collection[str],
+    locked_alerts: LockedAlerts,
 ) -> dict[str, Callable[[], float | None]]:
     def response() -> float | None:
         seen = bridge.received_monotonic
@@ -535,6 +568,7 @@ def _probes(
         "executor_evaluation": evaluation,
         "capture": capture,
         "archive_write": archived,
+        "alert_write": locked_alerts.age,
         "oldest_undelivered_alert": undelivered,
         "offsite_backup": backups.age,
     }
@@ -579,7 +613,9 @@ def build_runtime(
     selected = default_channels() if channels is None else dict(channels)
     # only channels that have a sender: a notification queued for any other name is never sent
     notify = tuple(selected)
-    observer = build_observer(flow, control, archive, book, outbox, clock, notify)
+    notices = LateNotices(outbox)  # alerts are queued through it: a locked outbox loses none
+    observer = build_observer(flow, control, archive, book, notices, clock, notify)
+    locked_alerts = LockedAlerts(book, notices, clock)
     unreadable = [Path.home(), data_dir]  # reads are denied by default; these stay denied
     if settings.backup_dir is not None:  # even where an allowed path would cover them
         unreadable.append(settings.backup_dir)
@@ -629,13 +665,16 @@ def build_runtime(
         ),
         channels=selected,
         health=RunHealthCheck(
-            _probes(clock, bridge, executor, archive, outbox, backups, notify), limits, clock
+            _probes(clock, bridge, executor, archive, outbox, backups, notify, locked_alerts),
+            limits,
+            clock,
         ),
         monitor=None if heartbeats is None else ExternalMonitor(*heartbeats, clock),
         source=LegacySampleSource(bridge.store, clock),
         agents_db=dbs["agents"],
         conversation=ConversationLog(dbs["agents"], clock),
         backups=backups,
+        locked_alerts=locked_alerts,
         databases=tuple(dbs.values()),
         access_parts=parts,
     )

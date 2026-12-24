@@ -19,7 +19,8 @@
 | [`remote_ble.py`](../../../src/growbridge/remote_ble.py) | 经 SSH 通过边缘计算机连接 BLE：服务器一侧是 `SSHTransport`，边缘端运行的是辅助程序（`python -m growbridge.remote_ble`），连同它的关泵保护。 |
 | [`native/BLEHelper.swift`](../../../src/growbridge/native/BLEHelper.swift) | macOS 上由 `NativeTransport` 启动、真正操作蓝牙的辅助进程。 |
 | [`service.py`](../../../src/growbridge/service.py) | `Bridge`：BLE 连接的唯一持有者。遥测、请求与应答、最初的控制命令和水泵计时都在这里。 |
-| [`store.py`](../../../src/growbridge/store.py) | `Store`：最初的 SQLite 历史库，存样本和操作记录。 |
+| [`store.py`](../../../src/growbridge/store.py) | `Store`：最初的 SQLite 历史库，存样本和操作记录。每次写入都是一个事务，出错就回滚。 |
+| [`reading_queue.py`](../../../src/growbridge/reading_queue.py) | `ReadingQueue`：在内存里按收到的次序等待的读数，`Store` 提交之后才移除。 |
 | [`api.py`](../../../src/growbridge/api.py) | `create_app`：本机回环 HTTP API 和控制台。DiAGRI 模式下，工作台的路由也挂在这里。 |
 | [`httperror.py`](../../../src/growbridge/httperror.py) | `CodedHTTPError`：根应用的拒绝，在原来的纯文本 `detail` 旁边带上代码、原因和参数。 |
 | [`body_limit.py`](../../../src/growbridge/body_limit.py) | `BodyLimit`：请求体超过 `max_request_body_bytes` 时，在任何路由运行之前以 413 拒绝。 |
@@ -34,7 +35,7 @@
 | --- | --- |
 | [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线；找数据缺口时只读取样本的时间。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
 | [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。 |
-| [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。 |
+| [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。`late_ledger.py` 在别的程序锁住账本期间，把关泵和保护的记录放进备用账本。 |
 | [`executor/`](../../../src/growbridge/executor) | `ExecutorEngine`：按已批准的运行单逐拍执行的确定性程序。规则求值在 `rules.py`，时钟是否可信和连接中断的处理在 `outage.py`。 |
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
 | [`planning/`](../../../src/growbridge/planning) | 各项检查，大多是纯函数：`design.py` 做实验设计检查，`validate.py` 做运行单校验。设计规则手册（`rulebook.toml`，由 `rulebook.lock.json` 固定）由 `rulebook.py` 加载，`rule_links.py` 给检查发现标上背后的规则。并非全都是纯函数：`evidence_validity.py` 还有几个包装函数，从项目档案里读出被引用的证据卡片。 |
@@ -67,7 +68,8 @@
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案；数据库被锁时下个 tick 再试。 |
-| [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。 |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。 |
+| [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。`ActionCopies`：tick 的 `actions` 步骤，补写档案缺少的动作记录，并发出告警 `action_archive`。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |
 | [`irrigation_run.py`](../../../src/growbridge/irrigation_run.py) | `run_planned_irrigation`：一次计划浇水最多开一次水泵，并留下记录。人点"开始浇水"和自动浇水都走这里。 |
@@ -194,7 +196,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 新增计算后端
 
 - **文件。** 契约在 [`compute/backend.py`](../../../src/growbridge/compute/backend.py)。新的适配器放在 [`compute/firecrest.py`](../../../src/growbridge/compute/firecrest.py) 旁边。
-- **契约。** `ComputeBackend` 协议：`submit`、`find_by_name`、`status`、`fetch`、`cleanup`、`cancel` 和 `balance`。`submit` 收到的作业名是 `gb-<attempt_id>`，`find_by_name` 必须能凭这个名字把作业找回来。这样回执丢失时可以对账，而不是重新提交。作业肯定没被接受时抛 `SubmitRejected`，结果不确定时抛 `BackendError`。
+- **契约。** `ComputeBackend` 协议：`submit`、`find_by_name`、`status`、`fetch`、`cleanup_by_name`、`cancel` 和 `balance`。`submit` 收到的作业名是 `gb-<attempt_id>`，`find_by_name` 必须能凭这个名字把作业找回来。这样回执丢失时可以对账，而不是重新提交。`fetch` 和 `cleanup_by_name` 收到的也是作业名，不是作业编号：作业不再被列出时它们也必须能用，清理时发现已经没有东西可删也算成功。`status` 收到作业编号；列表读到了、但里面没有这个作业时，必须抛 `JobNotListed`，换成别的错误，这次尝试就会显示为调用失败（`backend_error`），而不是作业不在列表里（`outcome_unknown`）。作业肯定没被接受时抛 `SubmitRejected`，结果不确定时抛 `BackendError`。
 - **装配。** `build_runtime` 有 `compute_backend`、`compute_templates` 和 `compute_members` 三个参数。只有计算服务配置齐全时，`serve` 才通过 [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) 里的 `compute_options` 传入它们，并装上输入检查，对模型指定的每个输入做范围检查。新增后端就在那里选择。
 - **测试。** [`tests/compute/`](../../../tests/compute) 用 `FakeBackend` 驱动 `ComputeService`。适配器自身的拒绝逻辑，照 [`tests/compute/test_compute_firecrest.py`](../../../tests/compute/test_compute_firecrest.py) 的方式测。
 
@@ -227,7 +229,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 ### 新增控制台页面
 
 - **文件。** 在 [`web/workbench/`](../../../src/growbridge/web/workbench) 下加 `pages/<name>.js`，并在 `router.js` 的 `FLAT` 或 `WITH_ID` 里加一条路由；`main.js` 在页面第一次被访问时才加载它。页面用 `ui/dom.js` 里的函数建元素，文字只用 `textContent` 写入。不要用 `innerHTML`：`tests/web/` 里的测试发现控制台脚本用了它就会失败。
-- **文案。** 每条文案都要同时加进 `i18n/zh.js` 和 `i18n/en.js`，有测试要求两边的键完全一致。新的拒绝码要在 `denials.js` 里写上中英两条提示。
+- **文案。** 每条文案都要用中英两种语言加进 `i18n/` 里对应的目录文件，例如阶段页用 `stages.zh.js` 和 `stages.en.js`，管理页用 `admin.zh.js` 和 `admin.en.js`。`zh.js` 和 `en.js` 把这些文件合并起来，并存放没有单独文件的文案；新建的目录文件要在这两个文件里都导入。有测试要求两种语言的键完全一致。新的拒绝码要在 `denials.js` 里写上中英两条提示。
 - **写入。** 会写入的页面都走 `api.js`：它带上服务器要求的请求头，并在收到 `reauth_required` 时只请求一次重新输入密码。控制类操作成功后重新读取对象，不要凭猜测更新屏幕。
 - **测试。** 能脱离浏览器测试的逻辑单独放进一个模块，在 `tests/web/` 里用 `node --test` 测。
 

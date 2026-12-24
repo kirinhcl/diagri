@@ -5,12 +5,23 @@ from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
+from growbridge.compute.errors import MISSING_SINCE
 from growbridge.compute.phases import (
     LIVE,
     PHASE_STATE,
     POLLED,
     RECONCILE_AFTER_SECONDS,
     STUCK_AFTER_SECONDS,
+)
+
+UNCONFIRMED = ("prepared", "reconcile")  # nobody has confirmed the submit yet
+# A finished attempt left something on the cluster: a job that may still run (its directory too),
+# or only the directory.
+JOB_LEFT_CODES = ("cancel_failed", "cancel_unknown", "orphan_not_cancelled")
+LEFTOVER_CODES = ("cleanup_failed", *JOB_LEFT_CODES)
+# A failed job whose files were never fetched: nothing but an operator deletes its directory.
+UNFETCHED_FAILURE = (
+    "phase = 'failed' AND settled_by IS NULL AND remote_job_id IS NOT NULL AND checksums = '{}'"
 )
 
 
@@ -95,32 +106,51 @@ def _open_jobs(db: Database) -> list[dict[str, Any]]:
     ]
 
 
+def _since(row: Any) -> float:
+    """When the wait began. Every look at an open attempt updates the row, so the wait of an
+    unconfirmed submit is counted from the submit, and that of a job that is not listed from the
+    first look that missed it, also while later looks fail."""
+    if row["phase"] in UNCONFIRMED:
+        return row["created_at"]
+    if row["phase"] in POLLED:
+        return json.loads(row["error_params"]).get(MISSING_SINCE, row["updated_at"])
+    return row["updated_at"]
+
+
 def _why_stuck(row: Any, now: float) -> tuple[str, str, dict[str, int]] | None:
-    """Why an open attempt needs a person, as (English text, code, params); None while it is on
-    its way. The code is a ``compute_stuck`` code."""
-    age = now - row["updated_at"]
-    if row["phase"] in ("prepared", "reconcile"):  # its error only says why it is waiting
-        if age > RECONCILE_AFTER_SECONDS:
+    """Why an attempt needs a person, as (English text, code, params); None while it is on its
+    way. The code is a ``compute_stuck`` code."""
+    age = now - _since(row)
+    if row["phase"] in UNCONFIRMED and row["error_code"] != "outcome_unknown":
+        if age > RECONCILE_AFTER_SECONDS:  # its error only says why it is waiting
             text = "waiting for reconciliation: the outcome of the submit is unknown"
             return text, "reconcile_wait", {"age_seconds": int(age)}
+        return None
+    unfetched = row["phase"] == "failed" and row["error_code"] not in LEFTOVER_CODES
+    if unfetched and age <= STUCK_AFTER_SECONDS:  # its files may still be fetched
         return None
     if row["error"]:
         return f"error: {row['error']}", "error", {}
     if row["phase"] in POLLED and age > STUCK_AFTER_SECONDS:
         return f"not refreshed for {int(age)} seconds", "not_refreshed", {"age_seconds": int(age)}
+    if unfetched or (row["phase"] == "fetching" and age > STUCK_AFTER_SECONDS):
+        return f"not fetched for {int(age)} seconds", "not_fetched", {"age_seconds": int(age)}
     return None
 
 
 def _stuck(db: Database, now: float) -> list[dict[str, Any]]:
+    """Open attempts that need a person, and finished ones that left a job or directory behind."""
     phases = (*LIVE, "fetching", "needs_review")
+    phase_marks, code_marks = ("?, " * len(phases))[:-2], ("?, " * len(LEFTOVER_CODES))[:-2]
     rows = db.query(
-        "SELECT id, task_id, phase, error, error_code, error_params, updated_at"
-        f" FROM compute_attempts WHERE phase IN ({', '.join('?' * len(phases))})"
-        " ORDER BY updated_at, id",
-        phases,
+        "SELECT id, task_id, phase, error, error_code, error_params, created_at, updated_at"
+        f" FROM compute_attempts WHERE phase IN ({phase_marks})"
+        f" OR (phase IN ('done', 'failed') AND error_code IN ({code_marks}))"
+        f" OR ({UNFETCHED_FAILURE})",
+        (*phases, *LEFTOVER_CODES),
     )
     found = []
-    for row in rows:
+    for row in sorted(rows, key=lambda row: (_since(row), row["id"])):
         why = _why_stuck(row, now)
         if why is None:
             continue
@@ -132,10 +162,11 @@ def _stuck(db: Database, now: float) -> list[dict[str, Any]]:
             "reason": reason,
             "reason_code": code,
             "reason_params": params,
-            "since": row["updated_at"],
+            "since": _since(row),
         }
         if code == "error":  # the attempt's own error, as coded ('' on an old attempt)
             entry["error_code"] = row["error_code"]
-            entry["error_params"] = json.loads(row["error_params"])
+            params = json.loads(row["error_params"])
+            entry["error_params"] = {k: v for k, v in params.items() if k != MISSING_SINCE}
         found.append(entry)
     return found

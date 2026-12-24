@@ -44,6 +44,7 @@ class FakeControl:
         self.max_pump_seconds: float | None = None  # the pump limit; None: not stated, not checked
         self.stopped = True  # transport_stopped(): old writes confirmed gone
         self.interlock = False
+        self.locked = False  # ledger_locked(): another program holds the control ledger
         self.stopping = False  # close_for_stop() was called
         self._last_pump_off: str | None = None
         self.pump_off_presses: list[float] = []  # when an operator's pump-off was asked for
@@ -63,6 +64,7 @@ class FakeControl:
         self.levels: dict[Channel, int] = {}
         self.rights: dict[int, WriteRight] = {}
         self.revoked: set[int] = set()
+        self.handing = 0  # hand-overs that have not returned yet
         self.log: list[tuple] = []
         self.expected_seen: list[Mapping[Channel, int]] = []
         self._next = 1
@@ -144,6 +146,12 @@ class FakeControl:
         self.revoked.add(number)
         self.log.append(("handover", number, reason))
 
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        if self.handing:
+            return None
+        valid = (right for number, right in self.rights.items() if number not in self.revoked)
+        return tuple(right for right in valid if right.kind is not RightKind.PROTECTION)
+
     def right(self, number: int) -> WriteRight | None:
         return None if number in self.revoked else self.rights.get(number)
 
@@ -215,6 +223,15 @@ class FakeControl:
     def receipt(self, request_id: str) -> ActionRecord | None:
         return None
 
+    async def catch_up_archive(self) -> None:
+        """Nothing to do: no action is ever archived here."""
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        return ()
+
+    def actions_compared(self) -> bool:
+        return True
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]:
         return self.unsettled
 
@@ -232,6 +249,9 @@ class FakeControl:
 
     def interlocked(self) -> bool:
         return self.interlock
+
+    def ledger_locked(self) -> bool:
+        return self.locked
 
     def controls_enabled(self) -> bool:
         return self.controls
@@ -326,10 +346,14 @@ class WritingFakeControl(FakeControl):
         return record
 
     async def handover(self, number: int, reason: str) -> None:
-        if self.handover_gate is not None:
-            self.log.append(("handover_waiting", number, reason))
-            await self.handover_gate.wait()
-        await super().handover(number, reason)
+        self.handing += 1
+        try:
+            if self.handover_gate is not None:
+                self.log.append(("handover_waiting", number, reason))
+                await self.handover_gate.wait()
+            await super().handover(number, reason)
+        finally:
+            self.handing -= 1
 
     async def snapshot(self, channel: Channel) -> ChannelSnapshot:
         if self.snapshot_gate is not None:

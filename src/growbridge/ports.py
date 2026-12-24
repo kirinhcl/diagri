@@ -331,7 +331,14 @@ class SampleSource(Protocol):
 class RecordSink(Protocol):
     def append_sample(self, record: SampleRecord) -> None: ...
 
-    def append_action(self, record: ActionRecord) -> None: ...
+    def append_action(self, record: ActionRecord) -> None:
+        """Store one state of an action. It raises at once when it cannot, and never waits for a
+        lock: the control service calls it right before it sends."""
+        ...
+
+    def last_action(self, request_id: str) -> ActionRecord | None:
+        """The state stored last for the request; None when there is none that can be read."""
+        ...
 
 
 class StagePort(Protocol):
@@ -402,11 +409,22 @@ class ControlPort(Protocol):
         """Read back and compare level and mode of each expected host-controlled channel."""
         ...
 
-    def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int: ...
+    def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int:
+        """Issue a write right. The caller stores its number before it awaits anything:
+        ``rights_at_rest`` relies on it, and a right nobody names is taken back on a tick."""
+        ...
 
     async def handover(self, number: int, reason: str) -> None:
         """Persist that ``number`` may not write, void its undispatched actions, then wait for
-        in-flight receipts while still blocking new ordinary writes."""
+        in-flight receipts while still blocking new ordinary writes. After the last hand-over of
+        an operation the caller awaits nothing before it stores the outcome (``rights_at_rest``)."""
+        ...
+
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        """The valid rights, protection aside, at a moment when every operation is either stored
+        or has failed, so they can be compared with the rights the workflow names. None while
+        that is not sure: during the start-up, a hand-over that has not returned, or a pump run
+        (a hand-over would end it early). Raises when the rights cannot be read."""
         ...
 
     def right(self, number: int) -> WriteRight | None: ...
@@ -481,6 +499,20 @@ class ControlPort(Protocol):
 
     def receipt(self, request_id: str) -> ActionRecord | None: ...
 
+    async def catch_up_archive(self) -> None:
+        """Write the action records the archive still lacks, as far as it takes them now. Sends
+        nothing to the device; other coroutines may run meanwhile."""
+        ...
+
+    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+        """The experiment's requests whose latest record is known to be missing in the archive.
+        All of them only once ``actions_compared``."""
+        ...
+
+    def actions_compared(self) -> bool:
+        """Whether every action was compared with the archive since the service started."""
+        ...
+
     def unsettled_actions(self) -> tuple[ActionRecord, ...]: ...
 
     async def reconcile_unsettled(self) -> tuple[ActionRecord, ...]:
@@ -494,6 +526,11 @@ class ControlPort(Protocol):
     def transport_stopped(self) -> bool: ...
 
     def interlocked(self) -> bool: ...
+
+    def ledger_locked(self) -> bool:
+        """Another program holds the control ledger now. A pump-off and a protection write still
+        go out; every other write is refused, and the interlock cannot be cleared."""
+        ...
 
     async def onsite_check(self, operator: str, note: str) -> None:
         """An operator checked the device on site: settle unknown actions and the interlock."""
