@@ -209,8 +209,16 @@ class Finding(Model):
     rules: tuple[str, ...] = ()
 
 
+UNKNOWN_DEVICE = "unknown"  # of a sample whose device was not stored with it
+WHOLE_FILE = "(whole file)"  # among the devices' progress: the source's own, whichever device
+RESERVED_NAMES = frozenset({UNKNOWN_DEVICE, WHOLE_FILE})  # no device can have one of them
+
+
 class RawSample(Model):
     cursor: int  # position in the source; ingestion resumes after the last stored cursor
+    device_id: str = UNKNOWN_DEVICE
+    experiment_id: str | None = None  # of the stage under way when it was received
+    stage_id: str | None = None
     received_at: float
     captured_at: float | None = None
     mono: float | None = None
@@ -325,6 +333,18 @@ class WriteTransport(Protocol):
 
 
 class SampleSource(Protocol):
+    def top(self) -> int:
+        """The newest row's number; 0 when there is none."""
+        ...
+
+    def received_at(self, cursor: int) -> float | None:
+        """When that row was received; None when it is not there any more."""
+        ...
+
+    def times_after(self, cursor: int, limit: int) -> Sequence[tuple[int, float]]:
+        """The numbers of the rows that follow, and when each was received."""
+        ...
+
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
 
 
@@ -409,11 +429,22 @@ class ControlPort(Protocol):
         """Read back and compare level and mode of each expected host-controlled channel."""
         ...
 
-    def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int: ...
+    def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int:
+        """Issue a write right. The caller stores its number before it awaits anything:
+        ``rights_at_rest`` relies on it, and a right nobody names is taken back on a tick."""
+        ...
 
     async def handover(self, number: int, reason: str) -> None:
         """Persist that ``number`` may not write, void its undispatched actions, then wait for
-        in-flight receipts while still blocking new ordinary writes."""
+        in-flight receipts while still blocking new ordinary writes. After the last hand-over of
+        an operation the caller awaits nothing before it stores the outcome (``rights_at_rest``)."""
+        ...
+
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        """The valid rights, protection aside, at a moment when every operation is either stored
+        or has failed, so they can be compared with the rights the workflow names. None while
+        that is not sure: during the start-up, a hand-over that has not returned, or a pump run
+        (a hand-over would end it early). Raises when the rights cannot be read."""
         ...
 
     def right(self, number: int) -> WriteRight | None: ...
@@ -515,6 +546,11 @@ class ControlPort(Protocol):
     def transport_stopped(self) -> bool: ...
 
     def interlocked(self) -> bool: ...
+
+    def ledger_locked(self) -> bool:
+        """Another program holds the control ledger now. A pump-off and a protection write still
+        go out; every other write is refused, and the interlock cannot be cleared."""
+        ...
 
     async def onsite_check(self, operator: str, note: str) -> None:
         """An operator checked the device on site: settle unknown actions and the interlock."""

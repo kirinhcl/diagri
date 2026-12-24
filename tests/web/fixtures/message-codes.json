@@ -134,6 +134,22 @@
       "params": [],
       "action": true
     },
+    "database_locked_control": {
+      "params": [
+        "database"
+      ],
+      "action": true
+    },
+    "ledger_unwritable": {
+      "params": [
+        "cause"
+      ],
+      "action": true
+    },
+    "spare_ledger_unread": {
+      "params": [],
+      "action": true
+    },
     "action_archive_waiting": {
       "params": [
         "count",
@@ -1687,6 +1703,25 @@
     },
     "serve_stopping": {
       "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "ledger_locked": {
+      "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "ledger_unwritable": {
+      "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "device_test_not_put_back": {
+      "params": [
+        "greenhouse_id",
+        "channel",
+        "test_id"
+      ],
       "action": true,
       "of": "unsettled"
     },

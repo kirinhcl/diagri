@@ -1,19 +1,98 @@
-"""What the runtime does about a database that another program holds locked.
+"""What the runtime does about a database that another program holds locked, and about a control
+ledger that cannot be written for another reason.
 
 Writes on the event loop must not wait for such a lock: the protection rules and the pump's
 switch-off run on the same loop. Once the runtime has started, the alert database never waits
 (``Database.never_wait``). Alerts and their notifications stay in memory meanwhile (``AlertBook``,
 ``LateNotices``), and ``LockedAlerts`` stores them as soon as the file is free.
+
+The control ledger does not wait either: a pump-off and a protection write are then recorded in
+the spare ledger (``control/late_ledger.py``) and sent. ``LockedLedger`` writes those records into
+the ledger once it is free and tells of a lock that lasts. With a full disk or a damaged file the
+control ledger works the same way; the alert database has no such help yet.
 """
 
 import logging
+from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import is_busy
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.late_alerts import LateNotices
+from growbridge.ports import Denied
 
 log = logging.getLogger(__name__)
+
+LOCKED_KIND = "database_locked"
+CONTROL = "control"  # the alert's key and param: the database's name
+LOCKED_SECONDS = 60.0  # how long a lock lasts before it is told
+CONTROL_MESSAGE = (
+    "Another program has held the control records for over a minute. Pump-offs and protection "
+    "still work; every other device action is on hold."
+)
+UNWRITABLE_KIND = "ledger_unwritable"
+UNWRITABLE_MESSAGE = (
+    "The control records cannot be written. Pump-offs still work; protection works only while a "
+    "record of it can be kept; every other device action is on hold."
+)
+SPARE_KIND = "spare_ledger"
+SPARE_MESSAGE = (
+    "The spare control records cannot be read and may hold records that were not taken over. While "
+    "device control is on, the pump-off interlock is set until a pump-off is confirmed."
+)
+
+
+def waits_for_ledger(error: Exception) -> bool:
+    """A refusal for the locked control ledger: a later tick tries again, and ``LockedLedger``
+    tells of a lock that lasts, so a step need not fail for a short one."""
+    return isinstance(error, Denied) and error.reason == "ledger_locked"
+
+
+class _Told:
+    """One alert about the control ledger: told once, again when its params change, and closed.
+    One that could not be stored or closed is tried again at the next step."""
+
+    def __init__(self, kind: str, code: str, message: str, severity: str = "critical"):
+        self.kind, self.code, self.message, self.severity = kind, code, message, severity
+        self.params: dict[str, str] | None = {"?": ""}  # the last process may have left it open
+
+    def show(self, runtime: Any, params: dict[str, str] | None) -> None:
+        """Open with ``params``, or closed (None)."""
+        if params == self.params:
+            return
+        if params is None:
+            done = runtime.resolve_alert(self.kind, CONTROL)
+        else:  # ``alert`` does not tell whether it was stored
+            args = (self.kind, CONTROL, self.message, self.severity)
+            done = runtime._alert(*args, code=self.code, params=params)
+        if done:
+            self.params = params
+
+
+class LockedLedger:
+    """A step of every tick, before the executor's: the records that wait go into the control
+    ledger first, so that the interlock can clear in the same tick. It tells of a lock that lasts,
+    and at once of a full disk, an I/O error or a damaged file, since those do not pass by
+    themselves. The alert database may be on the same disk: an alert that cannot be stored holds
+    nothing up and is tried again."""
+
+    def __init__(self) -> None:
+        self._locked = _Told(LOCKED_KIND, "database_locked_control", CONTROL_MESSAGE)
+        self._unwritable = _Told(UNWRITABLE_KIND, "ledger_unwritable", UNWRITABLE_MESSAGE)
+        self._spare = _Told(SPARE_KIND, "spare_ledger_unread", SPARE_MESSAGE, "warning")
+
+    def step(self, runtime: Any) -> None:
+        """Raises when what waits cannot be written because of a mistake of the program."""
+        ledger = runtime.control.ledger
+        free = ledger.catch_up()
+        self._spare.show(runtime, {} if ledger.spare_unread else None)
+        cause = None if free else ledger.unwritable
+        self._unwritable.show(runtime, None if cause is None else {"cause": cause})
+        since = ledger.db.locked_since
+        if free or cause is not None:
+            self._locked.show(runtime, None)
+        elif since is not None and runtime.clock.monotonic() - since >= LOCKED_SECONDS:
+            self._locked.show(runtime, {"database": CONTROL})
 
 
 class LockedAlerts:

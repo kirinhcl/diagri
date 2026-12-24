@@ -222,10 +222,16 @@ DRAFT_TOOL: dict[str, Any] = {
                         "type": ["number", "null"],
                         "exclusiveMinimum": 0,
                         "description": (
-                            "Your estimate of the standard deviation of the primary endpoint, in "
-                            "its unit; for paired blocks, of the differences within a block. It "
-                            "is the spread between whole rounds, not between plants inside one "
-                            "tent. Null when you cannot estimate it."
+                            "Your estimate of a standard deviation of the primary endpoint, in "
+                            "its unit. In `series`: for `paired_block`, of the difference between "
+                            "two treatments within a block; for `two_group`, of the values of "
+                            "whole rounds under the same treatment. In `tents`, from round to "
+                            "round: for `paired_block`, of the difference between one tent of "
+                            "each of two treatments in the same round (null when you only know "
+                            "how much whole rounds differ); for `two_group`, of the value of one "
+                            "tent under the same treatment. Always for one tent per treatment, "
+                            "never smaller because `unit_count` is larger; never between plants "
+                            "inside one tent. Null when you cannot estimate it."
                         ),
                     },
                     "sd_basis": {
@@ -244,8 +250,8 @@ DRAFT_TOOL: dict[str, Any] = {
 
 class ScaleSizing(Model):
     """How the program sized a drafted scale: from the standard deviation the model estimated and
-    the analysis's target effect by ``estimate_sample_size``, or as a pilot when either is missing.
-    ``count`` is the blocks of a series or the rounds of tents."""
+    the analysis's target effect by ``scale_estimate``, or as a pilot when either is missing.
+    ``sd`` is the model's own value; ``count`` is the blocks of a series or the rounds of tents."""
 
     sd: float | None = None
     sd_basis: str = ""
@@ -510,11 +516,24 @@ def _units(layout: str, unit_count: int | None) -> tuple[str, ...]:
     return tuple(f"tent-{n}" for n in range(1, count + 1))
 
 
+def scale_estimate(
+    layout: Literal["series", "tents"],
+    effect: float,
+    sd: float,
+    design: Literal["paired_block", "two_group"],
+) -> tuple[int, int]:
+    """The blocks of a series or the rounds of tents, and the most the guide composes. Both count
+    the same way; the layout decides only the limit. The draft and the scale editor's helper both
+    count here, so they give the same number."""
+    limit = MAX_ROUNDS if layout == "tents" else MAX_BLOCKS
+    return estimate_sample_size(effect, sd, design=design), limit
+
+
 def _sizing(read: _RawScale, analysis: Mapping[str, Any] | None) -> ScaleSizing:
-    """The blocks (series) or rounds (tents) of a drafted scale, counted by the program as the
-    scale editor's helper counts them: ``estimate_sample_size`` from the model's standard deviation
-    and the analysis's target effect, or a pilot when either is missing. ``ValueError`` when the
-    numbers give no estimate or one larger than the guide composes."""
+    """The blocks (series) or rounds (tents) of a drafted scale, counted by the program from the
+    model's standard deviation and the analysis's target effect (``scale_estimate``), or a pilot
+    when either is missing. ``ValueError`` when the numbers give no estimate or one larger than
+    the guide composes."""
     effect = None if analysis is None else analysis.get("target_effect")
     design = None if analysis is None else analysis.get("method")
     known = {"sd": read.sd, "sd_basis": _cut(read.sd_basis or "", REASON_CHARS)}
@@ -523,11 +542,11 @@ def _sizing(read: _RawScale, analysis: Mapping[str, Any] | None) -> ScaleSizing:
         return ScaleSizing(**known, count=PILOT_COUNT, pilot=True)
     try:
         # The estimate is two-sided, so the direction of the effect does not change it.
-        count = estimate_sample_size(abs(effect), read.sd, design=design)
+        count, most = scale_estimate(read.layout, abs(effect), read.sd, design)
     except (OverflowError, ValueError) as exc:
         raise ValueError(f"no sample size for these numbers: {exc}") from None
-    most, name = (MAX_BLOCKS, "blocks") if read.layout == "series" else (MAX_ROUNDS, "rounds")
     if count > most:
+        name = "blocks" if read.layout == "series" else "rounds"
         raise ValueError(
             f"the estimate is {count} {name}, more than the guide allows ({most}): check that "
             "the target effect and the standard deviation are in the same unit"

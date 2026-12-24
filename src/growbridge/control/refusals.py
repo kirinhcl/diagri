@@ -4,6 +4,7 @@ runs a check: it returns ``Denied | None``, and callers raise it only when it is
 
 from collections.abc import Mapping
 
+from growbridge.archive.db import LOCKED, cannot_write
 from growbridge.archive.models import SafetyConfig
 from growbridge.planning.validate import protection_sensor_findings
 from growbridge.ports import Denied
@@ -240,6 +241,35 @@ def serve_stopping() -> Denied:
         "the service is stopping; no pump run starts any more",
         reason="serve_stopping",
     )
+
+
+def ledger_locked() -> Denied:
+    """Another program holds the control ledger, so the write cannot be recorded
+    (``late_ledger``): nothing was sent."""
+    return Denied(
+        "unsettled",
+        "another program holds the control records; nothing was sent to the device",
+        reason="ledger_locked",
+    )
+
+
+def ledger_unwritable() -> Denied:
+    """The control ledger takes no write: a full disk, a read-only or damaged file, an I/O error
+    (``late_ledger``). Nothing was sent."""
+    return Denied(
+        "unsettled",
+        "the control records cannot be written; nothing was sent to the device",
+        reason="ledger_unwritable",
+    )
+
+
+def ledger_refusal(error: BaseException | None) -> Denied | None:
+    """How a write is refused that the ledger did not take because of ``error``; None for an error
+    that says nothing about the file."""
+    cause = None if error is None else cannot_write(error)
+    if cause is None:
+        return None
+    return ledger_locked() if cause == LOCKED else ledger_unwritable()
 
 
 def pump_unconfirmed(device_id: str) -> Denied:

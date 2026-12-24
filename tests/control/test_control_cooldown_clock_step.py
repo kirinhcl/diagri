@@ -48,7 +48,7 @@ async def refused(rig, wait: float) -> None:
 
 
 async def start_again(rig, restart) -> None:
-    rig.service = restart()
+    rig.service = restart(clean=True)
     await rig.service.startup()
 
 

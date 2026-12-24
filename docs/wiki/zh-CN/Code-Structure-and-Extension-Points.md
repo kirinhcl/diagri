@@ -35,7 +35,7 @@
 | --- | --- |
 | [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线；找数据缺口时只读取样本的时间。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
 | [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。 |
-| [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。 |
+| [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。`late_ledger.py` 在账本被锁、磁盘满或文件损坏期间，把关泵和保护的记录放进备用账本；`late_facts.py` 规定哪些内容可以迟到，`late_space.py` 为它们预留 16 MB。`pump_off.py`：联锁、看门狗和操作员的关泵，不等任何记录。 |
 | [`executor/`](../../../src/growbridge/executor) | `ExecutorEngine`：按已批准的运行单逐拍执行的确定性程序。规则求值在 `rules.py`，时钟是否可信和连接中断的处理在 `outage.py`。 |
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
 | [`planning/`](../../../src/growbridge/planning) | 各项检查，大多是纯函数：`design.py` 做实验设计检查，`validate.py` 做运行单校验。设计规则手册（`rulebook.toml`，由 `rulebook.lock.json` 固定）由 `rulebook.py` 加载，`rule_links.py` 给检查发现标上背后的规则。并非全都是纯函数：`evidence_validity.py` 还有几个包装函数，从项目档案里读出被引用的证据卡片。 |
@@ -48,6 +48,7 @@
 | [`guide/`](../../../src/growbridge/guide) | 引导式方案设置：固定的步骤和各步的检查、可供选择的选项、`store.py` 里只追加的设置记录、模型可以提出的一页草稿（`advisor.py`、`draft_prompt.py`、`draft_tool.py`）、作物表和 NCBI Taxonomy 查询，以及 `compose.py`：它组成方案，并用保存路由的同一套检查审核它。 |
 | [`export/`](../../../src/growbridge/export) | 一键导出：把一轮或整个项目冻结的结果打成一个 zip，附中文或英文的 README，表格做成电子表格可以安全打开的形式。 |
 | [`dataset/`](../../../src/growbridge/dataset) | 训练数据集导出：从一个冻结快照生成平面 CSV 表格和 Croissant 元数据，操作员用化名，动作触发里操作员写的自由文本备注被去掉。`command.py` 是 `export-dataset` 命令。 |
+| [`calibration/`](../../../src/growbridge/calibration) | 量出来的帐篷灯光、排风和水泵：`store.py` 存只增不改的运行、步骤、水泵毫升数、结果和标记；`samples.py` 用自己的只读查询取一步所用的归档样本；`settle.py` 判断一步是否稳定，并算出各部分的测点；`convert.py` 只在相邻测点之间换算；`book.py` 判断结果是否过期，并给出其他代码可读的范围。目前还没有接到任何地方。 |
 | [`sim/`](../../../src/growbridge/sim) | 模拟器和测试数据，测试和 `growbridge simulate` 都用它。 |
 
 下面这些顶层模块把服务连在一起，或者放在服务旁边：
@@ -67,8 +68,8 @@
 | [`runtime_backup.py`](../../../src/growbridge/runtime_backup.py) | `Backups`：按计划对各个数据库做在线备份。 |
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
-| [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案；数据库被锁时下个 tick 再试。 |
-| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。 |
+| [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案，设备和阶段照抄收到时存下的；数据库被锁时下个 tick 再试。 |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。账本因其他原因写不进时，它立刻发出 `ledger_unwritable`；备用账本读不出时发出 `spare_ledger`。 |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。`ActionCopies`：tick 的 `actions` 步骤，补写档案缺少的动作记录，并发出告警 `action_archive`。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |
@@ -133,11 +134,11 @@ flowchart TD
     workbench -.-> libs
 ```
 
-实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/`；没有画 `vocab/`、`literature/`、`guide/`、`export/` 和 `dataset/`，它们的例外只在下表里；也没有画 `workbench/` 导入的顶层模块 `irrigation_run.py` 和 `jsonsafe.py`。`research/stats.py` 导入 `planning/treatment.py` 没有单独的虚线，因为这两个包在同一个框里。
+实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/` 和 `calibration/`；没有画 `vocab/`、`literature/`、`guide/`、`export/` 和 `dataset/`，它们的例外只在下表里；也没有画 `workbench/` 导入的顶层模块 `irrigation_run.py` 和 `jsonsafe.py`。`research/stats.py` 导入 `planning/treatment.py` 没有单独的虚线，因为这两个包在同一个框里。
 
 除了这两个契约模块，每个包还可以导入公共的基础设施：`archive/clock.py`、`archive/db.py`、`archive/ids.py`、`workflow/states.py`（它不导入包里的任何其他模块）、`config.py`、`outlets.py`（从原始样本读出插座的通断和灯是否通电；它不从 `growbridge` 导入任何东西），以及 `codes.py` 和 `denial_codes.py`（消息代码：`ports.py` 导入 `codes.py`，`codes.py` 又导入 `denial_codes.py`）。导入 `growbridge` 包本身（取它的 `__version__` 或它所在的文件夹）也是允许的。
 
-在上面"DiAGRI 的其余部分"列出的包里，只有 `compute/` 和 `vocab/` 完全符合规则：`vocab/` 只导入 `ports.py` 以及项目档案的 `models.py`、`ids.py`、`clock.py` 和 `db.py`。其余的包在下面这些地方有例外。[`tests/docs/test_code_structure_imports.py`](../../../tests/docs/test_code_structure_imports.py) 拿这张表和代码对照：对每个包，它那几行在"导入了什么"一栏里点名的包和顶层模块，必须恰好就是它的导入在规则之外用到的那些，两种语言都查。它也检查上面几张表是否列出了每个包和每个顶层模块。
+在上面"DiAGRI 的其余部分"列出的包里，只有 `compute/`、`vocab/` 和 `calibration/` 完全符合规则：`vocab/` 只导入 `ports.py` 以及项目档案的 `models.py`、`ids.py`、`clock.py` 和 `db.py`，`calibration/` 只导入档案的这四个模块和 `outlets.py`。其余的包在下面这些地方有例外。[`tests/docs/test_code_structure_imports.py`](../../../tests/docs/test_code_structure_imports.py) 拿这张表和代码对照：对每个包，它那几行在"导入了什么"一栏里点名的包和顶层模块，必须恰好就是它的导入在规则之外用到的那些，两种语言都查。它也检查上面几张表是否列出了每个包和每个顶层模块。
 
 | 位置 | 导入了什么 | 为什么 |
 | --- | --- | --- |

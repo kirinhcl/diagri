@@ -404,6 +404,13 @@ class WorkflowStore:
         )
         return tuple(self._stage_row(row) for row in rows)
 
+    def stages_naming_rights(self) -> tuple[StageRow, ...]:
+        rows = self.db.query(
+            "SELECT * FROM wf_stages WHERE COALESCE(right_number, care_right, manual_right)"
+            " IS NOT NULL ORDER BY rowid"
+        )
+        return tuple(self._stage_row(row) for row in rows)
+
     def other_care_holders(self, device_id: str, stage_id: str) -> tuple[StageRow, ...]:
         rows = self.db.query(
             "SELECT * FROM wf_stages WHERE device_id = ? AND stage_id != ?"
@@ -503,6 +510,28 @@ class WorkflowStore:
         )
         stage = None if row is None else self._stage_row(row)
         return None if stage and stage.care_released and not include_released else stage
+
+    def receiving_stage(self, device_id: str) -> tuple[str, str] | None:
+        """(experiment, stage) a reading of the device received now belongs to: the stage under
+        way, else the one started last by the order of the history, never by a clock, until its
+        round is delivered or aborted or a release ended it. Never an earlier stage."""
+        live = self.db.query(
+            "SELECT s.experiment_id, s.stage_id FROM wf_stages s"
+            f" WHERE s.device_id = ? AND s.started_at IS NOT NULL AND {UNDER_WAY}",
+            (device_id,),
+        )
+        if len(live) == 1:
+            return live[0]["experiment_id"], live[0]["stage_id"]
+        last = self.db.one(  # CROSS JOIN: the history first, newest entry first
+            "SELECT s.experiment_id, s.stage_id, s.care_released, r.state AS round_state"
+            " FROM wf_history h CROSS JOIN wf_stages s ON s.stage_id = h.stage_id"
+            " JOIN wf_rounds r ON r.id = s.round_id"
+            " WHERE h.event = 'start' AND s.device_id = ? ORDER BY h.id DESC LIMIT 1",
+            (device_id,),
+        )
+        if last is None or last["care_released"] or last["round_state"] in ROUND_TERMINAL:
+            return None
+        return last["experiment_id"], last["stage_id"]
 
     def protocol_started(self, protocol_id: str, version: int) -> bool:
         """Whether any stage of any round that runs this protocol version has ever started."""

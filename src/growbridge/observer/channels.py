@@ -11,7 +11,7 @@ import smtplib
 import ssl
 from collections.abc import Callable, Sequence
 from email.message import EmailMessage
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 import httpx
 
@@ -30,6 +30,17 @@ SMTP_REFUSALS = (
 
 class NotifyChannel(Protocol):
     async def send(self, text: str) -> Outcome: ...
+
+
+@runtime_checkable
+class PartialChannel(Protocol):
+    """A channel with several recipients that can leave out those who have the message."""
+
+    async def send_missing(self, text: str, reached: set[int]) -> Outcome:
+        """Send to every recipient whose place in the channel's list is not in ``reached``, and
+        add each one that accepts at once, since the send may be cut off. The outcome covers all
+        recipients, so it is never ``failed`` once one has accepted."""
+        ...
 
 
 def _http_outcome(response: httpx.Response) -> Outcome:
@@ -53,9 +64,10 @@ async def _post(client: httpx.AsyncClient, url: str, payload: dict) -> Outcome:
 
 
 def _combine(outcomes: Sequence[Outcome]) -> Outcome:
+    """``failed`` only when no recipient can have it: a failed message is sent again soonest."""
     if all(o == "accepted" for o in outcomes):
         return "accepted"
-    return "unknown" if "unknown" in outcomes else "failed"
+    return "failed" if all(o == "failed" for o in outcomes) else "unknown"
 
 
 class TelegramChannel:
@@ -64,15 +76,23 @@ class TelegramChannel:
         self.client = client
 
     async def send(self, text: str) -> Outcome:
+        return await self.send_missing(text, set())
+
+    async def send_missing(self, text: str, reached: set[int]) -> Outcome:
         token = os.environ.get(TELEGRAM_TOKEN_ENV, "").strip()
         if not token or not self.chat_ids:
-            return "failed"
+            return "unknown" if reached else "failed"
         url = f"{TELEGRAM_API}/bot{token}/sendMessage"
         client = self.client or httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS)
+        outcomes: list[Outcome] = ["accepted"] * len(reached)
         try:
-            outcomes = [
-                await _post(client, url, {"chat_id": c, "text": text}) for c in self.chat_ids
-            ]
+            for place, chat_id in enumerate(self.chat_ids):
+                if place in reached:
+                    continue
+                outcome = await _post(client, url, {"chat_id": chat_id, "text": text})
+                if outcome == "accepted":
+                    reached.add(place)
+                outcomes.append(outcome)
         finally:
             if self.client is None:
                 await client.aclose()
@@ -83,6 +103,10 @@ class _NotConfigured(Exception):
     pass
 
 
+class _NotSent(Exception):
+    """The connection, its greeting or the login failed, before the message was handed over."""
+
+
 def _smtp_send(message: EmailMessage) -> None:
     host = os.environ.get("GROWBRIDGE_SMTP_HOST")
     if not host:
@@ -91,11 +115,18 @@ def _smtp_send(message: EmailMessage) -> None:
     user = os.environ.get("GROWBRIDGE_SMTP_USER")
     password = os.environ.get("GROWBRIDGE_SMTP_PASSWORD", "")
     message["From"] = os.environ.get("GROWBRIDGE_SMTP_FROM", user or "growbridge@localhost")
-    with smtplib.SMTP(host, port, timeout=REQUEST_TIMEOUT_SECONDS) as smtp:
-        smtp.starttls(context=ssl.create_default_context())
-        if user:
-            smtp.login(user, password)
-        smtp.send_message(message)
+    sending = False
+    try:
+        with smtplib.SMTP(host, port, timeout=REQUEST_TIMEOUT_SECONDS) as smtp:
+            smtp.starttls(context=ssl.create_default_context())
+            if user:
+                smtp.login(user, password)
+            sending = True
+            smtp.send_message(message)
+    except (OSError, smtplib.SMTPException) as error:
+        if sending:
+            raise  # the server may have taken the message
+        raise _NotSent from error
 
 
 class EmailChannel:
@@ -122,7 +153,7 @@ class EmailChannel:
         message = self._message(text)
         try:
             await asyncio.to_thread(self.sender, message)
-        except (_NotConfigured, *SMTP_REFUSALS):
+        except (_NotConfigured, _NotSent, *SMTP_REFUSALS):
             return "failed"
         except (OSError, smtplib.SMTPException):
             return "unknown"

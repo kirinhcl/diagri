@@ -279,6 +279,12 @@ test("a step to recheck says so", async () => {
   assert.match(text(element), /前面改过，请重看/);
 });
 
+// The test DOM does not untick the other radios of a group, as a browser does.
+function pickLayout(element, value) {
+  for (const input of named(element, "layout")) input.checked = false;
+  pick(element, "layout", value);
+}
+
 test("the sample-size helper fills the blocks", async () => {
   const answers = { "GET /guide/sample-size": () => ({ n: 6, design: "paired_block" }) };
   const { element, ctx } = await open("scale", { answers });
@@ -287,19 +293,105 @@ test("the sample-size helper fills the blocks", async () => {
   await flush();
   assert.equal(named(element, "blocks")[0].value, "6");
   const read = ctx.api.calls.find((call) => call.path.startsWith("/guide/sample-size"));
-  assert.equal(read.path, "/guide/sample-size?effect=0.15&sd=0.4&design=paired_block");
+  assert.equal(read.path, "/guide/sample-size?effect=0.15&sd=0.4&design=paired_block&layout=series");
 });
 
-test("an estimate above the guide's limit is not filled in and says what to check", async () => {
-  const answers = { "GET /guide/sample-size": () => ({ n: 78489, design: "paired_block", over_limit: true }) };
-  for (const [lang, said] of [["zh", /超过引导的上限（100）.*同一单位/], ["en", /above the guide's limit \(100\).*same unit/]]) {
-    const { element } = await open("scale", { answers, lang });
-    change(named(element, "blocks")[0], "4");
-    change(named(element, "sd")[0], "1");
+test("a target effect below zero is estimated by its size, as the draft does", async () => {
+  const view = session(BEFORE.scale, { answers: { analysis: { ...ANSWERS.analysis, target_effect: -0.15 } } });
+  const { element, ctx } = await open("scale", { view, answers: { "GET /guide/sample-size": () => ({ n: 6, over_limit: false, limit: 100 }) } });
+  change(named(element, "sd")[0], "0.4");
+  byClass(element, "guide-estimate")[0].dispatchEvent(new Event("click"));
+  await flush();
+  const read = ctx.api.calls.find((call) => call.path.startsWith("/guide/sample-size"));
+  assert.match(read.path, /\?effect=0\.15&/, "the route refuses an effect below zero");
+  assert.equal(named(element, "blocks")[0].value, "6");
+});
+
+test("the sample-size helper fills the rounds of tents side by side", async () => {
+  const answers = { "GET /guide/sample-size": () => ({ n: 18, design: "paired_block", over_limit: false, limit: 200 }) };
+  const { element, ctx } = await open("scale", { answers });
+  pickLayout(element, "tents");
+  change(named(element, "sd")[0], "0.4");
+  byClass(element, "guide-estimate")[0].dispatchEvent(new Event("click"));
+  await flush();
+  assert.equal(named(element, "rounds")[0].value, "18");
+  assert.equal(named(element, "blocks")[0].value, "");
+  const read = ctx.api.calls.find((call) => call.path.startsWith("/guide/sample-size"));
+  assert.match(read.path, /&layout=tents$/);
+});
+
+test("an estimate above the layout's limit is not filled in and says what to check", async () => {
+  const said = {
+    zh: (limit) => `估算的数量超过引导的上限（${limit}），请检查效应和标准差是否用同一单位`,
+    en: (limit) => `above the guide's limit (${limit}); check that the effect and the SD use the same unit`,
+  };
+  for (const lang of ["zh", "en"]) {
+    for (const [layout, field, limit] of [["series", "blocks", 100], ["tents", "rounds", 200]]) {
+      const answers = { "GET /guide/sample-size": () => ({ n: 78489, design: "paired_block", over_limit: true, limit }) };
+      const { element } = await open("scale", { answers, lang });
+      pickLayout(element, layout);
+      change(named(element, field)[0], "4");
+      change(named(element, "sd")[0], "1");
+      byClass(element, "guide-estimate")[0].dispatchEvent(new Event("click"));
+      await flush();
+      assert.equal(named(element, field)[0].value, "4", `${lang} ${layout}`);
+      assert.ok(text(element).includes(said[lang](limit)), `${lang} ${layout}`);
+    }
+  }
+});
+
+test("the standard deviation's hint and the estimate button follow the layout and the method", async () => {
+  const hints = {
+    paired_block: [/同一区组里，两个处理的主要终点之差.*不是单个处理的标准差/, /两个处理各取一顶帐篷，主要终点之差/],
+    two_group: [/同一处理下，主要终点在各轮之间的标准差.*不是株与株之间的/, /同一处理的一顶帐篷，主要终点在各轮之间/],
+  };
+  for (const [method, [seriesHint, hint]] of Object.entries(hints)) {
+    const view = session(BEFORE.scale, { answers: { analysis: { ...ANSWERS.analysis, method } } });
+    const { element } = await open("scale", { view });
+    const label = () => byClass(element, "guide-estimate")[0].textContent;
+    const inSeries = () => {
+      assert.match(text(element), seriesHint);
+      assert.equal(label(), "估算区组数");
+    };
+    inSeries();
+    pickLayout(element, "tents");
+    assert.match(text(element), hint);
+    assert.doesNotMatch(text(element), /来自以前的工作/);
+    assert.equal(label(), "估算轮数");
+    pickLayout(element, "series");
+    inSeries();
+  }
+});
+
+test("a scale opened on tents starts with the hint and the button for rounds", async () => {
+  const tents = { ...ANSWERS.scale, layout: "tents", blocks: null, rounds: 6, units: ["a", "b"] };
+  const { element } = await open("scale", { view: session(ALL, { answers: { scale: tents } }), lang: "en" });
+  assert.match(text(element), /between one tent of each of two treatments in the same round/);
+  assert.equal(byClass(element, "guide-estimate")[0].textContent, "Estimate the number of rounds");
+});
+
+test("changing the layout clears what the last estimate said", async () => {
+  const { element } = await open("scale");
+  byClass(element, "guide-unknown")[0].dispatchEvent(new Event("click"));
+  assert.match(text(element), /按先导实验处理/);
+  pickLayout(element, "tents");
+  assert.doesNotMatch(text(element), /按先导实验处理/);
+});
+
+test("an estimate that arrives after the layout changed is left out", async () => {
+  for (const found of [{ n: 7, over_limit: false, limit: 100 }, { n: 700, over_limit: true, limit: 100 }]) {
+    let arrive = null;
+    const answers = { "GET /guide/sample-size": () => new Promise((resolve) => { arrive = resolve; }) };
+    const { element } = await open("scale", { answers });
+    change(named(element, "sd")[0], "0.4");
     byClass(element, "guide-estimate")[0].dispatchEvent(new Event("click"));
     await flush();
-    assert.equal(named(element, "blocks")[0].value, "4", lang);
-    assert.match(text(element), said);
+    pickLayout(element, "tents");
+    arrive(found);
+    await flush();
+    assert.equal(named(element, "blocks")[0].value, "");
+    assert.equal(named(element, "rounds")[0].value, "");
+    assert.doesNotMatch(text(element), /超过引导的上限/);
   }
 });
 

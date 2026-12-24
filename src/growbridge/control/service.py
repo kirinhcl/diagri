@@ -12,12 +12,13 @@ recovered as "result unknown" and never replayed.
 import asyncio
 import logging
 import math  # noqa: F401  # kept importable from here; its users moved to service_checks
+import sqlite3
 from collections.abc import Mapping
 from typing import Any
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
-from growbridge.archive.ids import content_digest, new_id
+from growbridge.archive.ids import content_digest
 from growbridge.archive.models import (
     ActionRecord,
     ActionState,
@@ -38,15 +39,16 @@ from growbridge.control.action_archive import (
 )
 from growbridge.control.cooldown import PumpCooldown
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, guarded
+from growbridge.control.late_ledger import STARTUP, LateLedger
 from growbridge.control.ledger import (
     FLAG_INTERLOCK,
     FLAG_TRANSPORT_STOPPED,
     META_RECOVERY,
-    Ledger,
     pump_off_clearance,
 )
 from growbridge.control.priority_gate import NORMAL, URGENT, PriorityGate
 from growbridge.control.pump_guard import PumpGuard
+from growbridge.control.pump_off import PUMP_OFF_TRIES, PumpOffs  # noqa: F401  # import it from here
 from growbridge.control.pump_run import PumpRun, release, void_update
 from growbridge.control.sending import ActionSending
 from growbridge.control.service_checks import RequestChecks
@@ -60,7 +62,6 @@ from growbridge.ports import (
     DeviceState,
     Difference,
     PumpOffClearance,
-    PumpOffTrigger,
     PumpReading,
     Reading,
     RecordSink,
@@ -69,10 +70,9 @@ from growbridge.ports import (
 from growbridge.service import Bridge, BridgeError
 
 log = logging.getLogger(__name__)
-PUMP_OFF_TRIES = 2
 
 
-class ControlService(RequestChecks, ActionSending):
+class ControlService(RequestChecks, PumpOffs, ActionSending):
     def __init__(
         self,
         bridge: Bridge,
@@ -80,12 +80,15 @@ class ControlService(RequestChecks, ActionSending):
         clock: Clock,
         host_id: str,
         sink: RecordSink | None = None,
+        reserve_bytes: int = 0,
     ):
+        """``reserve_bytes``: the room the spare ledger keeps for a full disk (late_space.py)."""
         self.bridge = bridge
         self.db = db
         self.clock = clock
         self.host_id = host_id
-        self.ledger = Ledger(db)
+        controls = bridge.settings.controls_enabled
+        self.ledger = LateLedger(db, clock.monotonic, reserve_bytes, controls)
         self.action_archive = ActionArchive(self.ledger, sink, clock)
         self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
@@ -98,6 +101,8 @@ class ControlService(RequestChecks, ActionSending):
         self._last_pump_off_id: str | None = None
         self._runs: dict[str, PumpRun] = {}  # accepted pump runs not yet over, held strongly
         self._stopping = False  # set by ``close_for_stop``: no pump run starts any more
+        self._recovery_known: int | None = None  # the recovery number as last read or raised
+        self._handing = 0  # hand-overs that have not returned yet
         self.ready = False  # False until ``startup`` has finished: ordinary writes are blocked
 
     @property
@@ -129,28 +134,35 @@ class ControlService(RequestChecks, ActionSending):
         if not self.ledger.register_host(self.device_id, self.host_id, self.clock.now()):
             raise refusals.other_host_registered(self.device_id)
 
-    def host_registered(self) -> bool:
-        return self.ledger.host_of(self.device_id) == self.host_id
-
     def _require_host(self) -> None:
         if not self.host_registered():
             raise refusals.not_write_host(self.device_id)
 
     def recovery_number(self) -> int:
-        return self.ledger.recovery()
+        """While the ledger cannot be read, the number this process read last: an operator's session
+        is checked against it, and must still be able to switch the pump off. Every check of a
+        write right reads the ledger itself."""
+        try:
+            self._recovery_known = self.ledger.recovery()
+        except sqlite3.Error:
+            if self._recovery_known is None:
+                raise
+            log.exception("the recovery number could not be read; it was read before")
+        return self._recovery_known
 
     def bump_recovery(self, reason: str) -> int:
         """Restore or host change. Call it with no stage running: every right is revoked, queued
         actions are voided, and the old transport counts as unconfirmed until it is halted again.
         An action already on its way finishes (the gate re-checks the number before each send)."""
         now = self.clock.now()
-        with self.db.transaction():
+        with self.ledger.transaction():
             number = self.ledger.recovery() + 1
             self.ledger.set_meta(META_RECOVERY, str(number))
             self.ledger.revoke_all(now)
             voided = self._void_queued("recovery number changed", code=VOID_RECOVERY_CHANGED)
             self.ledger.set_flag(FLAG_TRANSPORT_STOPPED, False)
             self.ledger.event("recovery_bump", {"number": number, "reason": reason}, now)
+        self._recovery_known = number
         self._publish(voided)
         return number
 
@@ -189,7 +201,7 @@ class ControlService(RequestChecks, ActionSending):
         self._require_host()
         if scope.device_id != self.device_id:
             raise refusals.unknown_device(scope.device_id)
-        with self.db.transaction():
+        with self.ledger.transaction():
             recovery = self.ledger.recovery()
             right = rights.build_right(kind, scope, operator, recovery, self.clock.now())
             held = self.ledger.active_rights(self.device_id, recovery, RightKind.STAGE)
@@ -200,19 +212,27 @@ class ControlService(RequestChecks, ActionSending):
     def right(self, number: int) -> WriteRight | None:
         return self.ledger.right(number)
 
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        if not self.ready or self._handing or self._runs or self.ledger.damaged():
+            return None  # a right that a damaged file does not show is not a dead one
+        active = self.ledger.active_rights(self.device_id, self.ledger.recovery())
+        return tuple(right for right in active if right.kind is not RightKind.PROTECTION)
+
     async def handover(self, number: int, reason: str) -> None:
-        now = self.clock.now()
-        self._end_cycle(f"hand-over: {reason}", code="handover")
-        with self.db.transaction():
-            self.ledger.revoke(number, now)
-            voided = self._void_queued(
-                f"hand-over: {reason}", code="void_handover", right_number=number
-            )
-            self.ledger.event("handover", {"right": number, "reason": reason}, now)
-        self._publish(voided)
-        # URGENT: waits only for the receipt of the action already on its way
-        async with self.gate.acquire(URGENT):
-            pass
+        now, why = self.clock.now(), f"hand-over: {reason}"
+        self._handing += 1  # until it returns, also refused or cancelled: ``rights_at_rest``
+        try:
+            self._end_cycle(why, code="handover")
+            with self.ledger.transaction():
+                self.ledger.revoke(number, now)
+                voided = self._void_queued(why, code="void_handover", right_number=number)
+                self.ledger.event("handover", {"right": number, "reason": reason}, now)
+            self._publish(voided)
+            # URGENT: waits only for the receipt of the action already on its way
+            async with self.gate.acquire(URGENT):
+                pass
+        finally:
+            self._handing -= 1
 
     # --- safety configuration (7.5) -----------------------------------------------------------
 
@@ -249,7 +269,7 @@ class ControlService(RequestChecks, ActionSending):
         self._require_host()
         now = self.clock.now()
         approved = config.model_copy(update={"approved_by": operator, "approved_at": now})
-        with self.db.transaction():  # the check and the insert are one step
+        with self.ledger.transaction():  # the check and the insert are one step
             highest = self.ledger.highest_safety_version() or 0
             if config.version <= highest:  # each approved set keeps its own number
                 raise refusals.safety_version_not_above(config.version, highest)
@@ -296,18 +316,22 @@ class ControlService(RequestChecks, ActionSending):
         self.ready = False  # ordinary writes stay blocked until everything below is done
         self._stopping = False  # a new start: pump runs may start again once it is done
         self.cooldown.recall()  # from here on a clock step no longer changes the wait
+        self.host_registered()  # both known from here on, should the ledger become unreadable
+        self.recovery_number()
         now = self.clock.now()
-        with self.db.transaction():
+        with self.ledger.transaction():
+            self.ledger.begin_run(now)  # may set the interlock: the last run did not end properly
             self.ledger.revoke_all(now)
             changed = self._close_unfinished()
-            self.ledger.event("startup", {"actions": len(changed)}, now)
+            self.ledger.event(STARTUP, {"actions": len(changed)}, now)
+        self.ledger.run_begun()
         self._publish(changed)
         await self._halt()
         if any(item.channel is Channel.PUMP for item in self.ledger.unsettled()):
             self.ledger.set_flag(FLAG_INTERLOCK, True)
         stored = self.ledger.latest_safety()
         if stored is not None and stored[1] == self.ledger.recovery():
-            with self.db.transaction():
+            with self.ledger.transaction():
                 self._issue_protection(stored[0], stored[1], self.clock.now())
         self.ready = True
 
@@ -388,7 +412,7 @@ class ControlService(RequestChecks, ActionSending):
         if not operator.strip():
             raise refusals.onsite_needs_operator()
         now = self.clock.now()
-        with self.db.transaction():
+        with self.ledger.transaction():
             settled = self._settle_unknown(now)
             self.ledger.set_flag(FLAG_INTERLOCK, False)
             self.ledger.set_flag(FLAG_TRANSPORT_STOPPED, True)
@@ -463,8 +487,7 @@ class ControlService(RequestChecks, ActionSending):
         self._save(record, fingerprint)
         async with self.gate.acquire(NORMAL):
             self._recheck(record, request, restoring=True)
-            update = {"state": ActionState.MAYBE_SENT, "sent_at": self.clock.now()}
-            sent = self._save(record.model_copy(update=update))
+            sent = self._mark_sent(record)
             write = self.device.write_block(
                 snapshot.channel, snapshot.block, request.level, snapshot.power_block
             )
@@ -474,14 +497,15 @@ class ControlService(RequestChecks, ActionSending):
         """A protection write has the last word: ordinary writes queued ahead of it on its channel
         would otherwise run after it and undo it. The write already on its way is left alone."""
         why = f"superseded by a protection write on {channel.value}"
-        with self.db.transaction():
-            voided = self._void_queued(
+        voided = self.ledger.run_late(  # also while the ledger cannot be written
+            lambda: self._void_queued(
                 why,
                 code="void_superseded",
                 params={"channel": channel.value},
                 channel=channel,
                 spare=RightKind.PROTECTION,
             )
+        )
         self._publish(voided)
 
     async def irrigate(
@@ -500,6 +524,7 @@ class ControlService(RequestChecks, ActionSending):
             raise refusals.serve_stopping()
         right = self._authorize(request, starts_pump=True, planned=planned)
         self._check_cooldown()
+        self.ledger.require_free()  # before the edge is armed for a run that cannot start
         run = PumpRun(request.request_id)  # accepted now: a pump-off while arming ends it too
         if self._runs.setdefault(request.request_id, run) is not run:
             raise refusals.irrigation_running(self.device_id)
@@ -625,8 +650,8 @@ class ControlService(RequestChecks, ActionSending):
     ) -> ActionRecord:
         """ON under the gate, wait outside it, OFF under the gate; OFF always runs (7.6, 7.8).
         The edge's pump-off goes once OFF is confirmed (or ON never ran) and stays otherwise.
-        A run ended before its ON is voided."""
-        cycle = None
+        A run ended before its ON is voided, and so is one whose start cannot be recorded."""
+        sent, cycle = record, None
         try:
             if run.ended.is_set():
                 return self._void_ended(record, run)
@@ -634,12 +659,9 @@ class ControlService(RequestChecks, ActionSending):
                 if run.ended.is_set():
                     return self._void_ended(record, run)
                 self._recheck(record, request, starts_pump=True, planned=planned)
-                now = self.clock.now()
-                self.cooldown.start(now)
-                cycle = self._cycle = run.ended
+                sent = self._mark_sent(record, starts_pump=True)
+                cycle = self._cycle = run.ended  # from here on the pump-off always runs
                 self._cycle_ended = None
-                update = {"state": ActionState.MAYBE_SENT, "sent_at": now}
-                sent = self._save(record.model_copy(update=update))
                 on = await self._write(Channel.PUMP, 1)
             if on.state is ActionState.CONFIRMED:
                 sent = sent.model_copy(update=await self._hold(cycle, seconds))
@@ -656,10 +678,12 @@ class ControlService(RequestChecks, ActionSending):
                         self._last_cycle_end = self.clock.monotonic()
                 finally:
                     unconfirmed = off.state is not ActionState.CONFIRMED
-                    if unconfirmed:
-                        self._set_interlock(sent.request_id)
                     try:  # irrigating until the guard is settled; the run's record comes after
-                        await self.guard.end(record.request_id, keep=unconfirmed)
+                        try:
+                            if unconfirmed:
+                                self._set_interlock(sent.request_id)
+                        finally:
+                            await self.guard.end(record.request_id, keep=unconfirmed)
                     finally:
                         self._cycle = None
         if off.state is not ActionState.CONFIRMED:
@@ -669,62 +693,6 @@ class ControlService(RequestChecks, ActionSending):
                 error_code="pump_off_unconfirmed",
             )
         return self._settle(sent, on)
-
-    def _set_interlock(self, request_id: str) -> None:
-        self.ledger.set_flag(FLAG_INTERLOCK, True)
-        self.ledger.event("interlock", {"request_id": request_id}, self.clock.now())
-
-    async def _switch_pump_off(self) -> Outcome:
-        outcome = Outcome(ActionState.UNKNOWN, "no attempt", error_code="pump_off_unconfirmed")
-        for attempt in range(PUMP_OFF_TRIES):
-            outcome = await self._write(Channel.PUMP, 0)
-            if outcome.state is ActionState.CONFIRMED:
-                break
-            if attempt + 1 < PUMP_OFF_TRIES:
-                await asyncio.sleep(self.bridge.readback_interval)
-        return outcome
-
-    async def pump_off(self, trigger: PumpOffTrigger = "interlock") -> bool:
-        """Dedicated interlock path: only the pump outlet, only off, usable while paused.
-
-        It is recorded in the ledger under the system right 0 (trigger ``interlock`` or
-        ``watchdog``) and links the pump action it follows through ``supersedes``."""
-        self._require_host()
-        self._end_cycle(f"pump switched off ({trigger})", code=f"pump_off_{trigger}", waiting=True)
-        if not self.bridge.connected:  # no write, but no accepted run may switch the pump on
-            return False
-        now = self.clock.now()
-        pending = [item for item in self.ledger.unsettled() if item.channel is Channel.PUMP]
-        record = ActionRecord(
-            request_id=new_id("pumpoff"),
-            state=ActionState.MAYBE_SENT,
-            channel=Channel.PUMP,
-            planned_level=0,
-            right_number=0,
-            right_kind=RightKind.PROTECTION,
-            trigger=trigger,
-            created_at=now,
-            sent_at=now,
-            supersedes=pending[-1].request_id if pending else None,
-        )
-        self._last_pump_off_id = record.request_id
-        self._save(record, "system:pump_off")
-        outcome = await self._switch_pump_off()
-        confirmed = outcome.state is ActionState.CONFIRMED
-        self._settle(record, outcome)
-        detail = {"confirmed": confirmed, "trigger": trigger, "request_id": record.request_id}
-        self.ledger.event("pump_off", detail, self.clock.now())
-        if not confirmed:
-            self._last_pump_off_id = record.request_id  # also over a later one, confirmed before it
-            self._set_interlock(record.request_id)
-            return False
-        if self.transport_stopped():
-            with self.db.transaction():
-                settled = self._settle_unknown(self.clock.now(), pump_only=True)
-                self.ledger.set_flag(FLAG_INTERLOCK, False)
-            self._publish(settled)
-        await self.guard.drop_kept()
-        return True
 
     async def take_edge_events(self) -> tuple[dict[str, Any], ...]:
         return await self.guard.take_events()  # each edge report recorded once: pump_guard.py
@@ -757,7 +725,12 @@ class ControlService(RequestChecks, ActionSending):
                 error = f"{record.error}; {note}" if record.error else note
                 update = {"settled_at": self.clock.now(), "error": error, **coded}
                 settled.append(record.model_copy(update=update))
-                self.ledger.update_action(settled[-1])
+            try:
+                with self.ledger.transaction():
+                    for record in settled:
+                        self.ledger.update_action(record)
+            except Denied:  # the ledger is locked: they stay unsettled for now
+                return self.unsettled_actions()
         self._publish(settled)
         return self.unsettled_actions()
 

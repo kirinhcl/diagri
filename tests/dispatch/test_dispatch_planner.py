@@ -6,6 +6,7 @@ from dispatch_helpers import call, script_calls
 from growbridge.agents.handlers_common import sheet_protocol
 from growbridge.archive.evidence_ledger import EvidenceOrigin, EvidenceRelation
 from growbridge.archive.models import Channel, EvidenceCard
+from growbridge.planning.design import estimate_sample_size
 from growbridge.sim.llm import ScriptedClient
 from growbridge.workflow.states import StageState
 
@@ -231,7 +232,18 @@ async def test_check_experimental_design_uses_the_saved_protocol(env):
 async def test_estimate_sample_size_matches_the_planning_module(env):
     body = _payload(await env.invoke("planner", "estimate_sample_size", effect=0.15, sd=0.2))
 
-    assert body["size"] >= 2 and body["design"] == "paired_block"
+    assert body == {"size": 16, "design": "paired_block"}
+
+
+async def test_estimate_sample_size_counts_two_groups_in_blocks_at_the_asked_level(env):
+    asked = {"effect": 1.5, "sd": 1.0, "design": "two_group"}
+    usual = _payload(await env.invoke("planner", "estimate_sample_size", **asked))
+    strict = _payload(
+        await env.invoke("planner", "estimate_sample_size", **asked, alpha=0.01, power=0.9)
+    )
+
+    assert usual == {"size": 10, "design": "two_group"}
+    assert strict["size"] == estimate_sample_size(1.5, 1.0, 0.01, 0.9, "two_group") > 10
 
 
 async def test_estimate_sample_size_rejects_nonsense_as_an_error(env):

@@ -93,6 +93,37 @@ async def test_telegram_partial_delivery_is_not_reported_as_accepted(telegram_en
     assert await channel.send("x") == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [(200, 403, "unknown"), (403, 200, "unknown"), (403, 500, "unknown"), (403, 403, "failed")],
+)
+async def test_telegram_is_failed_only_when_every_chat_certainly_failed(
+    telegram_env, first, second, expected
+):
+    def handler(request):
+        status = first if b'"111"' in request.content else second
+        return httpx.Response(status, json={"ok": status == 200})
+
+    channel = TelegramChannel(["111", "222"], client=client_for(handler))
+
+    assert await channel.send("x") == expected
+
+
+async def test_telegram_is_never_failed_once_a_chat_has_the_message(telegram_env, monkeypatch):
+    seen: list[httpx.Request] = []
+    refuse = client_for(lambda r: httpx.Response(403, json={"ok": False}), seen)
+    channel = TelegramChannel(["111", "222"], client=refuse)
+
+    assert await channel.send_missing("x", {0}) == "unknown"
+    assert ["222" in r.content.decode() for r in seen] == [True]  # the first chat is left out
+
+    assert await channel.send_missing("x", {0, 1}) == "accepted"
+    assert len(seen) == 1
+
+    monkeypatch.delenv("GROWBRIDGE_TELEGRAM_TOKEN")
+    assert await channel.send_missing("x", {0}) == "unknown"
+
+
 async def test_email_channel_builds_a_message_for_the_recipients():
     sent = []
     channel = EmailChannel(["ops@example.invalid"], sender=sent.append, subject="GrowBridge")
@@ -159,6 +190,82 @@ async def test_email_default_sender_reads_smtp_settings_from_the_environment(mon
         ("login", "fake-user", "fake-password"),
         ("send", "growbridge@example.invalid"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "expected"),
+    [
+        ("connect", ConnectionRefusedError("refused"), "failed"),
+        ("connect", TimeoutError("timed out"), "failed"),
+        ("connect", smtplib.SMTPConnectError(554, b"no service"), "failed"),  # the greeting
+        ("connect", smtplib.SMTPServerDisconnected("closed"), "failed"),
+        ("starttls", ssl.SSLError("bad certificate"), "failed"),
+        ("login", smtplib.SMTPAuthenticationError(535, b"no"), "failed"),
+        ("login", smtplib.SMTPServerDisconnected("closed"), "failed"),
+        ("send", smtplib.SMTPRecipientsRefused({}), "failed"),
+        ("send", smtplib.SMTPServerDisconnected("closed"), "unknown"),
+        ("send", TimeoutError("timed out"), "unknown"),
+        ("send", smtplib.SMTPDataError(451, b"later"), "unknown"),
+        ("quit", smtplib.SMTPResponseException(500, b"what"), "unknown"),  # after the message
+    ],
+)
+async def test_email_is_failed_only_when_nothing_was_handed_over(
+    monkeypatch, caplog, step, error, expected
+):
+    def reach(name):
+        if name == step:
+            raise error
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            reach("connect")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            reach("quit")
+            return False
+
+        def starttls(self, context=None):
+            reach("starttls")
+
+        def login(self, user, password):
+            reach("login")
+
+        def send_message(self, message):
+            reach("send")
+
+    monkeypatch.setattr(channels.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setenv("GROWBRIDGE_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("GROWBRIDGE_SMTP_USER", "fake-user")
+
+    assert await EmailChannel(["ops@example.invalid"]).send("too hot") == expected
+    assert caplog.text == ""
+
+
+async def test_email_is_failed_when_the_goodbye_fails_after_a_refused_login(monkeypatch):
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):  # smtplib raises this in place of the first error
+            raise smtplib.SMTPResponseException(500, b"what")
+
+        def starttls(self, context=None):
+            pass
+
+        def login(self, user, password):
+            raise smtplib.SMTPAuthenticationError(535, b"no")
+
+    monkeypatch.setattr(channels.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setenv("GROWBRIDGE_SMTP_HOST", "smtp.example.invalid")
+    monkeypatch.setenv("GROWBRIDGE_SMTP_USER", "fake-user")
+
+    assert await EmailChannel(["ops@example.invalid"]).send("x") == "failed"
 
 
 async def test_email_without_smtp_host_fails(monkeypatch):

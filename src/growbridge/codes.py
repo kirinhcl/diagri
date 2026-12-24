@@ -68,6 +68,9 @@ CODES: dict[str, dict[str, Code]] = {
         "tick_step": Code(("step",)),
         "source_rewound": Code(("top_rowid", "cursor")),
         "samples_waiting": Code(),
+        "database_locked_control": Code(("database",)),  # which one, for the technical details
+        "ledger_unwritable": Code(("cause",)),  # full, readonly, io or damaged: details too
+        "spare_ledger_unread": Code(),
         # error and request_ids are for the technical details, not placeholders
         "action_archive_waiting": Code(("count", "error")),
         "action_archive_refused": Code(("count", "request_ids", "error")),

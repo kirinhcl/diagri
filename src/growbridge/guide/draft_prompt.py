@@ -40,10 +40,19 @@ no draft entry.
 - The primary endpoint must be a manual variable (kind "manual").
 - Name the crop by scientific name only, spelled as NCBI Taxonomy spells it, at most 3 species. \
 Give no identifiers, no random seed and no allocation of units to treatments.
-- For the scale, estimate `sd`: the standard deviation of the primary endpoint in its unit (for \
-paired blocks, of the differences within a block), from published work or similar experiments, \
-and say in `sd_basis` where it comes from. It must describe how much whole rounds differ from \
-each other, not how much plants inside one tent differ. If you only know the spread between \
+- For the scale, estimate `sd`: a standard deviation of the primary endpoint in its unit, from \
+published work or similar experiments, and say in `sd_basis` where it comes from. Which one \
+depends on the `layout` and the analysis `method`:
+  - `series` with `paired_block`: of the difference between two treatments within a block;
+  - `series` with `two_group`: of the values of whole rounds under the same treatment;
+  - `tents` with `paired_block`: of the difference between one tent of each of two treatments in \
+the same round, from round to round;
+  - `tents` with `two_group`: of the value of one tent under the same treatment, from round to \
+round.
+- For `tents`, estimate `sd` always for one tent per treatment; never make it smaller because \
+`unit_count` is larger. If you only know how much whole rounds differ, not how much tents in \
+the same round differ, give null for `paired_block`.
+- `sd` is never how much plants inside one tent differ. If you only know the spread between \
 plants, give null. Give null when you cannot estimate it. Do not count the experiment's blocks \
 or rounds: the program computes them from `sd` and the target effect, or sizes a pilot.
 - For the scale's `layout`: `series` runs the treatments in turn in one tent; `tents` runs them \

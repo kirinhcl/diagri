@@ -253,6 +253,28 @@ async def test_request_id_reused_carries_the_request_id(rig):
 # --- state of the service and the link ----------------------------------------------------------
 
 
+async def test_ledger_locked_carries_nothing(rig):
+    from locked_ledger_support import Holder
+
+    number = rig.stage_right()
+    rig.db.never_wait()
+    holder = Holder(rig.db.path)
+    try:
+        exc = await refusal_of(rig.service.submit(rig.request(number, Channel.LIGHT, 20)))
+    finally:
+        holder.free()
+    check(exc, "unsettled", "ledger_locked", {})
+
+
+async def test_ledger_unwritable_carries_nothing(rig):
+    from full_disk_support import FULL, Faulty
+
+    number = rig.stage_right()
+    Faulty(rig.db, FULL)
+    exc = await refusal_of(rig.service.submit(rig.request(number, Channel.LIGHT, 20)))
+    check(exc, "unsettled", "ledger_unwritable", {})
+
+
 async def test_still_starting_carries_nothing(build):
     rig = await build(start=False)
     number = rig.stage_right()
