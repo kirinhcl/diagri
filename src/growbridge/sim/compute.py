@@ -41,7 +41,8 @@ class FakeBackend:
         self.entered: dict[str, asyncio.Event] = {}  # operation -> set when a call arrives
 
     def hold(self, operation: str) -> None:
-        """Make ``submit`` or ``status`` wait (on arrival) until ``release`` is called."""
+        """Make the next ``submit``, ``find_by_name``, ``status``, ``fetch``, ``cancel`` or
+        ``cleanup_by_name`` wait (on arrival) until ``release`` is called."""
         self.released[operation] = self.gates[operation] = asyncio.Event()
         self.entered[operation] = asyncio.Event()
 
@@ -100,6 +101,7 @@ class FakeBackend:
         return job_id
 
     async def find_by_name(self, job_name: str) -> RemoteJob | None:
+        await self._pause("find_by_name")
         return next((job for job in self.jobs.values() if job.name == job_name), None)
 
     async def status(self, job_id: str) -> RemoteJob:
@@ -113,6 +115,7 @@ class FakeBackend:
 
     async def fetch(self, job_name: str, out_dir: Path, max_bytes: int) -> dict[str, str]:
         self.fetch_limits.append(max_bytes)
+        await self._pause("fetch")
         total = sum(len(content) for content in self.artifacts.values())
         if total > max_bytes:
             raise OutputTooLarge(
@@ -130,11 +133,13 @@ class FakeBackend:
         return sums
 
     async def cleanup_by_name(self, job_name: str) -> None:
+        await self._pause("cleanup_by_name")
         if self.fail_cleanup:
             raise BackendError("cleanup failed")
         self.cleaned_names.append(job_name)
 
     async def cancel(self, job_id: str) -> None:
+        await self._pause("cancel")
         self.cancelled.append(job_id)
         if job_id in self.jobs:  # a job that is no longer listed is accepted and ignored
             self.jobs[job_id] = self.jobs[job_id].model_copy(update={"state": "cancelled"})

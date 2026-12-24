@@ -98,6 +98,71 @@ def test_only_a_lock_is_busy(table):
     assert is_busy(extended)
 
 
+# --- never_wait ----------------------------------------------------------------------------------
+
+
+def test_after_never_wait_every_write_fails_at_once_and_reads_go_on(table, blocker):
+    table.never_wait()
+    assert _timeout(table) == 0
+    blocker.execute("BEGIN IMMEDIATE")
+
+    with pytest.raises(sqlite3.OperationalError) as single:
+        table.execute("INSERT INTO item VALUES ('a')")
+    with pytest.raises(sqlite3.OperationalError) as block, table.transaction():
+        pytest.fail("the block ran without the lock")
+
+    assert is_busy(single.value) and is_busy(block.value)
+    assert _items(table) == []
+    assert table.depth == 0
+
+
+def test_no_kind_of_transaction_brings_the_wait_back(table, blocker, monkeypatch):
+    monkeypatch.setattr(db_module, "BUSY_SECONDS", 0.1)  # how long the thread's kind tries
+    table.never_wait()
+    for kind in (lambda: table.transaction(wait=False), table.transaction_in_thread):
+        with kind():
+            assert _timeout(table) == 0
+        assert _timeout(table) == 0
+        blocker.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError), kind():
+            pytest.fail("the block ran without the lock")
+        blocker.execute("ROLLBACK")
+        assert _timeout(table) == 0
+
+
+def test_locked_since_is_the_first_lock_met_until_a_transaction_begins(table, blocker, caplog):
+    caplog.set_level("INFO", logger=db_module.__name__)
+    now = [100.0]
+    table.never_wait(lambda: now[0])
+    assert table.locked_since is None
+    blocker.execute("BEGIN IMMEDIATE")
+    for now[0] in (110.0, 120.0):
+        with pytest.raises(sqlite3.OperationalError):
+            table.execute("INSERT INTO item VALUES ('a')")
+        with pytest.raises(sqlite3.OperationalError), table.transaction():
+            pass
+        assert table.locked_since == 110.0
+    assert len(caplog.records) == 1
+    blocker.execute("ROLLBACK")
+    with table.transaction(wait=False):
+        assert table.locked_since is None
+    assert len(caplog.records) == 2
+
+
+def test_another_error_is_no_lock(table):
+    table.never_wait()
+    with pytest.raises(sqlite3.OperationalError):
+        table.execute("INSERT INTO missing VALUES (1)")
+    assert table.locked_since is None
+
+
+def test_a_database_that_waits_notes_no_lock(table, blocker):
+    blocker.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError), table.transaction(wait=False):
+        pass
+    assert table.locked_since is None
+
+
 # --- transaction_in_thread -----------------------------------------------------------------------
 
 

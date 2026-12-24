@@ -2,7 +2,7 @@
 
 ``low``: pause research cache writes, bulk transfers and images outside the run sheet's
 measurement plan. ``critical``: also pause new experiment actions. Care rules, protection rules
-and sample records are never blocked.
+and sample records are never blocked: they are answered without reading the disk.
 """
 
 import shutil
@@ -43,6 +43,8 @@ class StorageGuard:
     def allows(self, kind: str) -> bool:
         if kind not in KNOWN_KINDS:
             raise ValueError(f"unknown storage use {kind!r}")
+        if kind in ALWAYS_ALLOWED:
+            return True  # without reading the disk: a failed read must not hold these back
         level = self.level()
         if level == "critical":
             return kind not in BLOCKED_WHEN_CRITICAL

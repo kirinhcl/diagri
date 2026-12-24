@@ -178,6 +178,13 @@ def attempt_already_final(attempt_id: str, phase: str) -> Denied:
     )
 
 
+def attempt_fetch_running(attempt_id: str) -> Denied:
+    message = "a fetch of this attempt is still running: wait for it to end"
+    return Denied(
+        "state", message, reason="attempt_fetch_running", params={"attempt_id": attempt_id}
+    )
+
+
 def attempt_nothing_to_fetch(attempt_id: str, phase: str) -> Denied:
     message = f"nothing to fetch in phase {phase}"
     return Denied(
