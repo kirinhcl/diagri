@@ -48,6 +48,7 @@
 | [`guide/`](../../../src/growbridge/guide) | 引导式方案设置：固定的步骤和各步的检查、可供选择的选项、`store.py` 里只追加的设置记录、模型可以提出的一页草稿（`advisor.py`、`draft_prompt.py`、`draft_tool.py`）、作物表和 NCBI Taxonomy 查询，以及 `compose.py`：它组成方案，并用保存路由的同一套检查审核它。 |
 | [`export/`](../../../src/growbridge/export) | 一键导出：把一轮或整个项目冻结的结果打成一个 zip，附中文或英文的 README，表格做成电子表格可以安全打开的形式。 |
 | [`dataset/`](../../../src/growbridge/dataset) | 训练数据集导出：从一个冻结快照生成平面 CSV 表格和 Croissant 元数据，操作员用化名，动作触发里操作员写的自由文本备注被去掉。`command.py` 是 `export-dataset` 命令。 |
+| [`calibration/`](../../../src/growbridge/calibration) | 量出来的帐篷灯光、排风和水泵：`store.py` 存只增不改的运行、步骤、水泵毫升数、结果和标记；`samples.py` 用自己的只读查询取一步所用的归档样本；`settle.py` 判断一步是否稳定，并算出各部分的测点；`convert.py` 只在相邻测点之间换算；`book.py` 判断结果是否过期，并给出其他代码可读的范围。目前还没有接到任何地方。 |
 | [`sim/`](../../../src/growbridge/sim) | 模拟器和测试数据，测试和 `growbridge simulate` 都用它。 |
 
 下面这些顶层模块把服务连在一起，或者放在服务旁边：
@@ -133,11 +134,11 @@ flowchart TD
     workbench -.-> libs
 ```
 
-实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/`；没有画 `vocab/`、`literature/`、`guide/`、`export/` 和 `dataset/`，它们的例外只在下表里；也没有画 `workbench/` 导入的顶层模块 `irrigation_run.py` 和 `jsonsafe.py`。`research/stats.py` 导入 `planning/treatment.py` 没有单独的虚线，因为这两个包在同一个框里。
+实线是规则允许的导入，虚线是下面列出的例外；一条虚线代表从一个包到另一个包的全部例外。指向 `archive/` 的虚线指的是它除契约和公共基础设施以外的模块，例如 `store.py` 和其中的 `Archive`。图里没有画 `sim/` 和 `calibration/`；没有画 `vocab/`、`literature/`、`guide/`、`export/` 和 `dataset/`，它们的例外只在下表里；也没有画 `workbench/` 导入的顶层模块 `irrigation_run.py` 和 `jsonsafe.py`。`research/stats.py` 导入 `planning/treatment.py` 没有单独的虚线，因为这两个包在同一个框里。
 
 除了这两个契约模块，每个包还可以导入公共的基础设施：`archive/clock.py`、`archive/db.py`、`archive/ids.py`、`workflow/states.py`（它不导入包里的任何其他模块）、`config.py`、`outlets.py`（从原始样本读出插座的通断和灯是否通电；它不从 `growbridge` 导入任何东西），以及 `codes.py` 和 `denial_codes.py`（消息代码：`ports.py` 导入 `codes.py`，`codes.py` 又导入 `denial_codes.py`）。导入 `growbridge` 包本身（取它的 `__version__` 或它所在的文件夹）也是允许的。
 
-在上面"DiAGRI 的其余部分"列出的包里，只有 `compute/` 和 `vocab/` 完全符合规则：`vocab/` 只导入 `ports.py` 以及项目档案的 `models.py`、`ids.py`、`clock.py` 和 `db.py`。其余的包在下面这些地方有例外。[`tests/docs/test_code_structure_imports.py`](../../../tests/docs/test_code_structure_imports.py) 拿这张表和代码对照：对每个包，它那几行在"导入了什么"一栏里点名的包和顶层模块，必须恰好就是它的导入在规则之外用到的那些，两种语言都查。它也检查上面几张表是否列出了每个包和每个顶层模块。
+在上面"DiAGRI 的其余部分"列出的包里，只有 `compute/`、`vocab/` 和 `calibration/` 完全符合规则：`vocab/` 只导入 `ports.py` 以及项目档案的 `models.py`、`ids.py`、`clock.py` 和 `db.py`，`calibration/` 只导入档案的这四个模块和 `outlets.py`。其余的包在下面这些地方有例外。[`tests/docs/test_code_structure_imports.py`](../../../tests/docs/test_code_structure_imports.py) 拿这张表和代码对照：对每个包，它那几行在"导入了什么"一栏里点名的包和顶层模块，必须恰好就是它的导入在规则之外用到的那些，两种语言都查。它也检查上面几张表是否列出了每个包和每个顶层模块。
 
 | 位置 | 导入了什么 | 为什么 |
 | --- | --- | --- |
