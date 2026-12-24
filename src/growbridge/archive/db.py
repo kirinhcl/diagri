@@ -20,16 +20,33 @@ PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "synchronous=FULL")
 BUSY_SECONDS = 5.0  # how long a write waits while another connection holds the file's write lock
 RETRY_SECONDS = 0.05  # between two tries of a thread that waits for it
 PRIMARY_CODE = 0xFF  # SQLite keeps the primary result code in the low byte of an extended one
+LOCKED, DAMAGED = "locked", "damaged"
+CAUSES = {  # why a file cannot be written now, by primary result code
+    sqlite3.SQLITE_BUSY: LOCKED,
+    sqlite3.SQLITE_FULL: "full",
+    sqlite3.SQLITE_READONLY: "readonly",
+    sqlite3.SQLITE_IOERR: "io",
+    sqlite3.SQLITE_CANTOPEN: "io",
+    sqlite3.SQLITE_CORRUPT: DAMAGED,
+    sqlite3.SQLITE_NOTADB: DAMAGED,
+}
+
+
+def cannot_write(error: BaseException) -> str | None:
+    """Why the database file cannot be used now: ``locked``, ``full``, ``readonly``, ``io`` or
+    ``damaged``. None for every other error, such as wrong SQL or a broken constraint: that is a
+    mistake of the program, not the state of the file or the disk."""
+    return CAUSES.get(getattr(error, "sqlite_errorcode", 0) & PRIMARY_CODE)
 
 
 def is_busy(error: BaseException) -> bool:
     """Whether another connection's lock caused ``error``; a full disk or an I/O error did not."""
-    code = getattr(error, "sqlite_errorcode", 0)
-    return code & PRIMARY_CODE == sqlite3.SQLITE_BUSY
+    return cannot_write(error) == LOCKED
 
 
 class Database:
     ended_by: BaseException | None = None  # what ended the transaction while its block still runs
+    damaged: sqlite3.Error | None = None  # the first error that said the file itself is damaged
     locked_since: float | None = None  # after ``never_wait``: when a write first met a lock
     _monotonic: Callable[[], float] | None = None  # set by ``never_wait``
 
@@ -91,6 +108,7 @@ class Database:
                 self._check_open()
                 self.connection.execute("COMMIT" if outermost else f"RELEASE {savepoint}")
             except BaseException as error:
+                self._note_damage(error)  # the COMMIT's own error passes nowhere else
                 self._undo(None if outermost else savepoint, error)
                 raise
             finally:
@@ -143,7 +161,13 @@ class Database:
             self.connection.execute("PRAGMA busy_timeout = 0")
             self._monotonic = monotonic
 
+    def _note_damage(self, error: BaseException) -> None:
+        if self.damaged is None and cannot_write(error) == DAMAGED:
+            self.damaged = error
+            log.error("%s is damaged: %s", Path(self.path).name, error)
+
     def _met(self, error: sqlite3.Error) -> None:
+        self._note_damage(error)
         if self._monotonic is None or self.locked_since is not None or not is_busy(error):
             return
         self.locked_since = self._monotonic()
@@ -194,11 +218,16 @@ class Database:
 
     def query(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row]:
         with self.lock:
-            return self._run(sql, params).fetchall()
+            found = self._run(sql, params)
+            try:
+                return found.fetchall()
+            except sqlite3.Error as error:  # a later row than the first
+                self._note_damage(error)
+                raise
 
     def one(self, sql: str, params: Sequence[Any] = ()) -> sqlite3.Row | None:
         with self.lock:
-            return self._run(sql, params).fetchone()
+            return self._run(sql, params).fetchone()  # the first row was read by ``_run``
 
     @contextmanager
     def reader(self) -> Iterator["Database"]:
