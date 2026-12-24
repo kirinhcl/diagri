@@ -23,7 +23,7 @@ from growbridge.guide.steps import (
     answer_problems,
     parse_answer,
 )
-from growbridge.planning.design import estimate_rounds, estimate_sample_size
+from growbridge.planning.design import estimate_sample_size
 from growbridge.vocab.catalog import MEASURES, QUANTITIES, Catalog
 from growbridge.vocab.proposal_checks import ENTRY_FIELDS, proposal_problems
 
@@ -522,11 +522,11 @@ def scale_estimate(
     sd: float,
     design: Literal["paired_block", "two_group"],
 ) -> tuple[int, int]:
-    """The blocks of a series or the rounds of tents, and the most the guide composes. The draft
-    and the scale editor's helper both count here, so they give the same number."""
-    if layout == "tents":
-        return estimate_rounds(effect, sd, design=design), MAX_ROUNDS
-    return estimate_sample_size(effect, sd, design=design), MAX_BLOCKS
+    """The blocks of a series or the rounds of tents, and the most the guide composes. Both count
+    the same way; the layout decides only the limit. The draft and the scale editor's helper both
+    count here, so they give the same number."""
+    limit = MAX_ROUNDS if layout == "tents" else MAX_BLOCKS
+    return estimate_sample_size(effect, sd, design=design), limit
 
 
 def _sizing(read: _RawScale, analysis: Mapping[str, Any] | None) -> ScaleSizing:
