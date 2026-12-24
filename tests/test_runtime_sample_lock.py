@@ -221,7 +221,7 @@ async def test_a_protection_rule_reaches_the_device_while_the_archive_is_locked(
     assert light["on"] == 0 or light["level"] == 0
 
 
-# --- nothing is lost or doubled, and attribution is what it was ----------------------------------
+# --- nothing is lost, doubled or given to another stage ------------------------------------------
 
 
 async def test_a_stop_during_the_lock_is_quick_and_the_next_start_archives_the_rest(
@@ -244,15 +244,12 @@ async def test_a_stop_during_the_lock_is_quick_and_the_next_start_archives_the_r
     _assert_all_archived_once(restarted)
 
 
-@pytest.mark.parametrize(
-    ("step_back", "earlier_stage"), [(0, None), (-40, "stage-2")], ids=["steady", "set back"]
-)
-async def test_waiting_samples_are_judged_by_the_stage_active_when_they_are_archived(
-    world, lock, monkeypatch, step_back, earlier_stage
+@pytest.mark.parametrize("step_back", [0, -40], ids=["steady", "set back"])
+async def test_waiting_samples_go_to_the_stage_they_were_received_in(
+    world, lock, monkeypatch, step_back
 ):
-    """A lock changes nothing about the rule: a sample dated from the active stage's start on is
-    that stage's, any other is nobody's. Known to be wrong for a stage that ended meanwhile, and
-    for samples that a clock set back makes look later than the start."""
+    """However late they are archived, and whatever the clock says. More orders of events are in
+    ``test_runtime_sample_owner.py``."""
     monkeypatch.setattr(db_module, "BUSY_SECONDS", SHORT_WAIT)
     runtime = await _boot(world)
     project, first_round = await world.approved_stage(runtime)
@@ -260,22 +257,24 @@ async def test_waiting_samples_are_judged_by_the_stage_active_when_they_are_arch
     _assert_all_archived_once(runtime)
     release = lock()
 
-    earlier = await _rows(world, runtime)
+    in_first = await _rows(world, runtime)
     await runtime.workflow.abort_round(first_round, world.operator)
     world.clock.advance(1)
-    earlier |= await _rows(world, runtime)
+    between = await _rows(world, runtime)
     world.clock.jump(step_back)
     world.clock.advance(1)
     await _start_second_stage(world, runtime, project)
     in_second = await _rows(world, runtime, 3)
-    assert not (earlier | in_second) & set(dict(_archived(runtime)))  # all of them waited
+    waited = in_first | between | in_second
+    assert not waited & set(dict(_archived(runtime)))
     release()
 
     await world.beat(runtime)
 
     _assert_all_archived_once(runtime)
     stages = dict(_archived(runtime))
-    assert {stages[row] for row in earlier} == {earlier_stage}
+    assert {stages[row] for row in in_first} == {STAGE}
+    assert {stages[row] for row in between} == {None}
     assert {stages[row] for row in in_second} == {"stage-2"}
 
 
@@ -387,23 +386,34 @@ async def test_closing_the_alert_is_tried_once_a_step(world, runtime, monkeypatc
     assert _alerts(runtime) == []
 
 
-@pytest.mark.parametrize("where", ["receiving table", "stages"])
-async def test_a_lock_elsewhere_is_not_taken_for_the_archives(world, runtime, monkeypatch, where):
-    def locked(*_args):
-        error = sqlite3.OperationalError("database is locked")
-        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
-        raise error
+def _locked(*_args):
+    error = sqlite3.OperationalError("database is locked")
+    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    raise error
 
-    if where == "stages":  # other steps ask for the stage too, so only this step runs
-        monkeypatch.setattr(runtime.workflow, "active_stage", locked)
-        with pytest.raises(sqlite3.OperationalError):
-            runtime.ingest.step(runtime)
-    else:
-        monkeypatch.setattr(runtime.source, "read_after", locked)
-        await _timed_tick(world, runtime)
-        assert [alert.key for alert in _alerts(runtime, "tick_step")] == ["archive"]
 
+async def test_a_lock_on_the_receiving_table_is_not_taken_for_the_archives(
+    world, runtime, monkeypatch
+):
+    monkeypatch.setattr(runtime.source, "read_after", _locked)
+
+    await _timed_tick(world, runtime)
+
+    assert [alert.key for alert in _alerts(runtime, "tick_step")] == ["archive"]
     assert runtime.ingest.waiting_since is None
+
+
+async def test_the_step_does_not_need_the_stages(world, runtime, monkeypatch):
+    """Whose each sample is was stored with it."""
+    world.clock.advance(1)
+    await runtime.bridge.request("getDevSta")
+    monkeypatch.setattr(runtime.workflow, "active_stage", _locked)
+    monkeypatch.setattr(runtime.workflow.store, "receiving_stage", _locked)
+
+    runtime.ingest.step(runtime)
+
+    _assert_all_archived_once(runtime)
+    assert _archived(runtime)[-1][1] == STAGE
 
 
 async def test_a_full_disk_is_a_failed_step_and_not_a_lock(world, runtime):

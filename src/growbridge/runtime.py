@@ -257,7 +257,7 @@ class Runtime:
         self.control.db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
-        protect_history(self.bridge.store, lambda: self.archive.cursor(self._device), self.clock)
+        protect_history(self.bridge.store, lambda: self.archive.cursor(self.source), self.clock)
         self.runner.settle_interrupted()  # a run the last process left open cannot be running
         if self.backups.directory is None:
             message = "No backup_dir is configured: the databases are not being backed up"
@@ -604,6 +604,7 @@ def build_runtime(
         ),
         on_intervention=mirror,
     )
+    bridge.stage_now = lambda: flow.store.receiving_stage(settings.device) or (None, None)
     flow.idle_care = IdleCare(flow.store, control, settings.device, settings.local_idle())
     parts = build_access(settings, dbs["workflow"], clock, flow, control)
     storage = StorageGuard(data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage)
