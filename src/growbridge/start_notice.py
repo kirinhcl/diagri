@@ -9,7 +9,8 @@ there is one.
 Nobody is told before the starts have failed for ``WAIT_SECONDS``. An attempt is noted before it
 is sent, so a start that is killed meanwhile does not make the next one send again at once; where
 it cannot be noted nothing is sent, since every restart would send. What a channel did not accept
-is tried again by a later failed start, at the outbox's delays. The file holds no recipient, no
+is tried again by a later failed start, at the outbox's delays. A good start ends the fault and
+removes the file (``forget``). The file holds no recipient, no
 secret and no text, and the log names errors by their type only: their text may hold an address.
 """
 
@@ -39,6 +40,7 @@ WAIT_SECONDS = 60.0  # a short lock or one hiccup of the disk disturbs nobody
 NEW_FAULT_SECONDS = 600.0  # without a failed start for this long, the next one is a new fault
 SEND_SECONDS = 15.0  # for all channels together: the next start, and its pump-off, wait for it
 FOLDER, MARKER = "growbridge-told", "start.json"
+PART = f"{MARKER}.new"  # the marker while it is written
 TEXT = (
     "[critical] DiAGRI cannot start ({why}). Protection, watering and the workbench are not "
     "running. Check the pump and the tents on site, then ask an administrator to check the "
@@ -92,6 +94,19 @@ def after_failed_start(settings: Settings, error: BaseException) -> None:
         log.info("%s; no notice is due, %.0f s after the first failure", start, now - told.first)
         return
     asyncio.run(_send(settings, told, {name: channels[name] for name in due}, why))
+
+
+def forget(settings: Settings) -> None:
+    """A good start ended the fault: the next one waits and is told anew. What cannot be removed
+    in one place keeps no other place from being cleared."""
+    for folder in _folders(settings):
+        try:
+            if folder_trusted(folder, os.getuid()):
+                for name in (MARKER, PART):
+                    (folder / name).unlink(missing_ok=True)
+                folder.rmdir()
+        except OSError as error:
+            log.warning("the note of an earlier notice was not removed: %s", type(error).__name__)
 
 
 def _due(told: Told, now: float) -> list[str]:
@@ -215,7 +230,7 @@ def _read(folder: Path, now: float) -> Told | None:
             float(kept["last"]),
             {name: _tried(tried) for name, tried in kept["channels"].items()},
         )
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
     # later than now: from before the computer was started again
     this_fault = told.first <= told.last <= now <= told.last + NEW_FAULT_SECONDS
@@ -241,7 +256,7 @@ def _keep(settings: Settings, told: Told) -> bool:
             folder.mkdir(mode=0o700, exist_ok=True)
             if not folder_trusted(folder, os.getuid()):
                 continue
-            part = folder / f"{MARKER}.new"
+            part = folder / PART
             part.write_text(text)
             part.replace(folder / MARKER)
             return True

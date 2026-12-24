@@ -195,6 +195,21 @@ def test_a_failure_eleven_minutes_later_is_a_new_fault(rig):
     assert rig.restarts(10) == [60.0]
 
 
+def test_one_failed_start_after_a_good_one_tells_nobody(rig):
+    rig.fail()
+    rig.now += 150
+    start_pump_off.forget(rig.settings)  # what a good start calls
+    rig.now += 150
+    assert rig.restarts(10) == [60.0]
+
+
+def test_a_fault_that_comes_back_after_a_good_start_is_told_again(rig):
+    assert rig.restarts(10) == [60.0]
+    start_pump_off.forget(rig.settings)
+    rig.now += 60
+    assert rig.restarts(60) == [60.0]
+
+
 def test_a_marker_from_before_the_computer_restarted_does_not_count(rig):
     rig.restarts(10)
     rig.now = 50.0  # the clock counts from the start of the computer
@@ -251,6 +266,90 @@ def test_a_marker_that_makes_no_sense_counts_as_none(rig, content):
     rig.restarts(10)
     rig.marker().write_text(content)
     assert rig.restarts(60) == [60.0]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "5",
+        '{"telegram": 5}',
+        '{"telegram": {}}',
+        '{"telegram": {"recipients": "x", "attempts": Infinity, "next_at": 0,'
+        ' "outcome": "failed", "reached": []}}',
+        '{"telegram": {"recipients": "x", "attempts": 1, "next_at": 0,'
+        ' "outcome": "failed", "reached": 7}}',
+    ],
+)
+def test_a_marker_with_a_broken_channel_counts_as_none(rig, broken):
+    rig.restarts(10)
+    times = f'"first": {rig.now - 90}, "last": {rig.now - 10}'
+    rig.marker().write_text(f'{{{times}, "channels": {broken}}}')
+    assert rig.restarts(60) == [60.0]
+
+
+def test_two_data_folders_and_two_devices_have_markers_of_their_own(rig, tmp_path):
+    second = tmp_path / "second"
+    second.mkdir()
+    usual = rig.settings
+    others = [{"data_dir": second}, {"device": "SIMULATED-2"}]
+    assert rig.restarts(10) == [60.0]
+    for change in others:
+        rig.settings = usual.model_copy(update=change)
+        assert rig.restarts(10) == [60.0]
+    assert len(list(rig.memory.glob("growbridge-told-*"))) == 3
+    start_pump_off.forget(rig.settings)
+    assert len(list(rig.memory.glob("growbridge-told-*"))) == 2
+
+
+def test_a_good_start_removes_the_marker_wherever_it_lies(rig, tmp_path):
+    second = tmp_path / "second"
+    second.mkdir()
+    rig.restarts(10)
+    rig.roots = [second]
+    rig.restarts(10)
+    rig.roots = [rig.memory, second]
+    [folder] = second.iterdir()
+    (folder / "start.json.new").write_text("cut off")
+    start_pump_off.forget(rig.settings)
+    assert not list(rig.memory.iterdir()) and not list(second.iterdir())
+
+
+@pytest.mark.parametrize("how", ["link", "open to others", "a file", "locked", "another user"])
+def test_forgetting_leaves_a_folder_that_is_not_ours_or_cannot_be_read(
+    rig, tmp_path, monkeypatch, how
+):
+    rig.restarts(10)
+    folder, moved = rig.marker().parent, tmp_path / "moved"
+    marker = folder / "start.json"
+    text = marker.read_text()
+    if how == "link":
+        folder.rename(moved)
+        folder.symlink_to(moved)
+    elif how == "open to others":
+        folder.chmod(0o755)
+    elif how == "a file":
+        folder.rename(moved)
+        folder.write_text("x")
+        marker = moved / "start.json"
+    elif how == "locked":
+        folder.chmod(0o000)
+    else:
+        monkeypatch.setattr(start_notice.os, "getuid", lambda: 1)
+    start_pump_off.forget(rig.settings)
+    monkeypatch.undo()
+    if how == "locked":
+        folder.chmod(0o700)
+    assert marker.read_text() == text
+
+
+def test_the_notice_forgets_nothing_of_the_pump_offs(rig):
+    [folder] = start_pump_off._folders(rig.settings)
+    folder.mkdir(mode=0o700)
+    (folder / start_pump_off.MARK).write_text("x")
+    rig.restarts(10)
+    start_notice.forget(rig.settings)
+    assert list(rig.memory.iterdir()) == [folder]
+    assert (folder / start_pump_off.MARK).read_text() == "x"
 
 
 @pytest.mark.parametrize("how", ["link", "open to others"])

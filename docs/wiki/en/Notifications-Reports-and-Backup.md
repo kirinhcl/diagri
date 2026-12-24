@@ -97,7 +97,7 @@ The 7 days follow the host's clock. If that clock is moved ahead by 7 days or mo
 
 A service that cannot start because of its databases or their disk raises no alert and queues nothing. In DiAGRI mode (`auto_research` on) it sends one critical message itself on every configured channel ([`start_notice.py`](../../../src/growbridge/start_notice.py)): "DiAGRI cannot start (disk full). Protection, watering and the workbench are not running. ..."
 
-- **When.** Once the starts have failed for 60 seconds, not at every restart. When no start has failed for 10 minutes, the next failure counts as a new fault. No message says that the fault is over.
+- **When.** Once the starts have failed for 60 seconds, not at every restart. A good start ends the fault, and so do 10 minutes without a failed start: the next failure counts as a new fault, with 60 seconds and a message of its own. No message says that the fault is over.
 - **Tried again.** A channel that does not accept the message is tried again by later failed starts, at the same intervals as other notifications, for up to 7 days. Chats that accepted it are left out.
 - **What is noted.** A small file in `$XDG_RUNTIME_DIR`, `/dev/shm` or the temporary directory holds what was sent, without chat ids, addresses or text. Where it cannot be written, as on a Mac with a full disk, no message is sent and the log says so.
 - **No message** is sent for a wrong configuration or a mistake in the program, or while another service holds `daemon.lock`.
@@ -179,12 +179,12 @@ In every other case:
    Two more files are in no backup. `growbridge.sqlite3` holds the readings received since the backup, which are added to the archive after the start. `control_late.sqlite3` may hold the only record of a pump-off, of an unknown result or of the pump interlock. Each belongs together with the `-wal` and `-shm` files next to it, if they are there: a proper stop leaves none, a crash does.
 
    - **On the same machine**, move away only the files of the six databases and leave these two where they are. If `growbridge.sqlite3` is lost or damaged as well, move away together what is left of its three files. The readings from between the backup and the loss cannot be recovered then, unless you find the original file later (see above).
-   - **On a new machine**, copy from the old machine's data directory once the old service is stopped and can no longer write, and before step 4: that command is the first to open the control records, and it takes over what `control_late.sqlite3` holds. Copy every file together with its `-wal` and `-shm` files, if they are there.
+   - **On a new machine**, in every case first check at the tent that the pump is off. Then copy from the old machine's data directory once the old service is stopped and can no longer write, and before step 4: that command is the first to open the control records, and it takes over what `control_late.sqlite3` holds. Copy every file together with its `-wal` and `-shm` files, if they are there.
      - **The six databases:** if all six are sound, copy them instead of the backup files. They hold everything up to the stop, the backup only what there was when it was made. To find out, copy them to an empty folder and run `sqlite3 <file> "PRAGMA integrity_check"` on each copy (a tool outside the product); it must answer `ok`. If one is not sound, use the six backup files: never mix the two, since their records refer to each other.
      - **`control_late.sqlite3`:** copy it in either case.
      - **`growbridge.sqlite3`:** copy it only if it is sound. Leave a damaged one out, since it can keep the service from starting; a new file is made, and only the readings that were not archived yet are lost.
 
-     Step 4 is needed with the old machine's own databases too. If the old machine cannot be read, go to the pump and check that it is off.
+     Step 4 is needed with the old machine's own databases too.
 4. Raise the recovery number:
 
    ```sh

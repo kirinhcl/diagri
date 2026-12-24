@@ -481,6 +481,23 @@ def test_people_are_told_once_after_the_pump_is_off_and_the_link_closed(site, pr
         assert_switched_off_once(site)
 
 
+def test_a_good_start_ends_the_fault_for_the_notice_too(crashed):
+    def fails(runtime):
+        break_db(runtime.control.db, "readonly")
+
+    crashed.breaks = fails
+    crashed.serve_for_minutes(Denied)
+    crashed.breaks = lambda _runtime: None
+    crashed.serve()
+    assert crashed.served == 1 and not list(crashed.memory.iterdir())
+    crashed.breaks = fails
+    with pytest.raises(Denied):
+        crashed.serve()
+    assert len(crashed.told) == 1  # not at once
+    crashed.serve_for_minutes(Denied)
+    assert len(crashed.told) == 2
+
+
 def test_people_are_told_although_the_pump_off_fails(crashed, monkeypatch):
     async def fails(_settings):
         raise RuntimeError("simulated")

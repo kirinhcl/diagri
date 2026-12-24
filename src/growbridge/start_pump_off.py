@@ -117,7 +117,8 @@ def without_lock_file(settings: Settings, path: Path, error: OSError) -> None:
 
 
 def forget(settings: Settings) -> None:
-    """A start succeeded: a later fault needs its own pump-off. Raises no error."""
+    """A start succeeded: a later fault needs its own pump-off, and its own notice. The caller
+    holds ``daemon.lock``. Raises no error."""
     try:
         for folder in _folders(settings):
             if folder_trusted(folder, os.getuid()):
@@ -125,6 +126,12 @@ def forget(settings: Settings) -> None:
                 folder.rmdir()
     except Exception:
         log.exception("the mark of an earlier pump-off could not be removed")
+    try:
+        from . import start_notice
+
+        start_notice.forget(settings)
+    except Exception as failed:
+        log.error("the note of an earlier notice was not removed: %s", type(failed).__name__)
 
 
 def unusable(error: BaseException, data_dir: Path) -> str | None:
