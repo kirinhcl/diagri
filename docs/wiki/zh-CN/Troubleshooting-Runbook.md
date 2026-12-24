@@ -265,6 +265,8 @@ POST /wb/compute/attempts/ATTEMPT_ID/settle
 | `tick_step` | 每秒评估里的某一步报错，键就是那一步的名字。其他步骤照常执行。 | 看日志。这一步恢复正常后告警自动解除。 |
 | `samples_waiting`（键 `archive`） | 别的程序占着 `archive.sqlite3` 的写锁已满 60 秒，新样本还没进项目档案。样本仍在 `growbridge.sqlite3` 里，不会丢。警告级。样本归档和备份检查不等这把锁，所以不会拖住 tick 和水泵的关泵。 | 关掉服务器上打开着档案文件的其他程序。样本会在几个 tick 内补进档案，各归收到时所属的阶段，告警随后自动解除。满 600 秒后，`run_health` 也会点名 `archive_write`。 |
 | `database_locked`（键 `control`） | 别的程序占着 `control.sqlite3` 的写锁已满 60 秒，例如有改动没保存的数据库工具。严重级。关泵和保护照常发到设备，它们的记录先放在 `control_late.sqlite3`；其他设备操作都被拒绝（`ledger_locked`）。 | 关掉服务器上打开着这个文件的其他程序。下一个 tick 补进记录，告警自动解除。不要删除或修改 `control_late.sqlite3`：里面可能有某次关泵的唯一记录。 |
+| `ledger_unwritable`（键 `control`） | 控制记录写不进：磁盘满（`full`）、文件只读（`readonly`）、磁盘报错（`io`）或文件损坏（`damaged`）。严重级。关泵照常到达设备，保护只在还能留下记录时照常；其他设备操作都被拒绝。磁盘满时可能连这条告警也没有：请看日志，以及原因是 `ledger_unwritable` 的拒绝。 | 在服务器上腾出磁盘空间；真的写成功后告警自动关闭。空间够而告警还在，就停下服务，留好 `control.sqlite3` 和 `control_late.sqlite3` 的副本，修复文件或从备份恢复，再启动。不要删除 `control_late.sqlite3`：里面可能有某次关泵的唯一记录。 |
+| `spare_ledger`（键 `control`） | 启动时读不出 `control_late.sqlite3`。警告级。水泵被锁住，直到一次关泵得到确认。 | 停下服务，留好 `control_late` 开头的文件的副本，把它们移开，再启动。 |
 | `action_archive`（键 `waiting`） | 设备动作记录没能抄进 `archive.sqlite3`：文件被锁，或者磁盘满了、写不进去。记录在 `control.sqlite3` 里是安全的，设备命令不等这次抄写，也不会因为它失败。警告级。 | 自动关闭就不用管：档案一能写，tick 就补上。一直不关时，检查磁盘空间，并关掉打开着档案文件的其他程序。 |
 | `action_archive`（键 `refused`） | 档案拒收了个别动作记录，或者 `control.sqlite3` 里的这一行读不出来。研究数据里缺这几条；技术详情里列出最多 20 个请求和第一个错误。警告级。 | 把技术详情发给管理员。这个动作有新状态时，以及每次重启后，会再试一次；没有被拒收的记录后告警自动解除。 |
 | `pump_unexpected`（键 `pump`） | DiAGRI 没有灌溉时，水泵读回为开。正文写明关泵是否已确认。 | 严重。查水泵和面板：有人或者面板定时器把它打开了。正文若写“未确认”，联锁已设置，需要做现场检查。 |
