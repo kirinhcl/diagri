@@ -242,6 +242,16 @@ def serve_stopping() -> Denied:
     )
 
 
+def ledger_locked() -> Denied:
+    """Another program holds the control ledger, so the write cannot be recorded
+    (``late_ledger``): nothing was sent."""
+    return Denied(
+        "unsettled",
+        "another program holds the control records; nothing was sent to the device",
+        reason="ledger_locked",
+    )
+
+
 def pump_unconfirmed(device_id: str) -> Denied:
     return Denied(
         "interlock",

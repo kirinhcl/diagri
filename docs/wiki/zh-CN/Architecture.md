@@ -67,7 +67,7 @@ flowchart TD
 | 项目、研究协议、轮次、阶段、审批、阶段历史 | 工作流服务 | `WorkflowService`、`WorkflowStore` | `workflow.sqlite3` |
 | 研究任务 | 工作流服务的任务板 | `TaskBoard` | `workflow.sqlite3` |
 | 操作员及其会话 | 工作台 | `Operators` | `workflow.sqlite3` |
-| 写入主机、恢复编号、写入权、动作账本、安全配置、联锁标志 | 控制服务 | `ControlService`、`Ledger` | `control.sqlite3` |
+| 写入主机、恢复编号、写入权、动作账本、安全配置、联锁标志 | 控制服务 | `ControlService`、`LateLedger` | `control.sqlite3`；它被别的程序锁住时，这期间的记录先放在 `control_late.sqlite3`，这个文件平时是空的 |
 | 样本、动作记录、人工测量、证据卡、数据快照、产物 | 项目档案 | `Archive` | `archive.sqlite3` 和 `archive/` 目录 |
 | 告警、通知发件箱、日报 | 观察与通知 Agent | `AlertBook`、`Outbox`、`ReportStore` | `observer.sqlite3` |
 | 模型调用预算、派发登记、确认性分析的运行记录、留出数据登记 | 模型角色的运行部分 | `CallBudget`、`Dispatcher`、`ConfirmatoryRunner`、`HoldoutRegistry` | `agents.sqlite3` |

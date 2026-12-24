@@ -2,11 +2,12 @@
 
 ``build_runtime`` creates one SQLite file per owner under ``settings.data_dir`` and wires the
 services together through their public surfaces. ``Runtime.tick`` is the once-a-second loop:
-archive ingestion, executor, recovery follow-ups, observer, task deadlines, backups and the
-run-health check, in order. Notification delivery, compute recovery and the external heartbeat
-wait on services outside this host and the daily report on a long read, so the tick only starts
-them as background jobs (``runtime_background``). Every step runs on its own: a failing step
-raises an alert and the later steps still run. ``tick`` never calls a model.
+archive ingestion, what a locked control ledger left waiting, executor, recovery follow-ups,
+observer, task deadlines, backups and the run-health check, in order. Notification delivery,
+compute recovery and the external heartbeat wait on services outside this host and the daily report
+on a long read, so the tick only starts them as background jobs (``runtime_background``). Every
+step runs on its own: a failing step raises an alert and the later steps still run. ``tick`` never
+calls a model.
 """
 
 import asyncio
@@ -73,7 +74,7 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
-from growbridge.runtime_locks import LockedAlerts
+from growbridge.runtime_locks import LockedAlerts, LockedLedger, waits_for_ledger
 from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
@@ -236,6 +237,7 @@ class Runtime:
     last_health: RunHealth | None = None  # the latest run health check, for the heartbeat job
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
+    locked_ledger: LockedLedger = field(default_factory=LockedLedger)
     action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
@@ -246,9 +248,11 @@ class Runtime:
 
     async def start(self) -> None:
         """Bring the services up. Until that is done a write may wait a few seconds for a locked
-        database; afterwards the tick runs, and none waits for the alert database."""
+        database; afterwards the tick runs, and none waits for the alert database or the control
+        ledger (its spare one never does)."""
         await self._start()
         self.book.db.never_wait(self.clock.monotonic)
+        self.control.db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
         protect_history(self.bridge.store, lambda: self.archive.cursor(self._device), self.clock)
@@ -295,6 +299,8 @@ class Runtime:
         for db in self.databases:
             if db is self.book.db:
                 self.locked_alerts.close()
+            elif db is self.control.db:
+                self.control.ledger.close()  # nothing is sent any more
             db.close()
 
     def workbench(
@@ -372,6 +378,7 @@ class Runtime:
         (``runtime_background``)."""
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", lambda: self.ingest.step(self)),
+            ("ledger", lambda: self.locked_ledger.step(self)),
             ("executor", lambda: execute_step(self)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
@@ -468,9 +475,15 @@ class Runtime:
                 try:
                     await self.workflow.try_exit_recovery(stage_id)
                 except Exception as error:  # one stage must not keep the others waiting
+                    if waits_for_ledger(error):
+                        continue
                     log.exception("stage %s could not be checked for leaving recovery", stage_id)
                     failures.append(error)
-            await self.workflow.restore_care()
+            try:
+                await self.workflow.restore_care()
+            except Denied as error:
+                if not waits_for_ledger(error):
+                    raise
         finally:
             self._stage_alerts()
         if failures:

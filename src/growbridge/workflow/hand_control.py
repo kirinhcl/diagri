@@ -27,6 +27,7 @@ from growbridge.workflow import hand_denials as denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.locks import GreenhouseLocks
+from growbridge.workflow.service_rounds import withdraw
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
 from growbridge.workflow.store import WorkflowStore
 
@@ -355,8 +356,10 @@ class HandControl:
         try:
             self._store(session)
         except BaseException:
-            await self.control.handover(right, HANDOVER)
-            self._unhold()
+            try:  # logged when it fails: the caller gets the first error
+                await withdraw(self.control, (right,), HANDOVER)
+            finally:
+                self._unhold()
             raise
         return session
 
