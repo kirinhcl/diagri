@@ -2,14 +2,16 @@
 file, I/O errors): the interlock's pump-off, the watchdog and the protection rules go on."""
 
 import sqlite3
+from pathlib import Path
 
 import pytest
-from full_disk_support import FULL, HOW, Faulty, break_db
+from full_disk_support import FULL, HOW, IOERR, PAGE, Faulty, break_db
 from test_executor_interlock_resend import pump_offs
 from test_executor_locked_ledger import about_to_trip, light, second, switch_offs
 
-from growbridge.archive.models import Channel
+from growbridge.archive.models import ActionRecord, ActionState, Channel
 from growbridge.control.service import PUMP_OFF_TRIES
+from growbridge.ports import Denied
 
 MENDED = ("full", "readonly", "io")
 
@@ -20,6 +22,18 @@ def spare(rig):
 
 def outlet(rig) -> int:
     return rig.sim.config["outlet"]["O4"]["mOnOff"]
+
+
+def damage_actions(db) -> None:
+    """The first page of the table ``control_actions`` is nonsense, as a new look finds it."""
+    root = db.one("SELECT rootpage FROM sqlite_master WHERE name = 'control_actions'")[0]
+    assert db.one("PRAGMA page_size")[0] == PAGE
+    db.connection.close()  # the write-ahead log is in the file now, and nothing is cached
+    with Path(db.path).open("r+b") as file:
+        file.seek((root - 1) * PAGE)
+        file.write(b"\xa5" * PAGE)
+    db.connection = sqlite3.connect(db.path, isolation_level=None, check_same_thread=False)
+    db.connection.row_factory = sqlite3.Row
 
 
 async def interlocked_and_broken(rig, how):
@@ -113,6 +127,43 @@ async def test_a_protection_rule_acts_at_the_next_tick_with_a_record(rig):
     await rig.tick()
 
     assert await light(rig) == 0
+
+
+async def test_a_read_error_of_one_tick_only_delays_protection(rig):
+    await rig.start()
+    await about_to_trip(rig)
+    before = len(rig.written())
+    fault = Faulty(rig.control.db, IOERR, lambda sql, _params: sql.lstrip().startswith("SELECT"))
+    with pytest.raises(sqlite3.OperationalError):
+        await rig.tick()
+    assert ("light", 0) not in rig.written()[before:] and await light(rig) == 60
+
+    fault.stop()
+    await rig.pass_time(1)
+    await rig.tick()
+
+    assert ("light", 0) in rig.written()[before:] and await light(rig) == 0
+
+
+async def test_protection_acts_from_a_damaged_ledger_whose_rules_can_be_read(rig):
+    """Only the table of the actions is damaged; the rules, the write right and the index of the
+    request ids are not. The wiki tells people not to count on it."""
+    await rig.start()
+    await about_to_trip(rig)
+    damage_actions(rig.control.db)
+    before = len(rig.written())
+
+    with pytest.raises(Denied, match="cannot be written"):  # a later step of the tick
+        await rig.tick()
+
+    assert rig.control.ledger.damaged()
+    assert ("light", 0) in rig.written()[before:] and await light(rig) == 0
+    rows = spare(rig).query("SELECT record FROM control_actions")
+    records = [ActionRecord.model_validate_json(row["record"]) for row in rows]
+    assert [(r.planned_level, r.state) for r in records if r.channel is Channel.LIGHT] == [
+        (0, ActionState.CONFIRMED)
+    ]
+    assert rig.state() == "running"
 
 
 async def test_a_stage_writes_nothing_and_goes_on_once_there_is_space(rig):
