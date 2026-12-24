@@ -13,7 +13,7 @@
 | 记录 | 模型 | 由谁写入 | 标识 |
 | --- | --- | --- | --- |
 | 样本 | `SampleRecord` | 运行时的归档步骤 `SampleIngest.step`（[`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py)），每个 tick（每秒一次）执行一次 | `<device_id>:<rowid>` |
-| 动作 | `ActionRecord` | 控制服务，经 `RecordSink.append_action` 写入。状态每变一次就多一行 | `request_id` |
+| 动作 | `ActionRecord` | 控制服务，经 `RecordSink.append_action` 写入。状态每变一次就多一行 | `request_id` 和 `created_at` |
 | 人工测量 | `ManualMeasurement` | 操作员，通过 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `POST /wb/measurements` | `id` |
 | 干预 | 表里的一行，没有模型 | 工作流服务。`InterventionMirror` 把每条干预向档案复制一次 | `intv_...` |
 | 数据快照 | `Snapshot` | 研究 Agent 的 `freeze_dataset` 工具 | `snap_...`，每个实验另有版本号 |
@@ -85,12 +85,12 @@
 控制服务有自己的账本（`control.sqlite3`），每个请求一行，存着它现在的记录。每次状态变化都先写账本，再作为新的一行抄进档案，然后才向设备发命令。账本是真相；抄写由 [`control/action_archive.py`](../../../src/growbridge/control/action_archive.py) 完成。
 
 - **抄写从不拖住命令。** 档案被锁时它不等；无论什么原因抄写失败，都只是把这个请求记进待补清单。清单不空时，新记录直接进清单，不再尝试档案，所以保护写入和关泵到达设备的速度与平时一样。
-- **由 tick 补齐。** `actions` 步骤把清单里每个请求在账本里的记录，与档案里它的最后一行比较，不同就写入账本现在的记录。同一条记录不会写两次，旧状态也不会落在新状态后面。还没抄就被后续状态取代的中间状态，事后不补造。补写过的请求记在控制事件 `actions_archived_late` 里。
-- **每次启动核对整个账本**，在后台进行，每个 tick 约 0.1 秒，把崩溃或旧版本漏掉的补上。此前冻结的快照保持原样；需要完整的动作记录时，重新冻结一版。核对只读不写，所以档案写不进时也会继续。档案里的状态比账本更靠后时（从较旧的备份恢复之后），不动档案。随后的启动或新的恢复编号把恢复出来的账本里的动作记为作废或结果未知时也一样：档案保留它已记下的结局。结果未知的动作之后由人、由一次已确认的关泵或通过回读设备了结时，仍然说不出当时发生了什么。这种记录只加在档案里结果未知且还没了结、或还没走完的记录后面，从不加在结局已知（已确认、失败或作废）或已经了结的记录后面。恢复出来的账本可能再次用到档案里已有的请求 ID；这时 `created_at` 不同，算作另一个动作，它的记录照常加入。
+- **由 tick 补齐。** `actions` 步骤把清单里每个请求在账本里的记录，与档案里同一个动作（`request_id` 和 `created_at` 都相同）的最后一行比较，不同就写入账本现在的记录。同一条记录不会写两次，旧状态也不会落在新状态后面。还没抄就被后续状态取代的中间状态，事后不补造。补写过的请求记在控制事件 `actions_archived_late` 里。
+- **每次启动核对整个账本**，在后台进行，每个 tick 约 0.1 秒，把崩溃或旧版本漏掉的补上。此前冻结的快照保持原样；需要完整的动作记录时，重新冻结一版。核对只读不写，所以档案写不进时也会继续。档案里的状态比账本更靠后时（从较旧的备份恢复之后），不动档案。随后的启动或新的恢复编号把恢复出来的账本里的动作记为作废或结果未知时也一样：档案保留它已记下的结局。结果未知的动作之后由人、由一次已确认的关泵或通过回读设备了结时，仍然说不出当时发生了什么。这种记录只加在档案里结果未知且还没了结、或还没走完的记录后面，从不加在结局已知（已确认、失败或作废）或已经了结的记录后面。恢复出来的账本可能再次用到档案里已有的请求 ID；这时 `created_at` 不同，算作另一个动作，它的记录照常加入。每个动作只与自己的行比较，第二次恢复又带回前一个动作时也一样。
 - **被档案拒收的记录**不挡住其他记录。这个动作有新状态时，以及重启之后，会再试。
 - **告警。** 抄写失败时发出 `action_archive`，键为 `waiting`；有记录被拒收时，键为 `refused`。两者都会自动关闭。见[故障处理手册](Troubleshooting-Runbook.md)。
 
-补写的行会排在更晚的动作后面。比较不同请求的先后，要看时间字段（`created_at`、`sent_at`、`confirmed_at`），不要看行的顺序。同一个请求内，行的顺序是对的。
+补写的行会排在更晚的动作后面。比较不同请求的先后，要看时间字段（`created_at`、`sent_at`、`confirmed_at`），不要看行的顺序。同一个动作内，行的顺序是对的。`request_id` 相同而 `created_at` 不同的行，属于另一个动作。
 
 ## 读数冻结时段
 
@@ -105,7 +105,7 @@
 3. **样本分成两份。** 同时满足 `clock_synced`、质量为 `ok`、来源为 `planned` 的样本是可信样本，写入 `samples.jsonl`。其余样本写入 `samples_untrusted.jsonl`：留着备查，不参与任何计算。
 4. **写入其他文件。** `actions.jsonl`、`measurements.jsonl` 和 `interventions.jsonl` 保存时间窗内的相应记录。`frozen_periods.jsonl` 列出与时间窗有重叠的、传感器读数一直不变的时段（还没关闭的时段，`last_at`、`closed_at` 和 `close_reason` 为空）。研究 Agent 用 `freeze_dataset` 冻结时，还会写入 `manual_tasks.jsonl`（运行单在时间窗内计划的人工任务）和 `task_records.jsonl`（操作员对这些任务的记录：已完成或已跳过，只追加，以最新的为准）。每行是一个键已排序的 JSON 对象。
 5. **覆盖率按时长算，不按条数算。** 相邻两条可信样本的间隔不超过允许的缺口时，中间这段时间算作已覆盖。间隔更长时，前一条样本只记一个采样间隔，其余部分列为缺口。覆盖率不低于 0.9（`DEFAULT_MIN_COVERAGE`）的快照才标为 `complete`。
-6. **写清单。** `manifest.json` 包含 ID、实验、版本、时间窗、`measurement_grace_seconds`、覆盖率、`complete`、缺口、`min_coverage`、`measurements_excluded`、`manual_tasks_judged_at`（快照含人工任务时）、`actions_not_archived`（有才出现：冻结数据时，本实验中最新动作记录还没进档案的请求）、`actions_not_fully_compared`（只会是 `true`：档案读不出来，缺少的可能比名单上的多），以及 `files`：每个文件由 `file_digest` 算出的 SHA-256。档案里保存一条 `Snapshot` 记录，带同样的文件列表，另有 `manifest_sha256`，也就是清单文件本身的摘要。
+6. **写清单。** `manifest.json` 包含 ID、实验、版本、时间窗、`measurement_grace_seconds`、覆盖率、`complete`、缺口、`min_coverage`、`measurements_excluded`、`manual_tasks_judged_at`（快照含人工任务时）、`actions_not_archived`（有才出现：冻结数据时，本实验中最新动作记录还没进档案的请求）、`actions_not_archived_keys`（与上一项一起出现：同样这些动作，各写明 `request_id` 和 `created_at`；控制账本里的记录读不出来时后者为 `null`；较早的快照没有这一项）、`actions_not_fully_compared`（只会是 `true`：档案读不出来，缺少的可能比名单上的多），以及 `files`：每个文件由 `file_digest` 算出的 SHA-256。档案里保存一条 `Snapshot` 记录，带同样的文件列表，另有 `manifest_sha256`，也就是清单文件本身的摘要。
 
 写一个长阶段的数据要很多秒，所以 `freeze_dataset` 分三步做，执行循环照常运行：
 
@@ -160,7 +160,7 @@ flowchart LR
 3. **测量。** 效应是用这些快照的 `measurements.jsonl` 算出来的，不是用在线数据库（[`agents/handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)）。每行有测量 ID、操作员、植株、位置、方法和时间。
 4. **样本。** `samples.jsonl` 的每行有 ID `<device_id>:<rowid>`、接收时间、时钟标记，以及 `data`，即解码后的设备读数。
 5. **设备读数。** `rowid` 就是旧 `samples` 表里的行号。旧行被清理之后（`retention_days`，默认 30 天），档案里的副本就是唯一的一份。
-6. **动作。** `actions.jsonl` 的每行有 `request_id`、写入权编号、触发依据、操作员、计划值和确认值，可以拿来对照运行单，看帐篷实际被设成了什么。
+6. **动作。** `actions.jsonl` 的每行有 `request_id`、`created_at`、写入权编号、触发依据、操作员、计划值和确认值，可以拿来对照运行单，看帐篷实际被设成了什么。
 
 ## 备份
 

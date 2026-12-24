@@ -86,11 +86,13 @@ def frozen_lines(
 
 
 def protection_lines(actions: Sequence[ActionRecord], zone: str) -> tuple[str, ...]:
-    """The protection writes, each by the last state archived for its request; only a confirmed
-    one reads as if the level was set. Writes of one rule on one channel that follow each other
-    with the same level and ending share a line with their count and the local time of the first
-    and the last. ``actions`` is in archive order, which decides the order, never the clock."""
-    latest = {a.request_id: a for a in actions if a.trigger.startswith("protect:")}
+    """The protection writes, each by the last state archived for it; only a confirmed one reads
+    as if the level was set. Writes of one rule on one channel that follow each other with the
+    same level and ending share a line with their count and the local time of the first and the
+    last. ``actions`` is in archive order, which decides the order, never the clock. A request id
+    can be used again after a restore, so ``created_at`` is part of what names a write."""
+    protective = (a for a in actions if a.trigger.startswith("protect:"))
+    latest = {(a.request_id, a.created_at): a for a in protective}
     groups: list[tuple[str, list[ActionRecord]]] = []
     current: dict[tuple[str, Channel], tuple[str, list[ActionRecord]]] = {}
     for action in latest.values():
