@@ -75,6 +75,28 @@ def test_a_later_process_goes_on_behind_what_it_found(files):
     assert numbers(events_in(files.path, PUMP_OFF)) == [1, 2, 3, 4]
 
 
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [
+        ("DELETE FROM control_events WHERE id = 2", [1, 3]),
+        ("UPDATE control_events SET id = id + 100", [1, 2, 3]),
+    ],
+)
+def test_new_events_come_after_the_highest_row_found(files, change, left):
+    """The rows of a spare file may have a gap, or start high after earlier batches."""
+    ledger = files.open()
+    files.hold()
+    for n in (1, 2, 3):
+        ledger.event(PUMP_OFF, {"n": n}, float(n))
+    ledger.spare.db.execute(change)
+    again = files.open()
+
+    again.event(PUMP_OFF, {"n": 4}, 4.0)
+    again.event(PUMP_OFF, {"n": 5}, 5.0)
+
+    assert numbers(events_in(files.spare, PUMP_OFF)) == [*left, 4, 5]
+
+
 def test_a_new_batch_starts_in_an_emptied_spare_ledger(files):
     ledger, holder = crossed(files)
     holder.free()
