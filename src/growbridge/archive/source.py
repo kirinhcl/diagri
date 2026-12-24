@@ -11,18 +11,6 @@ from growbridge.store import Store
 PRUNE_ROWS = 5000  # looked up before one deletion of old rows, which comes once an hour
 
 
-class SourceRewound(RuntimeError):
-    """The legacy table's newest rowid is below the archive cursor: rowids were reused."""
-
-    def __init__(self, top_rowid: int, cursor: int):
-        super().__init__(
-            f"legacy samples end at rowid {top_rowid} but the archive cursor is {cursor}; "
-            "rows were deleted and rowids reused, so new rows cannot be told apart"
-        )
-        self.top_rowid = top_rowid
-        self.cursor = cursor
-
-
 class LegacySampleSource:
     """``SampleSource`` over ``Store.samples``; the cursor is the row's ``rowid``.
 
@@ -69,15 +57,8 @@ class LegacySampleSource:
         sql = "SELECT rowid, at FROM samples WHERE rowid > ? ORDER BY rowid LIMIT ?"
         return self.store.db.execute(sql, (cursor, limit)).fetchall()
 
-    def check(self, cursor: int) -> None:
-        """Raise ``SourceRewound`` when the table ends below the cursor."""
-        self.observe()
-        top = self.top()
-        if top < cursor:
-            raise SourceRewound(top, cursor)
-
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]:
-        self.check(cursor)
+        self.observe()
         rows = self.store.db.execute(
             # the time too: an owner left behind for a row number that is used again is not its own
             "SELECT s.rowid, s.at, s.data, o.device_id, o.experiment_id, o.stage_id"
@@ -107,9 +88,11 @@ class FileProgress:
     copy, and the program before this one may have run on it meanwhile. That program keeps a line
     for each device, goes on from it in any file, and leaves the rows before it out. So the line
     counts only while its own row and the first row left are archived, each with the time it was
-    received. If it does not count, the rows are taken from the first one again and ``ids`` passes
-    over those the archive has. The first batch sets the line, so that happens once. The devices'
-    lines never go back and are kept up for a program that reads one device's line only.
+    received. If it does not count, the rows are taken from the first one again, at once and
+    however short the file is, and ``ids`` passes over those the archive has. The first batch sets
+    the line, so that happens once. The devices' lines never go back, so after a loss they may
+    stand above the file's last row; they are kept up for a program that reads one device's line
+    only.
 
     No row is deleted on the strength of a line: ``deletable`` looks each one up. Rows left out
     behind an archived one are not noticed at first. They stay until the rows before them are
