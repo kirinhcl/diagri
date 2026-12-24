@@ -247,21 +247,26 @@ class TaskBoard:
             return dated
 
     def expire(self, now: float) -> tuple[ResearchTask, ...]:
-        """Move active tasks past their deadline to needs-attention, once per deadline."""
-        marks = ",".join("?" for _ in _EXPIRABLE)
+        """Move active tasks past their deadline to needs-attention, once per deadline. The tick
+        asks every second, so it takes the write lock only when a task is due."""
+        if not self._due(now):
+            return ()
         expired: list[ResearchTask] = []
         with self.db.transaction():
-            rows = self.db.query(
-                "SELECT * FROM task_board WHERE deadline IS NOT NULL AND deadline < ? "
-                f"AND state IN ({marks}) ORDER BY seq",
-                [now, *(state.value for state in _EXPIRABLE)],
-            )
-            for row in rows:
+            for row in self._due(now):  # again, in one step with the change
                 event_id = f"expire:{row['id']}:{row['deadline']}"
                 task, applied = self._advance(row["id"], S.NEEDS_ATTENTION, event_id, "deadline")
                 if applied:
                     expired.append(task)
         return tuple(expired)
+
+    def _due(self, now: float) -> Sequence[sqlite3.Row]:
+        marks = ",".join("?" for _ in _EXPIRABLE)
+        return self.db.query(
+            "SELECT * FROM task_board WHERE deadline IS NOT NULL AND deadline < ? "
+            f"AND state IN ({marks}) ORDER BY seq",
+            [now, *(state.value for state in _EXPIRABLE)],
+        )
 
     def end(self, task_id: str, event_id: str, reason: str) -> ResearchTask:
         """A person ends a task that needs attention, saying why. Replaying ``event_id`` returns

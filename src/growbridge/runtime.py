@@ -33,7 +33,7 @@ from growbridge.agents.dispatch import Dispatcher, make_claims_table
 from growbridge.agents.llm import ModelClient
 from growbridge.agents.tools import Tool
 from growbridge.archive.clock import Clock, SystemClock
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, is_free
 from growbridge.archive.models import Channel, RuleAction, SamplingPlan
 from growbridge.archive.source import LegacySampleSource, protect_history
 from growbridge.archive.storage import StorageGuard
@@ -76,6 +76,8 @@ from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
 from growbridge.runtime_locks import (
+    AGENTS,
+    WORKFLOW,
     LockedAlerts,
     LockedLedger,
     LockedRecords,
@@ -245,7 +247,8 @@ class Runtime:
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
     locked_ledger: LockedLedger = field(default_factory=LockedLedger)
-    locked_agents: LockedRecords = field(default_factory=LockedRecords)
+    locked_agents: LockedRecords = field(default_factory=lambda: LockedRecords(AGENTS))
+    locked_workflow: LockedRecords = field(default_factory=lambda: LockedRecords(WORKFLOW))
     settle_rights: SettleRights = field(default_factory=SettleRights)
     action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
@@ -258,9 +261,9 @@ class Runtime:
     async def start(self) -> None:
         """Bring the services up. Until that is done a write may wait a few seconds for a locked
         database; afterwards the tick runs, and none waits for the alert database, the control
-        ledger (its spare one never does) or the AI roles' records."""
+        ledger (its spare one never does), the workflow records or the AI roles' records."""
         await self._start()
-        for db in (self.book.db, self.control.db, self.agents_db):
+        for db in (self.book.db, self.control.db, self.workflow.db, self.agents_db):
             db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
@@ -310,6 +313,8 @@ class Runtime:
                 self.locked_alerts.close()
             elif db is self.control.db:
                 self.control.ledger.close()  # nothing is sent any more
+            elif db is self.workflow.db:
+                self.workflow.close_late()  # before the archive closes: it gets the copies
             db.close()
 
     def workbench(
@@ -392,7 +397,7 @@ class Runtime:
             ("rights", lambda: self.settle_rights.step(self.workflow)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
-            ("device_tests", device_test_step(self.access_parts)),
+            ("device_tests", self._device_tests),
             ("observer", self.observer.tick),
             ("outbox", self._deliver),
             ("tasks", self._expire),
@@ -481,6 +486,12 @@ class Runtime:
         # review at the restart has never started, so it is never the active stage
         failures: list[Exception] = []
         try:
+            try:
+                await self.workflow.catch_up()  # what waited for a locked workflow database
+            except Exception as error:
+                if not waits_for_ledger(error):
+                    log.exception("what waited for the workflow database could not be stored")
+                    failures.append(error)
             for stage_id in self.workflow.recovering_stages():
                 try:
                     await self.workflow.try_exit_recovery(stage_id)
@@ -498,6 +509,12 @@ class Runtime:
             self._stage_alerts()
         if failures:
             raise failures[0]  # the tick reports it as a failing step
+
+    async def _device_tests(self) -> None:
+        """Not while the workflow database is locked: each try would grant a right and could
+        neither name it nor record what it wrote."""
+        if self.access_parts is not None and is_free(self.workflow.db):
+            await device_test_step(self.access_parts)()
 
     def _stage_alerts(self) -> None:
         stage_alerts(self)
@@ -523,7 +540,8 @@ class Runtime:
             None  # a check that raises leaves nothing to beat with: silence is noticed
         )
         self._safely(self.locked_alerts.step)  # first: the check asks since when alerts wait
-        self._safely(lambda: self.locked_agents.step(self))
+        for records in (self.locked_agents, self.locked_workflow):
+            self._safely(lambda records=records: records.step(self))
         self.health.limits["capture"] = self._capture_limit()
         health = self.last_health = self.health.check()
         if health.ok:

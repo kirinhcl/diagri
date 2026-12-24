@@ -349,6 +349,9 @@ _register(
     action=False,
 )
 _register("unavailable", ("unavailable", ()), action=False)
+# another program holds a database that a person's request (workbench/api.py) or a report
+# (agents/handlers_report.py) has to be written to
+_register("unavailable", ("database_locked", ()))
 _register("snapshot_incomplete", ("snapshot_fails_verification", ("snapshot_id",)), action=False)
 _register(
     "param",
