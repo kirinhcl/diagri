@@ -16,7 +16,7 @@ time automatic resume is considered (``pump_off_cleared``), and resumes once it 
 and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant`` and ``_runtime`` helpers.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -35,9 +35,18 @@ from growbridge.workflow.auto_resume import (
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_operator
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
-from growbridge.workflow.store import Grant, Plan, StageRow, WorkflowStore, care_if_missing
+from growbridge.workflow.store import (
+    Grant,
+    Plan,
+    StageRow,
+    WorkflowStore,
+    care_if_missing,
+    pause_plan,
+    recovery_plan,
+)
 
 S = StageState
+RIGHT_LOST = "right_lost"  # the history event of a stage whose write right is no longer valid
 
 
 class StageRecovery:
@@ -70,8 +79,8 @@ class StageRecovery:
         await self.restore_care()
 
     async def restore_care(self) -> None:
-        """Re-issue the care right of the last finished stage once old writes are confirmed gone;
-        with no current stage, the idle right instead."""
+        """Re-issue the care right of the current stage when it lost it, once old writes are
+        confirmed gone; with no current stage, the idle right instead."""
         self._restore_stage_care()
         if self.idle_care is not None:
             self.idle_care.restore()
@@ -80,9 +89,7 @@ class StageRecovery:
         stage = self.store.active()
         if stage is None or stage.care_right is not None or stage.care_released:
             return  # a released greenhouse keeps no care
-        finished = stage.state in STAGE_TERMINAL
-        recovering = stage.state is S.RECOVERY_CHECK and stage.prior_state is not S.MANUAL
-        if not (finished or recovering) or stage.recovery_number != self.control.recovery_number():
+        if not self._care_due(stage) or stage.recovery_number != self.control.recovery_number():
             return
         if not self.control.transport_stopped() or self.control.interlocked():
             return
@@ -90,6 +97,32 @@ class StageRecovery:
         self._grant(stage, self._sheet(stage), Grant(RightKind.CARE, "care_right"), numbers)
         if numbers:
             self.store.update_stage(stage, **numbers)
+
+    def _care_due(self, stage: StageRow) -> bool:
+        """Whether the stage's state goes with care. A running or paused one lacks it only after
+        a refused operation; while one waits for a hand-over, saving care here would refuse it."""
+        if stage.state in (S.RUNNING, S.PAUSED):
+            return self.control.rights_at_rest() is not None
+        recovering = stage.state is S.RECOVERY_CHECK and stage.prior_state is not S.MANUAL
+        return recovering or stage.state in STAGE_TERMINAL
+
+    async def give_up_lost_rights(self, stage: StageRow, lost: Collection[int]) -> None:
+        """The stage names rights in ``lost``, which are no longer valid (``settle_rights.py``).
+        A running one pauses until a person decides; a manual one goes through the recovery
+        check, whose exit gives its operator a new right; a lost care right is forgotten, and
+        ``restore_care`` issues it again. Nothing is handed over or granted here, so nothing is
+        awaited and it also works while the control ledger is locked."""
+        if stage.state is S.RUNNING and stage.right_number in lost:
+            plan = pause_plan(stage, RIGHT_LOST, self.clock.now())
+            if stage.care_right in lost:
+                plan = replace(plan, updates={**plan.updates, "care_right": None})
+        elif stage.state is S.MANUAL and stage.manual_right in lost:
+            plan = recovery_plan(stage, RIGHT_LOST)
+        else:
+            if stage.care_right in lost:
+                self.store.drop_care(stage.stage_id, stage.care_right)
+            return
+        await self._apply(stage, replace(plan, handover=()))
 
     def recovering_stages(self) -> tuple[str, ...]:
         """Ids of every stage in recovery check, started or not."""

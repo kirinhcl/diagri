@@ -404,6 +404,13 @@ class WorkflowStore:
         )
         return tuple(self._stage_row(row) for row in rows)
 
+    def stages_naming_rights(self) -> tuple[StageRow, ...]:
+        rows = self.db.query(
+            "SELECT * FROM wf_stages WHERE COALESCE(right_number, care_right, manual_right)"
+            " IS NOT NULL ORDER BY rowid"
+        )
+        return tuple(self._stage_row(row) for row in rows)
+
     def other_care_holders(self, device_id: str, stage_id: str) -> tuple[StageRow, ...]:
         rows = self.db.query(
             "SELECT * FROM wf_stages WHERE device_id = ? AND stage_id != ?"

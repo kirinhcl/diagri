@@ -137,16 +137,19 @@ async def test_unconfigured_channel_is_left_pending(outbox):
     assert outbox.oldest_undelivered() is not None
 
 
-async def test_attempts_stop_at_the_configured_limit(db, clock):
+@pytest.mark.parametrize(("outcome", "sends"), [("failed", 5), ("unknown", 2)])
+async def test_only_unknown_outcomes_slow_down_at_the_configured_attempts(
+    db, clock, outcome, sends
+):
     limited = Outbox(db, clock, base_seconds=BASE, cap_seconds=CAP, max_attempts=2)
-    channel = FakeChannel("failed")
+    channel = FakeChannel(outcome)
     limited.queue_notification("e1", "telegram", "hot")
 
     for _ in range(5):
         await limited.deliver({"telegram": channel})
         clock.advance(CAP)
 
-    assert len(channel.sent) == 2
+    assert len(channel.sent) == sends
     assert limited.oldest_undelivered() is not None  # still reported as undelivered
 
 

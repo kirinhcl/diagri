@@ -52,6 +52,17 @@ def unsettled(greenhouse_id: str, test_id: str) -> Denied:
     )
 
 
+def not_put_back(greenhouse_id: str, channel: str, test_id: str) -> Denied:
+    """The test value was written; the locked control ledger refused the write back."""
+    return Denied(
+        "unsettled",
+        f"device test {test_id} set {channel} on greenhouse {greenhouse_id} and could not put it"
+        " back yet: another program holds the control records",
+        reason="device_test_not_put_back",
+        params={"greenhouse_id": greenhouse_id, "channel": channel, "test_id": test_id},
+    )
+
+
 def protected(greenhouse_id: str, channel: str) -> Denied:
     return Denied(
         "state",

@@ -35,7 +35,7 @@
 | --- | --- |
 | [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线；找数据缺口时只读取样本的时间。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
 | [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。 |
-| [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。 |
+| [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。`late_ledger.py` 在别的程序锁住账本期间，把关泵和保护的记录放进备用账本。 |
 | [`executor/`](../../../src/growbridge/executor) | `ExecutorEngine`：按已批准的运行单逐拍执行的确定性程序。规则求值在 `rules.py`，时钟是否可信和连接中断的处理在 `outage.py`。 |
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
 | [`planning/`](../../../src/growbridge/planning) | 各项检查，大多是纯函数：`design.py` 做实验设计检查，`validate.py` 做运行单校验。设计规则手册（`rulebook.toml`，由 `rulebook.lock.json` 固定）由 `rulebook.py` 加载，`rule_links.py` 给检查发现标上背后的规则。并非全都是纯函数：`evidence_validity.py` 还有几个包装函数，从项目档案里读出被引用的证据卡片。 |
@@ -68,7 +68,7 @@
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案，设备和阶段照抄收到时存下的；数据库被锁时下个 tick 再试。 |
-| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。 |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。 |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。`ActionCopies`：tick 的 `actions` 步骤，补写档案缺少的动作记录，并发出告警 `action_archive`。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |

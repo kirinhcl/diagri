@@ -4,6 +4,8 @@ import pytest
 from vocab_support import WITH_OLD
 from workbench_support import Bench
 
+from growbridge.guide.draft_tool import DraftBlock, ScaleSizing
+from growbridge.guide.sheet import DraftHead, draft_events
 from growbridge.guide.steps import MAX_BLOCKS, MAX_ROUNDS
 from growbridge.planning.design import estimate_sample_size
 from growbridge.sim.fixtures import make_protocol
@@ -365,7 +367,54 @@ def test_sample_size_matches_the_design_helper(operator, design):
     r = operator.get("/wb/guide/sample-size", params=params).json()
 
     n = estimate_sample_size(0.15, 0.1, design=design)
-    assert r == {"n": n, "design": design, "over_limit": False}
+    assert r == {"n": n, "design": design, "over_limit": False, "limit": MAX_BLOCKS}
+    assert operator.get("/wb/guide/sample-size", params={**params, "layout": "series"}).json() == r
+
+
+@pytest.mark.parametrize(("layout", "limit"), [("series", MAX_BLOCKS), ("tents", MAX_ROUNDS)])
+@pytest.mark.parametrize(("design", "count"), [("paired_block", 11), ("two_group", 18)])
+def test_both_layouts_count_the_same(operator, design, count, layout, limit):
+    params = {"effect": 1, "sd": 1, "design": design, "layout": layout}
+
+    r = operator.get("/wb/guide/sample-size", params=params).json()
+
+    assert r == {"n": count, "design": design, "over_limit": False, "limit": limit}
+
+
+@pytest.mark.parametrize(
+    ("layout", "sd", "over", "limit"),
+    [
+        ("series", 4.9, True, MAX_BLOCKS),
+        ("tents", 4.9, False, MAX_ROUNDS),
+        ("tents", 5.1, True, MAX_ROUNDS),
+    ],
+)
+def test_each_layout_has_its_own_limit(operator, layout, sd, over, limit):
+    params = {"effect": 1, "sd": sd, "design": "paired_block", "layout": layout}
+
+    r = operator.get("/wb/guide/sample-size", params=params).json()
+
+    assert (r["over_limit"], r["limit"]) == (over, limit)
+
+
+def test_a_stored_draft_keeps_its_count(bench, operator, sid):
+    # Two groups counted 16 for these numbers when this draft was made; now they count 18.
+    sizing = {"sd": 1.0, "sd_basis": "b", "effect": 1.0, "design": "two_group"}
+    sizing = ScaleSizing(**sizing, count=16, pilot=False)
+    scale = DraftBlock(answer={**ANSWERS["scale"], "blocks": 16}, sizing=sizing)
+    head = DraftHead(draft_id="d-1", based_on=0, question="Q")
+    bench.guide.append_many(sid, draft_events(head, {"ok": True}, {"scale": scale}), "operator")
+
+    view = operator.get(f"{GUIDE}/{sid}").json()
+
+    shown = next(b for b in view["sheet"]["blocks"] if b["step"] == "scale")
+    assert shown["answer"]["blocks"] == shown["sizing"]["count"] == 16
+
+
+def test_a_sample_size_for_an_unknown_layout_is_refused(operator):
+    params = {"effect": 1, "sd": 1, "design": "paired_block", "layout": "field"}
+
+    assert operator.get("/wb/guide/sample-size", params=params).status_code == 422
 
 
 def test_a_sample_size_needs_positive_numbers(operator):

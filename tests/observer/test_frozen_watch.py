@@ -1,5 +1,5 @@
 import pytest
-from conftest import DAY_START
+from observer_support import DAY_START
 
 from growbridge.archive.models import (
     Channel,

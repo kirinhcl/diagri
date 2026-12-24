@@ -12,7 +12,7 @@ The AC5 sets light, exhaust and fan for the whole tent. Every plant in the tent 
 
 DiAGRI builds this into the arithmetic. Before any comparison, `unit_table` in [`research/stats.py`](../../../src/growbridge/research/stats.py) averages all plants and all measurement days of one tent in one round into a single value. Six plants measured on five days give the same unit value, and the same number of replicates, as one plant measured once ([test](../../../tests/research/test_research_stats.py)).
 
-What this means for replication: an independent replicate is another tent, or another round in the same tent. With one tent, replication costs time.
+What this means for replication: an independent replicate of a treatment is a round in which it ran, whatever the number of tents. Tents of the same round share its batch, season and handling, so a second tent of a treatment makes that round's value more precise but is not a second replicate. One round with four tents for two treatments has one replicate of each. Replication therefore always costs time, with one tent or with several.
 
 ## A single-tent series with blocks
 
@@ -45,29 +45,64 @@ For several tents, `randomize_tents` shuffles the treatments over the tents in e
 | --- | --- | --- |
 | `unknown_treatment` | An allocation names a treatment the protocol does not define. | |
 | `missing_control` | The control is not one of the treatments, or is never allocated. | |
-| `no_replication` | A treatment has fewer than two units. A unit is one tent in one round. | One round of each treatment. |
+| `no_replication` | A treatment runs in fewer than two rounds. Several tents in one round count as one. | One round of each treatment, or one round with four tents for two treatments. |
 | `unbalanced_block` | Inside a block the treatments do not appear equally often. | A block with two `high` rounds and no `control`. |
 | `confounded_with_time` | In a one-tent series, each treatment occupies one unbroken stretch of rounds. | `control`, `control`, `high`, `high`. |
 | `seed_mismatch` | The allocation does not follow from the recorded seed. Advisory. | |
 
-The example protocol passes with no findings. The planner runs this check with its `check_experimental_design` tool.
+The example protocol passes with no findings. The planner runs this check with its `check_experimental_design` tool. The check judges a protocol before it is used: it never stops an experiment whose protocol is already saved. Such an experiment runs on and can be reported, and its report gets the label its replicates allow ([Honest downgrade](#honest-downgrade)).
 
 ## How many blocks: the sample-size estimate
 
-`estimate_sample_size` uses the normal approximation. You give it the effect you want to detect and a standard deviation `sd`. The significance level `alpha` is 0.05 and the power is 0.8 unless you change them.
+`estimate_sample_size` returns a number of blocks. You give it the effect you want to detect and a standard deviation `sd`. The significance level `alpha` is 0.05 and the power is 0.8 unless you change them.
+
+The report compares the treatments inside each block, for both methods, so the count needs the standard deviation of that difference, `sd_diff`:
+
+- For `paired_block`, `sd` is already the standard deviation of the differences within blocks: `sd_diff = sd`.
+- For `two_group`, `sd` is that of single values under the same treatment, from round to round: `sd_diff = √2 × sd`, the value for two independent values. When the rounds of one block vary together the true value is smaller, so this is the cautious choice.
+
+The starting point is the normal approximation with a small-sample correction, rounded up:
 
 ```text
-n = ((z(1 - alpha/2) + z(power)) × sd / effect)²
+f = ((z(1 - alpha/2) + z(power)) × sd_diff / effect)² + z(1 - alpha/2)² / 2
 ```
 
-- For `paired_block`, `sd` is the standard deviation of the differences within blocks. The code adds `z(1 - alpha/2)² / 2` as a small-sample correction and rounds up. The result is a number of blocks.
-- For `two_group`, the result is `2n` rounded up: the number of units in each group.
+`f` is never below `n₀`, the smallest number of blocks at which the test described below can reach `alpha` at all: 6 blocks for 0.05, 8 blocks for 0.01 (and never below 2, `MIN_SAMPLE_SIZE`). Close to `n₀` the approximation promises too much, because the test is stricter there: 6 blocks conclude only when all 6 differences have the same sign. So three rules follow, where Φ is the standard normal distribution function:
 
-Two floors apply. The result is never below 2 (`MIN_SAMPLE_SIZE`). For `paired_block` it is also never below the smallest number of blocks at which the test described below can reach `alpha` at all: 6 blocks for 0.05, 8 blocks for 0.01.
+1. If `Φ(effect / sd_diff)^n₀`, the probability that all `n₀` differences point the right way, reaches the power, the result is `f`.
+2. Otherwise, if `f` is at most `2 × n₀`, the result is `f + 1`.
+3. Otherwise the approximation is good enough, and the result is `f`.
 
-Examples computed by the function: an effect of 0.5 with `sd` 1.0 needs 34 blocks. An effect of 100 with `sd` 0.1 still needs 6 blocks, because of the floor.
+In simulations at `alpha` 0.05 the power is then at most 0.01 below the one asked for. At some stricter levels, such as 0.01, it can be up to 0.03 below when the result is `n₀ + 1`.
 
-The `sd` must describe how much rounds differ from each other. Variation between plants inside one tent is not that number; section 6.3 of the architecture document says a one-tent pilot cannot supply it.
+The power holds only when the `sd` you enter is right, the differences are roughly normal, the blocks are independent, and every planned block is completed. If the `sd` is too small, the true power is lower.
+
+| `paired_block`, `sd` 1.0, effect | Blocks | `two_group`, `sd` 1.0, effect | Blocks |
+| --- | --- | --- | --- |
+| 1.9 | 6 | 2 | 7 |
+| 1.7 | 7 | 1.5 | 10 |
+| 1 | 11 | 1 | 18 |
+| 0.5 | 34 | 0.5 | 65 |
+
+An effect of 100 with `sd` 0.1 still needs 6 blocks, with either method: fewer can never conclude.
+
+For a series, the `sd` must describe how much rounds differ from each other. Variation between plants inside one tent is not that number; section 6.3 of the architecture document says a one-tent pilot cannot supply it.
+
+### Tents side by side: counting rounds
+
+When the treatments run side by side in tents, every round is one block, and the same function counts the rounds: the same numbers give the same count as in a series. In the guided setup the layout decides only the limit, 100 blocks in a series and 200 rounds side by side, in the draft and in the scale editor. The `sd` is always for **one tent per treatment**, from round to round:
+
+| Method | `sd` is the standard deviation of | `sd_diff` |
+| --- | --- | --- |
+| `paired_block` | the difference between one tent of each of two treatments in the same round | `sd` |
+| `two_group` | the value of one tent under the same treatment | `√2 × sd` |
+
+- **The result is not divided by the number of tents per treatment.** Tents of one treatment in the same round share that round's batch, season and handling, and the report averages them into one value. The evidence is the number of rounds. More tents per treatment add power, but they never replace a round. Dividing would be right only if the treatment effect were exactly the same in every round, which no data can promise beforehand.
+- **`two_group` is counted as pairs**, because the report compares the treatments within each round. The difference of two independent values has a standard deviation of `√2 × sd`; when tents in the same round vary together the true value is smaller, so this is the cautious choice. The floor of 6 rounds (for `alpha` 0.05) applies here too: with 4 rounds the smallest possible p-value is 0.125.
+- **6 rounds are given only when they are likely enough to conclude**, that is, when the probability that all 6 rounds point the same way reaches the power. For the usual 0.8 the effect must be at least about 1.8 times the standard deviation of the difference. For a smaller effect the count is at least 7 rounds. The power assumes that the `sd` you enter is right.
+- **More than two treatments** do not change the count. Each treatment is compared with the control on its own, and there is no correction for multiple comparisons, in the count or in the report.
+
+Examples: an effect of 0.5 with `sd` 1.0 needs 34 rounds for `paired_block` and 65 for `two_group`, with any number of tents per treatment. An effect of 2 with `sd` 1.0 needs 7 rounds for `two_group`.
 
 ## The estimate and the test, worked by hand
 
@@ -132,7 +167,7 @@ The label of a report is computed by the server from the protocol and the frozen
 
 | Rule | Threshold in the code | Label | Where the fact comes from |
 | --- | --- | --- | --- |
-| Too few independent replicates | The control or the treatment has fewer than 2 units (`MIN_REPLICATES`) | descriptive | The allocations of the rounds that have data |
+| Too few independent replicates | Fewer than 2 replicates (`MIN_REPLICATES`). Only blocks with a value of the primary endpoint for both the control and the treatment count. A failed round and its make-up round are one replicate, and so are several tents or blocks in one round. | descriptive | The complete blocks of the analysis, and the rounds with data behind them |
 | Treatment cannot be told from time | `confounded_with_time` | descriptive | The design check, applied to the rounds that have data |
 | Too much is missing | Above `max_missing_fraction` in the protocol, 0.2 by default | exploratory | The larger of two numbers: the share of planned units with no measurement of the primary endpoint, and 1 minus the lowest snapshot coverage. Only the protocol rounds that ran count: a round the report cites or one with a started stage. A round nobody has run yet is not missing data (too few rounds lowers the label through the replicate rule instead); a round that ran and is left out of the report still counts. |
 | The plan changed after outcomes were seen | The flag `changed_after_outcomes` | exploratory | Declared by the researcher; the server cannot see it |
