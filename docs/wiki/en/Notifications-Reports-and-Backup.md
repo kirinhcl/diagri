@@ -40,7 +40,7 @@ What happens then ([`runtime_report.py`](../../../src/growbridge/runtime_report.
   - `(not set)`: the write was voided, never sent or rejected by the device. It changed nothing on the device.
   - `(not confirmed)`: the write may have changed something, but it is not proven that the level was set. The device showed another level or the wrong mode, only one of the two steps of a light behind a switched outlet was done, or the result is unknown or missing from the archive.
   - `(confirmed later)`: the result was unknown at first, and a later reading showed the level. It does not prove that this write caused it.
-- Repeated protection writes share a line. When writes of one rule on one channel follow each other with the same level and the same ending, the line adds their number and the times of the first and the last, for example `protect:overheat-light-off: light -> 0 (not confirmed), 120 writes, first at 14:02, last at 15:01`. A write of the same rule and channel with another level or ending, a confirmed one included, starts a new line; writes of other rules in between do not. The times do not mean that the level held from the first to the last. A line without a number is one write, so no write is left out of the count. The lines stand in the order of their first write, by the order of the archive and not by the clock: if the clock was set back, the last time can be earlier than the first.
+- Repeated protection writes share a line. When writes of one rule on one channel follow each other with the same level and the same ending, the line adds their number and the times of the first and the last, for example `protect:overheat-light-off: light -> 0 (not confirmed), 120 writes, first at 14:02, last at 15:01`. A write of the same rule and channel with another level or ending, a confirmed one included, starts a new line; writes of other rules in between do not. The times do not mean that the level held from the first to the last. A line without a number is one write, so no write is left out of the count. The lines stand in the order of their first write, by the order of the archive and not by the clock: if the clock was set back, the last time can be earlier than the first. That can also happen on the day summer time ends.
 - The report has a daily light integral (DLI) line only when the device measured PPFD that day. It is never estimated from the light's level. When PPFD was measured for only part of the day, the line says `partial sum` and for what share of the day; the unmeasured time adds nothing to the sum, so the true value can be higher. Frozen readings still count in the means and in the DLI: compare them with the "Frozen readings" section.
 - It is saved once per project and date in the table `observer_reports` of `observer.sqlite3`, and queued on every notification channel in the same step: either both happen or neither.
 - It is made in the background, so the protection rules and the pump limits go on meanwhile. A report that fails, or takes longer than 300 seconds in all, raises an alert of kind `tick_step` with the key `report` and is tried again after five minutes; the reports already made are kept, and the alert closes when the rest are made.
@@ -151,7 +151,7 @@ How it works ([`runtime_backup.py`](../../../src/growbridge/runtime_backup.py), 
 - **One generation.** Each backup replaces the one before. Keeping older copies is up to you.
 - **Failure.** The alert `backup` is raised with the error, and the next attempt waits 300 seconds. With no `backup_dir`, the warning `backup_unconfigured` stays open.
 
-**Not in the backup:** the bridge sample history `growbridge.sqlite3`, the files under `archive/` in the data directory (data snapshot files), the files under `agent_work/` (research report files), the `host_id` file and the configuration file. The databases keep the records and digests of those files, not the files.
+**Not in the backup:** the bridge sample history `growbridge.sqlite3`, the spare control records `control_late.sqlite3`, the files under `archive/` in the data directory (data snapshot files), the files under `agent_work/` (research report files), the `host_id` file and the configuration file. The databases keep the records and digests of those files, not the files.
 
 To check a backup by hand, compare the file with its manifest, for example with `shasum -a 256 /absolute/path/to/backup/control.sqlite3`. This uses a tool outside the product.
 
@@ -159,18 +159,25 @@ To check a backup by hand, compare the file with its manifest, for example with 
 
 There is no restore command. The steps below are not covered by a test, apart from one that opens a backup file and finds the same records ([`tests/archive/test_archive_storage_backup.py`](../../../tests/archive/test_archive_storage_backup.py)).
 
-1. Stop the daemon.
+**If only `growbridge.sqlite3` is lost or damaged, restore nothing.** Stop the daemon, move away together what is left of `growbridge.sqlite3` and its `-wal` and `-shm` files, and start `serve` again. Leave the six databases and the files whose names begin with `control_late` alone, and do not raise the recovery number. The service makes a new file, and new readings are archived at once. Only the readings that were not archived yet are lost. If you find the original file later, stop the service, exchange all three files together and keep the ones you take out; no archived reading is added twice.
+
+In every other case:
+
+1. Stop the daemon. For a new machine, first do step 1 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
 2. Check each backup file against its manifest.
 3. Move the old `*.sqlite3` files of the six databases, and the `-wal` and `-shm` files next to them, out of the data directory. Copy the six backup files in.
 
-   Move away only the files of these six databases. If `growbridge.sqlite3` and its `-wal` and `-shm` files are sound, leave them where they are: they still hold the readings received since the backup, which are added to the archive after the start. For a new machine, stop the service on the old one and copy these three files together. If the file is lost or damaged, move away together what is left of the three and do nothing else: the service makes a new file, and new readings are archived at once. Readings from between the backup and the loss cannot be recovered. If you find the original file later, stop the service, exchange all three files together and keep the ones you take out; no archived reading is added twice.
+   Two more files are in no backup. `growbridge.sqlite3` holds the readings received since the backup, which are added to the archive after the start. `control_late.sqlite3` may hold the only record of a pump-off, of an unknown result or of the pump interlock. Each belongs together with the `-wal` and `-shm` files next to it.
+
+   - **On the same machine**, move away only the files of the six databases and leave these two where they are. If `growbridge.sqlite3` is lost or damaged as well, move away together what is left of its three files. The readings from between the backup and the loss cannot be recovered then, unless you find the original file later (see above).
+   - **On a new machine**, copy both from the old machine's data directory, each together with its `-wal` and `-shm` files, once the old service is stopped and can no longer write. Do it before step 4: that command is the first to open the control records, and it takes over what `control_late.sqlite3` holds. If the old machine cannot be read, go to the pump and check that it is off.
 4. Raise the recovery number:
 
    ```sh
    .venv/bin/growbridge recovery bump --reason "restored from backup"
    ```
 
-5. Start `serve` and continue with "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
+5. Continue at step 4 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md): register a new machine, start `serve`, approve the safety configuration again and look at each stage.
 
 **What a restore does to the recovery number.** Copying files back changes nothing: the restored control database carries the recovery number it had when the backup was made, and nothing detects that a restore happened. Step 4 is what makes the restore safe. The bump raises the number by one, revokes every write right, voids queued writes and every approval, moves each unfinished stage to `recovery_check`, and makes every earlier session and the earlier safety approval invalid. Why this is required is on [Control and safety model](Control-and-Safety-Model.md).
 
