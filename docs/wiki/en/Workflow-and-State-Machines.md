@@ -96,12 +96,15 @@ A restart or a recovery number change also sends `running`, `paused` and `manual
 | `running`, `paused`, `manual` → `recovery_check` | `TRANSPORT_UNCONFIRMED`, `PUMP_OFF_UNCONFIRMED`; from `running` also `END_ACTIONS` not confirmed | executor event |
 | every state that is not final → `recovery_check` | process start, recovery number change | runtime |
 | `recovery_check` → `paused`, `manual` or `pending_review` | the exit conditions hold | runtime, every tick for every stage in `recovery_check`; operator with `record_onsite_check` |
+| `running` → `paused`; `manual` → `recovery_check` | `right_lost`: an operation stopped halfway and took the stage's write right with it (see below) | runtime, every tick (`rights` step) |
 | `running` → `ended` | `END_CONDITION_MET`, then `END_ACTIONS` confirmed | executor event |
 | `paused` → `stopped`, or stays `paused` | `MAX_WAIT_EXPIRED`; the run sheet's `on_expiry` decides | executor event |
 | every state that is not final → `stopped` | `stop_stage`, `abort_round`; from `pending_review` also `revoke_approval` | operator |
 | `running`, `paused` keep their state | `switch_run_sheet`: a new version with new write rights | operator with a re-authentication (a login counts for its 8 hours) |
 
 Write rights move with the state. Entering `running` grants a new stage right. `paused` revokes it and keeps the care right. `manual` revokes both and grants a manual right. `recovery_check` revokes all three. `ended` revokes the stage right and keeps the care right until the next stage starts. Each change is a `Plan`: hand the old rights over first, grant the new ones, then save the state and its history row in one transaction (`_apply`, `_commit`). What a right is, is on [Control and safety model](Control-and-Safety-Model.md).
+
+The hand-over and the save are separate writes, so a refused or cancelled operation can leave a stage that names a dead right: it looks `running` and can write nothing. The tick step `rights` ([`workflow/settle_rights.py`](../../../src/growbridge/workflow/settle_rights.py)) looks for that. Once a stage, unchanged, names a dead right on two ticks in a row, a `running` stage pauses and a `manual` one enters `recovery_check`, from where the same operator gets a new manual right. Both record the event `right_lost`; such a pause never ends by itself. The second tick leaves the executor time to report its own event again. A dead care right is forgotten, and `restore_care` grants a new one, also to a `running` or `paused` stage.
 
 Ending takes two events on purpose. `END_CONDITION_MET` only marks the stage as `end_pending`; the executor then carries out the run sheet's end actions under the stage right it still holds. Only `END_ACTIONS` with `confirmed` true ends the stage. If the end actions cannot be confirmed, the device is in an unknown state, so the stage goes to `recovery_check` instead.
 

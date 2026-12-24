@@ -87,6 +87,7 @@ from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.settle_rights import SettleRights
 from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
 
@@ -238,6 +239,7 @@ class Runtime:
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
     locked_ledger: LockedLedger = field(default_factory=LockedLedger)
+    settle_rights: SettleRights = field(default_factory=SettleRights)
     action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
@@ -380,6 +382,7 @@ class Runtime:
             ("archive", lambda: self.ingest.step(self)),
             ("ledger", lambda: self.locked_ledger.step(self)),
             ("executor", lambda: execute_step(self)),
+            ("rights", lambda: self.settle_rights.step(self.workflow)),
             ("recovery", self._follow_up),
             ("auto", lambda: auto_step(self)),
             ("device_tests", device_test_step(self.access_parts)),

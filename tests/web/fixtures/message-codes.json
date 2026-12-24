@@ -1701,6 +1701,15 @@
       "action": true,
       "of": "unsettled"
     },
+    "device_test_not_put_back": {
+      "params": [
+        "greenhouse_id",
+        "channel",
+        "test_id"
+      ],
+      "action": true,
+      "of": "unsettled"
+    },
     "old_path_running": {
       "params": [],
       "action": true,

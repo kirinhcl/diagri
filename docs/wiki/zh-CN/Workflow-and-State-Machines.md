@@ -110,12 +110,15 @@ stateDiagram-v2
 | `running`、`paused`、`manual` → `recovery_check` | `TRANSPORT_UNCONFIRMED`、`PUMP_OFF_UNCONFIRMED`；从 `running` 出发还包括结束动作未确认的 `END_ACTIONS` | 执行 Agent 的事件 |
 | 任一非终态 → `recovery_check` | 进程启动、恢复编号变化 | 运行时 |
 | `recovery_check` → `paused`、`manual` 或 `pending_review` | 解除条件成立 | 运行时，每次 tick 对每个处于 `recovery_check` 的阶段尝试；操作员用 `record_onsite_check` |
+| `running` → `paused`；`manual` → `recovery_check` | `right_lost`：一次操作停在中间，阶段的写入权已被收回（见下文） | 运行时，每次 tick（步骤 `rights`） |
 | `running` → `ended` | 先 `END_CONDITION_MET`，再收到已确认的 `END_ACTIONS` | 执行 Agent 的事件 |
 | `paused` → `stopped`，或保持 `paused` | `MAX_WAIT_EXPIRED`，去向由运行单的 `on_expiry` 决定 | 执行 Agent 的事件 |
 | 任一非终态 → `stopped` | `stop_stage`、`abort_round`；处于 `pending_review` 时还可以用 `revoke_approval` | 操作员 |
 | `running`、`paused` 状态不变 | `switch_run_sheet`：换成新版本运行单，写入权全部换新 | 重新认证过的操作员（登录后 8 小时内都算） |
 
 写入权跟着状态走。进入 `running` 时授予新的阶段写入权。进入 `paused` 时撤销它，养护写入权保留。进入 `manual` 时两者都撤销，另授人工写入权。进入 `recovery_check` 时三者全部撤销。进入 `ended` 时撤销阶段写入权，养护写入权保留到下一个阶段启动。每一次变化都是一个 `Plan`：先交接旧写入权，再授予新的，最后把状态和历史记录放在一个事务里保存（`_apply`、`_commit`）。写入权本身的说明见[控制与安全模型](Control-and-Safety-Model.md)。
+
+交接和保存是分开的写入，所以一次被拒绝或被取消的操作，可能留下一个还记着失效写入权的阶段：看上去是 `running`，其实什么都写不了。tick 的步骤 `rights`（[`workflow/settle_rights.py`](../../../src/growbridge/workflow/settle_rights.py)）专门找这种情况。同一阶段没有变化、连续两个 tick 都记着失效的写入权时：`running` 的阶段暂停；`manual` 的阶段进入 `recovery_check`，再由此让同一个操作员拿到新的人工写入权。两者都记下事件 `right_lost`；这种暂停从不自己结束。多等一个 tick，是让执行 Agent 先重报它自己的事件。失效的养护写入权只是清掉，由 `restore_care` 重新授予，`running` 和 `paused` 的阶段也一样。
 
 阶段结束特意分成两个事件。`END_CONDITION_MET` 只把阶段标成 `end_pending`；这时阶段写入权还在，执行 Agent 用它执行运行单里的结束动作。只有 `confirmed` 为真的 `END_ACTIONS` 才真正结束阶段。结束动作得不到确认，说明设备状态不明，阶段转入 `recovery_check`。
 

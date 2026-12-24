@@ -157,6 +157,7 @@ _register(
     ("still_starting", ()),
     ("serve_stopping", ()),
     ("ledger_locked", ()),
+    ("device_test_not_put_back", ("greenhouse_id", "channel", "test_id")),
     ("old_path_running", ()),
     ("unknown_result", ("count",)),
 )

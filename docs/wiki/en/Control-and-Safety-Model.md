@@ -88,7 +88,9 @@ A request is idempotent by `request_id`. The same id with the same arguments ret
 
 The spare ledger also takes the result of any command that was already sent, that a queued write is void, and that the interlock is set. It never takes a write right, a safety rule, an on-site check or the clearing of the interlock: these are refused until the lock is over. Both ledgers are read together, so a repeated request id is still sent only once, and an interlock or an unknown result still holds writes back. When the ledger is free, everything goes into it in one step, before any newer record and at the start of every tick; after a crash, the next start does it. What was only in memory is then lost, except for the log.
 
-Only a lock does this. A full disk or a damaged ledger still fails as before.
+A lock can also stop an operation between its steps: the old right is taken back, and the new one is not granted or not saved. The tick step `rights` ([`workflow/settle_rights.py`](../../../src/growbridge/workflow/settle_rights.py)) then compares the valid rights with the ones that the stages, idle care, the open hand sessions and the running device tests name. It takes back a right nobody names, and gives up a dead right a stage still names (`right_lost`, see [Workflow and state machines](Workflow-and-State-Machines.md)). It never grants a right and never touches the protection right. It does nothing during start-up, a hand-over or a pump run, or when anything cannot be read.
+
+Only a lock makes the spare ledger take over. A full disk or a damaged ledger still fails as before.
 
 ## Read-back and result unknown
 

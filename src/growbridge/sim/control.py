@@ -64,6 +64,7 @@ class FakeControl:
         self.levels: dict[Channel, int] = {}
         self.rights: dict[int, WriteRight] = {}
         self.revoked: set[int] = set()
+        self.handing = 0  # hand-overs that have not returned yet
         self.log: list[tuple] = []
         self.expected_seen: list[Mapping[Channel, int]] = []
         self._next = 1
@@ -144,6 +145,12 @@ class FakeControl:
     async def handover(self, number: int, reason: str) -> None:
         self.revoked.add(number)
         self.log.append(("handover", number, reason))
+
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        if self.handing:
+            return None
+        valid = (right for number, right in self.rights.items() if number not in self.revoked)
+        return tuple(right for right in valid if right.kind is not RightKind.PROTECTION)
 
     def right(self, number: int) -> WriteRight | None:
         return None if number in self.revoked else self.rights.get(number)
@@ -339,10 +346,14 @@ class WritingFakeControl(FakeControl):
         return record
 
     async def handover(self, number: int, reason: str) -> None:
-        if self.handover_gate is not None:
-            self.log.append(("handover_waiting", number, reason))
-            await self.handover_gate.wait()
-        await super().handover(number, reason)
+        self.handing += 1
+        try:
+            if self.handover_gate is not None:
+                self.log.append(("handover_waiting", number, reason))
+                await self.handover_gate.wait()
+            await super().handover(number, reason)
+        finally:
+            self.handing -= 1
 
     async def snapshot(self, channel: Channel) -> ChannelSnapshot:
         if self.snapshot_gate is not None:
