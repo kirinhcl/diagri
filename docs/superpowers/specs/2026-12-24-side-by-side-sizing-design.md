@@ -2,6 +2,8 @@
 
 **日期：** 2026-12-24 · **状态：** 团队设计（T-0053） · **分支：** `feat/side-by-side-sizing`（从 `origin/main` 5b71d0fb 开）
 
+**后续：** 数量的算法已由[数量接近下限时，按精确检验算区组数和轮数](2026-12-24-exact-round-count-design.md)更新：两种布局用同一个函数，`estimate_rounds` 已删除，算例以新文为准。
+
 ## 为什么
 
 引导里 AI 只给标准差，代码用 `estimate_sample_size` 数出区组数或轮数。多帐篷并行（`tents`）时有三处不对：

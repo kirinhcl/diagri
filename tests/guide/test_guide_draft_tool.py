@@ -223,8 +223,8 @@ def test_a_scale_without_an_sd_is_a_pilot(catalog, sd):
 def test_a_kept_analysis_sizes_the_drafted_scale(catalog):
     kept = {"method": "two_group", "target_effect": 1.0}
     scale = read(FULL, catalog, kept=frozenset({"analysis"}), kept_analysis=kept)[0]["scale"]
-    # two groups, effect 1.0, sd 1.0: 2 * 2.8016^2 = 15.7, so 16 units per group
-    assert scale.answer["blocks"] == 16
+    # two groups, effect 1.0, sd 1.0: counted as pairs whose difference has sd 1.414
+    assert scale.answer["blocks"] == 18
     assert (scale.sizing.effect, scale.sizing.design) == (1.0, "two_group")
 
 
@@ -270,17 +270,31 @@ def test_rounds_do_not_depend_on_the_tents_or_treatments(catalog, treatments, te
     assert scale.answer["rounds"] == 34 and len(scale.answer["units"]) == tents
 
 
+@pytest.mark.parametrize(("layout", "field"), [("tents", "rounds"), ("series", "blocks")])
 @pytest.mark.parametrize(
-    ("layout", "field", "count"), [("tents", "rounds", 18), ("series", "blocks", 16)]
+    ("method", "effect", "count"),
+    [("paired_block", 1.0, 11), ("paired_block", 1.7, 7), ("two_group", 1.0, 18)],
 )
-def test_two_groups_are_counted_by_layout(catalog, layout, field, count):
+def test_both_layouts_count_the_same(catalog, layout, field, method, effect, count):
     raw = variant(
-        analysis={"method": "two_group", "target_effect": 1.0},
+        analysis={"method": method, "target_effect": effect},
         scale={"layout": layout, "unit_count": 2},
     )
     scale = read(raw, catalog)[0]["scale"]
     assert scale.answer[field] == scale.sizing.count == count
     assert scale.sizing.sd == 1.0  # the model's own value, not the one the count converts it to
+
+
+def test_two_groups_over_the_limit_of_a_series_still_fit_tents(catalog):
+    def drafted(layout):
+        raw = variant(
+            analysis={"method": "two_group", "target_effect": 0.4},
+            scale={"layout": layout, "unit_count": 2},
+        )
+        return read(raw, catalog)[0]["scale"]
+
+    assert drafted("tents").answer["rounds"] == 101
+    assert f"101 blocks, more than the guide allows ({MAX_BLOCKS})" in drafted("series").dropped
 
 
 def test_tents_have_the_limit_of_rounds(catalog):
