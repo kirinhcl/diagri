@@ -109,6 +109,21 @@ async def test_telegram_is_failed_only_when_every_chat_certainly_failed(
     assert await channel.send("x") == expected
 
 
+async def test_telegram_is_never_failed_once_a_chat_has_the_message(telegram_env, monkeypatch):
+    seen: list[httpx.Request] = []
+    refuse = client_for(lambda r: httpx.Response(403, json={"ok": False}), seen)
+    channel = TelegramChannel(["111", "222"], client=refuse)
+
+    assert await channel.send_missing("x", {0}) == "unknown"
+    assert ["222" in r.content.decode() for r in seen] == [True]  # the first chat is left out
+
+    assert await channel.send_missing("x", {0, 1}) == "accepted"
+    assert len(seen) == 1
+
+    monkeypatch.delenv("GROWBRIDGE_TELEGRAM_TOKEN")
+    assert await channel.send_missing("x", {0}) == "unknown"
+
+
 async def test_email_channel_builds_a_message_for_the_recipients():
     sent = []
     channel = EmailChannel(["ops@example.invalid"], sender=sent.append, subject="GrowBridge")

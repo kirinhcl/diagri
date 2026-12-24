@@ -21,6 +21,9 @@ An outcome that cannot be recorded (a full disk, a locked file) is kept in memor
 it had been: every later delivery tries to record it, and the notification is sent again only when
 its backoff says so, never when it was accepted. A restart forgets that memory, so what was sent
 but not recorded before it is sent once more: a duplicate, at the same accepted cost.
+
+When some recipients of a channel accepted a message and others did not, a retry goes only to the
+others. Who accepted is kept in memory only, so after a restart one retry goes to all of them.
 """
 
 import asyncio
@@ -32,7 +35,7 @@ from dataclasses import dataclass
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
 from growbridge.observer.alerts import SEVERITY_ORDER, Severity
-from growbridge.observer.channels import NotifyChannel
+from growbridge.observer.channels import NotifyChannel, Outcome, PartialChannel
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +138,10 @@ class Outbox:
         # when this process queued what is still undelivered, on the monotonic clock: a wall
         # clock that is put right must not make a fresh notification look days old
         self._queued: dict[tuple[str, str], float] = {}
+        # by (event id, channel): the places of the recipients who accepted the message now in
+        # the row, while others have not; it goes when that message is accepted, given up or
+        # replaced
+        self._reached: dict[tuple[str, str], set[int]] = {}
         # kept from one delivery to the next, since a delivery may be cut off after any send
         self._turns = 0
         self._last_turn: dict[str, int] = {}  # by channel: the turn it last had
@@ -177,6 +184,7 @@ class Outbox:
                 "status = 'pending' WHERE event_id = ? AND channel = ?",
                 (text, now, new_age, now, event_id, channel),
             )
+        self._reached.pop((event_id, channel), None)  # nobody has the worse message yet
         if new_age:
             self._queued[event_id, channel] = self.clock.monotonic()
         return True
@@ -244,6 +252,11 @@ class Outbox:
             if self._expired(row)
             and not self._accepted_unrecorded(row["event_id"], row["channel"], row["text"])
         ]
+        self._reached = {
+            key: reached
+            for key, reached in self._reached.items()
+            if key in still_open and key not in old
+        }
         if not old:
             return None
         try:
@@ -357,6 +370,17 @@ class Outbox:
         del self._unrecorded[event_id, channel]
         return None
 
+    async def _send(self, channel: NotifyChannel, item: _Due) -> Outcome:
+        """Send to the recipients who have not accepted this notification yet, where the channel
+        can tell them apart, else to all."""
+        if not isinstance(channel, PartialChannel):
+            return await channel.send(item.text)
+        key = (item.event_id, item.channel)
+        outcome = await channel.send_missing(item.text, self._reached.setdefault(key, set()))
+        if outcome == "accepted":
+            self._reached.pop(key, None)
+        return outcome
+
     async def deliver(self, channels: Mapping[str, NotifyChannel]) -> int:
         """Try the due notifications, each once at most, until ``_next`` ends it; returns how many
         were accepted. An outcome that cannot be recorded does not keep the others waiting: the
@@ -382,7 +406,7 @@ class Outbox:
             try:
                 # not wait_for: on 3.11 it drops a cancel of the job that meets a finished send
                 async with asyncio.timeout(SEND_LIMIT_SECONDS):
-                    outcome = await channels[name].send(text)
+                    outcome = await self._send(channels[name], item)
             except Exception as error:  # TimeoutError too: it may have been sent all the same
                 # it may have been sent before the error; log the type only, never the text
                 log.warning("channel %s raised %s; outcome unknown", name, type(error).__name__)
