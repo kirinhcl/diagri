@@ -62,6 +62,8 @@ DISK_ERRORS = {
     errno.EACCES: "readonly",
     errno.EIO: "io",
 }
+if hasattr(errno, "EUCLEAN"):  # Linux: the file system itself is damaged
+    DISK_ERRORS[errno.EUCLEAN] = "io"
 
 
 class Facts(NamedTuple):
@@ -173,12 +175,12 @@ def _need(facts: Facts, controls: bool) -> str | None:
     """Why the pump must be switched off, as a good start would decide; None: it need not."""
     if facts.pump_open:
         return "a pump action has no known result"
+    if facts.interlock:
+        return "the pump interlock is set"
     if not controls:  # DiAGRI only reads then: a doubt alone writes nothing
         return None
     if None in (facts.pump_open, facts.interlock, facts.unclean):
         return "the control records cannot be read"
-    if facts.interlock:
-        return "the pump interlock is set"
     return "the last run did not end properly" if facts.unclean else None
 
 
@@ -191,16 +193,40 @@ def _host_id(data_dir: Path) -> str:
 
 
 def _read_facts(settings: Settings) -> Facts | None:
-    """The ledger's facts, from the file itself or else from a copy; None when neither shows
-    whose the device is."""
-    path = settings.data_dir.absolute() / "control.sqlite3"
-    for opened in (_in_place, _copied):
+    """The ledger's facts, from the file itself or else from a copy in the first place where one
+    can be read; None when none of them shows whose the device is."""
+    _remove_old_copies(settings)
+    for opened in _ways_to_open(settings):
         try:
-            with opened(path) as db:
+            with opened as db:
                 return _facts(db, str(settings.device))
         except (sqlite3.Error, OSError) as error:
             log.warning("the control records could not be read: %s", error)
     return None
+
+
+def _ways_to_open(settings: Settings) -> Iterator[contextlib.AbstractContextManager]:
+    """One after another: the places for a copy are looked for only when one is needed."""
+    path = settings.data_dir.absolute() / "control.sqlite3"
+    yield _in_place(path)
+    for root in _roots():
+        yield _copied(path, root, _read_prefix(settings))
+
+
+def _read_prefix(settings: Settings) -> str:
+    return f"growbridge-read-{_key(settings)}-"
+
+
+def _remove_old_copies(settings: Settings) -> None:
+    """Copies left by a start that was killed while it read. They belong to this data folder, and
+    ``daemon.lock`` is held, so nobody uses them."""
+    try:
+        for root in _roots():
+            for folder in root.glob(f"{_read_prefix(settings)}*"):
+                if folder_trusted(folder, os.getuid()):
+                    shutil.rmtree(folder, ignore_errors=True)
+    except Exception as error:
+        log.warning("an old copy of the control records could not be removed: %s", error)
 
 
 @contextlib.contextmanager
@@ -212,25 +238,20 @@ def _in_place(path: Path) -> Iterator[sqlite3.Connection]:
 
 
 @contextlib.contextmanager
-def _copied(path: Path) -> Iterator[sqlite3.Connection]:
-    """A private copy: on a full or read-only disk SQLite cannot make the shared-memory file that
-    even reading needs."""
-    with contextlib.ExitStack() as undo:
-        copy = _copy(path, undo)
-        yield undo.enter_context(contextlib.closing(sqlite3.connect(copy, timeout=READ_SECONDS)))
-
-
-def _copy(path: Path, undo: contextlib.ExitStack) -> Path:
-    for root in _roots():
-        with contextlib.suppress(OSError):
-            folder = Path(tempfile.mkdtemp(prefix="growbridge-read-", dir=root))  # mode 0700
-            undo.callback(shutil.rmtree, folder, ignore_errors=True)
-            # the log first: what a checkpoint then moves out of it is in the file copied next
-            with contextlib.suppress(FileNotFoundError):
-                shutil.copyfile(f"{path}-wal", folder / f"{path.name}-wal")
-            shutil.copyfile(path, folder / path.name)
-            return folder / path.name
-    raise OSError("no place takes a copy of the control records")
+def _copied(path: Path, root: Path, prefix: str) -> Iterator[sqlite3.Connection]:
+    """A private copy in ``root``, gone afterwards, also when only a part of it fitted: on a full
+    or read-only disk SQLite cannot make the shared-memory file that even reading needs."""
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=root))  # mode 0700
+    try:
+        # the log first: what a checkpoint then moves out of it is in the file copied next
+        with contextlib.suppress(FileNotFoundError):
+            shutil.copyfile(f"{path}-wal", folder / f"{path.name}-wal")
+        shutil.copyfile(path, folder / path.name)
+        copy = sqlite3.connect(folder / path.name, timeout=READ_SECONDS)
+        with contextlib.closing(copy):
+            yield copy
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _facts(db: sqlite3.Connection, device: str) -> Facts:
@@ -339,43 +360,66 @@ async def _close(bridge: Bridge) -> None:
 
 
 def _roots() -> list[Path]:
-    """Where a small file fits although the data disk is full: folders kept in memory first."""
+    """Where a small file fits although the data disk is full: folders kept in memory first. A
+    place that cannot be looked at is left out."""
     named = [os.environ.get("XDG_RUNTIME_DIR", ""), "/dev/shm"]
     with contextlib.suppress(OSError):  # no usable temporary folder
         named.append(tempfile.gettempdir())
-    roots = [Path(name) for name in named if name]
-    return list(dict.fromkeys(root for root in roots if root.is_absolute() and root.is_dir()))
+    roots: list[Path] = []
+    for root in (Path(name) for name in named if name):
+        with contextlib.suppress(OSError, ValueError):
+            if root not in roots and root.is_absolute() and root.is_dir():
+                roots.append(root)
+    return roots
+
+
+def _key(settings: Settings) -> str:
+    """Names this data folder and device in a file name."""
+    data_dir = settings.data_dir.absolute()
+    with contextlib.suppress(OSError, RuntimeError):
+        data_dir = data_dir.resolve()
+    return hashlib.sha256(f"{data_dir}\n{settings.device}".encode()).hexdigest()[:16]
 
 
 def _folders(settings: Settings) -> list[Path]:
     """One folder per data folder and device, in each place."""
-    owner = f"{settings.data_dir.resolve()}\n{settings.device}"
-    name = "growbridge-start-" + hashlib.sha256(owner.encode()).hexdigest()[:16]
-    return [root / name for root in _roots()]
+    return [root / f"growbridge-start-{_key(settings)}" for root in _roots()]
 
 
-def _mark_text(facts: Facts) -> str:
-    """Names the newest write right: even a mark that a good start failed to remove no longer
+def _mark_text(settings: Settings, facts: Facts) -> str:
+    """Names the outlet that was switched off: after a corrected setting the pump is on another
+    one. And the newest write right: even a mark that a good start failed to remove no longer
     counts once a later run could have switched the pump on."""
-    return f"pump read back off; last write right {facts.last_right}\n"
+    outlet = settings.pump_outlet
+    return f"pump outlet {outlet} read back off; last write right {facts.last_right}\n"
 
 
 def _marked(settings: Settings, facts: Facts) -> bool:
-    for folder in _folders(settings):
-        with contextlib.suppress(OSError, ValueError):
-            trusted = folder_trusted(folder, os.getuid())
-            if trusted and (folder / MARK).read_text() == _mark_text(facts):
-                return True
+    """Any error while looking counts as no mark: it must not hold the pump-off back."""
+    text = _mark_text(settings, facts)
+    try:
+        return any(_holds(folder, text) for folder in _folders(settings))
+    except Exception as error:
+        log.warning("the mark of an earlier pump-off could not be looked for: %s", error)
+        return False
+
+
+def _holds(folder: Path, text: str) -> bool:
+    with contextlib.suppress(OSError, ValueError):
+        return folder_trusted(folder, os.getuid()) and (folder / MARK).read_text() == text
     return False
 
 
 def _mark(settings: Settings, facts: Facts) -> None:
     """Later failed starts of this fault leave the pump alone, so that a person can use it at the
     device's panel. Without a place for the mark each of them sends one more pump-off."""
-    for folder in _folders(settings):
-        with contextlib.suppress(OSError):
-            folder.mkdir(mode=0o700, exist_ok=True)
-            if folder_trusted(folder, os.getuid()):
-                (folder / MARK).write_text(_mark_text(facts))
-                return
-    log.warning("the pump-off could not be marked: the next failed start sends another one")
+    try:
+        for folder in _folders(settings):
+            with contextlib.suppress(OSError):
+                folder.mkdir(mode=0o700, exist_ok=True)
+                if folder_trusted(folder, os.getuid()):
+                    (folder / MARK).write_text(_mark_text(settings, facts))
+                    return
+    except Exception as error:
+        log.warning("the pump-off could not be marked: %s", error)
+    log.warning("the pump-off is not marked: the next failed start sends another one")

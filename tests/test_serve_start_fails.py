@@ -349,6 +349,34 @@ def test_a_workflow_database_after_a_proper_stop(site):
 # --- one start after another ----------------------------------------------------------------------
 
 
+def test_a_later_step_that_keeps_failing_after_a_proper_stop(site):
+    """The first start leaves the note of a run that did not end, so the second takes that for a
+    doubt, as a good start would: one pump-off. The mark then holds for the rest."""
+    site.stop_properly()
+    site.breaks = lambda runtime: Faulty(runtime.workflow.store.db, FULL, lambda *_: True)
+    sent = []
+    for _ in range(4):
+        site.sim.commands.clear()
+        site.pump_on()  # a person, at the panel
+        with pytest.raises(sqlite3.OperationalError):
+            site.serve()
+        sent.append(len(site.writes()))
+        if sent[-1]:
+            assert_switched_off_once(site)
+        else:
+            assert_left_alone(site)
+    assert sent == [0, 1, 0, 0]
+
+
+def test_a_ledger_that_stays_unwritable_after_a_proper_stop(site):
+    site.stop_properly()
+    site.breaks = lambda runtime: break_db(runtime.control.db, "readonly")
+    for _ in range(3):
+        with pytest.raises(Denied):
+            site.serve()
+    assert_left_alone(site)
+
+
 def test_repeated_starts_switch_the_pump_off_once_until_one_succeeds(crashed):
     crashed.breaks = lambda runtime: break_db(runtime.control.db, "readonly")
     for number in range(3):

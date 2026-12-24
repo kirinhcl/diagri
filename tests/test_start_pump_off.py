@@ -136,9 +136,11 @@ def test_a_database_that_cannot_be_used_counts_also_behind_another_error(tmp_pat
     assert start_pump_off.unusable(outer, tmp_path)
 
 
-@pytest.mark.parametrize("number", ["ENOSPC", "EDQUOT", "EROFS", "EIO", "EACCES"])
+@pytest.mark.parametrize("number", ["ENOSPC", "EDQUOT", "EROFS", "EIO", "EACCES", "EUCLEAN"])
 def test_an_error_of_the_disk_counts_only_for_the_data_folder(tmp_path, number):
-    code = getattr(errno, number)
+    code = getattr(errno, number, None)
+    if code is None:
+        pytest.skip(f"this system has no {number}")
     inside, outside = str(tmp_path / "daemon.lock"), str(tmp_path.parent / "elsewhere")
     assert start_pump_off.unusable(OSError(code, "x", inside), tmp_path)
     assert start_pump_off.unusable(OSError(code, "x"), tmp_path)  # a write names no file
@@ -260,7 +262,6 @@ def test_an_open_pump_action_sends_with_control_on_or_off(
         ({"clean": "0"}, True),
         ({"clean": ""}, True),  # started before there was a mark
         ({"clean": "", "started": False}, False),  # never used
-        ({"interlock": True}, True),
     ],
 )
 def test_a_doubt_about_the_last_run_sends_only_with_control_on(rig, controls, left, opens):
@@ -270,6 +271,17 @@ def test_a_doubt_about_the_last_run_sends_only_with_control_on(rig, controls, le
         assert_only_pump_off(rig)
     else:
         assert rig.connections == 0
+
+
+@pytest.mark.parametrize("controls", [True, False])
+@pytest.mark.parametrize("clean", ["0", "1"])
+def test_a_stored_interlock_sends_with_control_on_or_off(rig, controls, clean):
+    """As a good start does: a pump-off that was read back on leaves only the interlock."""
+    rig.leave(clean=clean, interlock=True)
+    rig.action(ActionState.FAILED)
+    rig.fail(settings=rig.with_settings(controls_enabled=controls))
+    assert_only_pump_off(rig)
+    assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
 
 
 def test_one_unreadable_action_does_not_hide_an_open_pump_action(rig):
@@ -363,6 +375,67 @@ def test_nothing_is_sent_when_no_whole_copy_can_be_made(crashed, no_new_files, c
     assert list(crashed.memory.iterdir()) == []
 
 
+@pytest.fixture
+def two_places(crashed, monkeypatch, tmp_path):
+    second = tmp_path / "second place"
+    second.mkdir()
+    monkeypatch.setattr(start_pump_off, "_roots", lambda: [crashed.memory, second])
+    return crashed.memory, second
+
+
+def test_a_partial_copy_is_gone_before_the_next_place_is_tried(
+    crashed, no_new_files, two_places, monkeypatch
+):
+    first, _ = two_places
+    real, found = start_pump_off.shutil.copyfile, []
+
+    def copyfile(source, target):
+        inside = Path(target).is_relative_to(first)
+        if not inside:
+            found.append(list(first.iterdir()))
+        elif Path(target).name == "control.sqlite3":
+            Path(target).write_bytes(b"part of it")
+            raise OSError(errno.ENOSPC, "simulated", str(target))
+        return real(source, target)
+
+    monkeypatch.setattr(start_pump_off.shutil, "copyfile", copyfile)
+    crashed.fail(settings=crashed.with_settings(controls_enabled=False))
+    assert found == [[], []]
+    assert_only_pump_off(crashed)
+
+
+def test_a_copy_that_does_not_open_is_tried_in_the_next_place(
+    crashed, no_new_files, two_places, monkeypatch
+):
+    """The copy fits, but the shared-memory file beside it does not."""
+    first, second = two_places
+    real = sqlite3.connect
+
+    def connect(path, *args, **kwargs):
+        if str(path).startswith(str(first)):
+            raise sqlite_error(sqlite3.SQLITE_CANTOPEN)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(start_pump_off.sqlite3, "connect", connect)
+    crashed.fail(settings=crashed.with_settings(controls_enabled=False))
+    assert_only_pump_off(crashed)
+    assert not list(first.glob("growbridge-read-*")) + list(second.glob("growbridge-read-*"))
+
+
+def test_a_copy_left_by_a_killed_start_is_removed(rig, tmp_path):
+    rig.leave()
+    left = Path(start_pump_off._read_prefix(rig.settings))
+    mine, others = rig.memory / f"{left}abc", rig.memory / "growbridge-read-other-abc"
+    linked, kept = rig.memory / f"{left}link", tmp_path / "kept"
+    for folder in (mine, others, kept):
+        folder.mkdir(mode=0o700)
+        (folder / "control.sqlite3").write_text("x")
+    linked.symlink_to(kept)
+    rig.fail()
+    assert not mine.exists()
+    assert (others / "control.sqlite3").exists() and (kept / "control.sqlite3").exists()
+
+
 def test_the_copy_takes_the_log_first(crashed, no_new_files, copies):
     """A checkpoint in between moves pages into the file, where the copy still finds them."""
     crashed.fail()
@@ -392,6 +465,29 @@ def test_an_unconfirmed_pump_off_is_tried_twice_and_again_at_the_next_start(rig)
     rig.fail()
     assert_only_pump_off(rig, times=3)
     assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
+
+
+def test_the_mark_holds_only_for_the_outlet_that_was_switched_off(rig):
+    rig.leave(clean="0")
+    rig.fail(settings=rig.with_settings(pump_outlet=5))
+    rig.sim.commands.clear()
+    rig.fail()  # the setting was corrected: the pump is on outlet 4
+    assert_only_pump_off(rig)
+    rig.fail()
+    assert_only_pump_off(rig)
+
+
+@pytest.mark.parametrize("broken", ["_roots", "_folders", "folder_trusted"])
+def test_an_error_while_looking_for_the_mark_counts_as_no_mark(rig, monkeypatch, broken):
+    rig.leave(clean="0")
+
+    def fails(*_args):
+        raise PermissionError("simulated")
+
+    monkeypatch.setattr(start_pump_off, broken, fails)
+    rig.fail()
+    rig.fail()
+    assert_only_pump_off(rig, times=2)
 
 
 def test_a_good_start_ends_the_fault(rig):
@@ -478,6 +574,23 @@ def test_the_places_for_the_mark(tmp_path, monkeypatch):
 
     monkeypatch.setattr(start_pump_off.tempfile, "gettempdir", none)
     assert not [root for root in start_pump_off._roots() if root.is_relative_to(tmp_path)]
+
+
+def test_a_place_that_cannot_be_looked_at_does_not_hide_the_others(tmp_path, monkeypatch):
+    odd, usual = tmp_path / "odd", tmp_path / "usual"
+    usual.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(odd))
+    monkeypatch.setattr(start_pump_off.tempfile, "gettempdir", lambda: str(usual))
+    real = Path.is_dir
+
+    def is_dir(path, *args, **kwargs):  # Python 3.11 raises here, later versions say False
+        if path == odd:
+            raise PermissionError(errno.EACCES, "simulated", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    roots = start_pump_off._roots()
+    assert odd not in roots and usual in roots
 
 
 # --- a device that does not answer ----------------------------------------------------------------
