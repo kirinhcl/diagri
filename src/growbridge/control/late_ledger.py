@@ -25,7 +25,8 @@ stores the batch's id: a spare ledger that a crash left full after the merge is 
 
 Unreadable is never safe: an interlock that cannot be read is set, and the old write path has then
 not stopped. A ledger that was once found damaged is not written again by this process. Nothing in
-memory or in the spare ledger ever clears the interlock.
+memory or in the spare ledger ever clears the interlock. With device control off, an unreadable
+interlock alone sends no pump-off (``interlocked``).
 """
 
 import logging
@@ -39,7 +40,7 @@ from typing import Any, NoReturn, TypeVar
 
 from growbridge.archive.db import LOCKED, Database, cannot_write
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import ActionRecord, ActionState
+from growbridge.archive.models import ActionRecord, ActionState, Channel
 from growbridge.control import late_facts, refusals
 from growbridge.control.late_facts import Action, Fact, Happened, Interlocked, Reach, Waiting
 from growbridge.control.late_space import reserve
@@ -92,6 +93,7 @@ class LateLedger(Ledger):
         super().__init__(db)
         self._controls = controls
         self._doubt = False  # this run knows of a doubt it did not act on
+        self._interlock_known = False  # as this run last read it, or set it since
         self._monotonic = monotonic
         self.unwritable: str | None = None  # why the ledger cannot be written; None also for a lock
         self._probe_at = 0.0  # monotonic: when to find out again
@@ -221,6 +223,7 @@ class LateLedger(Ledger):
         the mark then stays as it is after this run too, until a start with it on."""
         if self._begun:  # the same process starts again
             return
+        self.interlocked()  # known from here on, should the ledger become unreadable
         mark = self.meta(META_CLEAN_STOP)
         unclean = mark != "1" and bool(mark or self.events(STARTUP))
         self._doubt = not self._controls and (unclean or self.spare_unread)
@@ -502,6 +505,39 @@ class LateLedger(Ledger):
             log.warning("the flag %s cannot be read: %s", key, error)
             return UNREADABLE[key]
         return UNREADABLE[key] if self.damaged() else found
+
+    def set_meta(self, key: str, value: str) -> None:
+        if key == FLAG_INTERLOCK and value == "1":  # by any way: a step, a start or a merge
+            self._interlock_known = True
+        super().set_meta(key, value)
+
+    def interlocked(self) -> bool:
+        """Whether the interlock holds, and with it whether its pump-off is sent. With device
+        control off, a ledger that cannot be read is not enough: then an interlock this run knows
+        to be set counts, or a pump action without a known result."""
+        if self._controls or self._waiting.interlock:
+            return self.flag(FLAG_INTERLOCK)
+        try:
+            found = super().flag(FLAG_INTERLOCK)
+        except sqlite3.Error as error:
+            self._note(error)
+            log.warning("the interlock cannot be read: %s", error)
+            return self._interlock_known or self._pump_unsettled()
+        if self.damaged():  # what is read may be old or incomplete: it can only add to it
+            return found or self._interlock_known or self._pump_unsettled()
+        self._interlock_known = found
+        return found
+
+    def _pump_unsettled(self) -> bool:
+        """A pump action without a known result, as far as the actions can be read."""
+        states = (ActionState.MAYBE_SENT, ActionState.UNKNOWN)
+        try:
+            records = self.actions_in(*states)
+        except Exception as error:  # a damaged row too
+            log.warning("the pump's actions cannot be read: %s", error)
+            waiting = (item.record for item in self._waiting.actions.values())
+            records = [record for record in waiting if record.state in states]
+        return any(r.channel is Channel.PUMP and r.settled_at is None for r in records)
 
     def timed_events(self, *kinds: str) -> list[Event]:
         late = [(e.at, e.kind, e.detail) for e in self._waiting.events if e.kind in kinds]
