@@ -17,6 +17,7 @@ from growbridge.control import refusals
 from growbridge.control.rights import pump_off_intent
 from growbridge.control.snapshots import snapshot_digest
 from growbridge.ports import (
+    ActionKey,
     ActionRequest,
     Capabilities,
     ChannelSnapshot,
@@ -226,7 +227,7 @@ class FakeControl:
     async def catch_up_archive(self) -> None:
         """Nothing to do: no action is ever archived here."""
 
-    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
+    def unarchived_actions(self, experiment_id: str) -> tuple[ActionKey, ...]:
         return ()
 
     def actions_compared(self) -> bool:

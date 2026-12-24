@@ -86,8 +86,15 @@ def load_report(
     if artifact_id is None:
         return None, None
     artifact = src.archive.artifact(artifact_id)
-    body = None if artifact is None else _read(artifact)
-    if body is None:
+    body = None if artifact is None else read_report(artifact)
+    return judge_report(src, project_id, artifact, body)
+
+
+def judge_report(
+    src: MemorySources, project_id: str, artifact: Any, body: dict | None
+) -> tuple[dict | None, dict | None]:
+    """``load_report`` for a report whose file was read before, with ``read_report``."""
+    if artifact is None or body is None:
         return {"unavailable": True}, None
     if _invalid(src, project_id, artifact, body):
         return {"invalid": True, "label": artifact.label}, None
@@ -116,7 +123,8 @@ def _cut(text: object) -> object:
     return text
 
 
-def _read(artifact: Any) -> dict | None:
+def read_report(artifact: Any) -> dict | None:
+    """The report's body, or None when its file is missing, changed or not a report."""
     path = Path(artifact.path)
     try:
         if file_digest(path) != artifact.sha256:

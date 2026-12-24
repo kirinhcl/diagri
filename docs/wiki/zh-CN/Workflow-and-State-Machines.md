@@ -120,6 +120,8 @@ stateDiagram-v2
 
 交接和保存是分开的写入，所以一次被拒绝或被取消的操作，可能留下一个还记着失效写入权的阶段：看上去是 `running`，其实什么都写不了。tick 的步骤 `rights`（[`workflow/settle_rights.py`](../../../src/growbridge/workflow/settle_rights.py)）专门找这种情况。同一阶段没有变化、连续两个 tick 都记着失效的写入权时：`running` 的阶段暂停；`manual` 的阶段进入 `recovery_check`，再由此让同一个操作员拿到新的人工写入权。两者都记下事件 `right_lost`；阶段从不自己从这种暂停恢复运行；运行单的最长等待时间照样有效（`on_expiry = "stop"` 时到期就停止阶段）。多等一个 tick，是让执行 Agent 先重报它自己的事件。失效的养护写入权只是清掉，由 `restore_care` 重新授予，`running` 和 `paused` 的阶段也一样。
 
+别的程序已经占着工作流库的锁时，不会走到这一步：每个操作在交回写入权的前一刻都先看锁，锁着就拒绝，什么也不改。只有交接途中才来的锁会造成这种情况。这时阶段在放锁之前什么都不写，因为 `right_lost` 同样要等放锁才能存入。
+
 阶段结束特意分成两个事件。`END_CONDITION_MET` 只把阶段标成 `end_pending`；这时阶段写入权还在，执行 Agent 用它执行运行单里的结束动作。只有 `confirmed` 为真的 `END_ACTIONS` 才真正结束阶段。结束动作得不到确认，说明设备状态不明，阶段转入 `recovery_check`。
 
 ## 研究任务
@@ -203,9 +205,11 @@ stateDiagram-v2
 
 不带编号的事件，例如观察与通知 Agent 的 `ALERT_PAUSE`，只按状态判断：暂停类事件只对 `running` 的阶段生效。
 
+**别的程序占用工作流库期间，** 事件存不进去，`report` 也不等锁。多数上报方会再次看到原因，再报一次。有两种事件只说一次：告警规则的暂停，以及某个通道连续三次写不进时的 `EXTERNAL_CHANGE`（[`workflow/late_interventions.py`](../../../src/growbridge/workflow/late_interventions.py) 的 `said_once`）。它们连同当时的阶段写入权编号留在内存里（阶段没有写入权时记 0），放锁后第一个 tick 的恢复步骤再处理。所以，只有期间没有启动、续跑、交还或切换运行单版本，迟到的事件才会让阶段暂停；否则记为 `dropped`。放锁后停止服务时也会存入；崩溃则会丢失。
+
 ## 自动恢复
 
-只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_event_arrivals.recorded_at` 计），同样会阻止自动恢复。轮次是 `delivered` 或 `aborted` 时，任何暂停都不会自己结束。
+只有一部分暂停不需要操作员就能结束。`WorkflowService.auto_resume_reason_for` 是回答这个问题的唯一入口，它根据阶段历史判断：最近一次暂停来自 `disconnect_affects`（断网）、`readings_stale`，或来自重启（重启引起的恢复待核对之后的 `recovery_exit`，连续多次重启也算，且阶段原来是 `running` 或 `paused`）时，才算数。操作员的暂停，以及 `external_change`、`clock_anomaly`、`result_unknown`、`rule_pause`、`alert_pause`、`max_wait_expired` 引起的暂停都不算；由 `transport_unconfirmed`、未确认的 `end_actions` 或恢复编号变化引起的恢复待核对也不算。阶段不在 `running` 时到达、因此被丢弃的暂停类事件（按到达时间 `wf_event_arrivals.recorded_at` 计），同样会阻止自动恢复。因数据库被锁、还留在内存里的这类事件也一样。`auto_resume_stage` 读完设备之后、保存之前，会再判断一次。轮次是 `delivered` 或 `aborted` 时，任何暂停都不会自己结束。
 
 由 `pump_off_unconfirmed` 引起的恢复，只有两样证据都成立时才算，原因记为 `pump_off_cleared`（`ControlPort.pump_off_clearance`，从控制账本读出）：阶段进入恢复之后，联锁路径读回水泵已关，且联锁现在未生效；边缘设备报告它发出了设下这次联锁的那次浇水的关泵命令（`sent` 恰为真、不是 `after_confirmed_off`、服务器收到的时间在这次联锁之后；从不使用边缘设备自己的时钟）。这次联锁是阶段进入恢复之前最近设下的那一次，而且在那之前不能已被解除：它之后第一条能解除联锁的事件必须就是那次读回。`recovery_exit` 记录证据：`clearance`（`edge_confirmed` 或 `readback_only`）以及 `pump_off_request_id`、`pump_off_at`、`run_request_id`、`edge_received_at`、`edge_off_at`。运行时在恢复核对之后才收下边缘设备的报告，所以链路恢复的那个 tick 里，设备一致的阶段通常只凭读回离开（`readback_only`）。这样的暂停每次考虑自动恢复时都重新看一次证据：运行时每 30 秒问一次，直到边缘设备的报告算数（此时算作 `pump_off_cleared`，`auto_resume` 这一行记下恢复时依据的证据）、暂停结束或到了最长等待。报告缺失、读不出、没发出或属于别的浇水，暂停就留给人处理；没有边缘设备关泵守护的部署也是如此。对这样的暂停，在最近一次 `recovery_exit` 之前被丢弃的 `result_unknown` 不阻止自动恢复：执行器报出关泵未确认的同一个 tick，还会按阶段当时的样子报出这次浇水结果未知，而那次退出已经确认没有结果未知的动作。其他被丢弃的暂停信号照旧阻止。
 

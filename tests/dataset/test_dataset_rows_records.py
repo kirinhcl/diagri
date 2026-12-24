@@ -184,6 +184,49 @@ def test_a_request_is_one_row_with_its_last_record():
     assert rows[1]["error_code"] == "void_restart"
 
 
+def test_two_actions_with_one_request_id_are_two_rows():
+    """After a restore of an older ledger an id can be used again: the first watering stays."""
+    watered = action("a1", ran_seconds=4.2, trigger="manual: tray 3")
+    records = [
+        action("a1", state=ActionState.MAYBE_SENT),
+        watered,
+        action("a1", state=ActionState.PENDING, created_at=60.0),
+        action("a1", state=ActionState.VOID, created_at=60.0, error_code="void_restart"),
+    ]
+    rows = action_rows(records, P)
+    assert [(r["created_at"], r["state"], r["ran_seconds"]) for r in rows.rows] == [
+        (1.0, "confirmed", 4.2),
+        (60.0, "void", None),
+    ]
+    assert rows.notes_dropped == 1
+
+    # after a second restore the first action's record can stand behind the second one's
+    again = action_rows([*records, watered.model_copy(update={"confirmed_at": 3.0})], P).rows
+    assert [(r["state"], r["ran_seconds"], r["confirmed_at"]) for r in again] == [
+        ("confirmed", 4.2, 3.0),
+        ("void", None, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("used_at", "named"),
+    [
+        ((1.0,), 1.0),
+        ((), None),  # the request it replaced is not in the snapshot
+        ((1.0, 5.0), None),  # two actions used the id: which one is not recorded
+        ((1.0, 60.0), None),
+        ((60.0,), None),  # created later, so not the one it replaced
+    ],
+)
+def test_a_replaced_action_is_named_with_its_time_only_when_it_is_certain(used_at, named):
+    records = [action("a1", created_at=at) for at in used_at]
+    records.append(action("b1", created_at=10.0, supersedes="a1"))
+    found = {(r["request_id"], r["created_at"]): r for r in action_rows(records, P).rows}
+    assert found["b1", 10.0]["supersedes"] == "a1"
+    assert found["b1", 10.0]["supersedes_created_at"] == named
+    assert all(found["a1", at]["supersedes_created_at"] is None for at in used_at)
+
+
 def test_a_request_names_the_stage_of_its_last_record():
     records = [action("a1", stage_id="s-1"), action("a1", stage_id="s-2"), action("a2")]
     rows = action_rows(records, P).rows

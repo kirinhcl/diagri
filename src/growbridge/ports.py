@@ -9,7 +9,7 @@ session or service identity, never from fields in model output.
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Literal, NamedTuple, Protocol, get_args
 
 from pydantic import Field, field_validator
 
@@ -348,6 +348,13 @@ class SampleSource(Protocol):
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
 
 
+class ActionKey(NamedTuple):
+    """What names one action for good: no later state changes either of the two."""
+
+    request_id: str
+    created_at: float | None  # None when its record cannot be read
+
+
 class RecordSink(Protocol):
     def append_sample(self, record: SampleRecord) -> None: ...
 
@@ -356,8 +363,9 @@ class RecordSink(Protocol):
         lock: the control service calls it right before it sends."""
         ...
 
-    def last_action(self, request_id: str) -> ActionRecord | None:
-        """The state stored last for the request; None when there is none that can be read."""
+    def last_action(self, request_id: str, created_at: float) -> ActionRecord | None:
+        """The state stored last for that action; None when there is none that can be read. After
+        a restore a request id can be used again, so the id alone does not name an action."""
         ...
 
 
@@ -524,8 +532,8 @@ class ControlPort(Protocol):
         nothing to the device; other coroutines may run meanwhile."""
         ...
 
-    def unarchived_actions(self, experiment_id: str) -> tuple[str, ...]:
-        """The experiment's requests whose latest record is known to be missing in the archive.
+    def unarchived_actions(self, experiment_id: str) -> tuple[ActionKey, ...]:
+        """The experiment's actions whose latest record is known to be missing in the archive.
         All of them only once ``actions_compared``."""
         ...
 
