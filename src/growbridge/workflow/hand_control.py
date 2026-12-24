@@ -27,6 +27,7 @@ from growbridge.workflow import hand_denials as denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.locks import GreenhouseLocks
+from growbridge.workflow.service_rounds import withdraw
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
 from growbridge.workflow.store import WorkflowStore
 
@@ -99,6 +100,11 @@ class HandControl:
     def record(self, session_id: str) -> HandSession | None:
         row = self.db.one("SELECT * FROM hand_controls WHERE session_id = ?", (session_id,))
         return None if row is None else HandSession.model_validate(dict(row))
+
+    def rights_in_use(self) -> tuple[int, ...]:
+        """The write rights of the open sessions (``settle_rights.py``)."""
+        rows = self.db.query("SELECT right_number FROM hand_controls WHERE ended_at IS NULL")
+        return tuple(row["right_number"] for row in rows)
 
     # --- checks (every refusal comes before anything is written or stored) ---------------------
 
@@ -355,8 +361,10 @@ class HandControl:
         try:
             self._store(session)
         except BaseException:
-            await self.control.handover(right, HANDOVER)
-            self._unhold()
+            try:  # logged when it fails: the caller gets the first error
+                await withdraw(self.control, (right,), HANDOVER)
+            finally:
+                self._unhold()
             raise
         return session
 

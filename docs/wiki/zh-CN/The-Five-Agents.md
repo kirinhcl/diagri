@@ -52,7 +52,7 @@
 
 **能读。** 传感器、通道和档位范围（`get_device_capabilities`）；本项目以往实验的快照和测量条数（`find_prior_runs`）；它没有联网工具：它引用的证据卡来自 `query_evidence`，新的卡由文献 Agent 去找。
 
-**能做。** 检查已保存协议的实验设计（`check_experimental_design`）；估算需要的区组数或单位数（`estimate_sample_size`）；校验运行单但不保存（`validate_run_sheet`）；提交运行单草稿（`save_plan_draft`），阶段随之进入 `pending_review`，等操作员处理。草稿必须执行协议分配给本轮的处理：处理里给出档位的每个通道都要由主机控制，并用定时动作设到这个档位（允许设为 0，比如夜间）。只写 `retained_level` 不算执行，它只是阶段暂停时保持的状态。上下文会告诉计划 Agent 每一轮的 `protocol_round` 和 `treatment`（[`planning/treatment.py`](../../../src/growbridge/planning/treatment.py)）。这个工具能保存的只有运行单。搜索本项目的证据卡（`query_evidence`，每张卡都标明是否已核实），以便在运行单里引用。它不能添加卡，也不能提议卡之间的关系：新的卡来自文献 Agent（见它自己的一节）或操作员，编排 Agent 可以用 `depends_on` 让文献任务排在计划任务之前。
+**能做。** 检查已保存协议的实验设计（`check_experimental_design`）；估算需要的区组数，并行时是轮数（`estimate_sample_size`）；校验运行单但不保存（`validate_run_sheet`）；提交运行单草稿（`save_plan_draft`），阶段随之进入 `pending_review`，等操作员处理。草稿必须执行协议分配给本轮的处理：处理里给出档位的每个通道都要由主机控制，并用定时动作设到这个档位（允许设为 0，比如夜间）。只写 `retained_level` 不算执行，它只是阶段暂停时保持的状态。上下文会告诉计划 Agent 每一轮的 `protocol_round` 和 `treatment`（[`planning/treatment.py`](../../../src/growbridge/planning/treatment.py)）。这个工具能保存的只有运行单。搜索本项目的证据卡（`query_evidence`，每张卡都标明是否已核实），以便在运行单里引用。它不能添加卡，也不能提议卡之间的关系：新的卡来自文献 Agent（见它自己的一节）或操作员，编排 Agent 可以用 `depends_on` 让文献任务排在计划任务之前。
 
 **绝对做不了。** 核实证据卡：那是操作员的事，是一条独立的记录，在核实之前，运行单的审阅会一直显示 `unverified_source` 提示。确认、驳回或撤销证据关系：那是操作员的事，模型写的理由也不会离开它自己的项目。提交引用了已被取代、已撤回或依据已失效数据的卡的草稿：`validate_run_sheet` 和 `save_plan_draft` 会把这作为阻断性问题返回。批准自己的草稿。保存或修改研究协议：它没有这样的工具，`save_protocol` 也拒绝模型身份。提交带阻断性问题的草稿：同样的校验在工作流服务里还会再做一遍。
 

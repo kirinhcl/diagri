@@ -13,6 +13,7 @@ from growbridge.planning.design import (
     randomize_series,
     randomize_tents,
 )
+from growbridge.research.stats import paired_block_estimate
 from growbridge.sim.fixtures import make_protocol
 
 TREATMENTS = ("control", "high", "mid")
@@ -244,21 +245,86 @@ def test_sample_size_paired_adds_small_sample_correction():
     assert estimate_sample_size(effect=0.5, sd=1.0) == expected == 34
 
 
-def test_sample_size_paired_floor_matches_permutation_test_resolution():
-    assert estimate_sample_size(effect=1.0, sd=0.3, alpha=0.05) >= 6
-    assert estimate_sample_size(effect=1.0, sd=0.3, alpha=0.01) >= 8
-    assert estimate_sample_size(effect=100.0, sd=0.1, alpha=0.05) == 6
+@pytest.mark.parametrize("design", ["paired_block", "two_group"])
+def test_sample_size_never_falls_below_what_the_test_needs_to_conclude(design):
+    assert estimate_sample_size(100.0, 0.1, design=design) == 6
+    assert estimate_sample_size(100.0, 0.1, alpha=0.01, design=design) == 8
 
 
-def test_sample_size_two_group_is_twice_paired_per_group():
-    paired = estimate_sample_size(0.5, 1.0, design="paired_block")
-    two_group = estimate_sample_size(0.5, 1.0, design="two_group")
-    assert two_group == math.ceil(2 * paired_n(0.5, 1.0))
-    assert two_group > paired
+@pytest.mark.parametrize("effect", [0.5, 1.5, 100.0])
+def test_two_groups_are_counted_as_pairs_with_the_sd_of_a_difference(effect):
+    two_group = estimate_sample_size(effect, 1.0, design="two_group")
+    assert two_group == estimate_sample_size(effect, math.sqrt(2), design="paired_block")
 
 
-def test_two_group_sample_size_has_floor_of_two():
-    assert estimate_sample_size(effect=100.0, sd=0.1, design="two_group") == 2
+@pytest.mark.parametrize(
+    ("design", "effect", "sd", "blocks"),
+    [
+        ("paired_block", 0.15, 0.05, 6),  # the least that can conclude
+        ("paired_block", 1.9, 1.0, 6),
+        ("paired_block", 1.7, 1.0, 7),
+        ("paired_block", 1.4, 1.0, 7),
+        ("paired_block", 1.3, 1.0, 8),
+        ("paired_block", 1.2, 1.0, 9),
+        ("paired_block", 1.0, 1.0, 11),
+        ("paired_block", 0.9, 1.0, 13),
+        ("paired_block", 0.8, 1.0, 15),
+        ("paired_block", 0.5, 1.0, 34),
+        ("paired_block", 1.0, 4.9, 191),
+        ("paired_block", 1.0, 5.1, 207),
+        ("two_group", 100.0, 0.1, 6),
+        ("two_group", 2.0, 1.0, 7),
+        ("two_group", 1.5, 1.0, 10),
+        ("two_group", 1.0, 1.0, 18),
+        ("two_group", 0.5, 1.0, 65),
+        ("two_group", 0.4, 1.0, 101),
+    ],
+)
+def test_sample_size_worked_examples(design, effect, sd, blocks):
+    assert estimate_sample_size(effect, sd, design=design) == blocks
+
+
+@pytest.mark.parametrize(
+    ("alpha", "power", "effect", "blocks"),
+    [
+        (0.01, 0.8, 1.9, 9),
+        (0.01, 0.8, 1.95, 8),
+        (0.05, 0.9, 2.1, 7),
+        (0.05, 0.9, 2.2, 6),
+        (0.1, 0.8, 1.7, 6),
+        (0.1, 0.8, 1.75, 5),
+    ],
+)
+def test_sample_size_worked_examples_at_other_levels(alpha, power, effect, blocks):
+    assert estimate_sample_size(effect, 1.0, alpha=alpha, power=power) == blocks
+
+
+def _former_size(effect, sd, alpha, power, design):
+    """The count before the correction near the minimum."""
+    n = paired_n(effect, sd, alpha, power)
+    if design == "two_group":
+        return max(2, math.ceil(2 * n))
+    n += NormalDist().inv_cdf(1 - alpha / 2) ** 2 / 2
+    return max(_fewest_blocks(alpha), math.ceil(n))
+
+
+def _fewest_blocks(alpha):
+    """The fewest blocks whose smallest possible p-value, 2 / 2^n, is not above ``alpha``."""
+    return next(n for n in range(2, 60) if 2 / 2**n <= alpha)
+
+
+@pytest.mark.parametrize("design", ["paired_block", "two_group"])
+@pytest.mark.parametrize("alpha", [0.3, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.001])
+@pytest.mark.parametrize("power", [0.05, 0.5, 0.8, 0.9, 0.99])
+def test_sample_size_is_never_below_the_former_count_and_falls_with_the_effect(
+    design, alpha, power
+):
+    effects = [0.1 + 0.0137 * step for step in range(285)]  # up to 4 sd, off the exact boundaries
+    sizes = [estimate_sample_size(e, 1.0, alpha, power, design) for e in effects]
+    assert sizes == sorted(sizes, reverse=True)
+    assert min(sizes) >= _fewest_blocks(alpha)
+    for effect, size in zip(effects, sizes, strict=True):
+        assert size >= _former_size(effect, 1.0, alpha, power, design)
 
 
 def test_sample_size_monotone_in_effect_and_sd():
@@ -291,6 +357,77 @@ def test_sample_size_monotonic_in_inputs():
 def test_sample_size_rejects_invalid_inputs(kwargs):
     with pytest.raises(ValueError):
         estimate_sample_size(**kwargs)
+
+
+# --- the power of the counted blocks in the report's own test -------------------------------------
+
+
+def _p_value(differences):
+    values = {(block, "low"): 0.0 for block in range(len(differences))}
+    values |= {(block, "high"): value for block, value in enumerate(differences)}
+    return paired_block_estimate(values, "low", "high").p_value
+
+
+def test_four_blocks_can_never_reach_five_percent():
+    assert _p_value([1.0] * 4) == 0.125
+
+
+def test_six_blocks_conclude_only_when_every_difference_has_the_same_sign():
+    assert _p_value([0.1, 1.0, 1.1, 1.2, 1.3, 1.4]) == 0.03125
+    assert _p_value([-0.1, 1.0, 1.1, 1.2, 1.3, 1.4]) == 0.0625
+
+
+def test_six_blocks_are_given_only_when_that_is_likely_enough():
+    same_sign = NormalDist().cdf
+    assert same_sign(1.8) ** 6 >= 0.8 and estimate_sample_size(1.8, 1.0) == 6
+    assert same_sign(1.79) ** 6 < 0.8 and estimate_sample_size(1.79, 1.0) == 7
+
+
+def _simulated_power(rounds, tents, shared, effect=1.2, runs=600, sd=1.0):
+    """How often the report's own test finds ``effect`` when one tent against one tent differs
+    with ``sd`` between rounds. ``shared`` is the part of that variance all tents of a treatment
+    share in a round, which averaging over ``tents`` cannot remove."""
+    rng = random.Random(20261224)
+    shared_sd, tent_sd = sd * math.sqrt(shared / 2), sd * math.sqrt((1 - shared) / 2)
+
+    def cell(mean):
+        in_round = rng.gauss(mean, shared_sd)
+        return sum(rng.gauss(in_round, tent_sd) for _ in range(tents)) / tents
+
+    found = 0
+    for _ in range(runs):
+        values = {}
+        for block in range(rounds):
+            values[(block, "low")] = cell(0.0)
+            values[(block, "high")] = cell(effect)
+        found += paired_block_estimate(values, "low", "high").p_value < 0.05
+    return found / runs
+
+
+@pytest.mark.parametrize("shared", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize("tents", [1, 2, 4])
+def test_counted_rounds_keep_their_power_however_many_tents(tents, shared):
+    rounds = estimate_sample_size(1.2, 1.0)
+    assert rounds == 9
+    assert _simulated_power(rounds, tents, shared) >= 0.8
+
+
+@pytest.mark.parametrize(
+    ("design", "effect", "sd_of_difference"),
+    [
+        ("paired_block", 1.15, 1.0),
+        ("paired_block", 1.25, 1.0),
+        ("paired_block", 1.39, 1.0),
+        ("paired_block", 1.5, 1.0),
+        ("paired_block", 1.7, 1.0),
+        ("two_group", 1.5, math.sqrt(2)),  # the two treatments vary independently with sd 1
+        ("two_group", 2.0, math.sqrt(2)),
+    ],
+)
+def test_counted_blocks_reach_the_stated_power_near_the_minimum(design, effect, sd_of_difference):
+    blocks = estimate_sample_size(effect, 1.0, design=design)
+    power = _simulated_power(blocks, 1, 1.0, effect=effect, runs=3000, sd=sd_of_difference)
+    assert power >= 0.8
 
 
 # --- failed rounds ------------------------------------------------------------------------------

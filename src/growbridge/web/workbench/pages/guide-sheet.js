@@ -78,7 +78,8 @@ function sizingLine(ctx, block) {
   if (!sizing || sizing.pilot) return note("guide-block-pilot", ctx.t("guide.sheet.pilot"));
   const counted = ctx.t("guide.sheet.sized", { sd: sizing.sd, effect: sizing.effect });
   const basis = sizing.sd_basis ? ctx.t("guide.sheet.sdBasis", { basis: sizing.sd_basis }) : "";
-  return note("guide-block-sized", [counted, basis].filter(Boolean).join(" "));
+  const perRound = block.answer && block.answer.layout === "tents" ? ctx.t("guide.sheet.sizedTents") : "";
+  return note("guide-block-sized", [counted, perRound, basis].filter(Boolean).join(" "));
 }
 
 // Why a block is empty and what to look at again. The server's words for a dropped block stay in the details.

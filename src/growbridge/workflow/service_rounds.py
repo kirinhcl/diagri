@@ -23,9 +23,10 @@ log = logging.getLogger(__name__)
 
 
 async def withdraw(control: ControlPort, numbers: Collection[int], reason: str) -> None:
-    """Hand back every right, also when the caller is cancelled meanwhile: no stage names these
-    rights, so one left valid would block the device until a restart. The cancel goes on once
-    all are back. A hand-over that fails is logged and does not keep the others."""
+    """Hand back every right, also when the caller is cancelled meanwhile: nobody will name these
+    rights, and one left valid blocks the device. The cancel goes on once all are back. A
+    hand-over that fails is logged and does not keep the others; the tick step ``rights``
+    (``settle_rights.py``) takes that right back."""
     if not numbers:
         return
     work = asyncio.gather(

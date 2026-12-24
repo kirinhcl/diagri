@@ -197,7 +197,7 @@
 | `POST` | `/wb/guide/sessions/{session_id}/steps/{step}/choose` | `answer`（对象）、可选 `option_ids` | 会话视图。一次记下给出的选项和所做的选择；带 `option_ids` 时来源是 `system`，不带是 `own`。答案不合格、目录不接受的变量或因子、没有给出过的选项，或所选选项的值不在回答里（别的作物或物种、有处理缺少的因子、没列出的变量、别的方法或布局），都返回 422，原因是 `guide_answer_invalid`。引导组成的实验有上限：连续轮次最多 100 个区组，多帐篷并行最多 200 轮；单位最多 50 个，处理最多 20 个，阶段最多 20 个。另一个计数（连续轮次的轮数、多帐篷的区组数）只由沿用的版本带回来，分别最多 2000 和 200。分配超过 2000 条的布局在复核时列为问题。只有开始这个会话的操作员能调用 |
 | `POST` | `/wb/guide/sessions/{session_id}/steps/{step}/reopen` | 无 | 会话视图，并记下一条 `reopened`。只有开始这个会话的操作员能调用 |
 | `GET` | `/wb/guide/sessions/{session_id}/review` | 无 | 组成的 `protocol`（按各块显示的值组成，包括还没接受的草稿；缺步骤或答案不合格时为 `null`）、`missing`、`problems`、`problem_steps`（问题出自哪些步骤的回答，按步骤顺序）、`design`（发现）、`ready`（没有问题、也没有阻断性发现；引导页只在这时给出协议表单），以及协议将以什么保存的 `protocol_id` 和 `version`：会话开始时沿用或上次保存的协议的 ID 和下一个版本号，否则是新 ID。协议由 `POST /wb/protocols` 保存，不在这里 |
-| `GET` | `/wb/guide/sample-size` | 查询参数 `effect`、`sd`（大于 0）、`design`（`paired_block` 或 `two_group`） | `n`（`paired_block` 是区组数，`two_group` 是每组的单位数）、`design`，以及 `over_limit`：`n` 超过引导的 100 个区组时为真。数字相差太大、算不出样本量时返回 422，原因是 `guide_answer_invalid`（步骤 `scale`） |
+| `GET` | `/wb/guide/sample-size` | 查询参数 `effect`、`sd`（大于 0）、`design`（`paired_block` 或 `two_group`）、可选的 `layout`（`series` 或 `tents`，默认 `series`） | `n`（`series` 时是区组数，`tents` 时是轮数，`sd` 按每个处理一顶帐篷给；同样的数字，两种布局的 `n` 相同）、`design`、`limit`（引导的上限：`series` 是 100 个区组，`tents` 是 200 轮），以及 `over_limit`：`n` 超过 `limit` 时为真。数字相差太大、算不出样本量时返回 422，原因是 `guide_answer_invalid`（步骤 `scale`） |
 | `POST` | `/wb/guide/sessions/{session_id}/saved` | `protocol_id`、会话所属项目已保存的某个 `version` | 会话视图，并记下一条 `saved`：该版本的 `digest` 和 `edited`（与选择组成的结果不同的字段；选择已组不成协议时为 `null`，没有可比较的对象）。别的项目的版本、不存在的版本，或在会话开始之前保存的版本（所以不是在这次会话里保存的）都返回 `state`，什么都不记 |
 | `POST` | `/wb/guide/sessions/{session_id}/draft` | 无 | 会话视图。在项目的调用预算内向模型问一次，按已选的研究问题起草每一块；消息里只有问题、假设、目录中当前的因子和测量变量、作物表的名称（不含编号），以及研究者已选的块，这些块回来时标为 `kept`，不重新起草。每块按 `choose` 的规则校验，记成 `suggested` 事件，从不记成选择；不过的块记下被丢掉的原因。作物的编号来自作物表；表里没有的名称去 NCBI 查，查询记成作物步的一次给出选项；两边都确认不了的名称标为 `unverified`。作物的名称不是一到三个、或者有名称不在 1 到 100 个字符之间时，这一块被丢掉，也不会发给 NCBI。预算拒绝、调用失败或超时、回答读不懂时，只记下调用和它的 `reason`，不起草；调用返回前会话已保存过的，记为 `superseded`。没有问题时返回 422，原因是 `guide_answer_invalid`（步骤 `question`）；没有模型时返回 `state`，原因是 `guide_model_off`；同一个会话的起草正在进行时，返回 `state`，原因是 `guide_draft_running`，不会再调用一次模型。只有开始这个会话的操作员能调用 |
 | `POST` | `/wb/guide/sessions/{session_id}/accept` | 无 | 会话视图。把仍显示为草稿的每一块在一个事务里记为研究者的选择：每块按 `choose` 的规则校验，记成 `chosen` 事件，`source` 为 `model`（问题块为 `own`，其中起草的部分是假设），并带上它对上的选项和 `suggestion`（草稿、事件和它提供的字段）。研究者自己选过的块保持原样。来自 NCBI 查询的作物加入本部署的作物表。有一块校验不过时什么都不写，返回 422，原因是 `guide_answer_invalid`；起草之后问题改过时什么都不写，返回 `state`，原因是 `guide_draft_stale`；没有草稿时什么都不写。只有开始这个会话的操作员能调用 |
@@ -336,7 +336,7 @@
 | planner | `get_device_capabilities` | read | 无 | 读取设备的传感器、通道和档位范围。 |
 | planner | `find_prior_runs` | read | `experiment_id` | 列出一个实验的数据快照和测量条数。 |
 | planner | `check_experimental_design` | read | `project_id`、`protocol_id` | 检查一份已保存的研究协议的设计。 |
-| planner | `estimate_sample_size` | read | `effect`、`sd` | 估算需要多少个区组或实验单位。 |
+| planner | `estimate_sample_size` | read | `effect`、`sd` | 估算需要多少个区组（并行时是轮数）。 |
 | planner | `validate_run_sheet` | read | `run_sheet` | 校验运行单，但不保存。带 `round_id` 时，还会像 `save_plan_draft` 一样检查运行单是否执行了本轮分配的处理。 |
 | planner | `query_evidence` | read | 无 | 按 `ids`、`text` 或 `variable` 搜索任务所在项目看得到的证据卡；每张卡标明操作员是否已核实以及它的状态。已被取代、已撤回或依赖失效的卡不出现在搜索结果里，只计入 `hidden_inactive`；按 ID 点名要时，只返回它的状态和替代它的卡。 |
 | planner | `save_plan_draft` | write | `round_id`、`run_sheet` | 提交运行单草稿，等操作员审阅。它不做审批。没有执行本轮分配处理的运行单（`treatment_not_applied`）不会保存。 |

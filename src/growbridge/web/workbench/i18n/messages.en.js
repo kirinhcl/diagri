@@ -75,6 +75,10 @@ export default {
     "Another program is holding the archive database, and new readings have not reached the archive for over a minute. No reading is lost; they are added once it is free.",
   "msg.alert.samples_waiting.action":
     "If someone has the archive file open in another program on the server, close it. The alert closes once the readings are added; if it stays open, tell an administrator.",
+  "msg.alert.database_locked_control":
+    "Another program has held the control records for over a minute. Pump-offs and protection still work; every other device action is on hold.",
+  "msg.alert.database_locked_control.action":
+    "If someone has this file open in another program on the server, close it. If the alert stays open, tell an administrator.",
   "msg.alert.action_archive_waiting":
     "{count} device action records could not be written to the archive in time. Device control is not affected; the system writes them again by itself.",
   "msg.alert.action_archive_waiting.action":

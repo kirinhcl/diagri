@@ -409,11 +409,22 @@ class ControlPort(Protocol):
         """Read back and compare level and mode of each expected host-controlled channel."""
         ...
 
-    def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int: ...
+    def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int:
+        """Issue a write right. The caller stores its number before it awaits anything:
+        ``rights_at_rest`` relies on it, and a right nobody names is taken back on a tick."""
+        ...
 
     async def handover(self, number: int, reason: str) -> None:
         """Persist that ``number`` may not write, void its undispatched actions, then wait for
-        in-flight receipts while still blocking new ordinary writes."""
+        in-flight receipts while still blocking new ordinary writes. After the last hand-over of
+        an operation the caller awaits nothing before it stores the outcome (``rights_at_rest``)."""
+        ...
+
+    def rights_at_rest(self) -> tuple[WriteRight, ...] | None:
+        """The valid rights, protection aside, at a moment when every operation is either stored
+        or has failed, so they can be compared with the rights the workflow names. None while
+        that is not sure: during the start-up, a hand-over that has not returned, or a pump run
+        (a hand-over would end it early). Raises when the rights cannot be read."""
         ...
 
     def right(self, number: int) -> WriteRight | None: ...
@@ -515,6 +526,11 @@ class ControlPort(Protocol):
     def transport_stopped(self) -> bool: ...
 
     def interlocked(self) -> bool: ...
+
+    def ledger_locked(self) -> bool:
+        """Another program holds the control ledger now. A pump-off and a protection write still
+        go out; every other write is refused, and the interlock cannot be cleared."""
+        ...
 
     async def onsite_check(self, operator: str, note: str) -> None:
         """An operator checked the device on site: settle unknown actions and the interlock."""
