@@ -461,10 +461,11 @@ function scaleFields(ctx) {
   ];
 }
 
-// Which standard deviation the estimate needs: side by side it is always for one tent per treatment.
+// Which standard deviation the estimate needs: of a difference for pairs, of one treatment's value for two
+// groups; side by side it is always for one tent per treatment.
 function sdHintKey(layout, method) {
-  if (layout !== "tents") return "guide.scale.sdHint";
-  return method === "two_group" ? "guide.scale.sdHintTentsGroups" : "guide.scale.sdHintTentsPaired";
+  if (layout === "tents") return method === "two_group" ? "guide.scale.sdHintTentsGroups" : "guide.scale.sdHintTentsPaired";
+  return method === "two_group" ? "guide.scale.sdHintGroups" : "guide.scale.sdHint";
 }
 
 // The standard deviation field and the two buttons that fill the number of blocks (or rounds). sync() follows a
