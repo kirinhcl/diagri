@@ -105,7 +105,7 @@
 - `docs/wiki/{en,zh-CN}/Notifications-Reports-and-Backup.md`（恢复步骤 3）
 - `docs/wiki/{en,zh-CN}/Troubleshooting-Runbook.md`（恢复步骤 2）
 - `deploy/SPLIT-DEPLOYMENT.zh-CN.md`（停机前检查）
-- `changelog.d/fix-archive-after-restore.md`（新）
+- `changelog.d/fix-archive-after-restore.md`（已存在：之前一个同名分支的说明还没并入 `CHANGELOG.md`，所以在它后面加几条，不覆盖）
 - `changelog.d/feat-received-row-owner.md`（“once it is longer than the lost one was”那一条已不成立，改掉；若那时已并入 `CHANGELOG.md`，就不动）
 
 不改 `runtime.py`、`codes.py`、`store.py`、`archive/store.py`、`ports.py` 和备份代码。

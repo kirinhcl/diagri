@@ -162,6 +162,8 @@ There is no restore command. The steps below are not covered by a test, apart fr
 1. Stop the daemon.
 2. Check each backup file against its manifest.
 3. Move the old `*.sqlite3` files of the six databases, and the `-wal` and `-shm` files next to them, out of the data directory. Copy the six backup files in.
+
+   Move away only the files of these six databases. If `growbridge.sqlite3` and its `-wal` and `-shm` files are sound, leave them where they are: they still hold the readings received since the backup, which are added to the archive after the start. For a new machine, stop the service on the old one and copy these three files together. If the file is lost or damaged, move away together what is left of the three and do nothing else: the service makes a new file, and new readings are archived at once. Readings from between the backup and the loss cannot be recovered. If you find the original file later, stop the service, exchange all three files together and keep the ones you take out; no archived reading is added twice.
 4. Raise the recovery number:
 
    ```sh
