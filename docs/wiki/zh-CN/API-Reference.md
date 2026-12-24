@@ -319,7 +319,7 @@
 
 ## 模型角色的工具
 
-来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、[`literature_cards.py`](../../../src/growbridge/agents/literature_cards.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 9 个工具，计划 Agent 有 9 个，研究 Agent 有 10 个，监察 Agent 有 7 个，文献 Agent 有 10 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
+来源：[`agents/tools.py`](../../../src/growbridge/agents/tools.py) 的 `ROLE_TOOLS`，以及 [`handlers_orchestrator.py`](../../../src/growbridge/agents/handlers_orchestrator.py)、[`handlers_planner.py`](../../../src/growbridge/agents/handlers_planner.py)、[`handlers_researcher.py`](../../../src/growbridge/agents/handlers_researcher.py)、[`handlers_report.py`](../../../src/growbridge/agents/handlers_report.py)、[`handlers_auditor.py`](../../../src/growbridge/agents/handlers_auditor.py)、[`handlers_literature.py`](../../../src/growbridge/agents/handlers_literature.py)、[`literature_cards.py`](../../../src/growbridge/agents/literature_cards.py)、[`handlers_memory.py`](../../../src/growbridge/agents/handlers_memory.py) 和 [`handlers_common.py`](../../../src/growbridge/agents/handlers_common.py) 里的处理函数。编排 Agent 有 9 个工具，计划 Agent 有 9 个，研究 Agent 有 10 个，监察 Agent 有 7 个，文献 Agent 有 10 个。这些工具由守护进程内部的模型调用，既不是 HTTP 路由，也不是 MCP 工具。
 
 "类别"取值为 `read`、`write`、`web`（结果是不可信的网页内容）或 `sandbox`。一个角色在一次运行里调用过 `web` 工具之后，它的 `write` 和 `sandbox` 工具在这次运行的剩余部分都会被拒绝，只有文献 Agent 的 `propose_evidence_card` 和 `report_no_sources` 例外：卡要对照这次运行存档的原文核对，并以“未核实”保存；报告只改变这个任务自己的记录。输入里有未知字段时校验失败。被拒绝时，模型收到的是一条错误结果，格式为 `Error: denied (<code>): <message>`。
 
@@ -332,7 +332,7 @@
 | orchestrator | `get_task_status` | read | `task_id` | 读取正在运行的任务或它下面委派出去的任务的状态、它的产物 ID，以及它在等待时所等的前置任务（编号、角色、状态、截止时间）。 |
 | orchestrator | `read_artifact` | read | `artifact_id` | 核对摘要后读取一个已登记的文本产物。 |
 | orchestrator | `query_evidence` | read | 无 | 与计划 Agent 的 `query_evidence` 是同一个搜索、同一段说明；编排 Agent 在派文献搜索之前，用它查已有的卡是否覆盖某个作物和主题。 |
-| orchestrator | `list_project_rounds` | read | 无 | 从最新的开始列出本项目的轮次，每页 `limit` 轮（默认 10，最多 20）；用 `before_round_id` 取下一页。每一轮给出状态、协议、各阶段、数据快照（版本、是否已作废，以及 `confirmatory_run`：`missing`、`pending`、`done`、`failed`、`not_registered` 或 `unknown`），还有报告的结论等级和结论，或者报告为什么不能用。它会写明略去了几个轮次、阶段和快照。见[五个 Agent](The-Five-Agents.md#每个角色都能查到的项目情况)。 |
+| orchestrator | `list_project_rounds` | read | 无 | 从最新的开始列出本项目的轮次，每页 `limit` 轮（默认 10，最多 20）；用 `before_round_id` 取下一页。每一轮给出状态、协议、各阶段、数据快照（版本、是否完整、是否已作废，以及 `confirmatory_run`：`missing`、`pending`、`done`、`failed`、`not_registered` 或 `unknown`），还有报告的结论等级和结论，或者报告为什么不能用。它会写明略去了几个轮次、阶段和快照。见[五个 Agent](The-Five-Agents.md#每个角色都能查到的项目情况)。 |
 | orchestrator | `read_round_history` | read | `round_id` | 读取本项目以前某一轮的完整记录：报告（或它为什么不能用：`invalid`、`held_out`、`unavailable`）、人做的决定，以及该轮运行期间设备上的经历。别的项目的轮次按不存在处理。只作背景。 |
 | planner | `get_device_capabilities` | read | 无 | 读取设备的传感器、通道和档位范围。 |
 | planner | `find_prior_runs` | read | `experiment_id` | 列出一个实验的数据快照和测量条数。 |

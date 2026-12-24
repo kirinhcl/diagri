@@ -8,6 +8,7 @@ import pytest
 from dispatch_helpers import call
 from test_dispatch_memory import memory
 from test_dispatch_researcher import (
+    HOLE,
     RecordingSandbox,
     _deps_with_confirmatory_runs,
     _experiment,
@@ -24,6 +25,7 @@ from growbridge.agents.memory_project import MAX_SNAPSHOTS, MAX_STAGES
 from growbridge.agents.replay import ReplayClock, replay_trace
 from growbridge.agents.tools import ROLE_TOOLS
 from growbridge.archive import snapshot as snapshots
+from growbridge.ports import Denied
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.sandbox import SandboxResult
 from growbridge.sim.clock import START
@@ -290,6 +292,38 @@ async def test_the_run_of_a_snapshot_is_missing_pending_done_or_failed(env, tmp_
         s["snapshot_id"]: s["confirmatory_run"] for r in body["rounds"] for s in r["snapshots"]
     }
     assert [shown[s] for s in shots] == ["missing", "pending", "done", "failed"]
+
+
+async def test_a_snapshot_whose_run_can_never_start_is_marked_incomplete(env, tmp_path):
+    whole = _experiment(env, 1, 5.0)
+    holed = _experiment(env, 2, 4.0, seconds=HOLE)
+    runner = _runner(env, tmp_path)
+    script = _frozen_script(env, runner, tmp_path)
+    with pytest.raises(Denied) as refused:
+        _run(env, runner, script, holed)
+    assert refused.value.reason == "snapshot_not_complete"
+
+    body = await _list(env, env.make_deps(memory=memory(env), runner=runner))
+
+    shown = {s["snapshot_id"]: s for r in body["rounds"] for s in r["snapshots"]}
+    assert (shown[whole]["complete"], shown[holed]["complete"]) == (True, False)
+
+
+@pytest.mark.parametrize("own_script", [False, True], ids=["no-script", "own-script"])
+async def test_a_run_counts_under_the_protocol_version_of_its_round(env, tmp_path, own_script):
+    shot = _experiment(env, 1, 5.0)
+    runner = _runner(env, tmp_path)
+    _run(env, runner, _frozen_script(env, runner, tmp_path), shot)
+    later = env.protocol.model_copy(update={"version": 2})
+    env.workflow.save_protocol(later, env.operator)
+    if own_script:
+        runner.freeze_analysis(later, b"print('version 2')\n")
+
+    body = await _list(env, env.make_deps(memory=memory(env), runner=runner))
+
+    listed = _only(body, env.round_id)
+    assert listed["protocol_version"] == 1
+    assert [s["confirmatory_run"] for s in listed["snapshots"]] == ["done"]
 
 
 async def test_without_a_registered_script_no_run_is_called_missing(env, tmp_path):

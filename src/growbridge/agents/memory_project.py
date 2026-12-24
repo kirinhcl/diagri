@@ -141,6 +141,7 @@ def _snapshot(src: MemorySources, runner: Any, protocol: Any, snap: Snapshot) ->
         "snapshot_id": snap.id,
         "version": snap.version,
         "experiment_id": snap.experiment_id,
+        "complete": snap.complete,  # the runner refuses to start an incomplete one's run
         "invalidated": src.archive.is_invalid(snap.id),
         "confirmatory_run": _run_state(runner, protocol, snap.id),
     }

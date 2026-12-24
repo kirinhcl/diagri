@@ -120,8 +120,11 @@ def memory_tools(deps: Deps) -> list[Tool]:
             "know which stage it was: do not guess it. confirmatory_run is the snapshot's one "
             "pre-registered analysis: missing (an operator has not started it), pending "
             "(running), done, failed (it cannot be repeated), not_registered (its protocol "
-            "version has no registered script) or unknown. An invalidated snapshot must not be "
-            "used. Read one round in full with read_round_history.",
+            "version has no registered script) or unknown. The run of a snapshot whose complete is "
+            "false cannot be started: do not wait or ask for it. An invalidated snapshot must not "
+            "be used. experiment_in_several_rounds means a report on that snapshot is refused; "
+            "snapshots_unavailable means the round has an experiment whose snapshots no tool can "
+            "read. Read one round in full with read_round_history.",
             ProjectRoundsInput,
             lambda data: list_project_rounds(deps, data),
         ),
