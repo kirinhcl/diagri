@@ -75,11 +75,11 @@ def make_up_allocation(protocol: ResearchProtocol, failed_round: int) -> Allocat
     return failed.model_copy(update={"round": newest + 1})
 
 
-def _unit_counts(protocol: ResearchProtocol) -> Counter[str]:
-    """Experimental units (a round in a tent) per known treatment."""
+def _replicate_counts(protocol: ResearchProtocol) -> Counter[str]:
+    """Rounds per known treatment. Tents of one round share its conditions: they add none."""
     known = {t.id for t in protocol.treatments}
-    seen = {(a.round, a.unit, a.treatment_id) for a in protocol.allocations}
-    return Counter(treatment for _, _, treatment in seen if treatment in known)
+    seen = {(a.round, a.treatment_id) for a in protocol.allocations}
+    return Counter(treatment for _, treatment in seen if treatment in known)
 
 
 def _check_membership(protocol: ResearchProtocol, counts: Counter[str]) -> list[Finding]:
@@ -118,7 +118,7 @@ def _check_replication(protocol: ResearchProtocol, counts: Counter[str]) -> list
     if not thin:
         return []
     ids = [t.id for t in thin]
-    message = f"treatments without two or more units: {ids}"
+    message = f"treatments that run in fewer than two rounds: {ids}"
     names = [treatment_name(t) for t in thin]
     return [_block("no_replication", message, treatments=names, treatment_ids=ids)]
 
@@ -182,7 +182,7 @@ def check_experimental_design(
     """
     kept = tuple(a for a in protocol.allocations if a.round not in set(failed_rounds))
     effective = protocol.model_copy(update={"allocations": kept})
-    counts = _unit_counts(effective)
+    counts = _replicate_counts(effective)
     return (
         *_check_membership(effective, counts),
         *_check_replication(effective, counts),

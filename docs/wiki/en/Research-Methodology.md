@@ -12,7 +12,7 @@ The AC5 sets light, exhaust and fan for the whole tent. Every plant in the tent 
 
 DiAGRI builds this into the arithmetic. Before any comparison, `unit_table` in [`research/stats.py`](../../../src/growbridge/research/stats.py) averages all plants and all measurement days of one tent in one round into a single value. Six plants measured on five days give the same unit value, and the same number of replicates, as one plant measured once ([test](../../../tests/research/test_research_stats.py)).
 
-What this means for replication: an independent replicate is another tent, or another round in the same tent. With one tent, replication costs time.
+What this means for replication: an independent replicate of a treatment is a round in which it ran, whatever the number of tents. Tents of the same round share its batch, season and handling, so a second tent of a treatment makes that round's value more precise but is not a second replicate. One round with four tents for two treatments has one replicate of each. Replication therefore always costs time, with one tent or with several.
 
 ## A single-tent series with blocks
 
@@ -45,12 +45,12 @@ For several tents, `randomize_tents` shuffles the treatments over the tents in e
 | --- | --- | --- |
 | `unknown_treatment` | An allocation names a treatment the protocol does not define. | |
 | `missing_control` | The control is not one of the treatments, or is never allocated. | |
-| `no_replication` | A treatment has fewer than two units. A unit is one tent in one round. | One round of each treatment. |
+| `no_replication` | A treatment runs in fewer than two rounds. Several tents in one round count as one. | One round of each treatment, or one round with four tents for two treatments. |
 | `unbalanced_block` | Inside a block the treatments do not appear equally often. | A block with two `high` rounds and no `control`. |
 | `confounded_with_time` | In a one-tent series, each treatment occupies one unbroken stretch of rounds. | `control`, `control`, `high`, `high`. |
 | `seed_mismatch` | The allocation does not follow from the recorded seed. Advisory. | |
 
-The example protocol passes with no findings. The planner runs this check with its `check_experimental_design` tool.
+The example protocol passes with no findings. The planner runs this check with its `check_experimental_design` tool. The check judges a protocol before it is used: it never stops an experiment whose protocol is already saved. Such an experiment runs on and can be reported, and its report gets the label its replicates allow ([Honest downgrade](#honest-downgrade)).
 
 ## How many blocks: the sample-size estimate
 
@@ -150,7 +150,7 @@ The label of a report is computed by the server from the protocol and the frozen
 
 | Rule | Threshold in the code | Label | Where the fact comes from |
 | --- | --- | --- | --- |
-| Too few independent replicates | The control or the treatment has fewer than 2 units (`MIN_REPLICATES`) | descriptive | The allocations of the rounds that have data |
+| Too few independent replicates | The control or the treatment ran in fewer than 2 rounds (`MIN_REPLICATES`), whatever the number of tents | descriptive | The allocations of the rounds that have data |
 | Treatment cannot be told from time | `confounded_with_time` | descriptive | The design check, applied to the rounds that have data |
 | Too much is missing | Above `max_missing_fraction` in the protocol, 0.2 by default | exploratory | The larger of two numbers: the share of planned units with no measurement of the primary endpoint, and 1 minus the lowest snapshot coverage. Only the protocol rounds that ran count: a round the report cites or one with a started stage. A round nobody has run yet is not missing data (too few rounds lowers the label through the replicate rule instead); a round that ran and is left out of the report still counts. |
 | The plan changed after outcomes were seen | The flag `changed_after_outcomes` | exploratory | Declared by the researcher; the server cannot see it |

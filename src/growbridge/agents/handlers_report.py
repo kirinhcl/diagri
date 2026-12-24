@@ -260,9 +260,10 @@ def _data_rounds(frozen: Frozen, metric: str, catalog: Catalog) -> set[int]:
     return {frozen.round_of[m.experiment_id] for m in frozen.rows if catalog.same(m.metric, metric)}
 
 
-def _unit_count(protocol: ResearchProtocol, treatment: str, rounds: set[int]) -> int:
-    units = {(a.round, a.unit) for a in protocol.allocations if a.treatment_id == treatment}
-    return len({key for key in units if key[0] in rounds})
+def _replicate_count(protocol: ResearchProtocol, treatment: str, rounds: set[int]) -> int:
+    """How many of ``rounds`` the treatment ran in. As in the design check, tents of one round
+    share its conditions and add none."""
+    return len({a.round for a in protocol.allocations if a.treatment_id == treatment} & rounds)
 
 
 def _confounded(protocol: ResearchProtocol, rounds: set[int]) -> bool:
@@ -544,7 +545,8 @@ def _facts(
     rounds = _data_rounds(frozen, metric, deps.workflow.catalog)
     control = protocol.control_treatment_id
     replicates = min(
-        _unit_count(protocol, control, rounds), _unit_count(protocol, data.treatment_id, rounds)
+        _replicate_count(protocol, control, rounds),
+        _replicate_count(protocol, data.treatment_id, rounds),
     )
     worst_coverage = min(s.coverage for s in frozen.snaps)
     started = deps.workflow.store.started_round_numbers(protocol.project_id, protocol.id)
