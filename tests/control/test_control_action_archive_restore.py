@@ -3,7 +3,7 @@ action and for another one under the same request id, as in the table of the des
 2026-12-22-action-archive-retry. Mostly it matters once the ledger was restored from a backup."""
 
 import pytest
-from test_control_action_archive import DOWN, Sink, keeper, record, service_with, store
+from test_control_action_archive import DOWN, Sink, keeper, keys, record, service_with, store
 from test_control_edge_guard import PUMP_SECONDS, Edge
 
 from growbridge.archive.models import ActionRecord, ActionState, Channel
@@ -199,6 +199,45 @@ async def test_a_second_action_under_a_used_request_id_is_archived_too(rig, sink
     assert_at_rest(rig, sink)
 
 
+@PATHS
+@pytest.mark.parametrize("held", LEDGER)
+def test_a_second_action_under_the_id_does_not_hide_the_first_ones_rows(rig, sink, held, path):
+    """The ledger was restored twice: it has the first action again, and the archive has rows of
+    a second one behind it. The first is compared with its own last row, as in the table."""
+    item = LEDGER[held]
+    second = record("a", CONFIRMED, created_at=SAME + 60)
+    for index, (name, row) in enumerate(ARCHIVED.items()):
+        rig.db.execute("DELETE FROM control_actions")
+        before = [row, second]
+        sink.actions[:] = before
+
+        copy_by(rig, sink, path, item)
+
+        written = (path == "direct" and held not in LOOKED_AT) or COMPARED[held][index] == "+"
+        assert rows(sink) == before + [item] * written, name
+        assert_at_rest(rig, sink)
+
+
+@PATHS
+@pytest.mark.parametrize("held", [PENDING, SENT])
+async def test_two_restores_leave_the_first_watering_as_it_was_archived(rig, sink, path, held):
+    """What the start makes of the first action, void or unknown, is not written again."""
+    now = rig.clock.now()
+    pump = {"channel": Channel.PUMP, "planned_level": 1, "created_at": now - 60}
+    watered = [record("a", SENT, **pump), record("a", CONFIRMED, ran_seconds=4.2, **pump)]
+    second = record("a", VOID, error_code="void_restart", created_at=now - 30)
+    sink.actions += [*watered, second]
+    store(rig, record("a", held, **pump))
+    before_the_start(rig, sink, path)
+
+    await rig.service.startup()
+    after_the_start(rig, sink, path)
+
+    assert rig.service.receipt("a").state is (VOID if held is PENDING else UNKNOWN)
+    assert rows(sink) == [*watered, second]
+    assert_at_rest(rig, sink)
+
+
 # --- an answer that comes after the settlement ---------------------------------------------------
 
 
@@ -215,7 +254,7 @@ def test_a_late_unknown_answer_that_waited_is_covered_by_the_settlement(rig, sin
     copy.publish([record("other")])
     rig.service.ledger.update_action(late)
     copy.publish([late])
-    assert copy.unarchived("experiment-1") == ("a", "other")  # named as long as it waits
+    assert copy.unarchived("experiment-1") == keys("a", "other")  # named as long as it waits
     sink.down = None
     if stopped:
         copy = keeper(rig, sink)
@@ -241,7 +280,7 @@ async def test_an_unreadable_archive_does_not_disturb_a_settling_pump_off(rig, s
     assert session.armed is not None
     asked = []
 
-    def last_action(request_id):
+    def last_action(request_id, created_at):
         asked.append((request_id, rig.service.interlocked()))
         raise RuntimeError("the archive cannot be read")
 
@@ -259,4 +298,4 @@ async def test_an_unreadable_archive_does_not_disturb_a_settling_pump_off(rig, s
 
     settled = rig.service.receipt("run-1")
     assert settled.settled_at is not None and settled.channel is Channel.PUMP
-    assert sink.last_action("run-1") == settled
+    assert sink.last_action("run-1", settled.created_at) == settled

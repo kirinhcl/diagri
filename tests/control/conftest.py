@@ -27,8 +27,9 @@ class ListSink:
     def append_action(self, record):
         self.actions.append(record)
 
-    def last_action(self, request_id):
-        found = [record for record in self.actions if record.request_id == request_id]
+    def last_action(self, request_id, created_at):
+        key = (request_id, created_at)
+        found = [record for record in self.actions if (record.request_id, record.created_at) == key]
         return found[-1] if found else None
 
     def append_sample(self, record):

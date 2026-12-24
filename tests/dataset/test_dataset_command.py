@@ -22,6 +22,8 @@ from growbridge.archive.db import Database
 from growbridge.archive.models import ActionState
 from growbridge.archive.store import Archive
 from growbridge.cli import main
+from growbridge.control.action_archive import ActionArchive
+from growbridge.control.ledger import Ledger
 from growbridge.dataset import command
 from growbridge.dataset.build import COUNT_NAMES
 from growbridge.dataset.command import export_dataset
@@ -226,6 +228,63 @@ def test_each_request_is_one_row_with_its_state_at_the_freeze(world, tmp_path):
     assert after["req-late"]["state"] == "confirmed"
     assert after["req-late"]["confirmed_level"] == "40"
     assert before.keys() == after.keys()
+
+
+def test_a_watering_stays_in_the_table_when_its_request_id_is_used_again(world, tmp_path):
+    """From the control ledger to the CSV. The ledger is restored to before the watering, its
+    request id is used again, and that second action is closed as never sent; then the ledger is
+    restored once more, to when the watering was on its way."""
+    from dataset_support import _action
+
+    pump = {"channel": "pump", "planned_level": 1}
+    watered = _action(
+        "req-twice", 100, "manual", **pump, confirmed_level=1, ran_seconds=4.2, operator="Bo Chen"
+    )
+    on_its_way = watered.model_copy(
+        update={"state": ActionState.MAYBE_SENT, "ran_seconds": None, "confirmed_level": None}
+    )
+    second = _action(
+        "req-twice",
+        WINDOW - 5,
+        "manual",
+        **pump,
+        state=ActionState.VOID,
+        sent_at=None,
+        confirmed_at=None,
+        confirmed_level=None,
+        error_code="void_restart",
+    )
+    lost = on_its_way.model_copy(
+        update={"state": ActionState.UNKNOWN, "error_code": "lost_receipt"}
+    )
+    for record in (on_its_way, watered):
+        world.archive.append_action(record)
+    for number, restored in enumerate((second, lost)):
+        ledger = Ledger(Database(tmp_path / f"control-{number}.db"))
+        ledger.insert_action(restored, "print")
+        copy = ActionArchive(ledger, world.archive, world.clock)
+        while copy.step():
+            pass
+        ledger.db.close()
+    shot = snap.freeze(
+        world.archive,
+        EXPERIMENT,
+        world.clock,
+        START,
+        START + WINDOW,
+        60,
+        90,
+        declared=PROTOCOL.variables,
+        catalog=CURRENT_CATALOG,
+    )
+
+    export_dataset(world.data_dir, shot.id, tmp_path / "out", *ARGS)
+
+    rows = [r for r in rows_of(tmp_path / "out", "actions.csv") if r["request_id"] == "req-twice"]
+    assert [(r["state"], r["ran_seconds"]) for r in rows] == [("confirmed", "4.2"), ("void", "")]
+    frozen = world.archive.root / "snapshots" / shot.id / "actions.jsonl"
+    lines = frozen.read_text(encoding="utf-8")
+    assert lines.count('"req-twice"') == 3  # every state that was archived, and no other
 
 
 def exported_files(world, out, snapshot_id=None):

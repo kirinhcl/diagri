@@ -136,7 +136,8 @@ async def test_a_watering_ends_on_time_and_protection_acts(world, runtime, lock)
     protection = [item for item in records.values() if item["right_kind"] == "protection"]
     assert [item["state"] for item in protection] == ["confirmed"]
     for request_id, item in records.items():
-        assert runtime.archive.last_action(request_id).model_dump(mode="json") == item
+        archived = runtime.archive.last_action(request_id, item["created_at"])
+        assert archived.model_dump(mode="json") == item
 
 
 async def test_the_interlock_clears_in_the_first_tick_after_the_lock(world, runtime, lock):

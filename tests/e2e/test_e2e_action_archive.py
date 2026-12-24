@@ -53,7 +53,7 @@ def assert_complete(runtime) -> None:
     ledger = runtime.control.ledger
     stored = [ledger.action(request_id)[0] for _, request_id, _ in ledger.actions_after(0, 9999)]
     assert stored
-    assert [runtime.archive.last_action(r.request_id) for r in stored] == stored
+    assert [runtime.archive.last_action(r.request_id, r.created_at) for r in stored] == stored
     rows = [record.model_dump_json() for record in runtime.archive.actions()]
     assert len(rows) == len(set(rows))
 

@@ -22,7 +22,7 @@ from growbridge.archive.models import (
 )
 from growbridge.archive.store import Archive
 from growbridge.planning.manual_tasks import Occurrence
-from growbridge.ports import Denied
+from growbridge.ports import ActionKey, Denied
 from growbridge.sim.clock import START
 
 END = START + 10
@@ -532,11 +532,11 @@ async def test_the_manifest_names_what_was_missing_before_or_after_the_files_wer
     archive, clock, pinned
 ):
     put(archive, 1)
-    missing = {"written-meanwhile", "both"}
+    missing = {ActionKey("written-meanwhile", START), ActionKey("both", START)}
 
     def change():
-        missing.remove("written-meanwhile")
-        missing.add("late")
+        missing.remove(ActionKey("written-meanwhile", START))
+        missing.add(ActionKey("late", START))
 
     shot = await pinned.during(in_thread(archive, clock, missing=lambda: missing), change)
 
@@ -555,10 +555,59 @@ async def test_the_manifest_names_what_was_missing_only_as_the_files_were_read(
 
     shot = await pinned.during(
         in_thread(archive, clock, lambda directory: missing.clear(), missing=lambda: missing),
-        lambda: missing.add("in-between"),
+        lambda: missing.add(ActionKey("in-between", START)),
     )
 
     assert snap.actions_not_archived(archive, shot.id) == ("in-between",)
+
+
+async def test_the_manifest_tells_two_missing_actions_with_one_request_id_apart(archive, clock):
+    put(archive, 1)
+    missing = [ActionKey("b", None), ActionKey("a", 60.5), ActionKey("a", 7.0)]
+
+    shot = await in_thread(archive, clock, missing=lambda: missing)
+
+    manifest = json.loads((folder(archive, shot.id) / "manifest.json").read_text())
+    assert manifest["actions_not_archived_keys"] == [
+        {"request_id": "a", "created_at": 7.0},
+        {"request_id": "a", "created_at": 60.5},
+        {"request_id": "b", "created_at": None},  # its ledger row could not be read
+    ]
+    assert manifest["actions_not_archived"] == ["a", "a", "b"]  # one for each action
+    assert snap.actions_not_archived(archive, shot.id) == ("a", "a", "b")
+
+
+@pytest.mark.parametrize("known_first", [True, False])
+async def test_an_action_named_with_and_without_its_time_counts_once(
+    archive, clock, pinned, known_first
+):
+    """Its ledger row could be read at one of the moments the freeze asks, and not at another."""
+    put(archive, 1)
+    answers = [ActionKey("a", 7.0), ActionKey("a", None)]
+    missing = {answers[not known_first]}
+
+    def change():
+        missing.clear()
+        missing.update({answers[known_first], ActionKey("b", None)})
+
+    shot = await pinned.during(in_thread(archive, clock, missing=lambda: missing), change)
+
+    manifest = json.loads((folder(archive, shot.id) / "manifest.json").read_text())
+    assert manifest["actions_not_archived_keys"] == [
+        {"request_id": "a", "created_at": 7.0},
+        {"request_id": "b", "created_at": None},
+    ]
+    assert manifest["actions_not_archived"] == ["a", "b"]
+
+
+async def test_a_manifest_from_before_the_keys_still_names_its_requests(archive, clock):
+    put(archive, 1)
+    shot = await in_thread(archive, clock)
+    path = folder(archive, shot.id) / "manifest.json"
+    old = {**json.loads(path.read_text()), "actions_not_archived": ["a", "b"]}
+    path.write_text(json.dumps(old))
+
+    assert snap.actions_not_archived(archive, shot.id) == ("a", "b")
 
 
 async def test_with_nothing_missing_the_manifest_is_as_it_always_was(archive, clock):
@@ -572,6 +621,7 @@ async def test_with_nothing_missing_the_manifest_is_as_it_always_was(archive, cl
         for ident in (before.id, shot.id)
     )
     assert first.keys() == second.keys() and "actions_not_archived" not in second
+    assert "actions_not_archived_keys" not in second
     assert "actions_not_fully_compared" not in second
     assert snap.actions_not_archived(archive, shot.id) == ()
     assert snap.actions_compared(archive, shot.id)
