@@ -1,10 +1,12 @@
 """The real runtime: every reading is archived once, in the order received, for the device it came
 from and the stage under way when it was received, however late it is stored or archived."""
 
+import asyncio
 import json
 import random
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 from e2e_support import ROUND_LIGHT, STAGE, RecordingChannel, World, light_schedule, local
 
 from growbridge.archive import db as db_module
+from growbridge.archive.backup import backup, last_backup
 from growbridge.config import Settings
 from growbridge.ports import Actor, StageEvent
 from growbridge.ports import StageEventKind as Kind
@@ -26,6 +29,7 @@ from growbridge.workflow.states import RoundState
 DEVICE, OTHER = "SIMULATED", "SIMULATED-B"
 SHORT_WAIT = 0.1  # for the writes that do wait for a lock
 QUICK_SECONDS = 2.0  # not having waited for a lock, which takes 5 s
+TEST_SECONDS = 20.0
 FILES = {
     "archive": "archive.sqlite3",
     "collection": "growbridge.sqlite3",
@@ -280,14 +284,49 @@ async def test_readings_after_a_stage_are_its_own_and_never_an_earlier_ones(
     assert last == ["stage-2"] * 4 + [None] * 2
 
 
-async def test_a_lock_on_the_workflow_delays_no_answer(world, runtime, notes, lock):
-    runtime.workflow.db.execute("PRAGMA busy_timeout = 5000")
+async def test_a_backup_that_meets_a_lock_on_the_workflow_delays_no_answer(
+    world, runtime, lock, monkeypatch, tmp_path
+):
+    """The thread of a backup and the readings share the connection and its ``lock``. The readings
+    begin while the thread holds it and asks for the file's write lock: it is refused at once."""
+    db, asking = runtime.workflow.db, threading.Event()
+    await runtime.backups.task
+    monkeypatch.setattr(db_module, "BUSY_SECONDS", 5.0)  # how long the thread goes on trying
+    begin = db._begin
+
+    def noted(wait):
+        asking.set()
+        begin(wait)
+
+    monkeypatch.setattr(db, "_begin", noted)
+    release = lock("workflow")
+    saving = asyncio.create_task(asyncio.to_thread(backup, db, tmp_path / "copy", world.clock))
+    async with asyncio.timeout(TEST_SECONDS):
+        while not asking.is_set():
+            await asyncio.sleep(0.001)
+        started = time.monotonic()
+
+        await _read(world, runtime, 3)
+
+        assert time.monotonic() - started < QUICK_SECONDS and not saving.done()
+        release()
+        assert await saving == last_backup(db)
+
+
+async def test_a_reading_writes_nothing_to_the_workflow(world, runtime, notes, lock):
+    """Its stage is only read there, so a lock on the file delays no answer. A write of its own
+    would be seen twice: it would note the lock, and wait 5 s for it. A running service never waits
+    there; the wait is put back for this test alone, so nothing else may use the connection: the
+    first backup, which notes its time there from a thread, has to be over."""
+    db = runtime.workflow.db
+    await runtime.backups.task
+    db.execute("PRAGMA busy_timeout = 5000")
     release = lock("workflow")
     started = time.monotonic()
 
     await _read(world, runtime, 3)
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < QUICK_SECONDS and db.locked_since is None
     release()
     _assert_archived_as_received(runtime, notes)
     assert [stage for _, stage, _ in notes.received[-3:]] == [STAGE] * 3
