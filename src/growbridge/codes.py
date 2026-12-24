@@ -69,6 +69,7 @@ CODES: dict[str, dict[str, Code]] = {
         "source_rewound": Code(("top_rowid", "cursor")),
         "samples_waiting": Code(),
         "database_locked_control": Code(("database",)),  # which one, for the technical details
+        "database_locked_agents": Code(("database",)),
         "ledger_unwritable": Code(("cause",)),  # full, readonly, io or damaged: details too
         "spare_ledger_unread": Code(),
         # error and request_ids are for the technical details, not placeholders

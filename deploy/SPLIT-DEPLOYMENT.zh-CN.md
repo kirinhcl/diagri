@@ -129,9 +129,10 @@ PY
 journalctl --user -u diagri --since -1d | grep -E "takes no readings|that waited are stored|could not be stored|were not kept"
 ```
 
-- 当前设备的游标应当等于 `samples` 的最大行号，或只差几行。差得多，说明有读数还没归档：先查
-  `samples_waiting` 和 `tick_step` 告警，等补齐再停。
-- 别的设备的游标可以更小。任何一个游标大于最大行号，说明采集库换过文件：先记下这些数字，再升级。
+- 看 `(whole file)` 一行：它应当等于 `samples` 的最大行号，或只差几行。小得多，说明有读数还没归档：先查
+  `samples_waiting` 和 `tick_step` 告警，等补齐再停。较旧的版本没有这一行，就看当前设备的游标。
+- 其他各行是每台设备的游标，更小没有关系。比最大行号大，只说明采集库换过文件，不妨碍升级：
+  还在等的读数留在采集库里，升级后自动补进存档（收到时还没有记下归属的，不归任何实验，见下一节）。
 - 日志里最后一条 `takes no readings` 之后，应当有 `that waited are stored`。没有，说明读数还在内存里等，
   这时停服务可能丢掉它们：先关掉占用 `growbridge.sqlite3` 的程序。
 

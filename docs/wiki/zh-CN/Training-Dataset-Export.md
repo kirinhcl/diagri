@@ -2,13 +2,13 @@
 
 [English](../en/Training-Dataset-Export.md)
 
-这一页写给要把 DiAGRI 的数据拿去训练作物基础模型的人。它说明 `growbridge export-dataset` 从一个冻结快照写出什么：11 张 CSV 表和一份 Croissant 描述，每一列从哪里来，以及这些数字能说明什么、不能说明什么。命令的选项和退出码见 [CLI 参考](CLI-Reference.md#export-dataset)。
+这一页写给要把 DiAGRI 的数据拿去训练作物基础模型的人。它说明 `growbridge export-dataset` 从一个冻结快照写出什么：12 张 CSV 表和一份 Croissant 描述，每一列从哪里来，以及这些数字能说明什么、不能说明什么。命令的选项和退出码见 [CLI 参考](CLI-Reference.md#export-dataset)。
 
 ## 用途
 
 一次导出对应一个实验的一个已校验快照，写成别的团队可以和其他来源的数据合并的形式。表是长格式（每个读数一行），所以多一个传感器键只多几行，不多列。时间一律是 UTC。输出里没有任何人名：操作员只以假名出现。
 
-导出读的是快照自己的文件，所以带的是快照冻结时的内容。有三样东西来自当前的数据库而不是快照：协议和它的设计、现在的留出登记，以及冻结之后又被更正的测量清单。所有列的定义在 [`dataset/schema.py`](../../../src/growbridge/dataset/schema.py)，CSV 文件和 `croissant.json` 都从它生成。
+导出读的是快照自己的文件，所以带的是快照冻结时的内容。有四样东西来自当前的数据库而不是快照：协议和它的设计、每个阶段是协议的第几个阶段、现在的留出登记，以及冻结之后又被更正的测量清单。所有列的定义在 [`dataset/schema.py`](../../../src/growbridge/dataset/schema.py)，CSV 文件和 `croissant.json` 都从它生成。
 
 ## 命令写出什么
 
@@ -19,6 +19,7 @@
 | `variables.csv` | 数据用到的一个变量 |
 | `treatments.csv` | 一个处理的一个因子 |
 | `units.csv` | 一轮里的一个实验单位 |
+| `stages.csv` | 数据涉及的一个阶段 |
 | `sensor_readings.csv`、`sensor_readings_untrusted.csv` | 一个样本里的一个传感器键 |
 | `device_states.csv`、`device_states_untrusted.csv` | 一个样本里的一个执行器状态键 |
 | `measurements.csv` | 一次人工测量（每条取最新版本） |
@@ -54,7 +55,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 | `clock_synced` | 设备上报时它的时钟是否已同步。 |
 | `sample_id` | 读数所属的样本；用来把读数分组。 |
 | `device_id` | 产生读数的设备。 |
-| `experiment_id`、`stage_id`、`round` | 读数落在实验的哪里；没有时为空。 |
+| `experiment_id`、`stage_id`、`round` | 读数落在实验的哪里；没有时为空。每个 `stage_id` 是什么阶段，见 [`stages.csv`](#stagescsv)。 |
 
 `sensor_readings.csv` 另有 `variable_id`（该键对应的目录变量；没有时为空，并计入未解析的传感器键）、`raw_key`（控制器报告的原始键）、`value`（单位是该变量的 `unit_ucum`）、`quality`（控制器的质量标记；没有时为空）和 `stuck`。
 
@@ -104,6 +105,25 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 `units.csv`：`round`、`block`（设计没有区组时为空）、`unit` 和 `treatment_id`，说明每个单位接受了哪个处理。它的键是 `round` 和 `unit` 合在一起。
 
+### `stages.csv`
+
+传感器、设备状态、动作和干预的行里出现过的每个阶段一行，再加上快照所冻结的那个阶段。
+
+| 列 | 含义 |
+| --- | --- |
+| `stage_id` | 阶段的标识：这一轮里执行的一份运行单。停止后重做的阶段有另一个标识。 |
+| `protocol_stage` | 它是协议的第几个阶段，从 1 数起；没有记录时为空。 |
+| `protocol_stage_name` | 协议给这个阶段起的名字，例如生长期，照原样写出；没有记录是第几个阶段，或阶段没有名字时为空。 |
+| `is_snapshot_stage` | 快照冻结的就是这个阶段的时间窗口时为真。 |
+
+**怎样连接。** `stage_id` 在这张表里不重复，所以把 `sensor_readings.csv`、`device_states.csv`、它们的 `_untrusted` 表、`actions.csv` 和 `interventions.csv` 按 `stage_id` 连接过来，就能给每一行加上阶段。请用左连接：没有 `stage_id` 的行连接不到任何阶段。每个非空的 `stage_id` 在这里都有一行。
+
+**测量。** `measurements.csv` 没有 `stage_id`，因为档案没有随测量记录阶段。它的行是在 `is_snapshot_stage=true` 的那个阶段的窗口里，或窗口之后短暂的宽限时间里测的。这个阶段是唯一一个开始时间与窗口开始时间完全相等的阶段；没有相等的，或不止一个相等时，这一列在每一行都为空。
+
+**空的序号。** DiAGRI 开始记录序号之前的轮次，可能有阶段的 `protocol_stage` 和 `protocol_stage_name` 为空。导出从不推算，也请不要按阶段的先后或时间自己补：只要有阶段重做过，这样补就会错。
+
+**序号和名字不能说明什么。** 两者都取自这一轮所用的协议版本，之后保存的新版本不会改变它们。序号只在同一个协议里有意义：第 2 阶段在一个协议里是开花，在另一个里可能是移栽。名字是写协议的人自己的说法，不是标准的生长阶段术语。序号可以有空缺（跳过的阶段），同一个序号也可以对应几个 `stage_id`（重做的阶段）。
+
 ### `measurements.csv`
 
 `time`、`record_id`、`corrects`（本条更正的 `record_id`）、`experiment_id`、`round`、`batch`、`unit`、`treatment_id`、`plant_id`、`position`、`layout_version`、`variable_id`、`value`、`method` 和 `operator`。每个测量只有最新版本成行；被它取代的记录计入 `superseded_records`。`unit` 和 `treatment_id` 由位置通过协议里的设计得出。位置对不上任何单位时，`unit` 和 `treatment_id` 为空，并计入 `unplaced_measurements`。
@@ -112,7 +132,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 ### `actions.csv` 和 `interventions.csv`
 
-`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes` 和 `operator`。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
+`actions.csv`：`request_id`、`channel`、`outlet`（开关请求打开或关闭的电源插座，此时 `planned_level` 为 1 表示开、0 表示关；其他请求为空）、`state`、`trigger`、`planned_level`、`confirmed_level`、`created_at`、`sent_at`、`confirmed_at`、`ran_seconds`、`error_code`、`ended_early_code`、`supersedes`、`operator` 和 `stage_id`（请求是为哪个阶段发出的；没有时为空）。`trigger` 经过清理，见[自由文本和人名](#自由文本和人名)。
 
 档案和快照里的 `actions.jsonl` 为请求的每次状态变化各存一条记录；`actions.csv` 每个请求只有一行，整行取自最后存入档案的那条记录，不看时钟上的时间。那条记录里为空的字段，在这一行里也为空，即使更早的记录有值。所以 `state` 是快照冻结时请求已经到达的最后状态：通常就是最终状态，但冻结时还没有结束的请求会是 `pending` 或 `maybe_sent`。
 
@@ -141,7 +161,7 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 操作员的备注不导出。备注可能藏在动作的 `trigger` 里，所以对 trigger 做了清理：`manual` 和 `planned irrigation <id>` 两种触发后面的备注被去掉（计入 `notes_dropped`），清理器不认识的触发格式一律变成 `other`（计入 `other_triggers`），所以新的格式不会泄漏备注（[`dataset/triggers.py`](../../../src/growbridge/dataset/triggers.py)）。
 
-有些自由文本本身就是数据，原样导出：`measurements.csv` 里的 `batch`、`plant_id`、`position`、`layout_version` 和 `method`，`treatments.csv` 里的处理名称 `name`，以及协议的研究问题和假设（它们构成 `croissant.json` 里的数据集描述）。没有任何程序清洗这些内容。**请提醒录入数据的人，不要在这些字段里写人名。**
+有些自由文本本身就是数据，原样导出：`measurements.csv` 里的 `batch`、`plant_id`、`position`、`layout_version` 和 `method`，`treatments.csv` 里的处理名称 `name`，协议的阶段名（`stages.csv` 里的 `protocol_stage_name`），以及协议的研究问题和假设（它们构成 `croissant.json` 里的数据集描述）。没有任何程序清洗这些内容。**请提醒录入数据的人，不要在这些字段里写人名，也不要在阶段名里写地点。** 对外发布数据集之前，请先看一眼 `stages.csv`。
 
 ## `croissant.json`
 
@@ -149,8 +169,9 @@ CSV 文件是给机器读的训练数据，原样写出，不做任何转义。�
 
 - **数据集字段。** `name` 是 `diagri-<快照 ID>`；`description` 是协议的研究问题和假设；`license` 和 `creator` 来自命令的 `--licence` 和 `--creator`（创作者记为 `sc:Organization`，这是 mlcroissant 接受的创作者写法之一，另一种是 `sc:Person`）；`url` 是 `--url`，缺省为 `urn:diagri:snapshot:<ID>`；`datePublished` 是快照创建时的 UTC 日期；`about` 是作物物种 `crop_taxon`。
 - **文件。** 每个 CSV 一个 `FileObject`，带它的 SHA-256；每张表一个 `RecordSet`，每列一个 `Field`，带类型和描述。
-- **引用。** 只有 `variable_id` 列带 Croissant 的 `references`，指向 `variables.csv`（`variable_id` 是它的键）。`treatment_id` 和 `unit` 改在字段描述里写明来源：`treatments.csv` 每个处理每个因子一行，`units.csv` 的键是 `round` 和 `unit` 合起来，按其中任何一个连接都会让记录成倍增加。
+- **引用。** `variable_id` 列带指向 `variables.csv` 的 Croissant `references`，`stage_id` 列带指向 `stages.csv` 的；它们各是那张表的键。`treatment_id` 和 `unit` 改在字段描述里写明来源：`treatments.csv` 每个处理每个因子一行，`units.csv` 的键是 `round` 和 `unit` 合起来，按其中任何一个连接都会让记录成倍增加。
 - **溯源。** `prov:wasDerivedFrom` 指向快照和它清单的 SHA-256；`prov:wasGeneratedBy` 写明 `growbridge`、它的版本和命令名。
+- **表的版本。** `additionalProperty` 里的 `table_schema_version`：每当增加、删除、改名某张表或某一列，或改变列的类型，就加一。它从 2 开始，对应加入 `stages.csv` 和 `actions.csv` 的 `stage_id`；没有这一项的导出更早。数据集的 `version` 是另一回事，它是快照的版本。
 - **计数。** `additionalProperty` 里有下面的计数，还有 `cultivar`、`facility_type`、快照的覆盖率和缺口、`snapshot_catalog_version`、`current_catalog_version`、`current_catalog_digest`（导出所用目录的摘要，包含已确认的本地条目）、`local_variable_ids`（`variables.csv` 里 `local=true` 的行的 JSON 列表，没有时为 `[]`），以及 `corrected_after_freeze_ids`。
 
 | 计数 | 含义 |

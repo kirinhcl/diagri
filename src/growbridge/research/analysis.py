@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, when_free
 from growbridge.archive.ids import file_digest, new_id
 from growbridge.archive.models import Label, Model, ResearchProtocol, Snapshot
 from growbridge.ports import Denied
@@ -361,9 +361,15 @@ class ConfirmatoryRunner:
         started = self._begin(protocol, snapshot, content, "")
         try:
             result = self.sandbox.run(started.script, snapshot_dir, started.out_dir, self.timeout)
+        except Denied as error:
+            _log_released(started, error)
+            self._release(started)
+            raise
         except Exception as error:
-            result = self._failed(started, error)
-        return self._finish(started, result)
+            result = _failed(started, error)
+        finished = self.clock.now()
+        self._record_end(started, result, finished)
+        return _ended(started, result, finished)
 
     async def run_frozen(
         self,
@@ -399,12 +405,22 @@ class ConfirmatoryRunner:
         return await asyncio.shield(task)
 
     async def _execute(self, started: _Started, snapshot_dir: Path) -> AnalysisRun:
+        """A snapshot is analysed once: while another program holds the database, the end of the
+        run, or the release of an attempt the sandbox refused, waits for it."""
         try:
             call = (started.script, snapshot_dir, started.out_dir, self.timeout)
             result = await asyncio.to_thread(self.sandbox.run, *call)
+        except Denied as error:
+            _log_released(started, error)
+            released = f"the release of analysis {started.run_id}"
+            await when_free(self.db, lambda: self._release(started), released)
+            raise
         except Exception as error:
-            result = self._failed(started, error)
-        return self._finish(started, result)
+            result = _failed(started, error)
+        finished = self.clock.now()
+        what = f"the result of analysis {started.run_id} (exit code {result.exit_code})"
+        await when_free(self.db, lambda: self._record_end(started, result, finished), what)
+        return _ended(started, result, finished)
 
     def _matches_frozen(self, protocol: ResearchProtocol, content: bytes) -> None:
         # Hash and execute the same bytes: the copy written by ``_begin`` is what the sandbox runs.
@@ -440,49 +456,18 @@ class ConfirmatoryRunner:
         sha = hashlib.sha256(content).hexdigest()
         try:
             self._claim(run_id, protocol, snapshot, sha, started, actor_id)
-        except Denied:
+        except Exception:  # refused, or a lock: nothing was claimed, so nothing stays behind
             shutil.rmtree(folder, ignore_errors=True)
             raise
         return _Started(run_id, protocol, snapshot, sha, started, script, folder / "out")
 
-    def _failed(self, started: _Started, error: Exception) -> SandboxResult:
-        """A sandbox that refuses to run releases the attempt; any other failure is recorded
-        as a failed run (the detail goes to the log, not to the record)."""
-        if isinstance(error, Denied):
-            LOG.warning(
-                "the sandbox refused run %s (%s): the attempt is released, nothing ran",
-                started.run_id,
-                error.code,
-            )
-            self.db.execute("DELETE FROM research_runs WHERE id = ?", (started.run_id,))
-            raise error
-        LOG.error("sandbox failed for run %s", started.run_id, exc_info=error)
-        return SandboxResult(-1, "", f"sandbox failed: {type(error).__name__}", False)
+    def _release(self, started: _Started) -> None:
+        self.db.execute("DELETE FROM research_runs WHERE id = ?", (started.run_id,))
 
-    def _finish(self, started: _Started, result: SandboxResult) -> AnalysisRun:
-        finished = self.clock.now()
-        succeeded = result.exit_code == 0 and not result.timed_out
+    def _record_end(self, started: _Started, result: SandboxResult, finished: float) -> None:
         self.db.execute(
             "UPDATE research_runs SET finished_at = ?, exit_code = ?, timed_out = ? WHERE id = ?",
             (finished, result.exit_code, int(result.timed_out), started.run_id),
-        )
-        _keep_output(started.out_dir.parent, result)
-        return AnalysisRun(
-            id=started.run_id,
-            protocol_id=started.protocol.id,
-            protocol_version=started.protocol.version,
-            snapshot_id=started.snapshot.id,
-            script_sha256=started.sha,
-            label="confirmatory" if succeeded else "exploratory",
-            status="succeeded" if succeeded else "failed",
-            started_at=started.started,
-            finished_at=finished,
-            exit_code=result.exit_code,
-            timed_out=result.timed_out,
-            out_dir=str(started.out_dir),
-            stdout=result.stdout,
-            stderr=result.stderr,
-            stopped_by=result.stopped_by,
         )
 
     def _claim(
@@ -507,6 +492,44 @@ class ConfirmatoryRunner:
                 reason="already_run",
                 params={},
             ) from None
+
+
+def _log_released(started: _Started, error: Denied) -> None:
+    """A sandbox that refuses to run releases the attempt; any other failure is recorded."""
+    LOG.warning(
+        "the sandbox refused run %s (%s): the attempt is released, nothing ran",
+        started.run_id,
+        error.code,
+    )
+
+
+def _failed(started: _Started, error: Exception) -> SandboxResult:
+    """The result of a run whose sandbox broke: the detail goes to the log, not to the record."""
+    LOG.error("sandbox failed for run %s", started.run_id, exc_info=error)
+    return SandboxResult(-1, "", f"sandbox failed: {type(error).__name__}", False)
+
+
+def _ended(started: _Started, result: SandboxResult, finished: float) -> AnalysisRun:
+    """The run as its caller gets it, once its end is recorded; its output is kept beside it."""
+    _keep_output(started.out_dir.parent, result)
+    succeeded = result.exit_code == 0 and not result.timed_out
+    return AnalysisRun(
+        id=started.run_id,
+        protocol_id=started.protocol.id,
+        protocol_version=started.protocol.version,
+        snapshot_id=started.snapshot.id,
+        script_sha256=started.sha,
+        label="confirmatory" if succeeded else "exploratory",
+        status="succeeded" if succeeded else "failed",
+        started_at=started.started,
+        finished_at=finished,
+        exit_code=result.exit_code,
+        timed_out=result.timed_out,
+        out_dir=str(started.out_dir),
+        stdout=result.stdout,
+        stderr=result.stderr,
+        stopped_by=result.stopped_by,
+    )
 
 
 def _record(row: sqlite3.Row, work_root: Path) -> RunRecord:

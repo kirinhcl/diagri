@@ -79,6 +79,10 @@ export default {
     "Another program has held the control records for over a minute. Pump-offs and protection still work; every other device action is on hold.",
   "msg.alert.database_locked_control.action":
     "If someone has this file open in another program on the server, close it. If the alert stays open, tell an administrator.",
+  "msg.alert.database_locked_agents":
+    "Another program has held the AI roles' records for over a minute. Device control still works; the AI roles' work is paused and continues by itself afterwards.",
+  "msg.alert.database_locked_agents.action":
+    "If someone has this file open in another program on the server, close it. Do not restart the service meanwhile: the record of an AI answer that has just come in could be lost.",
   "msg.alert.ledger_unwritable":
     "The control records cannot be written. Pump-offs still work; protection works only while a record of it can be kept; every other device action is on hold.",
   "msg.alert.ledger_unwritable.action":
