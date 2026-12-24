@@ -411,6 +411,9 @@ export default {
   "msg.denial.no_model": "No model is configured for this role: {role}.",
   "msg.denial.unknown_role": "{role} is not a model role.",
   "msg.denial.unavailable": "A service this tool needs is not set up on this server.",
+  "msg.denial.database_locked": "Another program is holding the records, so this could not be saved.",
+  "msg.denial.database_locked.action":
+    "Check what the page shows now, then try again in a moment. If it stays like this, tell an administrator.",
   "msg.denial.snapshot_fails_verification": "The snapshot did not pass its integrity check, so it cannot be used.",
   "msg.denial.duplicate_experiment": "The same experiment is listed under two different rounds.",
   "msg.denial.table_invalid": "The data cannot be arranged into a valid analysis table.",

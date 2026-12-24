@@ -8,6 +8,7 @@ scientific names it gives are only looked up. Blocks the researcher chose are se
 as kept and come back marked kept, not redrafted.
 """
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -15,6 +16,7 @@ import httpx
 from fastapi import APIRouter, Depends
 from pydantic import Field
 
+from growbridge.archive.db import when_free, write_once
 from growbridge.guide.advisor import REASON_INVALID, Asked
 from growbridge.guide.crops import CROPS, Crop
 from growbridge.guide.draft import Chosen, latest_chosen
@@ -164,7 +166,11 @@ def _checked_crop(block: DraftBlock, catalog: Catalog) -> DraftBlock:
 
 
 async def _crop(
-    run: "_Guide", drafted: CropDraft | None, kept: frozenset[StepId], sent: Any
+    run: "_Guide",
+    drafted: CropDraft | None,
+    kept: frozenset[StepId],
+    sent: Any,
+    taxonomy: NcbiTaxonomy | None,
 ) -> tuple[DraftBlock, Offer | None]:
     """The crop block; ``sent`` is what the model gave for it, so a crop it gave that could not
     be read (a name over the bound, say) is told apart from none at all."""
@@ -175,7 +181,7 @@ async def _crop(
     block, offer = await resolve_crop(
         drafted,
         crops=CROPS + run.guide.added_crops(),
-        taxonomy=run.services.taxonomy,
+        taxonomy=taxonomy,
         asked_at=run.guide.clock.now(),
     )
     return _checked_crop(block, run.workflow.catalog), offer
@@ -220,12 +226,16 @@ async def _rows(
     hypothesis: str,
     kept_analysis: Mapping[str, Any] | None,
     kept_treatments: Mapping[str, Any] | None = None,
+    *,
+    taxonomy: NcbiTaxonomy | None,
 ) -> Rows:
     """What one call comes to: only its record when it failed, drafted nothing or a save landed
     while it ran; otherwise the NCBI lookup (if one was made), the record and one event per
     block. A failed record has no blocks, so the page keeps showing the last good draft.
     ``kept_analysis`` sizes the drafted scale when the analysis is kept, and the drafted tents
-    are checked against ``kept_treatments`` when the treatments are kept."""
+    are checked against ``kept_treatments`` when the treatments are kept. Only ``taxonomy`` is
+    awaited: without one this runs to its end at once, and a crop not in the table stays
+    unverified."""
     events = run.guide.events(session.session_id)
     call = _call(asked)
     if _saved_after(events, head.based_on):
@@ -246,7 +256,7 @@ async def _rows(
         )
     except ValueError as exc:
         return draft_events(head, _invalid(call, sent, str(exc)), {})
-    crop_block, offer = await _crop(run, crop, kept, sent.get("crop"))
+    crop_block, offer = await _crop(run, crop, kept, sent.get("crop"), taxonomy)
     if _saved_after(run.guide.events(session.session_id), head.based_on):  # during the lookup
         return draft_events(head, {**call, "superseded": True}, {})
     blocks = {**drafted, "crop": with_raw(crop_block, sent.get("crop"))}
@@ -293,23 +303,40 @@ async def _draft(run: "_Guide", session: GuideSession, actor: Actor) -> dict[str
     # and the claim cannot be split by another request.
     if session.session_id in run.drafting:
         raise Denied("state", RUNNING, reason="guide_draft_running")
+    with run.guide.db.transaction():  # refused now if another program holds the draft's database:
+        pass  # nothing has been paid for yet
     run.drafting.add(session.session_id)
     try:
         asked = await advisor.ask(session.project_id, user, DRAFT_TOOL)
-        rows = await _rows(
-            run,
-            session,
-            head,
-            asked,
-            kept,
-            hypothesis,
-            answers.get("analysis"),
-            answers.get("treatments"),
-        )
-        run.guide.append_many(session.session_id, rows, actor.id)
+        facts = (run, session, head, asked, kept, hypothesis)
+        chosen_too = (answers.get("analysis"), answers.get("treatments"))
+        what = f"the draft of guide session {session.session_id} (cost {asked.cost:g})"
+
+        def store(rows: Rows) -> None:
+            _store(run, session, head, asked, rows, actor)
+
+        # Paid for from here on. A lock is waited out, and meanwhile the session shows as being
+        # drafted; a stop stores what there is, without the species lookup it interrupted.
+        try:
+            rows = await _rows(*facts, *chosen_too, taxonomy=run.services.taxonomy)
+        except asyncio.CancelledError:
+            bare = await _rows(*facts, *chosen_too, taxonomy=None)  # with no lookup: no wait
+            write_once(run.guide.db, lambda: store(bare), what)
+            raise
+        await when_free(run.guide.db, lambda: store(rows), what)
     finally:
         run.drafting.discard(session.session_id)
     return run.view(session, actor)
+
+
+def _store(
+    run: "_Guide", session: GuideSession, head: DraftHead, asked: Asked, rows: Rows, actor: Actor
+) -> None:
+    """Record the draft, in the caller's transaction. A save that landed while it waited for the
+    database supersedes it, like one that landed during the call."""
+    if _saved_after(run.guide.events(session.session_id), head.based_on):
+        rows = draft_events(head, {**_call(asked), "superseded": True}, {})
+    run.guide.append_many(session.session_id, rows, actor.id)
 
 
 # --- accepting the draft ---------------------------------------------------------------------

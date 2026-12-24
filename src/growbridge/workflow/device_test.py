@@ -31,6 +31,7 @@ from growbridge.workflow import denials as workflow_denials
 from growbridge.workflow import device_test_denials as denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.idle import IdleCare
+from growbridge.workflow.late_interventions import require_writable
 from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.service_rounds import withdraw
 from growbridge.workflow.store import WorkflowStore
@@ -289,15 +290,17 @@ class DeviceTests:
             return "restore_failed"
 
     def _idle_paused(self):
+        require_writable(self.db)  # idle care keeps its right when the test's cannot be stored
         return self.idle.paused() if self.idle is not None else nullcontext()
 
     def _grant(self, record: DeviceTestRecord, snapshot: ChannelSnapshot) -> int:
         scope = RightScope(device_id=record.device_id, channels=(record.channel,))
-        right = self.control.grant(RightKind.TEST, scope, record.operator)
-        self.db.execute(
-            "UPDATE device_tests SET snapshot = ?, right_number = ? WHERE test_id = ?",
-            (snapshot.model_dump_json(), right, record.test_id),
-        )
+        with self.db.transaction():  # first: a lock leaves no right behind that nobody names
+            right = self.control.grant(RightKind.TEST, scope, record.operator)
+            self.db.execute(
+                "UPDATE device_tests SET snapshot = ?, right_number = ? WHERE test_id = ?",
+                (snapshot.model_dump_json(), right, record.test_id),
+            )
         return right
 
     async def _switch_on(self, record: DeviceTestRecord, right: int) -> ActionRecord:

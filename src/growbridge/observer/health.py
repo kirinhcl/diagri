@@ -19,6 +19,7 @@ PROBE_NAMES = (
     "executor_evaluation",
     "capture",
     "archive_write",
+    "alert_write",
     "oldest_undelivered_alert",
     "offsite_backup",
 )

@@ -79,6 +79,10 @@ export default {
     "Another program has held the control records for over a minute. Pump-offs and protection still work; every other device action is on hold.",
   "msg.alert.database_locked_control.action":
     "If someone has this file open in another program on the server, close it. If the alert stays open, tell an administrator.",
+  "msg.alert.database_locked_workflow":
+    "Another program has held the workflow records for over a minute. Pump-offs and protection still work; stage changes and operator actions cannot be saved.",
+  "msg.alert.database_locked_workflow.action":
+    "If someone has this file open in another program on the server, close it. If the alert stays open, tell an administrator.",
   "msg.alert.database_locked_agents":
     "Another program has held the AI roles' records for over a minute. Device control still works; the AI roles' work is paused and continues by itself afterwards.",
   "msg.alert.database_locked_agents.action":
