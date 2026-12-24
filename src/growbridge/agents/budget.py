@@ -4,7 +4,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, when_free
 from growbridge.archive.models import Budget
 from growbridge.ports import Denied
 
@@ -101,3 +101,19 @@ class CallBudget:
                 params={"project_id": project_id},
             )
         return row
+
+
+class PatientBudget:
+    """The budget as a model run uses it: while another program holds the database, a reservation
+    and a cost wait for it (``when_free``) instead of ending a run that was already paid for."""
+
+    def __init__(self, budget: CallBudget):
+        self.budget = budget
+
+    async def reserve(self, project_id: str, calls: int = 1) -> None:
+        # nothing was spent yet: a run that is stopped here must not take a call it never makes
+        await when_free(self.budget.db, lambda: self.budget.reserve(project_id, calls), None)
+
+    async def charge(self, project_id: str, cost: float) -> None:
+        what = f"the cost {cost:.4f} of a model or search call of project {project_id}"
+        await when_free(self.budget.db, lambda: self.budget.charge(project_id, cost), what)

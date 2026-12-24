@@ -24,6 +24,7 @@ import pytest
 from growbridge.archive import snapshot as snap
 from growbridge.archive import store
 from growbridge.archive.db import Database
+from growbridge.archive.ids import canonical_json
 from growbridge.archive.models import (
     ActionRecord,
     ActionState,
@@ -36,7 +37,8 @@ from growbridge.archive.models import (
 from growbridge.archive.store import Archive
 from growbridge.dataset.build import ExportInputs, build_dataset
 from growbridge.dataset.pseudonym import Pseudonymizer
-from growbridge.dataset.source import read_snapshot
+from growbridge.dataset.rows_design import StagePlace
+from growbridge.dataset.source import SampleFile, read_snapshot
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.sim.clock import START, FakeClock
 from growbridge.sim.fixtures import make_protocol
@@ -358,7 +360,19 @@ def build_fixture(
         url=None,
         corrected_after_freeze=_corrected_after_freeze(archive, {m.id for m in data.measurements}),
         software_version="0.0.0-test",
+        stages=(StagePlace(STAGE, 1, "vegetative", True),),
     )
+
+
+def sample_file(path: Path, *stage_ids: str | None) -> SampleFile:
+    """A snapshot file of one sample for each stage id given."""
+    samples = (
+        _sample(f"s-extra-{n}", n, {"temp": 24.0}, stage_id=stage_id)
+        for n, stage_id in enumerate(stage_ids)
+    )
+    lines = (canonical_json(s.model_dump(mode="json")) + "\n" for s in samples)
+    path.write_text("".join(lines), encoding="utf-8")
+    return SampleFile(path)
 
 
 def _write_golden() -> None:

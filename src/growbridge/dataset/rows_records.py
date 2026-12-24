@@ -146,6 +146,7 @@ def action_rows(actions: Sequence[ActionRecord], pseudonym: Pseudonymizer) -> Ac
                 "ended_early_code": action.ended_early_code,
                 "supersedes": action.supersedes,
                 "operator": pseudonym(action.operator),
+                "stage_id": action.stage_id,
             }
         )
     return ActionRows(tuple(rows), notes, other)

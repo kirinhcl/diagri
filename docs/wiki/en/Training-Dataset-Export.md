@@ -2,13 +2,13 @@
 
 [简体中文](../zh-CN/Training-Dataset-Export.md)
 
-This page is for the people who take DiAGRI data into a crop foundation model. It explains what `growbridge export-dataset` writes from one frozen snapshot: eleven CSV tables and a Croissant description, where every column comes from, and what the numbers do and do not mean. The command's options and exit codes are in the [CLI reference](CLI-Reference.md#export-dataset).
+This page is for the people who take DiAGRI data into a crop foundation model. It explains what `growbridge export-dataset` writes from one frozen snapshot: twelve CSV tables and a Croissant description, where every column comes from, and what the numbers do and do not mean. The command's options and exit codes are in the [CLI reference](CLI-Reference.md#export-dataset).
 
 ## Purpose
 
 One export is one verified snapshot of one experiment, written in a form that other teams can merge with data from other sources. The tables are long format (one row per reading), so a new sensor key adds rows, not columns. Times are UTC. Nothing in the output names a person: operators appear only as pseudonyms.
 
-The export reads the snapshot's own files, so it carries what the snapshot froze. Three things come from the live databases and not from the snapshot: the protocol and its design, the holdout registry as it is now, and the list of measurements corrected after the freeze. The column list is in [`dataset/schema.py`](../../../src/growbridge/dataset/schema.py), the single source for both the CSV files and `croissant.json`.
+The export reads the snapshot's own files, so it carries what the snapshot froze. Four things come from the live databases and not from the snapshot: the protocol and its design, the place of each stage in the protocol, the holdout registry as it is now, and the list of measurements corrected after the freeze. The column list is in [`dataset/schema.py`](../../../src/growbridge/dataset/schema.py), the single source for both the CSV files and `croissant.json`.
 
 ## What the command writes
 
@@ -19,6 +19,7 @@ Into the new directory `--out`:
 | `variables.csv` | variable the data uses |
 | `treatments.csv` | treatment and factor |
 | `units.csv` | experimental unit in a round |
+| `stages.csv` | stage the data refers to |
 | `sensor_readings.csv`, `sensor_readings_untrusted.csv` | sensor key in a sample |
 | `device_states.csv`, `device_states_untrusted.csv` | actuator state key in a sample |
 | `measurements.csv` | manual measurement (the latest version of each) |
@@ -54,7 +55,7 @@ Both pairs of tables start with the same columns:
 | `clock_synced` | True when the device clock was synchronised when it reported. |
 | `sample_id` | The sample the reading came from; groups readings. |
 | `device_id` | Device that produced the reading. |
-| `experiment_id`, `stage_id`, `round` | Where the reading falls in the experiment; empty when none. |
+| `experiment_id`, `stage_id`, `round` | Where the reading falls in the experiment; empty when none. [`stages.csv`](#stagescsv) says what each `stage_id` is. |
 
 `sensor_readings.csv` adds `variable_id` (the catalog variable the key resolved to; empty when none, which counts as an unresolved sensor key), `raw_key` (the key exactly as the controller reports it), `value` (in the variable's unit `unit_ucum`), `quality` (the controller's flag; empty when none) and `stuck`.
 
@@ -104,6 +105,25 @@ Unmapped variables are exported with `mapped=false` and counted in `unmapped_var
 
 `units.csv`: `round`, `block` (empty when the design has no blocks), `unit` and `treatment_id`. It says which treatment each unit received. Its key is `round` and `unit` together.
 
+### `stages.csv`
+
+One row for each stage that a sensor, device-state, action or intervention row names, and for the stage the snapshot froze.
+
+| Column | Meaning |
+| --- | --- |
+| `stage_id` | Identifier of the stage: one run sheet carried out in the round. A stage that was stopped and done again has another identifier. |
+| `protocol_stage` | Its place among the stages of the protocol, counted from 1; empty when it was not recorded. |
+| `protocol_stage_name` | The name the protocol gives that place, such as a growth phase, exactly as typed; empty when the place was not recorded or has no name. |
+| `is_snapshot_stage` | True for the stage whose time window the snapshot froze. |
+
+**Joining.** `stage_id` is unique here, so join `sensor_readings.csv`, `device_states.csv`, their `_untrusted` tables, `actions.csv` and `interventions.csv` to it on `stage_id` to add the stage to each row. Use a left join: a row without a `stage_id` matches nothing. Every `stage_id` that is not empty has a row here.
+
+**Measurements.** `measurements.csv` has no `stage_id`, because the archive does not record one with a measurement. Its rows were taken in the window of the stage with `is_snapshot_stage=true`, or in the short grace period after it. That stage is the only one that started at exactly the time the window starts; when none did, or more than one, the column is empty in every row.
+
+**Empty places.** A round from before DiAGRI recorded the place can have stages with an empty `protocol_stage` and `protocol_stage_name`. The export never estimates them, and you should not fill them in from the order or the times of the stages: a stage that was done again makes such a guess wrong.
+
+**What the place and the name do not say.** Both come from the protocol version the round ran under, so a version saved later changes nothing. A place means something only within one protocol: stage 2 can be flowering in one and transplanting in another. The name is the protocol author's own wording, not a standard growth-stage term. Numbers can be missing (a stage that was skipped), and one number can belong to several `stage_id` values (a stage that was done again).
+
 ### `measurements.csv`
 
 `time`, `record_id`, `corrects` (the `record_id` this record corrects), `experiment_id`, `round`, `batch`, `unit`, `treatment_id`, `plant_id`, `position`, `layout_version`, `variable_id`, `value`, `method` and `operator`. Only the latest version of each measurement is a row; the records it replaced are counted as `superseded_records`. `unit` and `treatment_id` come from the position, through the design in the protocol. A position that matches no unit gives empty `unit` and `treatment_id` and is counted as `unplaced_measurements`.
@@ -112,7 +132,7 @@ A measurement is refused (the whole export is refused) when its name is not in t
 
 ### `actions.csv` and `interventions.csv`
 
-`actions.csv`: `request_id`, `channel`, `outlet` (the power outlet a switch request turned on or off, its `planned_level` 1 for on and 0 for off; empty for every other request), `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes` and `operator`. The `trigger` is cleaned: see [Free text](#free-text-and-names).
+`actions.csv`: `request_id`, `channel`, `outlet` (the power outlet a switch request turned on or off, its `planned_level` 1 for on and 0 for off; empty for every other request), `state`, `trigger`, `planned_level`, `confirmed_level`, `created_at`, `sent_at`, `confirmed_at`, `ran_seconds`, `error_code`, `ended_early_code`, `supersedes`, `operator` and `stage_id` (the stage the request was made for; empty when none). The `trigger` is cleaned: see [Free text](#free-text-and-names).
 
 The archive and the snapshot's `actions.jsonl` keep one record for every state change of a request; `actions.csv` has one row per request, taken whole from the record archived last, whatever the clock said. A field that record leaves empty is empty in the row, even when an earlier record had a value. `state` is therefore the last state the request had reached when the snapshot was frozen: normally the final one, but `pending` or `maybe_sent` for a request that was still open at that moment.
 
@@ -141,7 +161,7 @@ Every `operator` value is `op-` followed by 12 hexadecimal characters: an HMAC-S
 
 Operator notes are not exported. A note can hide in an action's `trigger`, so the trigger is cleaned: the notes of `manual` and `planned irrigation <id>` triggers are cut off (counted as `notes_dropped`), and a trigger of a form the cleaner does not know becomes `other` (counted as `other_triggers`), so a new format cannot leak a note ([`dataset/triggers.py`](../../../src/growbridge/dataset/triggers.py)).
 
-Some free text is data and is exported as typed: `batch`, `plant_id`, `position`, `layout_version` and `method` in `measurements.csv`, the treatment `name` in `treatments.csv`, and the protocol's question and hypothesis, which form the dataset description in `croissant.json`. Nothing cleans these. **Tell data-entry users not to put people's names in these fields.**
+Some free text is data and is exported as typed: `batch`, `plant_id`, `position`, `layout_version` and `method` in `measurements.csv`, the treatment `name` in `treatments.csv`, the stage names of the protocol (`protocol_stage_name` in `stages.csv`), and the protocol's question and hypothesis, which form the dataset description in `croissant.json`. Nothing cleans these. **Tell data-entry users not to put people's names in these fields, nor the names of places in the stage names.** Look at `stages.csv` before you publish a dataset.
 
 ## `croissant.json`
 
@@ -149,8 +169,9 @@ The metadata follows Croissant 1.1 and conforms to `http://mlcommons.org/croissa
 
 - **Dataset fields.** `name` is `diagri-<snapshot id>`; `description` is the protocol's question and hypothesis; `license` and `creator` are the command's `--licence` and `--creator` (the creator is recorded as an `sc:Organization`, a creator shape mlcroissant accepts; the other is `sc:Person`); `url` is `--url` or `urn:diagri:snapshot:<id>`; `datePublished` is the UTC date the snapshot was created; `about` is the crop species `crop_taxon`.
 - **Files.** One `FileObject` per CSV, with its SHA-256, and one `RecordSet` per table with a `Field` per column, its type and its description.
-- **References.** Only `variable_id` columns carry a Croissant `references`, to `variables.csv`, whose key it is. `treatment_id` and `unit` name their source in the field description instead: `treatments.csv` has one row per treatment and factor, and `units.csv` is keyed by `round` and `unit` together, so a join on either would multiply records.
+- **References.** `variable_id` columns carry a Croissant `references` to `variables.csv`, and `stage_id` columns one to `stages.csv`; each is the key of that table. `treatment_id` and `unit` name their source in the field description instead: `treatments.csv` has one row per treatment and factor, and `units.csv` is keyed by `round` and `unit` together, so a join on either would multiply records.
 - **Provenance.** `prov:wasDerivedFrom` names the snapshot and the SHA-256 of its manifest; `prov:wasGeneratedBy` names `growbridge`, its version and the command.
+- **Version of the tables.** `table_schema_version` in `additionalProperty` rises by one whenever a table or column is added, removed, renamed or given another type. It started at 2, with `stages.csv` and the `stage_id` of `actions.csv`; an export without it is older. The dataset's `version` is another thing: the version of the snapshot.
 - **Counts.** `additionalProperty` holds the counts below, the `cultivar`, `facility_type`, the snapshot's coverage and gaps, `snapshot_catalog_version`, `current_catalog_version`, `current_catalog_digest` (the digest of the catalog the export resolved against, which includes the confirmed local entries), `local_variable_ids` (a JSON list of the `variables.csv` rows with `local=true`, `[]` when there are none), and `corrected_after_freeze_ids`.
 
 | Count | Meaning |

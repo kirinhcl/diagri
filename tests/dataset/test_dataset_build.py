@@ -11,12 +11,14 @@ from dataset_support import (
     PROJECT,
     build_fixture,
     read_rows,
+    sample_file,
 )
 from vocab_support import TEST_CATALOG
 
 from growbridge.dataset.build import COUNT_NAMES, build_dataset
 from growbridge.dataset.croissant import context_entry
-from growbridge.dataset.schema import TABLES
+from growbridge.dataset.rows_design import StagePlace
+from growbridge.dataset.schema import SCHEMA_VERSION, TABLES
 from growbridge.dataset.source import ExportRefused
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.vocab.curie import PREFIXES, crop_ontology_base
@@ -53,6 +55,40 @@ def test_every_schema_reference_holds(archive, clock, monkeypatch):
                 assert {r[c.name] for r in read_rows(files[t.file])} - {""} <= targets, c
 
 
+def test_every_stage_a_row_names_is_a_row_of_stages(archive, clock, monkeypatch, tmp_path):
+    """Also a stage named by nothing but one sample, one action or one intervention."""
+    inputs = build_fixture(archive, clock, monkeypatch)
+    data = inputs.data
+    action = data.actions[0].model_copy(update={"request_id": "r-x", "stage_id": "by-action"})
+    data = dataclasses.replace(
+        data,
+        samples=sample_file(tmp_path / "a.jsonl", "by-sample", None),
+        samples_untrusted=sample_file(tmp_path / "b.jsonl", "by-untrusted", None),
+        actions=(action, action.model_copy(update={"request_id": "r-y", "stage_id": None})),
+        interventions=({**data.interventions[0], "stage_id": "by-intervention"},),
+    )
+    places = (*inputs.stages, StagePlace("not-named", 2, "flowering", False))
+
+    files = build_dataset(dataclasses.replace(inputs, data=data, stages=places))
+
+    listed = [r["stage_id"] for r in read_rows(files["stages.csv"])]
+    named = {"by-sample", "by-untrusted", "by-action", "by-intervention"}
+    assert listed == sorted(named | {"vegetative"})  # the last is the snapshot's own stage
+    found = {
+        row["stage_id"]
+        for t in TABLES
+        if t.file != "stages.csv" and "stage_id" in {c.name for c in t.columns}
+        for row in read_rows(files[t.file])
+    }
+    assert found == named | {""}
+
+
+def test_the_metadata_gives_the_version_of_the_tables(archive, clock, monkeypatch):
+    meta = json.loads(build_dataset(build_fixture(archive, clock, monkeypatch))["croissant.json"])
+    values = {p["name"]: p["value"] for p in meta["additionalProperty"]}
+    assert values["table_schema_version"] == SCHEMA_VERSION
+
+
 def test_croissant_references_only_a_key(archive, clock, monkeypatch):
     # Croissant joins on ``references``; treatments.csv repeats treatment_id once per factor.
     meta = json.loads(build_dataset(build_fixture(archive, clock, monkeypatch))["croissant.json"])
@@ -60,6 +96,9 @@ def test_croissant_references_only_a_key(archive, clock, monkeypatch):
     assert fields["measurements/variable_id"]["references"] == {
         "field": {"@id": "variables/variable_id"}
     }
+    for owner in ("sensor_readings", "device_states_untrusted", "actions", "interventions"):
+        assert fields[f"{owner}/stage_id"]["references"] == {"field": {"@id": "stages/stage_id"}}
+    assert "references" not in fields["stages/stage_id"]
     assert "references" not in fields["units/treatment_id"]
     assert "treatment_id` in treatments.csv" in fields["units/treatment_id"]["description"]
     assert "(`round`, `unit`) in units.csv" in fields["measurements/unit"]["description"]

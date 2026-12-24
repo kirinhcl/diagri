@@ -124,11 +124,11 @@ def _stored(runtime, kind) -> list:
     )
 
 
-async def test_after_the_start_only_the_alert_database_and_the_control_ledger_never_wait(runtime):
+async def test_which_databases_never_wait_after_the_start(runtime):
     waiting = {Path(db.path).stem: db.one("PRAGMA busy_timeout")[0] for db in runtime.databases}
-    assert waiting.pop("observer") == 0
-    assert waiting.pop("control") == 0
-    assert set(waiting.values()) == {5000}
+    for name in ("observer", "control", "agents"):
+        assert waiting.pop(name) == 0
+    assert waiting == {"archive": 5000, "workflow": 5000, "compute": 5000}
 
 
 async def test_a_host_that_is_not_registered_does_not_wait_either(world):

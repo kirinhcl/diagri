@@ -45,11 +45,25 @@ class DesignInput(ToolInput):
 
 
 class SampleSizeInput(ToolInput):
-    effect: float = Field(gt=0)
-    sd: float = Field(gt=0)
+    effect: float = Field(
+        gt=0,
+        description="The difference between two treatments to detect, in the primary endpoint's "
+        "unit and without its sign.",
+    )
+    sd: float = Field(
+        gt=0,
+        description="A standard deviation of the primary endpoint, in the unit of `effect`. For "
+        "`paired_block`: of the difference between two treatments in the same block, from block "
+        "to block. For `two_group`: of the values under the same treatment, from round to round. "
+        "Always for one tent per treatment, never between plants inside one tent. When it is not "
+        "known, do not guess and do not call this tool: plan a pilot.",
+    )
     alpha: float = Field(default=0.05, gt=0, lt=1)
     power: float = Field(default=0.8, gt=0, lt=1)
-    design: Literal["paired_block", "two_group"] = "paired_block"
+    design: Literal["paired_block", "two_group"] = Field(
+        default="paired_block",
+        description="The protocol's analysis method. It decides which `sd` is needed.",
+    )
 
 
 class ValidateInput(ToolInput):
