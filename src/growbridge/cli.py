@@ -245,17 +245,39 @@ async def _serve_listeners(
         await drain_on_site()  # when the loopback listener ended without its shutdown
 
 
+class _Start:
+    """How far the start of the runtime got, for ``_run_auto_research``."""
+
+    control = None  # the control service, once the runtime is about to start
+    done = False
+
+
 def _run_auto_research(settings) -> None:
     """``serve`` with automatic research: a stop signal ends the process only after the runtime
-    stopped (backups finished, databases closed), still with that signal's usual exit status."""
-    _raise_again(asyncio.run(_serve_auto_research(settings)))
+    stopped (backups finished, databases closed), still with that signal's usual exit status.
+
+    A start that fails because a database cannot be used switches the pump off once if it may be
+    on (``start_pump_off``), then ends with its own error. The caller holds ``daemon.lock``."""
+    from . import start_pump_off
+
+    start = _Start()
+    try:
+        stop_signals = asyncio.run(_serve_auto_research(settings, start))
+    except Exception as error:
+        if not start.done:
+            begun = getattr(start.control, "ready", False)
+            start_pump_off.after_failed_start(settings, error, begun)
+        raise
+    _raise_again(stop_signals)
 
 
-async def _serve_auto_research(settings) -> list[int]:
+async def _serve_auto_research(settings, start: _Start | None = None) -> list[int]:
     """Serve until stopped; return the stop signals held back meanwhile (see ``_raise_again``).
+    ``start`` learns how far the start got.
 
     On a stop the lifespan shutdown runs the shutdown hook, then stops the bridge; uvicorn's
     re-raise of the signal is held back, so the ``finally`` here then stops the runtime."""
+    from . import start_pump_off
     from .api import create_app
     from .runtime import build_runtime
     from .runtime_auto import before_bridge_closes
@@ -277,7 +299,11 @@ async def _serve_auto_research(settings) -> list[int]:
         router = runtime.workbench(role_tokens_from_env(os.environ), client=client)
     except ValueError as error:
         raise SystemExit(f"growbridge: {error}") from error
+    start = start or _Start()
+    start.control = runtime.control
     await runtime.start()
+    start.done = True
+    start_pump_off.forget(settings)  # before any pump run can start
     ticker = asyncio.create_task(_tick_forever(runtime))
     agents = None if client is None else asyncio.create_task(_agents_forever(runtime, client))
     # the lifespan shutdown (uvicorn runs it on SIGTERM and SIGINT) stops the ticker and an
@@ -302,6 +328,21 @@ async def _serve_auto_research(settings) -> list[int]:
     if stopping.failed and not stop_signals:  # no signal's status to keep: show the failure
         raise SystemExit(1)
     return stop_signals
+
+
+def _open_lock(settings):
+    """The lock file of ``serve``. On a disk that takes no write the start ends here, with the
+    error of this open."""
+    path = settings.data_dir / "daemon.lock"
+    try:
+        return path.open("w")
+    except OSError as error:
+        if settings.auto_research:
+            from . import start_pump_off
+
+            configure_logging()
+            start_pump_off.without_lock_file(settings, path, error)
+        raise
 
 
 def _export_dataset(settings, args) -> None:
@@ -495,7 +536,7 @@ def main():
         from .api import create_app
 
         settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (settings.data_dir / "daemon.lock").open("w") as lock:
+        with _open_lock(settings) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

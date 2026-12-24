@@ -136,6 +136,14 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You do.** Read the stage. A stage that was `running` or `paused` comes out as `paused`, and when the restart caused the pause it resumes by itself after the stable window (alerts `auto_resume_pending`, `auto_resumed`). If you want it to stay paused, take it over; otherwise you can resume it yourself. One that was `manual` comes out as `manual` with a new manual right. One that was `pending_review` comes out as `pending_review`: approve and start it as usual. If the stage stays in `recovery_check`, one condition fails: go to the device, check it, and send the on-site check. Your session survives a restart.
 
+## The service does not start
+
+**You see.** The workbench does not open, and the service log shows `serve` ending with an error and being restarted again and again. DiAGRI raises no alert then; the external heartbeat, if configured, reports the silence.
+
+**The system has.** If a database or its disk is the cause, looked whether the pump may still be on, and switched it off once if so. The log says which: `the pump was switched off and read back off`, `the pump-off is not confirmed`, or `no pump-off is sent` with the reason. Light, exhaust and fan stay as they were, and no protection rule acts. See "When the service cannot start at all" in the [Control and safety model](Control-and-Safety-Model.md).
+
+**You do.** Go to the pump first and check that it is off, unless the log says it was read back off. This matters most when the log says that this computer could not be read as the device's write host: `control.sqlite3` is then too damaged to show whose the device is, and nothing was sent. With the radio directly on the server, nothing else switches the pump off; an edge computer sends the pump-off it holds when its session ends. Then read the last error in the log. Free disk space, make the files writable, or close the program that holds a database locked. For a damaged file, keep a copy of the whole data directory and restore the file from a backup ("Restore from backup or a new write host"). The next good start switches the pump off once more, and stages that were running resume by themselves as after any restart.
+
 ## Device control switched off
 
 **You see.** Start, resume and handback are refused with `controls_disabled` when the run sheet writes to the device (a run sheet that only observes still starts). A refused handback leaves the stage in `manual`. A running stage that is refused again and again raises the critical alert `write_refused` (one per stage, channel and reason). After a restart, a stage in `recovery_check` that was `running`, `paused` or `manual` and whose run sheet writes raises `write_refused` at once, with the key `STAGE_ID:startup:controls_disabled`. While control is off, a pause that would end by itself stays paused (the condition `controls` fails).

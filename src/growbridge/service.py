@@ -29,12 +29,13 @@ class PumpOffUnconfirmed(BridgeError):
 
 
 class Bridge:
-    def __init__(self, settings, transport_factory=make_transport, clock=None):
+    def __init__(self, settings, transport_factory=make_transport, clock=None, store=None):
+        """``store``: where readings go; None: ``growbridge.sqlite3`` in the data folder."""
         self.settings = settings
         self.clock = clock or SystemClock()
         self.request_timeout = 8.0  # seconds to wait for a matched device reply
         self.readback_interval = 0.5  # seconds between read-back polls
-        self.store = Store(settings.data_dir / "growbridge.sqlite3")
+        self.store = Store(settings.data_dir / "growbridge.sqlite3") if store is None else store
         self.transport_factory = transport_factory
         self.transport = None
         self.decoder = Decoder()
