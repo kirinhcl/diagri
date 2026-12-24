@@ -1,15 +1,9 @@
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
-
 import pytest
+from observer_support import DAY_START
 
 from growbridge.archive.db import Database
 from growbridge.archive.models import SampleRecord
 from growbridge.sim.clock import FakeClock
-
-TZ = "Europe/Helsinki"
-DAY = date(2026, 11, 10)
-DAY_START = datetime(2026, 11, 10, tzinfo=ZoneInfo(TZ)).timestamp()
 
 
 @pytest.fixture
