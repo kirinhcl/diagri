@@ -9,6 +9,7 @@ import uuid
 from .archive.clock import SystemClock
 from .ports import PUMP_OFF_MAY_BE_ARMED
 from .protocol import Decoder, ProtocolError, public_data
+from .reading_queue import RowOwner
 from .store import Store
 from .transport import make_transport
 
@@ -51,6 +52,10 @@ class Bridge:
         self.last_error = None
         self.interlock = any(kind == "pump" for _, kind in self.store.pending())
         self.last_prune = 0.0
+        # returns (experiment_id, stage_id) of the stage under way; None: nothing knows of stages
+        self.stage_now = None
+        self.stage_unknown = RowOwner(settings.device, False)
+        self.stage_unread = False  # whether the log has told that ``stage_now`` fails
 
     @property
     def connected(self):
@@ -92,8 +97,9 @@ class Bridge:
     def store_reading(self):
         """Hand the newest reading to the store. Never raises: an error in ``packet`` ends the
         device's session over SSH."""
+        owner = self.owner_now()  # now: a stage may start or end while the reading waits
         try:
-            self.store.sample(self.data, self.received_at)
+            self.store.sample(self.data, self.received_at, owner)
         except Exception:
             log.exception("a reading could not be handed to the store")
         if self.store.waiting or time.monotonic() - self.last_prune <= PRUNE_SECONDS:
@@ -104,6 +110,28 @@ class Bridge:
         except Exception as error:
             self.last_prune += PRUNE_RETRY_SECONDS - PRUNE_SECONDS
             log.warning("old readings not deleted: %s: %s", type(error).__name__, error)
+
+    def owner_now(self):
+        """Whose a reading received at this moment is. Never raises: a stage that cannot be read
+        is stored as unknown, and nothing guesses it later."""
+        if self.stage_now is None:
+            return self.stage_unknown
+        try:
+            experiment_id, stage_id = self.stage_now()
+            owner = RowOwner(self.stage_unknown.device_id, True, experiment_id, stage_id)
+        except Exception as error:
+            if not self.stage_unread:
+                self.stage_unread = True
+                log.warning(
+                    "the current stage cannot be read; readings go to no experiment now: %s: %s",
+                    type(error).__name__,
+                    error,
+                )
+            return self.stage_unknown
+        if self.stage_unread:
+            self.stage_unread = False
+            log.info("the current stage can be read again")
+        return owner
 
     def save_waiting(self):
         """Try again to store a batch of the readings that wait; False when that failed. Never

@@ -6,7 +6,7 @@ a record that other results depend on is flagged ("依赖失效") rather than ch
 
 import copy
 import json
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -29,7 +29,8 @@ from growbridge.archive.models import (
     Snapshot,
     TaskRecord,
 )
-from growbridge.ports import SampleSource
+from growbridge.archive.source import FileProgress
+from growbridge.ports import RawSample, SampleSource
 
 NAMESPACE = "archive"
 STEPS = (
@@ -139,6 +140,7 @@ class Archive:
         self.clock = clock
         db.migrate(NAMESPACE, STEPS)
         self.ledger = EvidenceLedger(db, clock)
+        self.progress = FileProgress(db)
 
     @contextmanager
     def at_one_time(self) -> Iterator["Archive"]:
@@ -188,54 +190,45 @@ class Archive:
             self._insert_once("samples", record.id, record, extra)
             self._touch()
 
-    def cursor(self, device_id: str) -> int:
-        row = self.db.one("SELECT cursor FROM ingest_cursor WHERE device_id = ?", (device_id,))
-        return int(row["cursor"]) if row else 0
+    def cursor(self, source: SampleSource) -> int:
+        """The last row of the source that may be deleted, whichever device it came from: it and
+        all rows before it are archived."""
+        return self.progress.deletable(source)
 
-    def ingest(
-        self,
-        source: SampleSource,
-        device_id: str,
-        context: Callable[[float], tuple[str | None, str | None]],
-        limit: int = 500,
-    ) -> int:
-        """Store the next batch and its progress in one transaction; returns new records.
+    def ingest(self, batch: Sequence[RawSample], device_id: str) -> int:
+        """Store the rows that follow ``progress.reached`` in the source, and the progress, in
+        one transaction; returns new records.
 
-        ``context(received_at)`` names the experiment and stage a sample belongs to; it is asked
-        for every sample, so a backlog is attributed by when its rows arrived, not by now.
+        Every sample goes to the device and the stage its own row names; nothing is worked out
+        here. ``device_id`` is the device in use: its progress is noted, like that of each device
+        in the batch, so that a program that asks for one device's progress goes on from here.
         While another connection holds the write lock it raises at once (``is_busy``) and stores
-        nothing: the rows stay in the source, and the next call takes them from the cursor.
+        nothing: the rows stay in the source, and the next call takes them from there.
         """
-        batch = list(source.read_after(self.cursor(device_id), limit))
         if not batch:
             return 0
-        records = []
-        for item in batch:
-            experiment_id, stage_id = context(item.received_at)
-            records.append(
-                SampleRecord(
-                    id=f"{device_id}:{item.cursor}",
-                    experiment_id=experiment_id,
-                    stage_id=stage_id,
-                    device_id=device_id,
-                    captured_at=item.captured_at,
-                    received_at=item.received_at,
-                    clock_synced=item.clock_synced,
-                    source=item.source,
-                    data=item.data,
-                )
+        records = [
+            SampleRecord(
+                id=record_id,
+                experiment_id=item.experiment_id,
+                stage_id=item.stage_id,
+                device_id=item.device_id,
+                captured_at=item.captured_at,
+                received_at=item.received_at,
+                clock_synced=item.clock_synced,
+                source=item.source,
+                data=item.data,
             )
+            for item, record_id in zip(batch, self.progress.ids(batch), strict=True)
+            if record_id is not None
+        ]
         stored = 0
         with self.db.transaction(wait=False):
             for record in records:
                 extra = {"experiment_id": record.experiment_id, "at": _sample_time(record)}
                 stored += self._insert_once("samples", record.id, record, extra)
-            top = max(item.cursor for item in batch)
-            self.db.execute(
-                "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
-                " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
-                (device_id, top),
-            )
+            devices = {device_id, *(item.device_id for item in batch)}
+            self.progress.note(devices, max(item.cursor for item in batch))
             if stored:
                 self._touch()
         return stored

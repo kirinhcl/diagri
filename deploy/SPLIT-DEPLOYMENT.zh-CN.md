@@ -110,6 +110,31 @@ systemctl --user disable --now diagri
 保证的范围：水泵靠服务器的计时停下，或在边缘设备与服务器的会话丢失时靠边缘设备的关泵停下。
 它不覆盖树莓派到 AC5 的蓝牙中断，也不覆盖树莓派崩溃。
 
+### 停服务之前先看读数是否都已归档
+
+以下命令只读，不改任何文件（在服务器上运行，服务照常开着）：
+
+```sh
+python3 - <<'PY'
+import pathlib, sqlite3
+data = pathlib.Path.home() / ".local/share/diagri-server"
+for name, sql in (
+    ("archive.sqlite3", "SELECT device_id, cursor FROM ingest_cursor"),
+    ("growbridge.sqlite3", "SELECT MIN(rowid), MAX(rowid) FROM samples"),
+):
+    db = sqlite3.connect(f"file:{data / name}?mode=ro", uri=True)
+    print(name, db.execute(sql).fetchall())
+    db.close()
+PY
+journalctl --user -u diagri --since -1d | grep -E "takes no readings|that waited are stored|could not be stored|were not kept"
+```
+
+- 当前设备的游标应当等于 `samples` 的最大行号，或只差几行。差得多，说明有读数还没归档：先查
+  `samples_waiting` 和 `tick_step` 告警，等补齐再停。
+- 别的设备的游标可以更小。任何一个游标大于最大行号，说明采集库换过文件：先记下这些数字，再升级。
+- 日志里最后一条 `takes no readings` 之后，应当有 `that waited are stored`。没有，说明读数还在内存里等，
+  这时停服务可能丢掉它们：先关掉占用 `growbridge.sqlite3` 的程序。
+
 ### 回滚服务器
 
 升级服务器之前，先停服务并把数据目录整个复制一份，作为部署前的数据库备份
@@ -124,6 +149,11 @@ cp -a ~/.local/share/diagri-server ~/diagri-predeploy-$(date +%F)
 也没有任何作业记录是 `not_run`：新代码只新增了表 `wf_event_arrivals`，旧代码不读它，
 `wf_events` 的列和以前一样。一旦有了自动作业或 `not_run` 记录，旧代码读不懂它们，
 回滚时要把上面这份部署前的数据目录和旧代码一起恢复（之后记录的数据会丢失，先导出需要的部分）。
+
+采集库 `growbridge.sqlite3` 里新增的表 `sample_owners`（每条读数的设备和阶段）不妨碍回滚：
+旧代码不读也不写它，照常存读数，并从已有的进度继续归档。旧代码运行期间收到、再次升级时还没归档的
+读数，会存成设备未知、不属于任何实验。第一次升级到这个版本时也一样：先确认没有打开的
+`samples_waiting` 告警再停服务，否则等着归档的读数在升级后不归任何实验。
 
 ## 后续启用模型与控制
 

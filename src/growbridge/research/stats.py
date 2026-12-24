@@ -40,6 +40,7 @@ class BlockEstimate(Model):
 @dataclass(frozen=True)
 class UnitTable:
     values: dict[tuple[int, str], float]
+    rounds: dict[tuple[int, str], frozenset[int]]  # the rounds each value was measured in
     dropped: tuple[str, ...]  # measurements that map to no allocation
     excluded: tuple[str, ...]  # measurements of failed rounds
     unresolved: tuple[str, ...] = ()  # uncorrected measurements whose metric the catalog lacks
@@ -76,11 +77,14 @@ def unit_table(
             per_unit[(home.round, home.unit)].append(item.value)
             homes[(home.round, home.unit)] = home
     per_cell: dict[tuple[int, str], list[float]] = defaultdict(list)
+    measured: dict[tuple[int, str], set[int]] = defaultdict(set)
     for key, values in per_unit.items():
         home = homes[key]
         per_cell[(home.block, home.treatment_id)].append(fmean(values))
+        measured[(home.block, home.treatment_id)].add(home.round)
     cells = {cell: fmean(values) for cell, values in per_cell.items()}
-    return UnitTable(cells, tuple(dropped), tuple(excluded), unresolved)
+    rounds = {cell: frozenset(numbers) for cell, numbers in measured.items()}
+    return UnitTable(cells, rounds, tuple(dropped), tuple(excluded), unresolved)
 
 
 def unit_means(

@@ -114,9 +114,9 @@ def _note_received(runtime, monkeypatch) -> list[float]:
     """When each reading from now on was received."""
     times, sample = [], runtime.bridge.store.sample
 
-    def noted(data, at=None):
+    def noted(data, at=None, owner=None):
         times.append(at)
-        sample(data, at)
+        sample(data, at, owner)
 
     monkeypatch.setattr(runtime.bridge.store, "sample", noted)
     return times

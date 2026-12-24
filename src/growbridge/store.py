@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .reading_queue import Reading, ReadingQueue
+from .reading_queue import Reading, ReadingQueue, RowOwner
 
 BUSY_SECONDS = 5.0  # how long ``begin`` and ``complete`` wait for another program's write lock
 BATCH = 500  # readings stored in one transaction: some milliseconds on the event loop
@@ -32,6 +32,11 @@ class Store:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS samples(at REAL NOT NULL, data TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS samples_at ON samples(at);
+            -- A table of its own and no new columns: the program before this one writes two
+            -- values into samples, and must still be able to after a rollback of the code.
+            CREATE TABLE IF NOT EXISTS sample_owners(
+                sample INTEGER PRIMARY KEY, at REAL NOT NULL, device_id TEXT NOT NULL,
+                stage_known INTEGER NOT NULL, experiment_id TEXT, stage_id TEXT);
             CREATE TABLE IF NOT EXISTS operations(
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, params TEXT NOT NULL,
                 state TEXT NOT NULL, result TEXT, at REAL NOT NULL);
@@ -62,10 +67,11 @@ class Store:
         """Readings received and not stored yet."""
         return len(self.readings)
 
-    def sample(self, data: dict, at: float | None = None) -> None:
+    def sample(self, data: dict, at: float | None = None, owner: RowOwner | None = None) -> None:
         """Store a reading, behind those that wait already. While the database cannot take it,
-        for whatever reason, it waits in memory: no waiting here, and no ``sqlite3.Error``."""
-        reading = Reading(time.time() if at is None else at, json.dumps(data))
+        for whatever reason, it waits in memory: no waiting here, and no ``sqlite3.Error``.
+        ``owner`` is the one at the time it was received; None: unknown."""
+        reading = Reading(time.time() if at is None else at, json.dumps(data), owner)
         if self.readings.full:
             self.save_waiting()  # there may be room by now
         self.readings.add(reading)
@@ -80,13 +86,24 @@ class Store:
         try:
             with self._no_waiting():
                 with self._transaction():
-                    self.db.executemany("INSERT INTO samples VALUES(?,?)", batch)
+                    self._insert(batch)
                 # before anything else can fail: a reading left in the queue is stored again
                 self.readings.stored(len(batch))
         except sqlite3.Error as error:
             self.readings.failed(error)
             return False
         return True
+
+    def _insert(self, batch: list[Reading]) -> None:
+        """The readings and their owners, inside one transaction. An owner that a deleted row of
+        the same number left behind is replaced, so it cannot hold up the queue."""
+        owners = []
+        for at, data, owner in batch:
+            row = self.db.execute("INSERT INTO samples VALUES(?,?)", (at, data)).lastrowid
+            if owner is not None:
+                stage = (owner.stage_known, owner.experiment_id, owner.stage_id)
+                owners.append((row, at, owner.device_id, *stage))
+        self.db.executemany("INSERT OR REPLACE INTO sample_owners VALUES(?,?,?,?,?,?)", owners)
 
     def history(self, hours: float, limit: int = 500) -> list[dict]:
         rows = self.db.execute(
@@ -96,7 +113,8 @@ class Store:
         return [{"timestamp": at, "data": json.loads(data)} for at, data in reversed(rows)]
 
     def prune(self, days: int) -> None:
-        """Delete old samples. Raises at once while another program holds the write lock."""
+        """Delete old samples and their owners. Raises at once while another program holds the
+        write lock."""
         guard = self.history_guard
         if guard is None:
             sql, params = "DELETE FROM samples WHERE at<?", (time.time() - days * 86400,)
@@ -114,6 +132,12 @@ class Store:
             params = (clock.now() - days * 86400, archived_cursor())
         with self._no_waiting(), self._transaction():
             self.db.execute(sql, params)
+            # owners stay until the lowest row left is above theirs: cheap, and they do no harm
+            (first,) = self.db.execute("SELECT MIN(rowid) FROM samples").fetchone()
+            if first is None:
+                self.db.execute("DELETE FROM sample_owners")
+            else:
+                self.db.execute("DELETE FROM sample_owners WHERE sample<?", (first,))
 
     def series(self, hours: float, points: int = 600) -> dict:
         end = time.time()
