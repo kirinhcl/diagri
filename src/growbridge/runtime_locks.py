@@ -10,13 +10,17 @@ The control ledger does not wait either: a pump-off and a protection write are t
 the spare ledger (``control/late_ledger.py``) and sent. ``LockedLedger`` writes those records into
 the ledger once it is free and tells of a lock that lasts. With a full disk or a damaged file the
 control ledger works the same way; the alert database has no such help yet.
+
+The AI roles' records do not wait either: a model run does not start during a lock, and one that
+was paid for already stores its work after it (``when_free``). ``LockedRecords`` tells of a lock
+that lasts.
 """
 
 import logging
 from typing import Any
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import is_busy
+from growbridge.archive.db import is_busy, is_free
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.late_alerts import LateNotices
 from growbridge.ports import Denied
@@ -24,11 +28,15 @@ from growbridge.ports import Denied
 log = logging.getLogger(__name__)
 
 LOCKED_KIND = "database_locked"
-CONTROL = "control"  # the alert's key and param: the database's name
+CONTROL, AGENTS = "control", "agents"  # the alert's key and param: the database's name
 LOCKED_SECONDS = 60.0  # how long a lock lasts before it is told
 CONTROL_MESSAGE = (
     "Another program has held the control records for over a minute. Pump-offs and protection "
     "still work; every other device action is on hold."
+)
+AGENTS_MESSAGE = (
+    "Another program has held the AI roles' records for over a minute. Device control still works; "
+    "the AI roles' work is paused and continues by itself afterwards."
 )
 UNWRITABLE_KIND = "ledger_unwritable"
 UNWRITABLE_MESSAGE = (
@@ -49,11 +57,19 @@ def waits_for_ledger(error: Exception) -> bool:
 
 
 class _Told:
-    """One alert about the control ledger: told once, again when its params change, and closed.
-    One that could not be stored or closed is tried again at the next step."""
+    """One alert about a database: told once, again when its params change, and closed. One that
+    could not be stored or closed is tried again at the next step."""
 
-    def __init__(self, kind: str, code: str, message: str, severity: str = "critical"):
+    def __init__(
+        self,
+        kind: str,
+        code: str | None,
+        message: str,
+        severity: str = "critical",
+        key: str = CONTROL,
+    ):
         self.kind, self.code, self.message, self.severity = kind, code, message, severity
+        self.key = key
         self.params: dict[str, str] | None = {"?": ""}  # the last process may have left it open
 
     def show(self, runtime: Any, params: dict[str, str] | None) -> None:
@@ -61,9 +77,9 @@ class _Told:
         if params == self.params:
             return
         if params is None:
-            done = runtime.resolve_alert(self.kind, CONTROL)
+            done = runtime.resolve_alert(self.kind, self.key)
         else:  # ``alert`` does not tell whether it was stored
-            args = (self.kind, CONTROL, self.message, self.severity)
+            args = (self.kind, self.key, self.message, self.severity)
             done = runtime._alert(*args, code=self.code, params=params)
         if done:
             self.params = params
@@ -93,6 +109,23 @@ class LockedLedger:
             self._locked.show(runtime, None)
         elif since is not None and runtime.clock.monotonic() - since >= LOCKED_SECONDS:
             self._locked.show(runtime, {"database": CONTROL})
+
+
+class LockedRecords:
+    """Tells of a lock on the AI roles' records that lasts. A warning: device control needs none of
+    them, and the work that waits (``when_free``) goes on by itself."""
+
+    def __init__(self) -> None:
+        # no message code yet: the console has this text in the alert's technical details only
+        self._told = _Told(LOCKED_KIND, None, AGENTS_MESSAGE, "warning", AGENTS)
+
+    def step(self, runtime: Any) -> None:
+        db = runtime.agents_db
+        # with no work waiting, nothing but this look would find out that the lock is over
+        if db.locked_since is None or is_free(db):
+            self._told.show(runtime, None)
+        elif runtime.clock.monotonic() - db.locked_since >= LOCKED_SECONDS:
+            self._told.show(runtime, {"database": AGENTS})
 
 
 class LockedAlerts:

@@ -298,7 +298,7 @@ async def test_the_fee_of_a_web_search_is_charged_once(rig, tmp_path):
             return await super().search(query)
 
     web = Web(cost=0.02)
-    deps = literature_deps(rig.env, tmp_path, web=web, budget=PatientBudget(rig.budget))
+    deps = literature_deps(rig.env, tmp_path, web=web, budget=rig.budget)
     task = rig.env.task("literature")
     client = Client([tool_reply(call("search_web", query="lettuce")), text_reply("done")])
     dispatcher = rig.dispatcher(client, tools=rig.noted(rig.env.tools(deps)))

@@ -29,7 +29,7 @@ from fastapi import APIRouter
 
 from growbridge.agents.budget import CallBudget
 from growbridge.agents.conversation import ConversationLog
-from growbridge.agents.dispatch import Dispatcher
+from growbridge.agents.dispatch import Dispatcher, make_claims_table
 from growbridge.agents.llm import ModelClient
 from growbridge.agents.tools import Tool
 from growbridge.archive.clock import Clock, SystemClock
@@ -75,7 +75,12 @@ from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
-from growbridge.runtime_locks import LockedAlerts, LockedLedger, waits_for_ledger
+from growbridge.runtime_locks import (
+    LockedAlerts,
+    LockedLedger,
+    LockedRecords,
+    waits_for_ledger,
+)
 from growbridge.runtime_mirror import ActionCopies, InterventionMirror
 from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
@@ -240,6 +245,7 @@ class Runtime:
     background: Background = field(default_factory=Background)  # jobs that wait on remote I/O
     ingest: SampleIngest = field(default_factory=SampleIngest)
     locked_ledger: LockedLedger = field(default_factory=LockedLedger)
+    locked_agents: LockedRecords = field(default_factory=LockedRecords)
     settle_rights: SettleRights = field(default_factory=SettleRights)
     action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
@@ -251,11 +257,11 @@ class Runtime:
 
     async def start(self) -> None:
         """Bring the services up. Until that is done a write may wait a few seconds for a locked
-        database; afterwards the tick runs, and none waits for the alert database or the control
-        ledger (its spare one never does)."""
+        database; afterwards the tick runs, and none waits for the alert database, the control
+        ledger (its spare one never does) or the AI roles' records."""
         await self._start()
-        self.book.db.never_wait(self.clock.monotonic)
-        self.control.db.never_wait(self.clock.monotonic)
+        for db in (self.book.db, self.control.db, self.agents_db):
+            db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
         protect_history(self.bridge.store, lambda: self.archive.cursor(self.source), self.clock)
@@ -517,6 +523,7 @@ class Runtime:
             None  # a check that raises leaves nothing to beat with: silence is noticed
         )
         self._safely(self.locked_alerts.step)  # first: the check asks since when alerts wait
+        self._safely(lambda: self.locked_agents.step(self))
         self.health.limits["capture"] = self._capture_limit()
         health = self.last_health = self.health.check()
         if health.ok:
@@ -590,6 +597,7 @@ def build_runtime(
     data_dir = private_dir(settings.data_dir)
     host_id = load_host_id(data_dir)
     dbs = {name: Database(data_dir / f"{name}.sqlite3") for name in DATABASES}
+    make_claims_table(dbs["agents"])
     bridge = _GuardedBridge(settings, transport_factory, clock)
     archive = Archive(dbs["archive"], data_dir / "archive", clock)
     reserve = SIMULATED_BYTES if isinstance(clock, FakeClock) else RESERVED_BYTES

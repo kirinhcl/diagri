@@ -23,6 +23,7 @@ from typing import Any, NoReturn
 
 from pydantic import Field
 
+from growbridge.agents.budget import CallBudget, PatientBudget
 from growbridge.agents.handlers_common import Deps, ToolInput, bound_task, resolve, unavailable
 from growbridge.agents.handlers_evidence import query_evidence_tool, relation_tool
 from growbridge.agents.literature_cards import archived_text, literature_write_tools
@@ -200,8 +201,12 @@ async def _search_papers(deps: Deps, data: PapersInput) -> dict:
 
 
 async def _charge(deps: Deps, task: ResearchTask, cost: float) -> None:
+    """The search is paid: its fee waits for another program that holds the budget's database."""
     if cost > 0:
-        await resolve(deps.budget.charge(task.project_id, cost))
+        budget = deps.budget
+        if isinstance(budget, CallBudget):
+            budget = PatientBudget(budget)
+        await resolve(budget.charge(task.project_id, cost))
 
 
 async def _search_web(deps: Deps, data: WebInput) -> dict:

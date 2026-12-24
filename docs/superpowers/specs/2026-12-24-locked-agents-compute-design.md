@@ -39,12 +39,13 @@
 **二、之后：一直重试到写成，两次之间让出循环。** 新的小函数，放在 `archive/db.py`：
 
 ```python
-async def when_free(db: Database, write: Callable[[], T], what: str) -> T
+async def when_free(db: Database, write: Callable[[], T], what: str | None) -> T
 ```
 
 - 每次在 `transaction(wait=False)` 里执行整个 `write`；`is_busy` 就 `asyncio.sleep(0.25)` 后再来，其他错误照抛。`write` 是同步的，只写这一个库，所以要么全写成，要么什么都没写，重试不会记两次。
 - 没有时限。等着的只是这一次模型运行或这一个作业。有时限就等于到时丢掉已付费的结果。
-- 被取消时再试一次，仍不行就在日志里写明丢了什么（`what`：任务或作业编号和金额，不含回答原文），然后照常取消。不拖长停机。
+- 被取消时再试一次，仍不行就在日志里写明丢了什么（`what`：任务、项目或作业编号和金额，不含回答原文），然后照常取消。不拖长停机。`what` 为 None 表示放弃也不丢什么（预留一次调用），取消时不再试。
+- 同一文件里还有 `write_once`（取消时的最后一次，不等、不抛错）、`is_free` 和 `until_free`（探锁）。
 - 原型已试：锁 7 秒，循环最多停 0.03 秒；放锁后费用一次、作业一个。
 
 **三、人的操作：立刻失败，请再按一次。** T-0276 合并后显示 503 和 `database_locked`。
@@ -61,15 +62,15 @@ async def when_free(db: Database, write: Callable[[], T], what: str) -> T
 
 | 写入 | 类别 | 说明 |
 | --- | --- | --- |
-| 认领任务 | 一 | `run_agents` 开始时和认领之前先探一次 `agents` 和 `workflow`；锁着就不开始，不算任务失败，不发 `agent_task` 告警，下一轮（30 秒）再看。探测在 `_start_deadline` 之前，没开始的任务不会先开始计期限 |
-| 预留一次调用 `reserve` | 二 | 失败会让整个运行结束，前面付费的几轮白费 |
+| 认领任务 | 一 | `run_agents` 开始时和认领之前先探一次 `agents` 和 `workflow`；锁着就不开始，不算任务失败，不发 `agent_task` 告警，下一轮（30 秒）再看。认领时先拿到两个库的写锁再写任何一个，所以探测之后才来的锁也不会留下认领或期限。先提交 `workflow`：两次提交之间崩溃只会留下较早的期限 |
+| 预留一次调用 `reserve` | 二 | 失败会让整个运行结束，前面付费的几轮白费。取消时不再试：还没有花钱 |
 | 记费用 `charge`，包括网页搜索费和设置助手的调用 | 二 | 钱已经花了 |
-| 每轮的回答和工具记录、任务结束的记录 | 二 | 顺序不变 |
-| 任务结束的状态和后续任务（在 `workflow` 库） | 二 | 见第 6 节。每步是单独一次 `when_free` |
+| 每轮的回答和工具记录、任务结束的记录 | 二 | 顺序不变。一轮的记录在一个事务里。运行在回答之后、记录之前被取消时，回答和已做完的工具记录再试一次 |
+| 任务结束的状态和后续任务（在 `workflow` 库） | 二 | 见第 6 节。两者在同一个事务里：停机不会只留下其中一个 |
 | 验证性分析的认领 | 一 | 任何错误都删掉刚建的运行目录，不只是 `Denied` |
 | 验证性分析的结果，或沙箱拒绝后的释放 | 二 | 一个快照只能分析一次；记不下就会在重启时被当作失败 |
 | 读取留出集的登记 `evaluate`、冻结脚本、登记留出集、设预算 | 三 | 单个事务，失败时没有返回任何标签 |
-| 操作员提交目标 | 三 | 先探 `agents` 再建任务。现在任务建好后对话写不进，再按一次也补不上那句话 |
+| 操作员提交目标 | 三 | 先拿到 `agents` 和 `workflow` 的写锁，任务和那句话一起写。现在任务建好后对话写不进，再按一次也补不上那句话 |
 
 - `CallBudget` 本身不变，加一个薄包装 `PatientBudget`（`reserve`、`charge` 都是 `async`，内部用 `when_free`），交给模型循环、文献工具和设置助手。`run_agent` 已经支持异步的预算和观察函数。设置助手的 `reserve` 用原来的：还没花钱，有人在等，立刻失败。
 - **工具调用之前**，等到 `agents`、`workflow`、`compute` 都没有锁再执行，这样模型不会因为一次锁白花一轮。文献任务的时间上限在等待之后判断。工具执行途中才来的锁照旧作为工具错误交给模型，**不自动重做**，因为工具可能已做了一部分。
@@ -126,8 +127,8 @@ async def when_free(db: Database, write: Callable[[], T], what: str) -> T
 
 - `src/growbridge/archive/db.py`、`src/growbridge/runtime.py`、`src/growbridge/runtime_agents.py`、`src/growbridge/runtime_locks.py`
 - `src/growbridge/agents/` 的 `budget.py`、`dispatch.py`、`tools.py`、`handlers_literature.py`；`src/growbridge/guide/advisor.py`、`src/growbridge/research/analysis.py`、`src/growbridge/workbench/rounds.py`
-- `src/growbridge/codes.py`、`src/growbridge/web/workbench/i18n/` 的 `codes.en.js`、`codes.zh.js`
-- `tests/archive/test_archive_when_free.py`（新）、`tests/dispatch/test_dispatch_locked.py`（新）、`tests/guide/test_guide_advisor.py`、`tests/research/test_analysis_locked.py`（新）、`tests/workbench/test_goal_locked.py`（新）、`tests/test_runtime_locked_agents.py`（新）、`tests/test_runtime_locked_observer.py`（哪些库不等锁的断言）、`tests/web/fixtures/known-codes.json`
+- 第 7 节的告警文字需要消息码 `database_locked_agents`：`src/growbridge/codes.py`、`src/growbridge/web/workbench/i18n/` 的 `messages.en.js`、`messages.zh.js`、`tests/web/fixtures/message-codes.json`，以及 `docs/wiki/{en,zh-CN}/Denial-Codes-and-Events.md`。写设计时漏了后面几个文件，所以还没有加；在那之前告警没有登记的消息码，控制台显示“未知”，种类和英文说明在技术详情里
+- `tests/archive/test_archive_when_free.py`（新）、`tests/dispatch/test_dispatch_locked.py`（新）、`tests/guide/test_guide_advisor.py`、`tests/research/test_analysis_locked.py`（新）、`tests/workbench/test_goal_locked.py`（新）、`tests/test_runtime_locked_agents.py`（新）、`tests/test_runtime_locked_observer.py`（哪些库不等锁的断言）
 - `docs/wiki/{en,zh-CN}/` 的 `Status-and-Known-Limitations.md`、`Troubleshooting-Runbook.md`、`Code-Structure-and-Extension-Points.md`
 - `changelog.d/fix-locked-agents-database.md`（新）
 
