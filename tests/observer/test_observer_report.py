@@ -3,6 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.observer.metrics import compute_daily_metrics
 from growbridge.observer.report import (
     FROZEN_LIST_LIMIT,
@@ -10,6 +11,7 @@ from growbridge.observer.report import (
     ReportStore,
     frozen_line,
     frozen_lines,
+    protection_lines,
     render_daily_report,
     report_due,
     reports_due,
@@ -170,6 +172,39 @@ def test_narrative_is_appended_and_template_numbers_stay(metrics):
     text = render_daily_report(metrics, context, narrative="Mean was 99.9 C.")
 
     assert "31.25" in text
+
+
+@pytest.mark.parametrize(
+    ("second", "expected"),
+    [
+        (
+            {"state": ActionState.FAILED, "error_code": "readback_level"},
+            ("protect:hot: light -> 0", "protect:hot: light -> 0 (not confirmed)"),
+        ),
+        # with the same ending they share a line, as any two writes that follow each other
+        ({}, ("protect:hot: light -> 0, 2 writes, first at 14:00, last at 15:00",)),
+    ],
+)
+def test_two_writes_with_one_request_id_on_one_day_both_show(second, expected):
+    """After a restore of an older control ledger a request id can be used a second time."""
+
+    def write(hour, **fields):
+        values = {
+            "request_id": "r1",
+            "state": ActionState.CONFIRMED,
+            "channel": Channel.LIGHT,
+            "planned_level": 0,
+            "right_number": 1,
+            "right_kind": RightKind.PROTECTION,
+            "trigger": "protect:hot",
+            "created_at": local(2026, 11, 10, hour),
+        }
+        return ActionRecord(**{**values, **fields})
+
+    pending = {"state": ActionState.PENDING}
+    archived = [write(14, **pending), write(14), write(15, **pending), write(15, **second)]
+
+    assert protection_lines(archived, TZ) == expected
 
 
 def test_report_due_uses_project_timezone():

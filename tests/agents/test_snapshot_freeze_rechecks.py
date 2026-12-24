@@ -312,6 +312,10 @@ async def test_a_freeze_names_the_records_the_archive_refuses(env, monkeypatch):
 
     assert frozen == ["good"]
     assert manifest["actions_not_archived"] == ["a", "b"]
+    assert manifest["actions_not_archived_keys"] == [
+        {"request_id": "a", "created_at": START + 1},
+        {"request_id": "b", "created_at": START + 1},
+    ]
     assert body["actions_not_archived"] == 2
     assert await snapshots.verify_in_thread(env.archive, body["snapshot_id"])
 
@@ -351,7 +355,7 @@ async def test_a_freeze_says_when_the_records_could_not_all_be_compared(env, mon
     fields, control = await _stage_to_freeze(env), ArchivingControl(env)
     _act(env, control, "a-1")
 
-    def unreadable(self, request_id):
+    def unreadable(self, request_id, created_at):
         raise sqlite3.OperationalError("disk I/O error")
 
     monkeypatch.setattr(Archive, "last_action", unreadable)

@@ -9,6 +9,7 @@ from test_snapshot_freeze_rechecks import _report, _rounds
 
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.db import Database
+from growbridge.ports import ActionKey
 from growbridge.research.notes import note
 from growbridge.sim.clock import START, FakeClock
 from growbridge.sim.control import FakeControl
@@ -40,7 +41,7 @@ async def test_the_report_names_the_round_and_keeps_its_label(env):
         env.clock,
         *window,
         admit=lambda directory: None,
-        missing=lambda: ("a-1", "a-2"),
+        missing=lambda: (ActionKey("a-1", START), ActionKey("a-2", START)),
     )
     rounds[1] = {"snapshot_id": lacking.id, "round": 2}
 
@@ -62,7 +63,7 @@ async def test_the_report_says_when_the_records_could_not_all_be_compared(env):
         env.clock,
         *(START, START + 10, 1, 2),
         admit=lambda directory: None,
-        missing=lambda: ("a-1",),
+        missing=lambda: (ActionKey("a-1", START),),
         compared=lambda: False,
     )
     rounds[1] = {"snapshot_id": partial.id, "round": 2}
