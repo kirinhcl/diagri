@@ -43,8 +43,8 @@ AGENTS_MESSAGE = (
     "the AI roles' work is paused and continues by itself afterwards."
 )
 WORKFLOW_MESSAGE = (
-    "Another program has held the workflow records for over a minute. Protection still works; "
-    "stage changes and operator actions cannot be saved."
+    "Another program has held the workflow records for over a minute. Pump-offs and protection "
+    "still work; stage changes and operator actions cannot be saved."
 )
 UNWRITABLE_KIND = "ledger_unwritable"
 UNWRITABLE_MESSAGE = (

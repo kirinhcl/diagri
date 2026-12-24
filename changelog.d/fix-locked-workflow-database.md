@@ -20,5 +20,8 @@
 - The AI's draft in the guided setup is no longer lost when another program holds the workflow
   records just as it arrives: it appears once they are free. While they are held no new draft is
   started, so none is paid for in vain.
+- A research report asked for while another program holds the records no longer uses up the one
+  confirmatory reading of the held-out data. It is refused first, and the next try can still be
+  confirmatory.
 - A stage still pauses when an alert rule asks for it, or a channel stops taking writes, during such
   a lock: it pauses as soon as the lock is over.
