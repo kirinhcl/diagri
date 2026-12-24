@@ -4,10 +4,13 @@ the ledger is free, and a lock of 60 seconds is one critical alert that closes b
 from types import SimpleNamespace
 
 import pytest
+from full_disk_support import FULL, HOW, Faulty, break_db
 from locked_ledger_support import Holder, stored
 
 from growbridge.archive.db import Database
+from growbridge.control.late_ledger import PROBE_SECONDS
 from growbridge.observer.alerts import AlertBook
+from growbridge.ports import Denied
 from growbridge.runtime_locks import LOCKED_SECONDS, LockedLedger
 
 
@@ -76,9 +79,81 @@ async def test_an_alert_that_was_not_stored_is_raised_again(rig, runtime, holder
     assert [alert.kind for alert in runtime.book.open()] == ["database_locked"]
 
 
-async def test_an_alert_left_open_by_the_last_process_is_closed(runtime):
-    runtime._alert("database_locked", "control", "m")
+@pytest.mark.parametrize("kind", ["database_locked", "ledger_unwritable", "spare_ledger"])
+async def test_an_alert_left_open_by_the_last_process_is_closed(runtime, kind):
+    runtime._alert(kind, "control", "m")
 
     LockedLedger().step(runtime)
 
     assert list(runtime.book.open()) == []
+
+
+# --- a full disk and the like --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", HOW)
+async def test_a_ledger_that_cannot_be_written_is_told_at_once(rig, runtime, how):
+    step = LockedLedger()
+    step.step(runtime)
+    mend = break_db(rig.db, how)
+    assert await rig.service.pump_off() is True
+
+    step.step(runtime)
+    step.step(runtime)
+
+    [alert] = runtime.book.open()
+    assert (alert.kind, alert.key, alert.severity) == ("ledger_unwritable", "control", "critical")
+    assert (alert.code, alert.params, alert.count) == ("ledger_unwritable", {"cause": how}, 1)
+    mend()
+    rig.clock.advance(60)
+    step.step(runtime)
+    assert [a.kind for a in runtime.book.open()] == (
+        ["ledger_unwritable"] if how == "damaged" else []
+    )
+
+
+async def test_an_empty_transaction_does_not_close_the_alert_but_a_write_does(rig, runtime):
+    fault = Faulty(rig.db, FULL)
+    with pytest.raises(Denied):
+        rig.stage_right()
+    step = LockedLedger()
+    for _ in range(3):  # nothing waits; an empty transaction would succeed
+        step.step(runtime)
+        rig.clock.advance(PROBE_SECONDS)
+    assert [alert.kind for alert in runtime.book.open()] == ["ledger_unwritable"]
+
+    fault.stop()
+    step.step(runtime)
+
+    assert list(runtime.book.open()) == []
+
+
+async def test_a_lock_and_a_full_disk_are_not_told_together(rig, runtime):
+    step = LockedLedger()
+    held = Holder(rig.db.path)
+    await rig.service.pump_off()
+    rig.clock.advance(LOCKED_SECONDS)
+    step.step(runtime)
+    assert [alert.kind for alert in runtime.book.open()] == ["database_locked"]
+    held.free()
+    fault = Faulty(rig.db, FULL)
+
+    step.step(runtime)
+
+    assert [alert.kind for alert in runtime.book.open()] == ["ledger_unwritable"]
+    fault.stop()
+    step.step(runtime)
+    assert list(runtime.book.open()) == []
+
+
+async def test_a_spare_ledger_that_could_not_be_read_is_told(rig, runtime, restart):
+    rig.service.ledger.spare.db.execute("INSERT INTO control_meta VALUES ('late_batch', 'x')")
+    rig.service.ledger.spare.db.execute(
+        "INSERT INTO control_actions VALUES ('a', '', 'pending', 0, 'not a record')"
+    )
+    runtime.control = restart()
+
+    LockedLedger().step(runtime)
+
+    [alert] = runtime.book.open()
+    assert (alert.kind, alert.code) == ("spare_ledger", "spare_ledger_unread")
