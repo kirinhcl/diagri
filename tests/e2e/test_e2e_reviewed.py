@@ -7,7 +7,6 @@ from e2e_support import OPERATOR, ROUND_LIGHT, STAGE
 
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.models import Channel, Entry
-from growbridge.archive.source import SourceRewound
 from growbridge.ports import ActionRequest, Denied
 from growbridge.sim.fixtures import make_safety
 from growbridge.workflow.states import StageState
@@ -177,23 +176,18 @@ async def test_samples_before_the_stage_started_are_not_attributed_to_it(world):
     assert loose["n"] >= 2
 
 
-async def test_a_rewound_sample_source_raises_an_alert_and_the_tick_goes_on(world, monkeypatch):
+async def test_a_sample_source_that_fails_is_a_failed_step_and_the_tick_goes_on(world, monkeypatch):
     runtime = await world.boot()
 
-    def rewound(*_args, **_kwargs):
-        raise SourceRewound(4, 9)
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("the source cannot be read")
 
-    monkeypatch.setattr(runtime.source, "read_after", rewound)
+    monkeypatch.setattr(runtime.source, "read_after", failing)
     await world.approved_stage(runtime)
     await world.beat(runtime, 30)
 
-    assert "source_rewound" in kinds(runtime)
-    (rewound_alert,) = [a for a in runtime.book.open() if a.kind == "source_rewound"]
-    assert (rewound_alert.code, rewound_alert.params) == (
-        "source_rewound",
-        {"top_rowid": 4, "cursor": 9},
-    )
-    assert "tick_step" not in kinds(runtime)
+    (failed,) = [a for a in runtime.book.open() if a.kind == "tick_step"]
+    assert (failed.key, failed.code, failed.params) == ("archive", "tick_step", {"step": "archive"})
     light = (await runtime.control.read_state()).levels[Channel.LIGHT]
     assert light == ROUND_LIGHT[1]  # the executor still ran
 

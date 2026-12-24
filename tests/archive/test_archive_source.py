@@ -1,15 +1,16 @@
 import json
 import random
 import time
+from contextlib import suppress
 
 import pytest
 
 from growbridge.archive import source as archive_source
 from growbridge.archive.db import Database
 from growbridge.archive.models import SampleRecord
-from growbridge.archive.source import LegacySampleSource, SourceRewound, protect_history
+from growbridge.archive.source import FileProgress, LegacySampleSource, protect_history
 from growbridge.archive.store import Archive
-from growbridge.ports import UNKNOWN_DEVICE
+from growbridge.ports import UNKNOWN_DEVICE, WHOLE_FILE
 from growbridge.reading_queue import RowOwner
 from growbridge.sim.clock import START, FakeClock
 from growbridge.store import Store
@@ -74,13 +75,17 @@ def test_each_row_comes_with_the_owner_stored_with_it(store, clock):
 # --- how far this file is archived ---------------------------------------------------------------
 
 
+class Stopped(Exception):
+    """The program before stops while the file ends below its device's cursor."""
+
+
 def before(archive, store, device, limit=-1) -> None:
     """The archive step of the program before owners were stored: a cursor for each device."""
     row = archive.db.one("SELECT cursor FROM ingest_cursor WHERE device_id = ?", (device,))
     cursor = row["cursor"] if row else 0
     top = store.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM samples").fetchone()[0]
     if top < cursor:
-        raise SourceRewound(top, cursor)
+        raise Stopped
     sql = "SELECT rowid, at, data FROM samples WHERE rowid > ? ORDER BY rowid LIMIT ?"
     rows = store.db.execute(sql, (cursor, limit))
     for number, at, data in rows.fetchall():
@@ -94,7 +99,6 @@ def before(archive, store, device, limit=-1) -> None:
 def now_step(archive, store, clock, device, limit=7, batches=1000) -> None:
     """The archive step of this program."""
     source = LegacySampleSource(store, clock)
-    source.check(archive.progress.lines().get(device, 0))
     for _ in range(batches):
         batch = source.read_after(archive.progress.reached(source), limit)
         if not batch:
@@ -179,35 +183,71 @@ def test_nothing_that_the_archive_did_not_take_is_deleted(archive, store, new_fi
     assert remaining(new_file) == list(range(21, 151))
 
 
-def test_a_lost_file_stops_its_own_device_as_before_and_then_loses_nothing(
+def test_after_a_loss_the_same_devices_new_rows_are_archived_at_once(
     archive, store, new_file, clock
 ):
-    """The program before went on once the new file was longer, and left the rows below out."""
     receive(store, 50, "A")
     now_step(archive, store, clock, "A")
     source = LegacySampleSource(new_file, clock)
     protect_history(new_file, lambda: archive.cursor(source), clock)
     receive(new_file, 30, "A", LATER)
-    clock.advance(60 * DAY)
 
-    with pytest.raises(SourceRewound):
-        now_step(archive, new_file, clock, "A")
-    new_file.prune(30)
-    assert len(remaining(new_file)) == 30
+    now_step(archive, new_file, clock, "A")
 
-    receive(new_file, 30, "A", LATER)
-    new_file.prune(30)
-    assert len(remaining(new_file)) == 60
+    # an id that a row of the lost file has gets the time added
+    new = archived(archive)[50:]
+    assert new == [(f"A:{n}@{at!r}", at) for n, at in enumerate(times(new_file), 1)]
+
+    receive(new_file, 30, "A", LATER)  # past row 50, where the lost file ended
+    now_step(archive, new_file, clock, "A")
     now_step(archive, new_file, clock, "A")
 
     new = archived(archive)[50:]
     assert [at for _, at in new] == times(new_file)
-    # an id that a row of the lost file has gets the time added
-    assert new[0][0] == f"A:1@{LATER!r}"
     assert [name for name, _ in new[50:]] == [f"A:{n}" for n in range(51, 61)]
-    assert archive.cursor(source) == 60
+
+    receive(new_file, 5, "A", LATER)  # not archived yet
+    clock.advance(60 * DAY)
+    new_file.prune(30)
+    assert remaining(new_file) == list(range(61, 66))
+
+
+def test_an_older_and_shorter_copy_goes_on_at_once(archive, store, new_file, clock):
+    receive(store, 50, "A")
+    now_step(archive, store, clock, "A")
+    receive(new_file, 20, "A")  # the same first 20 rows
+    receive(new_file, 10, "A", LATER)
+
     now_step(archive, new_file, clock, "A")
-    assert len(archived(archive)) == 110
+
+    assert [at for _, at in archived(archive)[50:]] == times(new_file)[20:]
+
+
+def test_an_emptied_table_goes_on_at_once(archive, store, clock):
+    receive(store, 20, "A")
+    now_step(archive, store, clock, "A")
+    store.db.execute("DELETE FROM samples")  # the next row is number 1 again
+    receive(store, 5, "B", LATER)
+
+    now_step(archive, store, clock, "B")
+
+    assert remaining(store) == [1, 2, 3, 4, 5]
+    assert archived(archive)[20:] == [(f"B:{n}", at) for n, at in enumerate(times(store), 1)]
+
+
+def test_two_files_in_turn_are_each_archived_once(archive, store, new_file, clock):
+    """Each exchange leaves rows behind that are not archived yet."""
+    starts = {store: START, new_file: LATER}
+    for file, count in ((store, 10), (new_file, 25), (store, 4), (new_file, 7), (store, 1)):
+        now_step(archive, file, clock, "A")
+        receive(file, count, "A", starts[file])
+        now_step(archive, file, clock, "A")
+        assert set(times(file)) <= {at for _, at in archived(archive)}
+        receive(file, 3, "A", starts[file])
+    for file in starts:
+        now_step(archive, file, clock, "A")
+
+    assert sorted(at for _, at in archived(archive)) == times(store) + times(new_file)
 
 
 def test_a_lost_file_does_not_stop_another_device(archive, store, new_file, clock):
@@ -250,7 +290,7 @@ def test_a_file_lost_while_the_program_before_ran_loses_no_row_after_the_update(
     else:
         before(archive, store, "A")
     receive(new_file, 60, start=LATER)
-    with pytest.raises(SourceRewound):
+    with pytest.raises(Stopped):
         before(archive, new_file, "A")
     receive(new_file, 60, start=LATER)
     before(archive, new_file, "A")
@@ -413,12 +453,14 @@ def test_a_prune_checks_a_limited_number_of_rows_and_the_next_goes_on(
 class History:
     """A random history: two devices, this program and the one before in turn, and a file that is
     lost, copied and put back. Every reading has a number of its own. ``mains_rule``: this
-    program's prune goes by the cursor of the device in use, as the one before does."""
+    program's prune goes by the cursor of the device in use, as the one before does. ``alone``:
+    only this program runs, and every step goes on until it finds no more rows."""
 
-    def __init__(self, folder, seed: int, mains_rule: bool = False):
+    def __init__(self, folder, seed: int, mains_rule: bool = False, alone: bool = False):
         self.folder, self.rng, self.mains_rule = folder, random.Random(seed), mains_rule
         self.clock, self.made, self.count = FakeClock(), 0, 0
-        self.updated, self.device, self.copy = False, "A", None
+        self.alone, self.left_waiting = alone, 0  # rows not archived after such a step
+        self.updated, self.device, self.copy = alone, "A", None
         self.db = Database(folder / "archive.sqlite3")
         self.archive = Archive(self.db, folder / "archive", self.clock)
         self.file = self.new_file()
@@ -444,16 +486,17 @@ class History:
             self.file.sample({"n": self.count}, self.clock.now(), owner)
 
     def step(self, batches: int) -> None:
-        try:
-            if not self.updated:
+        if not self.updated:
+            with suppress(Stopped):  # goes on once the file is longer
                 before(self.archive, self.file, self.device, limit=batches * 5)
-                return
-            known = self.in_archive()
-            now_step(self.archive, self.file, self.clock, self.device, 5, batches)
-        except SourceRewound:
-            return  # goes on once the file is longer
+            return
+        known = self.in_archive()
+        batches = self.count + 1 if self.alone else batches
+        now_step(self.archive, self.file, self.clock, self.device, 5, batches)
         added = self.in_archive()[len(known) :]
         assert len(added) == len(set(added) - set(known))  # none a second time
+        if self.alone:
+            self.left_waiting += len(self.numbers() - set(known) - set(added))
 
     def prune(self) -> None:
         source = LegacySampleSource(self.file, self.clock)
@@ -490,7 +533,7 @@ class History:
             elif action == "step":
                 self.step(1 + number % 3)
             elif action == "program":
-                self.updated = not self.updated
+                self.updated = self.alone or not self.updated
             elif action == "device":
                 self.device = "B" if self.device == "A" else "A"
             elif action == "lose":
@@ -504,9 +547,8 @@ class History:
                 self.prune()
 
     def finish(self) -> None:
-        """This program runs on, in a file longer than any before it, until nothing is missing."""
+        """This program runs on, however short the file is, until nothing is missing."""
         self.updated = True
-        self.take(1 + max(self.archive.progress.lines().values(), default=0))
         for _ in range(100):
             self.step(self.count)
             if self.numbers() <= set(self.in_archive()):
@@ -551,6 +593,36 @@ def test_the_same_histories_lose_readings_by_the_rule_of_the_program_before(tmp_
         finally:
             history.close()
     assert lost > 0
+
+
+def left_waiting_with_this_program_alone(folder, seed: int) -> int:
+    folder.mkdir(exist_ok=True)
+    history = History(folder, seed, alone=True)
+    try:
+        history.run()
+        assert history.lost == set()
+        return history.left_waiting
+    finally:
+        history.close()
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_with_this_program_alone_no_step_leaves_a_row_waiting(tmp_path, monkeypatch, seed):
+    monkeypatch.setattr(archive_source, "PRUNE_ROWS", 25)
+    assert left_waiting_with_this_program_alone(tmp_path, seed) == 0
+
+
+def test_the_same_histories_leave_rows_waiting_when_the_line_is_simply_trusted(
+    tmp_path, monkeypatch
+):
+    """So the histories above do need the proof that the line belongs to the file."""
+
+    def trusting(progress, source):
+        whole = progress.lines().get(WHOLE_FILE, 0)
+        return whole if whole <= source.top() else 0
+
+    monkeypatch.setattr(FileProgress, "reached", trusting)
+    assert sum(left_waiting_with_this_program_alone(tmp_path / str(n), n) for n in range(10)) > 0
 
 
 def test_an_older_copy_of_the_file_is_not_archived_again(archive, store, new_file, clock):
@@ -613,36 +685,6 @@ def test_backlog_read_after_resync_stays_unsynced_for_the_period(store, clock):
     clock.advance(10)
 
     assert source.read_after(0, 10)[0].clock_synced is False
-
-
-def test_source_raises_when_cursor_is_ahead_of_the_table(store, clock):
-    insert(store, 1)
-    insert(store, 1)
-    source = LegacySampleSource(store, clock)
-
-    with pytest.raises(SourceRewound):
-        source.read_after(5, 10)
-    assert source.read_after(2, 10) == []  # cursor at the top is fine
-
-
-def test_source_rewound_carries_its_row_numbers(store, clock):
-    insert(store, 1)
-    insert(store, 1)
-
-    with pytest.raises(SourceRewound) as raised:
-        LegacySampleSource(store, clock).read_after(5, 10)
-
-    assert (raised.value.top_rowid, raised.value.cursor) == (2, 5)
-    assert str(raised.value) == (
-        "legacy samples end at rowid 2 but the archive cursor is 5; "
-        "rows were deleted and rowids reused, so new rows cannot be told apart"
-    )
-
-
-def test_source_raises_on_empty_table_with_nonzero_cursor(store, clock):
-    with pytest.raises(SourceRewound):
-        LegacySampleSource(store, clock).read_after(3, 10)
-    assert LegacySampleSource(store, clock).read_after(0, 10) == []
 
 
 def test_prune_never_deletes_the_newest_row_so_rowids_keep_increasing(store, clock):
