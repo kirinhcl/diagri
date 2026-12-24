@@ -554,7 +554,7 @@ async def test_an_intent_not_marked_sent_is_voided_after_a_crash(rig, lock, rest
     await rig.service.startup()
 
     assert [item["state"] for item in stored(rig.db.path)] == ["void"]
-    assert not rig.service.interlocked() and rig.writes() == []
+    assert rig.service.interlocked() and rig.writes() == []  # as after every such end
     task.cancel()
     free.set()
     await asyncio.gather(task, gate, return_exceptions=True)
@@ -622,22 +622,11 @@ async def test_a_confirmed_pump_off_counts_although_the_interlock_cannot_be_clea
     assert not rig.service.interlocked() and rig.service.unsettled_actions() == ()
 
 
-# --- 14: a full disk is not a lock ---------------------------------------------------------------
+# --- 14: an error that does not say what is wrong with the file (a full disk and the like are
+# in test_control_unwritable_ledger.py) -----------------------------------------------------------
 
 
-async def test_a_full_disk_does_not_use_the_spare_ledger(rig):
-    rig.db.execute(f"PRAGMA max_page_count = {rig.db.one('PRAGMA page_count')[0]}")
-
-    with pytest.raises(sqlite3.OperationalError, match="full"):
-        for _ in range(200):  # until the file's own free pages are used up
-            await rig.service.pump_off()
-
-    assert stored(spare_path(rig.db)) == []
-
-
-async def test_a_pump_on_that_cannot_be_recorded_on_a_full_disk_tells_the_real_error(
-    rig, monkeypatch
-):
+async def test_a_pump_on_that_cannot_be_recorded_tells_the_real_error(rig, monkeypatch):
     real = rig.service.ledger.update_action
 
     def full(record):

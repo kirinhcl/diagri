@@ -137,25 +137,3 @@ class RequestChecks:
             "error_params": {"denied_code": error.code},
         }
         self._save(record.model_copy(update=update))
-
-    def _check_operator_pump_off(self) -> None:
-        """All that holds an operator's pump-off back besides a missing link. No write right,
-        interlock, old write path, unknown result or stale reading does."""
-        if not self.bridge.settings.controls_enabled:
-            raise refusals.controls_disabled()
-        self._require_host()
-        if not self.ready:  # the start-up is still finding out whether the old path has stopped
-            raise refusals.still_starting()
-
-    def _recheck_operator_pump_off(self, record: ActionRecord) -> None:
-        """The same again inside the gate, and the link: refused, the queued record is voided."""
-        current = self.receipt(record.request_id)
-        if current is None or current.state is not ActionState.PENDING:  # voided while it waited
-            raise refusals.right_voided(record.right_number)
-        try:
-            self._check_operator_pump_off()
-            if not self.bridge.connected:
-                raise refusals.no_live_link(self.device_id)
-        except Denied as error:
-            self._void_denied(current, error)
-            raise

@@ -140,6 +140,16 @@
       ],
       "action": true
     },
+    "ledger_unwritable": {
+      "params": [
+        "cause"
+      ],
+      "action": true
+    },
+    "spare_ledger_unread": {
+      "params": [],
+      "action": true
+    },
     "action_archive_waiting": {
       "params": [
         "count",
@@ -1697,6 +1707,11 @@
       "of": "unsettled"
     },
     "ledger_locked": {
+      "params": [],
+      "action": true,
+      "of": "unsettled"
+    },
+    "ledger_unwritable": {
       "params": [],
       "action": true,
       "of": "unsettled"

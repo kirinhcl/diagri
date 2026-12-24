@@ -2,6 +2,11 @@
 WorkflowService, Archive and AlertBook, and a FakeClock: the runtime calls ``step`` every tick, so
 the tests do too. A "restart" is a new control service, workflow and AutoIrrigation over the same
 databases and device: whatever the old process held in memory is gone.
+
+``Rig.restart()`` stands for a proper stop: the old process closed its control ledger, as
+``Runtime.stop`` does. ``Rig.restart(crash=True)`` stands for a crash or a power cut: it never did,
+so the new one starts with the pump-off interlock set. No executor runs here, so a test that wants
+the interlock cleared sends the pump-off itself (``rig.control.pump_off()``).
 """
 
 import asyncio
@@ -76,7 +81,10 @@ class Rig:
             await asyncio.sleep(0.01)
         await self.restart(register=True)
 
-    async def restart(self, register: bool = False) -> None:
+    async def restart(self, register: bool = False, crash: bool = False) -> None:
+        """A new process after a proper stop, or after a ``crash``. ``register``: the first one."""
+        if not register and not crash:
+            self.control.ledger.close()
         self.control = ControlService(self.bridge, self.dbs["control"], self.clock, HOST)
         if register:
             self.control.register_host()
