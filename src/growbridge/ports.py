@@ -209,8 +209,16 @@ class Finding(Model):
     rules: tuple[str, ...] = ()
 
 
+UNKNOWN_DEVICE = "unknown"  # of a sample whose device was not stored with it
+WHOLE_FILE = "(whole file)"  # among the devices' progress: the source's own, whichever device
+RESERVED_NAMES = frozenset({UNKNOWN_DEVICE, WHOLE_FILE})  # no device can have one of them
+
+
 class RawSample(Model):
     cursor: int  # position in the source; ingestion resumes after the last stored cursor
+    device_id: str = UNKNOWN_DEVICE
+    experiment_id: str | None = None  # of the stage under way when it was received
+    stage_id: str | None = None
     received_at: float
     captured_at: float | None = None
     mono: float | None = None
@@ -325,6 +333,18 @@ class WriteTransport(Protocol):
 
 
 class SampleSource(Protocol):
+    def top(self) -> int:
+        """The newest row's number; 0 when there is none."""
+        ...
+
+    def received_at(self, cursor: int) -> float | None:
+        """When that row was received; None when it is not there any more."""
+        ...
+
+    def times_after(self, cursor: int, limit: int) -> Sequence[tuple[int, float]]:
+        """The numbers of the rows that follow, and when each was received."""
+        ...
+
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
 
 
