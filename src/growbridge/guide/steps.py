@@ -8,7 +8,12 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from growbridge.archive.models import Allocation, Model, Treatment
 from growbridge.vocab.catalog import Catalog
-from growbridge.vocab.checks import _endpoint_problems, _factor_problems, _variable_problems
+from growbridge.vocab.checks import (
+    _endpoint_problems,
+    _factor_problems,
+    _value_problems,
+    _variable_problems,
+)
 from growbridge.vocab.curie import taxon_problems
 
 StepId = Literal[
@@ -170,8 +175,9 @@ def _treatment_problems(answer: TreatmentsAnswer, catalog: Catalog) -> list[str]
         if treatment.id in seen:
             problems.append(f"treatment id {treatment.id} is used twice")
         seen.add(treatment.id)
-        for key in treatment.factors:
+        for key, value in treatment.factors.items():
             problems.extend(_factor_problems(treatment.id, key, catalog))
+            problems.extend(_value_problems(treatment.id, key, value, catalog))
     if answer.control_treatment_id not in seen:
         problems.append(f"the control {answer.control_treatment_id} is not one of the treatments")
     return problems

@@ -112,6 +112,14 @@ def test_an_unknown_factor_is_dropped_not_a_gap(catalog):
     assert blocks["treatments"].answer is None
 
 
+def test_a_level_that_is_not_a_number_drops_the_treatments(catalog):
+    raw = copy.deepcopy(FULL)
+    raw["treatments"]["treatments"][0]["factors"] = {"light": "nan"}
+    blocks, _ = read(raw, catalog)
+    assert "factor light" in blocks["treatments"].dropped
+    assert blocks["treatments"].answer is None
+
+
 def test_a_dropped_block_keeps_what_the_model_sent_for_it(catalog):
     raw = copy.deepcopy(FULL)
     raw["treatments"]["treatments"][0]["factors"] = {"nutrient_ec": 2.0}

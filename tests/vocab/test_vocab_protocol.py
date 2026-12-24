@@ -1,4 +1,7 @@
+import math
+
 import pytest
+from photoperiod_support import photoperiod_catalog
 from vocab_support import WITH_OLD
 
 from growbridge.archive.ids import content_digest
@@ -110,3 +113,38 @@ def test_deprecated_variable_without_replacement_names_no_replacement():
     protocol = make_protocol(variables=("canopy_area_growth", "canopy_retired"))
     refused = check_protocol(protocol, WITH_RETIRED, NONE)
     assert refused == ["variable canopy_retired is deprecated"]
+
+
+# a factor no device channel applies: a person sees to it
+BY_HAND = """
+[[variable]]
+id = "nutrient_strength"
+kind = "factor"
+label_en = "Nutrient strength"
+label_zh = "营养液浓度"
+quantity = "level"
+unit = "%"
+"""
+
+
+def with_factor(key, value):
+    return make_protocol(treatments=(Treatment(id="high", name="h", factors={key: value}),))
+
+
+@pytest.mark.parametrize("value", ["high", "70.0", "", math.nan])
+@pytest.mark.parametrize(("key", "example"), [("light", "70"), ("photoperiod", "16")])
+def test_a_factor_the_device_applies_needs_a_number(key, example, value):
+    (problem,) = check_protocol(with_factor(key, value), photoperiod_catalog(), NONE)
+
+    assert problem.startswith(f"treatment high: factor {key} ")
+    assert f"such as {example}" in problem and f'not "{value}"' in problem
+
+
+def test_a_factor_the_device_does_not_apply_may_be_a_text():
+    catalog = load_catalog(packaged_text() + BY_HAND)
+    assert check_protocol(with_factor("nutrient_strength", "half"), catalog, NONE) == []
+
+
+def test_a_number_for_a_factor_the_device_applies_passes():
+    for key, value in (("light", 70), ("photoperiod", 16.5)):
+        assert check_protocol(with_factor(key, value), photoperiod_catalog(), NONE) == []

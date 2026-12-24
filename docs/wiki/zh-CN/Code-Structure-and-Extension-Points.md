@@ -61,6 +61,7 @@
 | [`jsonsafe.py`](../../../src/growbridge/jsonsafe.py) | `json_safe`：把回答里的值变成可以安全写成 JSON 的唯一办法。 |
 | [`runtime.py`](../../../src/growbridge/runtime.py) | `build_runtime` 为每个所有者建一个 SQLite 文件，并把各个服务装配起来。`Runtime.tick` 是每秒一次的主循环。`simulate_stage` 是模拟运行。 |
 | [`start_pump_off.py`](../../../src/growbridge/start_pump_off.py) | `serve` 因数据库不能用而启动不了时发出的那一次关泵：只读控制账本，不改动它，也不构造控制服务。 |
+| [`start_notice.py`](../../../src/growbridge/start_notice.py) | `serve` 因数据库或磁盘不能用而启动不了时，给每个渠道发的那一条通知。它在关泵之后运行，每次尝试都记在一个小文件里，因为待发列表的数据库可能正是坏掉的那个。 |
 | [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) | 在运行时的服务之上构造各角色的工具和 `Dispatcher`。这里的代码不会被 `Runtime.tick` 调到。 |
 | [`runtime_access.py`](../../../src/growbridge/runtime_access.py) | 多用户规则：温室锁和访问检查，只在 `multi_user` 打开时构造。 |
 | [`runtime_alerts.py`](../../../src/growbridge/runtime_alerts.py)、[`runtime_waiting.py`](../../../src/growbridge/runtime_waiting.py) | 运行时针对阶段和研究任务发出的告警：阶段在等人处理，任务超过了期限。 |
