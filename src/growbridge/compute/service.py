@@ -17,15 +17,21 @@ recorded here first, or an operator settled the attempt.
 Inputs are references under ``input_root`` (``<snapshot id>/<path>``). The service resolves them to
 local paths and hands those to the backend, but only after ``input_guard(task_id, ref)`` has
 accepted each one; with a root and no guard, inputs are refused (fail closed).
+
+No write waits for another program's lock on the database (``Database.never_wait``). One that comes
+before a remote step, or records only a remote state that can be read again, fails at once. One that
+records what was done on the cluster is tried until it is stored (``when_free``).
 """
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, is_busy, is_free
 from growbridge.archive.ids import file_digest, new_id
 from growbridge.compute import refusals
 from growbridge.compute.backend import (
@@ -215,6 +221,12 @@ class ComputeService(Settlement):
             raise refusals.attempt_other_submitter(attempt_id)
         return attempt
 
+    def _require_writable(self) -> None:
+        """Before a remote step: raises the lock's own error (``is_busy``) while another program
+        holds the database."""
+        with self.db.transaction():
+            pass
+
     def _apply_remote(self, attempt_id: str, job: RemoteJob) -> bool:
         phase = REMOTE_PHASE[job.state]
         if phase in POLLED:
@@ -301,13 +313,17 @@ class ComputeService(Settlement):
     def _check_unresolved(
         self, task_id: str, template: JobTemplate, params: dict[str, Any], inputs: dict[str, str]
     ) -> None:
-        """Refuse exactly the work of an attempt that may have run: it would be computed twice."""
+        """Refuse exactly the work of an attempt that may have run: it would be computed twice. That
+        is also one still ``prepared`` whose submit nobody waits for any more: the process or the
+        run ended before the answer was recorded."""
         rows = self.db.query(
-            "SELECT id, params, inputs FROM compute_attempts WHERE phase = 'reconcile'"
+            "SELECT id, params, inputs FROM compute_attempts WHERE phase IN (?, ?)"
             " AND task_id = ? AND template_id = ? AND template_version = ? ORDER BY created_at, id",
-            (task_id, template.id, template.version),
+            (*UNCONFIRMED, task_id, template.id, template.version),
         )
         for row in rows:
+            if row["id"] in self._inflight:
+                continue
             if (json.loads(row["params"]), json.loads(row["inputs"])) == (params, inputs):
                 raise refusals.attempt_unresolved(row["id"])
 
@@ -322,27 +338,34 @@ class ComputeService(Settlement):
     async def _launch(
         self, attempt: Attempt, template: JobTemplate, local: Mapping[str, str]
     ) -> Attempt:
+        """Submit once and record the answer. The attempt stays in flight until that is recorded,
+        however long another program holds the database: nothing else looks at it, and the caller
+        gets no error it would answer with a second submit."""
         self._inflight.add(attempt.id)
         try:
             job_id = await self.backend.submit(attempt.job_name, template, attempt.params, local)
         except SubmitRejected as error:
-            failed = self._settle(attempt.id, "failed", None, error=str(error),
-                                  allowed=("prepared",), **coded("submit_rejected"))  # fmt: skip
-            if not failed:  # ended meanwhile: now it is certain that no job came of it
+            write = partial(
+                self._settle, attempt.id, "failed", None, error=str(error),
+                allowed=("prepared",), **coded("submit_rejected"),
+            )  # fmt: skip
+            if not await self._store(attempt.id, "the refusal of the submit", write):
+                # ended meanwhile: now it is certain that no job came of it
                 text = "cancelled; the cluster refused the submit"
                 await self._end_late(attempt.id, text, coded("cancelled_no_job"))
         except Exception as error:  # noqa: BLE001  receipt lost: the job may exist remotely
-            lost = self._update(
-                attempt.id, ("prepared",), phase="reconcile", error=repr(error),
+            write = partial(
+                self._update, attempt.id, ("prepared",), phase="reconcile", error=repr(error),
                 **coded("submit_failed"),
             )  # fmt: skip
-            if not lost:
+            if not await self._store(attempt.id, "the failure of the submit", write):
                 await self._cancel_orphan(attempt, None)
         else:
-            adopted = self._update(
-                attempt.id, ("prepared",), unsettled=True, phase="queued", remote_job_id=job_id
-            )
-            if not adopted:
+            write = partial(
+                self._update, attempt.id, ("prepared",), unsettled=True, phase="queued",
+                remote_job_id=job_id,
+            )  # fmt: skip
+            if not await self._store(attempt.id, "the job id", write):
                 await self._cancel_orphan(attempt, job_id)
         finally:
             self._inflight.discard(attempt.id)
@@ -352,6 +375,7 @@ class ComputeService(Settlement):
     async def get_compute_job(self, attempt_id: str, submitter: str) -> Attempt:
         attempt = self._owned(attempt_id, submitter)
         if attempt.phase in POLLED and attempt.remote_job_id:
+            self._require_writable()  # else the answer could not be recorded: ask again later
             self._apply_remote(attempt_id, await self.backend.status(attempt.remote_job_id))
             return self._load(attempt_id)
         return attempt
@@ -375,11 +399,14 @@ class ComputeService(Settlement):
         attempt = self._owned(attempt_id, submitter)
         if attempt.phase not in ("prepared", "reconcile", *POLLED):
             raise refusals.attempt_not_cancellable(attempt_id, attempt.phase)
+        self._require_writable()
         job_id, in_flight = attempt.remote_job_id, attempt_id in self._inflight
         if job_id is None:
             found = await self.backend.find_by_name(attempt.job_name)
             # its submit may have been answered during the look-up
             job_id = found.job_id if found else self._load(attempt_id).remote_job_id
+        # Without a job nothing was done on the cluster yet. These two writes do not wait for a
+        # lock: a submit answered meanwhile would be recorded over, and its job left running.
         if job_id is None and in_flight:  # ``_cancel_orphan`` acts on an answer still to come
             self._settle(attempt_id, "failed", None, f"{CANCEL_UNKNOWN}; {IN_FLIGHT}",
                          unknown=True, **coded("cancel_unknown"))  # fmt: skip
@@ -392,11 +419,13 @@ class ComputeService(Settlement):
         try:
             job = await self.backend.status(job_id)
         except Exception as error:  # noqa: BLE001  gone from the listing: the state is unknown
-            note = f"{CANCEL_UNKNOWN} ({_describe(error)})"
-            self._settle(attempt_id, "failed", None, note, unknown=True, remote_job_id=job_id,
-                         **coded("cancel_unknown"))  # fmt: skip
-            return
-        self._settle(attempt_id, "cancelled", job)
+            write = partial(
+                self._settle, attempt_id, "failed", None, f"{CANCEL_UNKNOWN} ({_describe(error)})",
+                unknown=True, remote_job_id=job_id, **coded("cancel_unknown"),
+            )  # fmt: skip
+        else:
+            write = partial(self._settle, attempt_id, "cancelled", job)
+        await self._store(attempt_id, "the cancel", write)
 
     # -- recovery: the tick and the operator ----------------------------------------------
     async def tick(self) -> None:
@@ -406,19 +435,36 @@ class ComputeService(Settlement):
         Rate-limited, a few attempts at a time, and an attempt that fails is recorded and skipped.
         The runtime runs this as a background job that the once-a-second tick starts and never
         waits for (``runtime_background``), and each backend call has its own time limit.
+
+        While another program holds the database nothing is asked: the answer could not be
+        recorded, and the remote state can be read again later. That is no failure, and the next
+        tick looks whether the lock is over instead of waiting for its turn.
         """
         mono = self.clock.monotonic()
         if self._last_tick is not None and mono - self._last_tick < TICK_EVERY_SECONDS:
             return
+        due = self._due()
+        if due and not is_free(self.db):
+            return
         self._last_tick = mono
-        for attempt_id in self._due():
-            try:
-                await self.reconcile(attempt_id)
-            except JobNotListed:  # not a failure: it stays in its phase and is polled again
-                self._note_missing(attempt_id)
-            except Exception as error:  # noqa: BLE001  one bad attempt must not stop the rest
-                columns = {**coded("backend_error"), **self._missing_since(attempt_id)}
-                self._update(attempt_id, unsettled=True, error=_describe(error), **columns)
+        try:
+            for attempt_id in due:
+                await self._look_again(attempt_id)
+        except sqlite3.OperationalError as error:
+            if not is_busy(error):
+                raise
+            self._last_tick = None
+
+    async def _look_again(self, attempt_id: str) -> None:
+        try:
+            await self.reconcile(attempt_id)
+        except JobNotListed:  # not a failure: it stays in its phase and is polled again
+            self._note_missing(attempt_id)
+        except Exception as error:  # noqa: BLE001  one bad attempt must not stop the rest
+            if is_busy(error):
+                raise
+            columns = {**coded("backend_error"), **self._missing_since(attempt_id)}
+            self._update(attempt_id, unsettled=True, error=_describe(error), **columns)
 
     def _note_missing(self, attempt_id: str) -> None:
         """The list lacks the job of a queued or running attempt."""
@@ -478,23 +524,23 @@ class ComputeService(Settlement):
         try:
             reported = await self.backend.fetch(attempt.job_name, out_dir, limit)
         except OutputTooLarge as error:  # visible (stuck) and final until an operator settles it
-            self._record_fetch(
+            await self._store_fetch(
                 attempt_id, phase="needs_review", error=str(error), **_limit_columns(error)
             )
             raise
         except BackendError as error:  # visible too, but a retry may work
-            self._record_fetch(attempt_id, error=_describe(error), **coded("backend_error"))
+            await self._store_fetch(attempt_id, error=_describe(error), **coded("backend_error"))
             raise
         problems = await asyncio.to_thread(self._verify, out_dir, reported)  # hashes the files
         if problems:
             phase = "failed" if attempt.phase == "failed" else "needs_review"
             said = "; ".join(problem.text for problem in problems)
-            self._record_fetch(
+            await self._store_fetch(
                 attempt_id, phase=phase, error=said, **coded(problems[0].code, problems[0].params)
             )
             raise ArtifactMismatch(said)
         phase = "failed" if attempt.phase == "failed" else "done"
-        recorded = self._record_fetch(  # before anything is deleted on the cluster
+        recorded = await self._store_fetch(  # before anything is deleted on the cluster
             attempt_id, phase=phase, checksums=json.dumps(reported),
             error="the cleanup on the cluster is not confirmed", **coded("cleanup_failed"),
         )  # fmt: skip
@@ -516,7 +562,8 @@ class ComputeService(Settlement):
             await self.backend.cleanup_by_name(attempt.job_name)
         except Exception as error:  # noqa: BLE001  the results are safe here: shown, not raised
             outcome = {"error": f"cleanup failed ({_describe(error)})", **coded("cleanup_failed")}
-        self._update(attempt.id, (phase,), unsettled_by_hand=True, **outcome)
+        write = partial(self._update, attempt.id, (phase,), unsettled_by_hand=True, **outcome)
+        await self._store(attempt.id, "the clean-up after the fetch", write)
 
     @staticmethod
     async def _discard(attempt_id: str, out_dir: Path, reported: Mapping[str, str]) -> None:
@@ -536,6 +583,11 @@ class ComputeService(Settlement):
     def _record_fetch(self, attempt_id: str, **columns: Any) -> bool:
         """Write a fetch's outcome, unless an operator settled the attempt meanwhile."""
         return self._update(attempt_id, FETCHABLE, unsettled_by_hand=True, **columns)
+
+    async def _store_fetch(self, attempt_id: str, **columns: Any) -> bool:
+        """``_record_fetch`` once the backend has answered: it waits for a locked database."""
+        write = partial(self._record_fetch, attempt_id, **columns)
+        return await self._store(attempt_id, "the outcome of the fetch", write)
 
     def _output_limit(self, attempt: Attempt) -> int:
         """The most bytes a fetch may bring home: the storage the attempt reserved."""

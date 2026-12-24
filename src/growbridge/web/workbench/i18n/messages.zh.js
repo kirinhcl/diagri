@@ -71,6 +71,10 @@ export default {
     "另一个程序占用 AI 助手的记录已超过 1 分钟。设备控制照常，AI 助手的工作暂停，放开后自动继续。",
   "msg.alert.database_locked_agents.action":
     "如果有人在服务器上用其他软件打开了这个文件，请关掉。这期间不要重启服务：刚完成的 AI 回答的记录可能丢失。",
+  "msg.alert.database_locked_compute":
+    "另一个程序占用远程计算的记录已超过 1 分钟。设备控制照常；计算作业的提交和取回、AI 助手使用工具都暂停，放开后自动继续。",
+  "msg.alert.database_locked_compute.action":
+    "如果有人在服务器上用其他软件打开了这个文件，请关掉。一直不关就通知管理员。",
   "msg.alert.ledger_unwritable":
     "控制记录写不进去。关泵照常；保护动作只在还能留下记录时照常；其他设备操作都暂停。",
   "msg.alert.ledger_unwritable.action":
