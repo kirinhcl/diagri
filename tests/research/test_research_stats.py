@@ -164,6 +164,28 @@ def test_failed_rounds_are_excluded_so_a_makeup_round_is_not_averaged_with_them(
     assert unit_means(rows, allocations, METRIC, round_of, failed_rounds={1}) == table.values
 
 
+def test_the_table_names_the_rounds_behind_each_value():
+    """A round is named only for the treatments measured in it, and a failed one (round 1) for
+    none, although every round is allocated to both."""
+    allocations = tuple(
+        Allocation(round=n, block=1, unit=unit, treatment_id=treatment)
+        for n in (1, 2, 3, 4)
+        for unit, treatment in (("t1", "control"), ("t2", "high"))
+    )
+    rows = [
+        measurement(1, "exp-1", "p0", 9.0, position="t1"),
+        measurement(2, "exp-2", "p0", 1.0, position="t1"),
+        measurement(3, "exp-2", "p0", 2.0, position="t2"),
+        measurement(4, "exp-3", "p0", 3.0, position="t1"),
+        measurement(5, "exp-4", "p0", 4.0, position="t2"),
+    ]
+
+    table = unit_table(rows, allocations, METRIC, ROUND_OF, failed_rounds={1})
+
+    assert table.values == {(1, "control"): 2.0, (1, "high"): 3.0}
+    assert table.rounds == {(1, "control"): {2, 3}, (1, "high"): {2, 4}}
+
+
 def test_unmappable_measurements_are_reported_not_silently_dropped():
     protocol = make_protocol()
     rows = [measurement(1, "exp-1", "p0", 1.0), measurement(2, "exp-9", "p0", 5.0)]
