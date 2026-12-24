@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.control import rights
-from growbridge.control.ledger import FLAG_INTERLOCK, PUMP_OFF, Ledger
+from growbridge.control.ledger import FLAG_INTERLOCK, INTERLOCK, PUMP_OFF, Ledger
 
 UNSENT = (ActionState.PENDING, ActionState.MAYBE_SENT)  # stored before the bytes leave
 
@@ -72,12 +72,16 @@ class Waiting:
         return [*self.actions.values(), *self.events, *([Interlocked()] if self.interlock else [])]
 
     def drop(self, request_id: str) -> None:
-        """Forget an action and the event of its pump-off; never the interlock."""
+        """Forget an action and its events. Never the interlock, nor the first event of one: that
+        tells which action the interlock began with."""
         self.actions.pop(request_id, None)
+        first = next((event for event in self.events if event.kind == INTERLOCK), None)
         self.events = [
             event
             for event in self.events
-            if event.kind != PUMP_OFF or event.detail.get("request_id") != request_id
+            if event is first
+            or event.kind not in (PUMP_OFF, INTERLOCK)
+            or event.detail.get("request_id") != request_id
         ]
 
 

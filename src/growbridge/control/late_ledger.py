@@ -84,8 +84,14 @@ class LateLedger(Ledger):
         db: Database,
         monotonic: Callable[[], float] = time.monotonic,
         reserve_bytes: int = 0,
+        controls: bool = True,
     ):
+        """``controls``: device control is on. While it is off, a doubt about the last run alone
+        sets no interlock, since that would send a pump-off; the doubt is kept for a start with
+        it on."""
         super().__init__(db)
+        self._controls = controls
+        self._doubt = False  # this run knows of a doubt it did not act on
         self._monotonic = monotonic
         self.unwritable: str | None = None  # why the ledger cannot be written; None also for a lock
         self._probe_at = 0.0  # monotonic: when to find out again
@@ -103,7 +109,7 @@ class LateLedger(Ledger):
             self._recall(self.spare)
         if self.spare is not None:
             reserve(self.spare.db, reserve_bytes)
-        if self.spare_unread:  # it may have held an interlock
+        if self.spare_unread and controls:  # it may have held an interlock
             self._keep_in_memory(Interlocked())
 
     # --- whether the ledger can be written ----------------------------------------------------
@@ -211,11 +217,16 @@ class LateLedger(Ledger):
     def begin_run(self, at: float) -> None:
         """Part of the start's transaction. A process that did not say that it ended properly may
         have lost what was only in its memory, an interlock too: the interlock is set. A ledger
-        no process has used yet has nothing to lose."""
+        no process has used yet has nothing to lose. With device control off nothing is set, and
+        the mark then stays as it is after this run too, until a start with it on."""
         if self._begun:  # the same process starts again
             return
         mark = self.meta(META_CLEAN_STOP)
-        if mark != "1" and (mark or self.events(STARTUP)):
+        unclean = mark != "1" and bool(mark or self.events(STARTUP))
+        self._doubt = not self._controls and (unclean or self.spare_unread)
+        if self._doubt:
+            log.warning("the last run may have lost records; nothing is sent while control is off")
+        elif unclean:
             log.warning("the last run did not end properly: the pump is switched off once more")
             self.set_flag(FLAG_INTERLOCK, True)
             self.event(UNCLEAN_START, {}, at)
@@ -229,7 +240,7 @@ class LateLedger(Ledger):
         """The last try to write what waits before the process stops; it never raises."""
         self._probe_at = 0.0
         try:
-            if self.catch_up() and self._begun and not self._lost:
+            if self.catch_up() and self._begun and not (self._lost or self._doubt):
                 self.set_meta(META_CLEAN_STOP, "1")
         except Exception:
             log.exception("the control ledger could not be written at the stop")

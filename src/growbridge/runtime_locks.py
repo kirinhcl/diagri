@@ -37,8 +37,8 @@ UNWRITABLE_MESSAGE = (
 )
 SPARE_KIND = "spare_ledger"
 SPARE_MESSAGE = (
-    "The spare control records cannot be read and may hold records that were not taken over. The "
-    "pump-off interlock is set until a pump-off is confirmed."
+    "The spare control records cannot be read and may hold records that were not taken over. While "
+    "device control is on, the pump-off interlock is set until a pump-off is confirmed."
 )
 
 

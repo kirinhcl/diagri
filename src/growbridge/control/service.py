@@ -87,7 +87,8 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
         self.db = db
         self.clock = clock
         self.host_id = host_id
-        self.ledger = LateLedger(db, clock.monotonic, reserve_bytes)
+        controls = bridge.settings.controls_enabled
+        self.ledger = LateLedger(db, clock.monotonic, reserve_bytes, controls)
         self.action_archive = ActionArchive(self.ledger, sink, clock)
         self.cooldown = PumpCooldown(self.ledger, clock)
         self.device = DeviceIO(bridge)
@@ -319,7 +320,7 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
         self.recovery_number()
         now = self.clock.now()
         with self.ledger.transaction():
-            self.ledger.begin_run(now)  # sets the interlock after a run that did not end properly
+            self.ledger.begin_run(now)  # may set the interlock: the last run did not end properly
             self.ledger.revoke_all(now)
             changed = self._close_unfinished()
             self.ledger.event(STARTUP, {"actions": len(changed)}, now)

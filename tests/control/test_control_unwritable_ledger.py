@@ -601,6 +601,32 @@ async def test_memory_keeps_a_limited_number_and_the_interlock(rig, monkeypatch,
     assert rig.service.interlocked()
 
 
+async def test_memory_stays_bounded_while_no_pump_off_is_confirmed(rig, monkeypatch):
+    """Each one leaves an action and two events; of what is given up the first interlock stays."""
+    monkeypatch.setattr("growbridge.control.late_ledger.MEMORY_ACTIONS", 5)
+    fault, other = Faulty(rig.db, FULL), Faulty(spare(rig), FULL)
+    rig.sim.fail_off = True
+    rig.bridge.readback_interval = 0
+    ids = []
+    for _ in range(40):
+        rig.clock.advance(1)
+        assert await rig.service.pump_off() is False
+        ids.append(rig.service.last_pump_off_id())
+
+    ledger = rig.service.ledger
+    for held in (ledger._waiting, ledger._missing):
+        assert list(held.actions) == ids[-5:]
+        kinds = [event.kind for event in held.events]
+        assert kinds.count("pump_off") == 5 and kinds.count("interlock") == 6
+        first = next(event for event in held.events if event.kind == "interlock")
+        assert first.detail["request_id"] == ids[0]
+    assert rig.service.interlocked()
+    fault.stop(), other.stop()
+    assert ledger.catch_up() and rig.service.interlocked()
+    kept = [event["request_id"] for event in events_in(rig.db.path, "interlock")]
+    assert kept == [ids[0], *ids[-5:]]
+
+
 async def test_facts_only_in_memory_reach_the_spare_ledger_with_the_next_one(rig):
     fill(rig.db)
     fault = Faulty(spare(rig), FULL)

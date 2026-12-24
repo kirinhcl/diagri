@@ -84,7 +84,7 @@ export default {
   "msg.alert.ledger_unwritable.action":
     "Ask an administrator to check the server's disk space. If there is room and the alert stays open, the file may be damaged and need restoring from a backup.",
   "msg.alert.spare_ledger_unread":
-    "The spare control records cannot be read, and may hold records that were not taken over. The pump is locked and switched off once more; the lock ends by itself once that is confirmed.",
+    "The spare control records cannot be read, and may hold records that were not taken over. While device control is on, the pump is locked and switched off once more; the lock ends by itself once that is confirmed.",
   "msg.alert.spare_ledger_unread.action":
     "Ask an administrator to stop the server, keep the files whose names begin with control_late in the data folder, move them away and start it again.",
   "msg.alert.action_archive_waiting":

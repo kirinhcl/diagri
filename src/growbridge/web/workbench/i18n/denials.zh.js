@@ -196,7 +196,7 @@ export default {
   "msg.denial.ledger_unwritable":
     "控制记录写不进去（磁盘可能满了，或文件有问题），这次操作没有发给设备。关泵仍然有效。",
   "msg.denial.ledger_unwritable.action": "请通知管理员。",
-  "msg.denial.old_path_running":"之前的控制路径还没有确认停下。",
+  "msg.denial.old_path_running": "之前的控制路径还没有确认停下。",
   "msg.denial.old_path_running.action": "请等服务切换完成，再试一次。",
   "msg.denial.unknown_result": "之前有 {count} 条指令的结果还不清楚。",
   "msg.denial.unknown_result.action": "请先到现场核对设备，在阶段页点“记录现场核对”，再发这条指令。",

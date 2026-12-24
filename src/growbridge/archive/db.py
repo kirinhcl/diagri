@@ -101,14 +101,13 @@ class Database:
                 self._begin(wait)
             else:
                 self._check_open()
-                self.connection.execute(f"SAVEPOINT {savepoint}")
+                self._control(f"SAVEPOINT {savepoint}")
             self.depth += 1
             try:
                 yield
                 self._check_open()
-                self.connection.execute("COMMIT" if outermost else f"RELEASE {savepoint}")
-            except BaseException as error:
-                self._note_damage(error)  # the COMMIT's own error passes nowhere else
+                self._control("COMMIT" if outermost else f"RELEASE {savepoint}")
+            except BaseException as error:  # perhaps another database's: it says nothing of this
                 self._undo(None if outermost else savepoint, error)
                 raise
             finally:
@@ -122,17 +121,25 @@ class Database:
         try:
             if savepoint is not None and self.connection.in_transaction:
                 try:
-                    self.connection.execute(f"ROLLBACK TO {savepoint}")
-                    self.connection.execute(f"RELEASE {savepoint}")
+                    self._control(f"ROLLBACK TO {savepoint}")
+                    self._control(f"RELEASE {savepoint}")
                     return
                 except sqlite3.Error as failed:  # the outer block must not commit these rows
                     error.add_note(f"rolling back the inner block failed: {failed}")
             if self.connection.in_transaction:
-                self.connection.execute("ROLLBACK")
+                self._control("ROLLBACK")
         except sqlite3.Error as failed:
             error.add_note(f"the rollback failed: {failed}")
         if self.ended_by is None:
             self.ended_by = error
+
+    def _control(self, sql: str) -> None:
+        """A statement that a transaction itself needs."""
+        try:
+            self.connection.execute(sql)
+        except sqlite3.Error as error:
+            self._note_damage(error)
+            raise
 
     def _check_open(self) -> None:
         """Raise what ended the transaction if a block is still running without one."""

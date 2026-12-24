@@ -67,7 +67,7 @@ export default {
   "msg.alert.ledger_unwritable.action":
     "请管理员检查服务器的磁盘空间；空间够而告警还在，说明文件可能损坏，需要从备份恢复。",
   "msg.alert.spare_ledger_unread":
-    "备用的控制记录读不出来，里面可能有没并入的记录。系统已锁住水泵并再关一次，确认关上后自动解除。",
+    "备用的控制记录读不出来，里面可能有没并入的记录。设备控制开着时，系统会锁住水泵并再关一次，确认关上后自动解除。",
   "msg.alert.spare_ledger_unread.action":
     "请管理员停下服务器，留好数据文件夹里 control_late 开头的文件，把它们移开，再启动。",
   "msg.alert.action_archive_waiting":

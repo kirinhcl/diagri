@@ -77,6 +77,52 @@ def test_the_real_errors_of_a_full_and_of_a_read_only_file(db):
     assert not db.connection.in_transaction and db.damaged is None
 
 
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB])
+def test_the_damage_of_another_file_met_inside_a_block_is_not_this_ones(db, code, nested):
+    db.execute("CREATE TABLE item(body BLOB)")
+
+    with pytest.raises(sqlite3.OperationalError), db.transaction():
+        db.execute("INSERT INTO item VALUES (1)")
+        if nested:
+            with db.transaction():
+                raise error(code)
+        raise error(code)
+
+    assert db.damaged is None and db.query("SELECT * FROM item") == []
+
+
+class Failing:
+    """The connection, whose statements beginning with ``word`` find the file damaged."""
+
+    def __init__(self, real, word):
+        self.real, self.word = real, word
+
+    def execute(self, sql, params=()):
+        if sql.startswith(self.word):
+            raise error(sqlite3.SQLITE_CORRUPT)
+        return self.real.execute(sql, params)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+@pytest.mark.parametrize("word", ["COMMIT", "SAVEPOINT", "RELEASE", "ROLLBACK TO", "ROLLBACK"])
+def test_damage_found_by_a_statement_of_the_transaction_itself_is_remembered(db, word):
+    db.execute("CREATE TABLE item(body BLOB)")
+    real = db.connection
+    db.connection = Failing(real, word)
+
+    with pytest.raises((sqlite3.OperationalError, KeyError)), db.transaction():
+        with db.transaction():
+            db.execute("INSERT INTO item VALUES (1)")
+            if word.startswith("ROLLBACK"):
+                raise KeyError("something else")
+
+    db.connection = real
+    assert db.damaged is not None
+
+
 @pytest.mark.parametrize("access", ["write", "read", "later row"])
 def test_a_damaged_file_is_remembered(tmp_path, access):
     path = tmp_path / "damaged.sqlite3"

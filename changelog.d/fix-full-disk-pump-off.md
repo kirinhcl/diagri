@@ -10,7 +10,8 @@
 
 - After a crash or a power cut DiAGRI locks the pump at the next start and switches it off once
   more. The lock ends as soon as that is confirmed, and stages resume by themselves as before. The
-  first start after this update does the same once.
+  first start after this update does the same once. With device control off nothing is sent; the
+  next start with it on does it then.
 - The spare file of the control records, `control_late.sqlite3`, keeps 16 MB of the disk free for
   itself.
 

@@ -1,6 +1,7 @@
 """The real runtime while its disk is full: the pump goes off and protection acts, whatever the
 other databases on the same disk do; and what a start does after a power cut."""
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -13,7 +14,15 @@ from e2e_support import STAGE, World, local
 from full_disk_support import FULL, HOW, Faulty, break_db
 
 from growbridge.archive.clock import SystemClock
-from growbridge.archive.models import ActionState, CareRule, Channel, SamplingPlan, TimedAction
+from growbridge.archive.models import (
+    ActionRecord,
+    ActionState,
+    CareRule,
+    Channel,
+    RightKind,
+    SamplingPlan,
+    TimedAction,
+)
 from growbridge.config import Settings
 from growbridge.control.late_space import RESERVED_BYTES, SIMULATED_BYTES
 from growbridge.ports import Actor, Denied
@@ -231,6 +240,121 @@ async def test_a_proper_stop_switches_no_pump_at_the_next_start(world, runtime):
     await world.beat(second)
 
     assert not second.control.interlocked() and pump_offs(world) == before
+
+
+# --- device control is off: DiAGRI only reads ----------------------------------------------------
+
+
+def writes(world) -> list[dict]:
+    """Every write command the simulated device received."""
+    return [c for c in world.sim.commands if c["method"] == "setConfigField"]
+
+
+async def booted(world, controls: bool):
+    world.settings = world.settings.model_copy(update={"controls_enabled": controls})
+    runtime = await world.boot(channels={})
+    for _ in range(3):
+        await world.beat(runtime)
+    return runtime
+
+
+def edit(world, *statements: str) -> None:
+    """Change the control ledger between two processes."""
+    connection = sqlite3.connect(world.settings.data_dir / "control.sqlite3")
+    with connection:
+        for sql in statements:
+            connection.execute(sql)
+    connection.close()
+
+
+async def end(world, runtime, how: str) -> None:
+    await (runtime.stop() if how == "stop" else power_cut(world, runtime))
+
+
+@pytest.mark.parametrize("ends", [["cut"], ["stop"], ["stop", "cut"], ["cut", "stop", "stop"]])
+async def test_with_controls_off_a_crash_sends_nothing_until_they_are_on(world, ends):
+    """The crash is not forgotten either, however often the reading process stops in between."""
+    await power_cut(world, await booted(world, controls=True))
+    for how in ends:
+        reading = await booted(world, controls=False)
+        assert not reading.control.interlocked()
+        await end(world, reading, how)
+    assert writes(world) == []
+
+    second = await booted(world, controls=True)
+
+    assert len(writes(world)) == pump_offs(world) == 1 and not second.control.interlocked()
+    await second.stop()
+    await booted(world, controls=True)
+    assert len(writes(world)) == 1
+
+
+async def test_a_crash_with_controls_off_is_told_to_the_next_start_with_them_on(world):
+    await power_cut(world, await booted(world, controls=False))
+    assert writes(world) == []
+
+    await booted(world, controls=True)
+
+    assert len(writes(world)) == pump_offs(world) == 1
+
+
+async def test_proper_stops_with_controls_off_leave_nothing_to_do(world):
+    for controls in (True, False, False, True):
+        await (await booted(world, controls)).stop()
+
+    assert writes(world) == []
+
+
+async def test_the_first_start_after_the_update_with_controls_off_sends_nothing(world):
+    await (await booted(world, controls=True)).stop()
+    edit(world, "DELETE FROM control_meta WHERE key = 'clean_stop'")
+
+    await (await booted(world, controls=False)).stop()
+
+    assert writes(world) == []
+    await booted(world, controls=True)
+    assert len(writes(world)) == pump_offs(world) == 1
+
+
+async def test_an_unreadable_spare_ledger_with_controls_off_sends_nothing(world):
+    await (await booted(world, controls=True)).stop()
+    spare = world.settings.data_dir / "control_late.sqlite3"
+    spare.write_bytes(b"this is no database" * 1000)
+
+    reading = await booted(world, controls=False)
+
+    assert not reading.control.interlocked() and "spare_ledger" in kinds(reading)
+    await reading.stop()
+    assert writes(world) == []
+    spare.unlink()  # moved away meanwhile: what it held is still unknown
+    await booted(world, controls=True)
+    assert len(writes(world)) == pump_offs(world) == 1
+
+
+@pytest.mark.parametrize("ended", ["stop", "cut"])
+async def test_a_pump_action_without_a_result_sets_the_interlock_with_controls_off_too(
+    world, ended
+):
+    """As before: the pump may be on, whatever the switch says."""
+    first = await booted(world, controls=True)
+    record = ActionRecord(
+        request_id="run-1",
+        state=ActionState.MAYBE_SENT,
+        channel=Channel.PUMP,
+        planned_level=1,
+        right_number=1,
+        right_kind=RightKind.MANUAL,
+        trigger="test",
+        created_at=world.clock.now(),
+    )
+    first.control.ledger.insert_action(record, "print")
+    pump_on(world)
+    await end(world, first, ended)
+
+    second = await booted(world, controls=False)
+
+    assert not pump_is_on(world) and len(writes(world)) == pump_offs(world) == 1
+    assert not second.control.interlocked()
 
 
 # --- the reserved room ---------------------------------------------------------------------------
