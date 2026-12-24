@@ -5,6 +5,7 @@ Never ``await`` inside ``transaction()``: every coroutine of the process shares 
 so a suspended transaction would absorb another coroutine's writes.
 """
 
+import asyncio
 import logging
 import sqlite3
 import threading
@@ -12,13 +13,15 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
+T = TypeVar("T")
 log = logging.getLogger(__name__)
 
 PRAGMAS = ("journal_mode=WAL", "foreign_keys=ON", "synchronous=FULL")
 BUSY_SECONDS = 5.0  # how long a write waits while another connection holds the file's write lock
 RETRY_SECONDS = 0.05  # between two tries of a thread that waits for it
+FREE_SECONDS = 0.25  # between two tries of a task on the event loop (``when_free``)
 PRIMARY_CODE = 0xFF  # SQLite keeps the primary result code in the low byte of an extended one
 LOCKED, DAMAGED = "locked", "damaged"
 CAUSES = {  # why a file cannot be written now, by primary result code
@@ -42,6 +45,68 @@ def cannot_write(error: BaseException) -> str | None:
 def is_busy(error: BaseException) -> bool:
     """Whether another connection's lock caused ``error``; a full disk or an I/O error did not."""
     return cannot_write(error) == LOCKED
+
+
+def is_free(*databases: "Database") -> bool:
+    """Whether no other program holds the write lock of one of ``databases`` now. Another error is
+    no lock: the write itself will meet and report it."""
+    for db in databases:
+        try:
+            with db.transaction(wait=False):
+                pass
+        except sqlite3.Error as error:
+            if is_busy(error):
+                return False
+    return True
+
+
+async def until_free(*databases: "Database") -> None:
+    """Return once ``is_free``; the event loop runs on meanwhile."""
+    while not is_free(*databases):
+        await asyncio.sleep(FREE_SECONDS)
+
+
+async def when_free(db: "Database", write: Callable[[], T], what: str | None) -> T:
+    """Do ``write`` in one transaction as soon as no other program holds the write lock of ``db``.
+    There is no time limit: what waits here was paid for or has happened. Between two tries the
+    event loop runs on and ``db.lock`` is free.
+
+    ``write`` is synchronous and writes to ``db`` alone, so a try stores all of it or nothing, and
+    a repeat stores nothing twice. Any error but a lock is raised at once. A cancel during the
+    wait gets one more try, then goes on. ``what`` names in the log what was lost if that fails:
+    an id and an amount, never the text of an answer. With None nothing is lost by giving up, and
+    a cancel tries no more."""
+    while True:
+        try:
+            with db.transaction(wait=False):
+                return write()
+        except sqlite3.Error as error:
+            if not is_busy(error):
+                if what is not None:
+                    _log_lost(what, error)
+                raise
+        try:
+            await asyncio.sleep(FREE_SECONDS)
+        except asyncio.CancelledError:
+            if what is not None:
+                write_once(db, write, what)
+            raise
+
+
+def write_once(db: "Database", write: Callable[[], object], what: str) -> bool:
+    """The last try, for a task that is being cancelled: like ``when_free``, but it never waits
+    and never raises. Whether it was stored; if not, the log says that ``what`` is lost."""
+    try:
+        with db.transaction(wait=False):
+            write()
+    except Exception as error:
+        _log_lost(what, error)
+        return False
+    return True
+
+
+def _log_lost(what: str, error: Exception) -> None:
+    log.error("%s could not be stored and is lost: %s", what, type(error).__name__)
 
 
 class Database:

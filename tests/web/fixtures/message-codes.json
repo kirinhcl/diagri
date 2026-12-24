@@ -140,6 +140,12 @@
       ],
       "action": true
     },
+    "database_locked_agents": {
+      "params": [
+        "database"
+      ],
+      "action": true
+    },
     "ledger_unwritable": {
       "params": [
         "cause"

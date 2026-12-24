@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from growbridge.agents.budget import PatientBudget
 from growbridge.agents.context import dependency_context, project_context, task_language
 from growbridge.agents.dispatch import ContextOf, Dispatcher, TraceSettings
 from growbridge.agents.handlers import Deps, build_role_tools
@@ -19,6 +20,7 @@ from growbridge.agents.memory import HistoryGaps, build_history, read_history_ga
 from growbridge.agents.memory_sources import MemorySources
 from growbridge.agents.tools import ROLE_TOOLS, Tool
 from growbridge.agents.trace import TRACE_DIR
+from growbridge.archive.db import is_busy, is_free
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Budget, ResearchTask
 from growbridge.config import RoleModel, Settings
@@ -129,7 +131,9 @@ def make_dispatcher(
             for name in ROLE_TOOLS
         }
     tools = role_tools(runtime, work_root, sources=sources)
-    args = (client, roles, tools, runtime.tasks, budget or runtime.budget, runtime.clock)
+    budget = budget or PatientBudget(runtime.budget)
+    args = (client, roles, tools, runtime.tasks, budget, runtime.clock)
+    compute = getattr(runtime, "compute", None)
     timezone = runtime.settings.report_timezone
 
     async def prepare(task: ResearchTask) -> ContextOf:
@@ -158,6 +162,7 @@ def make_dispatcher(
         archive=getattr(runtime, "archive", None),  # a literature follow-up counts its cards
         literature_available=runtime.settings.literature_search,
         prepare=prepare,
+        tool_databases=() if compute is None else (compute.db,),
     )
 
 
@@ -235,7 +240,8 @@ def schedule_audits(runtime: Any) -> int:
         deadline=now + AUDIT_DEADLINE_SECONDS,
         language=task_language(None, runtime.tasks, stage.project_id),
     )
-    stored = runtime.tasks.create(task)
+    with runtime.tasks.db.transaction(wait=False):
+        stored = runtime.tasks.create(task)
     return int(stored.id == task.id)
 
 
@@ -276,10 +282,16 @@ def _audit_scope(task: ResearchTask) -> tuple[str, str]:
 
 
 async def run_agents(runtime: Any, dispatcher: Any) -> int:
-    """Run every open task owned by a model role once; returns how many runs finished."""
+    """Run every open task owned by a model role once; returns how many runs finished. While
+    another program holds the roles' records or the task board nothing starts and nothing is
+    reported: the next call looks again."""
+    if not is_free(runtime.budget.db, runtime.tasks.db):
+        return 0
     try:
         schedule_audits(runtime)
     except Exception as error:
+        if is_busy(error):
+            return 0
         log.exception("audit scheduling failed")
         message = f"{type(error).__name__}: {error}"
         runtime.alert("audit_schedule", "schedule", message, code="audit_schedule")

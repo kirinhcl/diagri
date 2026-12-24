@@ -16,9 +16,11 @@ conversation the orchestrator is shown (design 2026-12-10, §6.5).
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
+import sqlite3
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -49,10 +51,17 @@ from growbridge.agents.time_limit import (
     TimeLimitedToolset,
     deliverable_exemptions,
 )
-from growbridge.agents.tools import ROLE_TOOLS, Tool, ToolOutcome, Toolset, build_toolset
+from growbridge.agents.tools import (
+    ROLE_TOOLS,
+    PatientToolset,
+    Tool,
+    ToolOutcome,
+    Toolset,
+    build_toolset,
+)
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
 from growbridge.archive.datacopy import copy_data_dir
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, is_busy, until_free, when_free, write_once
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Model, ResearchTask
 from growbridge.archive.store import Archive
@@ -86,6 +95,24 @@ ToolsetWrap = Callable[[Toolset], Toolset]
 
 def _unwrapped(toolset: Toolset) -> Toolset:
     return toolset
+
+
+class _LastTurn:
+    """The model client of one run, which keeps the last answer and the outcomes of its tools
+    until the conversation takes them: a run that is stopped in between can still store them."""
+
+    def __init__(self, client: ModelClient):
+        self._client = client
+        self.reply: ModelReply | None = None
+        self.outcomes: list[ToolOutcome] = []
+
+    async def create(self, **request: Any) -> ModelReply:
+        reply = await self._client.create(**request)
+        self.reply, self.outcomes = reply, []
+        return reply
+
+    def taken(self) -> None:
+        self.reply, self.outcomes = None, []
 
 
 @dataclass(frozen=True)
@@ -192,11 +219,16 @@ def follow_up(task: ResearchTask, state: TaskState, outcome: str) -> ResearchTas
     )
 
 
+def make_claims_table(db: Database) -> None:
+    """Part of the start of the runtime: once the tick runs, a lock would refuse it."""
+    db.migrate(NAMESPACE, STEPS)
+
+
 def trigger_claimed(db: Database, trigger_event_id: str) -> bool:
     """Whether a run already claimed this trigger. Its task is never run here again, also when
     it is moved back to in progress. Readable without a dispatcher (the tick has none): on a
     database no dispatcher used yet, the claims table is made here, empty."""
-    db.migrate(NAMESPACE, STEPS)
+    make_claims_table(db)
     return _has_claim(db, trigger_event_id)
 
 
@@ -221,6 +253,7 @@ class Dispatcher:
         archive: Archive | None = None,  # what a literature task's follow-up is written from
         literature_available: bool = True,  # False: the orchestrator's prompt omits literature
         prepare: Prepare | None = None,  # a run's long reads, off the event loop
+        tool_databases: Sequence[Database] = (),  # others the tools write to; see ``_ready``
     ):
         self.client = client
         self.roles = roles
@@ -235,22 +268,25 @@ class Dispatcher:
         self.archive = archive
         self.literature_available = literature_available
         self.prepare = prepare
-        db.migrate(NAMESPACE, STEPS)
+        self.tool_databases = tuple(tool_databases)
+        make_claims_table(db)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
         """Run a task that can be claimed. Its long reads (``prepare``) come before the claim:
         whatever changes meanwhile is judged after them, and nothing is awaited from the claim to
-        the message the model gets."""
+        the message the model gets, unless a lock that began right after the claim keeps the first
+        call from being reserved. While another program holds the database of the claims or of the
+        tasks nothing starts and None is returned: the task is offered again later."""
         context = self.context
         if self.prepare is not None:
             waiting = self._runnable(task_id)
             if waiting is None:
                 return None
             if _has_claim(self.db, waiting.trigger_event_id):
-                self._start_deadline(waiting)  # never run again here: it must be able to expire
+                self._claim_if_free(task_id)  # never run again here: it must be able to expire
                 return None
             context = await self.prepare(waiting)
-        task = self._claim(task_id)
+        task = self._claim_if_free(task_id)
         if task is None:
             return None
         reviews: list[bool] = []
@@ -273,7 +309,7 @@ class Dispatcher:
         else:
             end = end_of_run(run, task.owner_role, reviews, deliveries)
         self._end_trace(trace, end, run, started)
-        self._finish(task, end)
+        await self._finish(task, end)
         return run
 
     def _open_trace(self, task: ResearchTask, user: str) -> RunTrace | None:
@@ -393,8 +429,8 @@ class Dispatcher:
             return ReplayedRun(user=user, end=end_of_error(exc))
         return ReplayedRun(user=user, end=end_of_run(run, task.owner_role, reviews, deliveries))
 
-    def _finish(self, task: ResearchTask, end: RunEnd) -> None:
-        self._end(task, end.state, end.reason, end.said, code=end.code, params=end.params)
+    async def _finish(self, task: ResearchTask, end: RunEnd) -> None:
+        await self._end(task, end.state, end.reason, end.said, code=end.code, params=end.params)
 
     def _runnable(self, task_id: str) -> ResearchTask | None:
         """The task while it is in progress and owned by a model role, else None."""
@@ -406,14 +442,28 @@ class Dispatcher:
             return None
         return task
 
+    def _claim_if_free(self, task_id: str) -> ResearchTask | None:
+        """``_claim``, or None with nothing changed while another program holds a database."""
+        try:
+            return self._claim(task_id)
+        except sqlite3.OperationalError as error:
+            if not is_busy(error):
+                raise
+            log.info("task %s waits for a database another program holds", task_id)
+            return None
+
     def _claim(self, task_id: str) -> ResearchTask | None:
         task = self._runnable(task_id)
         if task is None:
             return None
-        # before the claim row: a crash between the two leaves an early deadline, never a
-        # claimed task without one (the board and the claims live in different databases)
-        task = self._start_deadline(task)
-        return task if self._claim_trigger(task) else None
+        # The board and the claims live in different databases. Both locks are taken before
+        # either is written, so a lock of another program leaves neither a claim nor a deadline.
+        # The board is committed first: a crash between the two leaves an early deadline, never
+        # a claimed task without one.
+        with self.db.transaction(wait=False), self.tasks.db.transaction(wait=False):
+            task = self._start_deadline(task)
+            claimed = self._claim_trigger(task)
+        return task if claimed else None
 
     def _start_deadline(self, task: ResearchTask) -> ResearchTask:
         """A literature task's deadline starts when its run is claimed: past it,
@@ -472,29 +522,57 @@ class Dispatcher:
             if deadline is not None
             else base
         )
-        toolset = wrap(limited)
+        last = _LastTurn(client)
+        # outermost: the time limit is judged, and the trace's clock read, after the wait
+        toolset = PatientToolset(
+            wrap(limited), self._ready, lambda outcome: last.outcomes.append(outcome)
+        )
         ledger = RunLedger()  # what this run searched and read, learnt from its own results
 
-        def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
+        async def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
+            last.taken()
             ledger.observe(reply, outcomes)
             deliveries.extend(o.name for o in outcomes if delivered(role, o))
-            self._record_turn(task, reply, outcomes)
+            await self._record_turn(task, reply, outcomes)
 
         # the tools learn their task and ledger here, never from model output
         with bind_task(task.id), bind_ledger(ledger):
-            return await run_agent(
-                client,
-                config,
-                system_for(role, literature=self.literature_available),
-                user,
-                toolset,
-                self.budget,
-                task.project_id,
-                max_turns=config.max_calls,
-                price=role_price(config),
-                observe=observe,
-                out_of_time=self._out_of_time(model_calls, deadline),
-            )
+            try:
+                return await run_agent(
+                    last,
+                    config,
+                    system_for(role, literature=self.literature_available),
+                    user,
+                    toolset,
+                    self.budget,
+                    task.project_id,
+                    max_turns=config.max_calls,
+                    price=role_price(config),
+                    observe=observe,
+                    out_of_time=self._out_of_time(model_calls, deadline),
+                )
+            except asyncio.CancelledError:
+                self._keep_last_turn(task, last)
+                raise
+
+    async def _ready(self) -> None:
+        """Before each tool call: until no other program holds a database that the tools or the
+        records after them write to."""
+        await until_free(self.db, self.tasks.db, *self.tool_databases)
+
+    def _keep_last_turn(self, task: ResearchTask, last: _LastTurn) -> None:
+        """A run is being stopped: the answer that no record holds yet gets one try."""
+        reply, outcomes = last.reply, last.outcomes
+        if reply is None or self.conversation is None:
+            return
+        if (asked := len(reply.tool_calls)) > len(outcomes):
+            ended = len(outcomes)
+            log.warning("task %s stopped after %d of %d tool calls", task.id, ended, asked)
+        write_once(
+            self.conversation.db,
+            lambda: self._add_turn(task, reply, outcomes),
+            f"the last answer of task {task.id} and the records of its {len(outcomes)} tool calls",
+        )
 
     def _deadline(
         self, config: RoleModel, model_calls: int | None, replaying: bool
@@ -545,21 +623,32 @@ class Dispatcher:
             ][-HISTORY_ENTRIES:]
         return task_message(task, context, history, task_language(task, self.tasks))
 
-    def _record(self, task: ResearchTask, kind: Any, text: str, **detail: Any) -> None:
+    async def _record(self, task: ResearchTask, add: Callable[[], None], what: str) -> None:
+        """Store the conversation entries ``add`` writes, all in one transaction, once no other
+        program holds the database."""
         if self.conversation is None:
             return
         try:
-            self.conversation.add(task.project_id, task.owner_role, kind, text, task.id, detail)
+            await when_free(self.conversation.db, add, what)
         except Exception:  # the record is for reading; it never stops a run
-            log.exception("conversation entry for task %s failed", task.id)
+            log.exception("conversation entries for task %s failed", task.id)
 
-    def _record_turn(
+    def _add(self, task: ResearchTask, kind: Any, text: str, **detail: Any) -> None:
+        self.conversation.add(task.project_id, task.owner_role, kind, text, task.id, detail)
+
+    async def _record_turn(
         self, task: ResearchTask, reply: ModelReply, outcomes: list[ToolOutcome]
     ) -> None:
+        what = f"an answer of task {task.id} and the records of its {len(outcomes)} tool calls"
+        await self._record(task, lambda: self._add_turn(task, reply, outcomes), what)
+
+    def _add_turn(
+        self, task: ResearchTask, reply: ModelReply, outcomes: Sequence[ToolOutcome]
+    ) -> None:
         if reply.text.strip():
-            self._record(task, "reply", reply.text.strip(), final=not reply.tool_calls)
+            self._add(task, "reply", reply.text.strip(), final=not reply.tool_calls)
         for call, outcome in zip(reply.tool_calls, outcomes, strict=False):
-            self._record(
+            self._add(
                 task,
                 "tool",
                 call.name,
@@ -577,7 +666,7 @@ class Dispatcher:
         ]
         return build_toolset(role, tools, config.tools)
 
-    def _end(
+    async def _end(
         self,
         task: ResearchTask,
         state: TaskState,
@@ -589,20 +678,57 @@ class Dispatcher:
     ) -> None:
         """Move the task out of in progress, say so in the conversation (the English reason, and
         the code and params the console shows it by) and, for a task the orchestrator delegated,
-        hand the next step back to it."""
-        if not self._move(task, state, reason):
-            return
+        hand the next step back to it. The end and the follow-up are one transaction, which waits
+        for a program that holds the task database: the trigger is claimed, so no later run could
+        make up for them."""
+        after: ResearchTask | None = None
+        if task.owner_role != LEAD and self._delegated_by_lead(task):
+            after = follow_up(task, state, self._outcome(task, state, said, reason))
         detail = checked("chat_end", code, params or {})
-        self._record(task, "status", state.value, reason=reason, code=code, params=detail)
-        if task.owner_role == LEAD or not self._delegated_by_lead(task):
-            return
-        outcome = self._outcome(task, state, said, reason)
+
+        def store() -> tuple[bool, str | None]:
+            if not self._move(task, state, reason):
+                return False, None
+            return True, self._hand_back(task, after)
+
+        def add(created: str | None) -> None:
+            self._add(task, "status", state.value, reason=reason, code=code, params=detail)
+            if created is not None:
+                self._add(task, "status", "follow_up", task_id=created)
+
+        what = f"the end of task {task.id} ({state.value}) and its follow-up"
+        told = f"the conversation entries of the end of task {task.id}"
         try:
-            created = self.tasks.create(follow_up(task, state, outcome))
+            moved, created = await when_free(self.tasks.db, store, what)
+        except asyncio.CancelledError:  # the last try may have stored the end
+            if self.conversation is not None and self._ended_as(task, state):
+                stored = self._stored_id(after)
+                write_once(self.conversation.db, lambda: add(stored), told)
+            raise
+        if moved:
+            await self._record(task, lambda: add(created), told)
+
+    def _hand_back(self, task: ResearchTask, after: ResearchTask | None) -> str | None:
+        """Create the follow-up task; its id, or None when there is none."""
+        if after is None:
+            return None
+        try:
+            return self.tasks.create(after).id
         except Denied:
             log.exception("no follow-up for task %s", task.id)
-            return
-        self._record(task, "status", "follow_up", task_id=created.id)
+            return None
+
+    def _ended_as(self, task: ResearchTask, state: TaskState) -> bool:
+        try:
+            return self.tasks.get(task.id).state is state
+        except (Denied, sqlite3.Error):
+            return False
+
+    def _stored_id(self, after: ResearchTask | None) -> str | None:
+        """The id of the follow-up if it is on the board."""
+        if after is None:
+            return None
+        return after.id if self._ended_as(after, TaskState.IN_PROGRESS) else None
 
     def _outcome(self, task: ResearchTask, state: TaskState, said: str, reason: str) -> str:
         """What the follow-up says of the ended task: its last words (or why it stopped), but

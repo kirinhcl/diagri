@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Any
 
-from growbridge.agents.budget import CallBudget
+from growbridge.agents.budget import CallBudget, PatientBudget
 from growbridge.agents.dispatch import role_price
 from growbridge.agents.llm import ModelClient
 from growbridge.archive.models import Model
@@ -76,7 +76,8 @@ class GuideAdvisor:
             reply.cache_write_tokens,
             reply.cache_read_tokens,
         )
-        self.budget.charge(project_id, cost)
+        # paid: the cost waits for a program that holds the database; the reservation above did not
+        await PatientBudget(self.budget).charge(project_id, cost)
         drafts = [call for call in reply.tool_calls if call.name == TOOL_NAME]
         one = len(drafts) == 1
         # A reply stopped at the token limit may hold a draft cut short: not used, kept to trace.

@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -273,6 +273,44 @@ class Toolset:
             log.exception("tool %s failed", tool.name)
             return _error(tool.name, f"{tool.name} failed ({type(exc).__name__})")
         return ToolOutcome(name=tool.name, content=_serialise(result))
+
+
+class PatientToolset:
+    """``inner``, whose calls begin only once ``ready`` returned: a call that could not be recorded
+    now waits instead of costing the model a turn. A call that has begun is never repeated.
+    ``ended`` is told each outcome."""
+
+    def __init__(
+        self,
+        inner: Any,
+        ready: Callable[[], Awaitable[None]],
+        ended: Callable[[ToolOutcome], None],
+    ):
+        self._inner = inner
+        self._ready = ready
+        self._ended = ended
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return self._inner.names
+
+    def schemas(self, restricted: bool = False) -> list[dict]:
+        return self._inner.schemas(restricted)
+
+    def reads_web(self, name: str) -> bool:
+        return self._inner.reads_web(name)
+
+    def external(self, name: str) -> bool:
+        return self._inner.external(name)
+
+    def gate(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome | None:
+        return self._inner.gate(name, raw_input, restricted)
+
+    async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
+        await self._ready()
+        outcome = await self._inner.call(name, raw_input, restricted)
+        self._ended(outcome)
+        return outcome
 
 
 def build_toolset(role: str, tools: Sequence[Tool], allowed: Sequence[str] = ()) -> Toolset:
