@@ -1,16 +1,19 @@
-"""The control ledger while another program holds its write lock.
+"""The control ledger while it cannot be written: another program holds its write lock, the disk is
+full, the file is read-only or damaged, or the disk reports an error.
 
-A device command is recorded before it is sent, so a locked ledger would hold back the pump's
+A device command is recorded before it is sent, so such a ledger would hold back the pump's
 switch-off too. ``LateLedger`` then keeps some facts in a spare ledger, ``control_late.sqlite3``
-next to the ledger, and writes them into the ledger once the lock is gone:
+next to the ledger and with room of its own (``late_space``), and writes them into the ledger once
+it can be written again:
 
 - the intents of a pump-off and of a protection write, and an operator's press of "pump off";
 - that a queued action is void;
 - the result of any command that was already sent;
 - that the interlock is set, and the events of the interlock, a pump-off and an edge guard.
 
-Everything else is refused (``ledger_locked``): rights, safety rules, recovery numbers, clearing
-the interlock, the on-site check, the pump cooldown and the intent of every other command.
+Everything else is refused (``ledger_locked``, ``ledger_unwritable``): rights, safety rules,
+recovery numbers, clearing the interlock, the on-site check, the pump cooldown and the intent of
+every other command.
 
 When the spare ledger cannot be written either, a pump-off is still sent and its facts stay in
 memory and in the log; a protection write is not sent (``NotRecorded``). Voids and results stay in
@@ -19,25 +22,30 @@ memory too: they permit no command, and the ledger must learn them.
 What waits is read together with the ledger and covers it. Until it is written into the ledger,
 every later fact waits behind it, so their order stays. The merge is one transaction that also
 stores the batch's id: a spare ledger that a crash left full after the merge is only emptied.
+
+Unreadable is never safe: an interlock that cannot be read is set, and the old write path has then
+not stopped. A ledger that was once found damaged is not written again by this process. Nothing in
+memory or in the spare ledger ever clears the interlock.
 """
 
-import json
 import logging
 import sqlite3
+import time
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, NoReturn, TypeVar
 
-from growbridge.archive.db import Database, is_busy
+from growbridge.archive.db import LOCKED, Database, cannot_write
 from growbridge.archive.ids import new_id
-from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
-from growbridge.control import refusals, rights
+from growbridge.archive.models import ActionRecord, ActionState
+from growbridge.control import late_facts, refusals
+from growbridge.control.late_facts import Action, Fact, Happened, Interlocked, Reach, Waiting
+from growbridge.control.late_space import reserve
 from growbridge.control.ledger import (
     FLAG_INTERLOCK,
+    FLAG_TRANSPORT_STOPPED,
     INTERLOCK,
     PUMP_OFF,
     PUMP_OFF_COMMAND,
@@ -45,221 +53,301 @@ from growbridge.control.ledger import (
     Ledger,
 )
 from growbridge.control.pump_guard import LEFT_ARMED
+from growbridge.ports import Denied
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 META_BATCH = "late_batch"  # in the spare ledger: the id of what it holds
 META_MERGED = "late_batches_merged"  # in the ledger: ids the spare ledger may still show
 MERGED_KEPT = 20  # of those, at most
+META_PROBE = "write_probe"  # written only to find out whether the ledger takes a write
+META_CLEAN_STOP = "clean_stop"  # "1": the last process ended with everything in the ledger
+UNCLEAN_START = "unclean_start"  # the event of a start that did not find that
+STARTUP = "startup"  # the event of every start
+PROBE_SECONDS = 10.0  # between two such writes while nothing waits
+MEMORY_ACTIONS = 5000  # actions kept in memory alone, at most
 LATE_EVENTS = frozenset({INTERLOCK, PUMP_OFF, PUMP_OFF_COMMAND, LEFT_ARMED})
-UNSENT = (ActionState.PENDING, ActionState.MAYBE_SENT)  # stored before the bytes leave
+UNREADABLE = {FLAG_INTERLOCK: True, FLAG_TRANSPORT_STOPPED: False}  # what a flag then counts as
 
 
 class NotRecorded(Exception):
     """Neither ledger took a record that must be stored before its command is sent."""
 
 
-class Reach(Enum):
-    """How far a write may go to be kept while the ledger is locked."""
-
-    LEDGER = 1  # nowhere else: it is refused
-    SPARE = 2  # into the spare ledger, or it fails
-    MEMORY = 3  # into the spare ledger, else memory and the log: it never fails for a lock
-
-
-class _Action(NamedTuple):
-    record: ActionRecord
-    fingerprint: str
-
-    def write(self, ledger: Ledger) -> None:
-        ledger.put_action(self.record, self.fingerprint)
-
-    def text(self) -> str:
-        return self.record.model_dump_json()
-
-
-class _Happened(NamedTuple):
-    at: float
-    kind: str
-    detail: dict[str, Any]
-
-    def write(self, ledger: Ledger) -> None:
-        Ledger.event(ledger, self.kind, self.detail, self.at)
-
-    def text(self) -> str:
-        return f"{self.kind} at {self.at}: {json.dumps(self.detail, sort_keys=True, default=str)}"
-
-
-class _Interlocked(NamedTuple):
-    def write(self, ledger: Ledger) -> None:
-        ledger.set_meta(FLAG_INTERLOCK, "1")
-
-    def text(self) -> str:
-        return "the interlock is set"
-
-
-Fact = _Action | _Happened | _Interlocked
-
-
-@dataclass
-class _Waiting:
-    """What the ledger does not hold yet."""
-
-    batch: str = field(default_factory=lambda: new_id("late"))
-    actions: dict[str, _Action] = field(default_factory=dict)  # by request id, oldest first
-    events: list[_Happened] = field(default_factory=list)
-    interlock: bool = False
-
-    def __bool__(self) -> bool:
-        return bool(self.actions or self.events or self.interlock)
-
-    def add(self, fact: Fact) -> None:
-        if isinstance(fact, _Action):
-            self.actions[fact.record.request_id] = fact
-        elif isinstance(fact, _Happened):
-            self.events.append(fact)
-        else:
-            self.interlock = True
-
-    def write(self, ledger: Ledger) -> None:
-        facts: list[Fact] = [*self.actions.values(), *self.events]
-        for fact in facts + ([_Interlocked()] if self.interlock else []):
-            fact.write(ledger)
-
-
 class LateLedger(Ledger):
     """Rights, safety rules and flags other than the interlock are written inside
-    ``transaction``, which refuses them while the ledger is locked."""
+    ``transaction``, which refuses them while the ledger cannot be written."""
 
-    def __init__(self, db: Database):
+    def __init__(
+        self,
+        db: Database,
+        monotonic: Callable[[], float] = time.monotonic,
+        reserve_bytes: int = 0,
+    ):
         super().__init__(db)
-        self._waiting = _Waiting()
+        self._monotonic = monotonic
+        self.unwritable: str | None = None  # why the ledger cannot be written; None also for a lock
+        self._probe_at = 0.0  # monotonic: when to find out again
+        self._waiting = Waiting()
+        self._missing = Waiting()  # of what waits, what the spare ledger does not hold
         self._spare_batch = ""  # the id of what the spare ledger's file holds
-        self._spare_differs = False  # it holds something else than what waits
-        self.spare = _open_spare(db.path)
+        self._spare_old = False  # all that it holds is merged: it must be emptied first
+        self._begun = False  # ``begin_run`` was stored: ``close`` says how the run ended
+        self._lost = False  # facts were given up, so the run does not end cleanly
+        self.spare_unread = False  # the spare ledger was there, but could not be read
+        self.spare = self._open_spare(db.path)
         if self.spare is not None:
             # who drops the ledger's database without ``close`` need not know of this one
             weakref.finalize(db, self.spare.db.close)
             self._recall(self.spare)
+        if self.spare is not None:
+            reserve(self.spare.db, reserve_bytes)
+        if self.spare_unread:  # it may have held an interlock
+            self._keep_in_memory(Interlocked())
 
-    # --- the lock -----------------------------------------------------------------------------
+    # --- whether the ledger can be written ----------------------------------------------------
 
     def catch_up(self) -> bool:
-        """Write what waits into the ledger and find out whether a known lock is over; it never
-        waits. True when the ledger takes writes and nothing waits. Raises any other error."""
-        if not self._waiting and self.db.locked_since is None:
+        """Write what waits into the ledger and find out whether it can be written again; it never
+        waits. True when it takes writes and nothing waits. Only a real write counts after a full
+        disk or the like, at most every ``PROBE_SECONDS``: an empty transaction works on a full
+        disk too. Raises an error that says nothing about the file."""
+        if self.db.damaged is not None:
+            self._note(self.db.damaged)
+            return False
+        if not self._waiting and self.db.locked_since is None and self.unwritable is None:
             self._empty_spare()
             return True
+        probe = self.unwritable is not None and not self._waiting
+        if probe and self._monotonic() < self._probe_at:
+            return False
         try:
             with self.db.transaction(wait=False):
                 self._write_waiting()
+                if probe:
+                    self._write_probe()
         except sqlite3.Error as error:
-            if not is_busy(error):
+            self._merge_failed(error)
+            if cannot_write(error) is None:
                 raise
             return False
+        if self.unwritable is not None:
+            log.info("the control ledger can be written again")
+            self.unwritable = None
         self._merged()
         return True
 
     def require_free(self) -> None:
-        """Refuse now if the ledger is locked, also when nothing has met the lock yet."""
+        """Refuse now if the ledger cannot be written, also when nothing has met that yet."""
         with self.transaction():
-            pass
+            self._write_probe()
+
+    def _write_probe(self) -> None:
+        self.set_meta(META_PROBE, str(self._monotonic()))
 
     @contextmanager
-    def transaction(self, late: bool = False) -> Iterator[None]:
-        """Several writes as one step, refused as a whole while the ledger is locked. ``late``:
-        run the block all the same, each of its writes then goes as far as it may."""
-        begun = False
-        try:
-            self._merge()
+    def transaction(self) -> Iterator[None]:
+        """Several writes as one step, refused as a whole while the ledger cannot be written."""
+        if self.db.depth:  # a part of a step: the whole of it decides
             with self.db.transaction():
-                begun = True
                 yield
             return
-        except sqlite3.Error as error:
-            if begun or not self._goes_to_spare(error):
-                raise
-            if not late:
-                self._refuse(error)
-        yield
-
-    def close(self) -> None:
-        """The last try to write what waits before the process stops; it never raises."""
         try:
-            self.catch_up()
-        except Exception:
-            log.exception("what waits for the control ledger could not be written")
-        if self._waiting and (self.spare is None or self._spare_differs):
-            log.error("control records kept only in memory are lost; the log above has them")
-        if self.spare is not None:
-            self.spare.db.close()
+            self._merge()
+            self._require_sound()
+            with self.db.transaction():
+                yield
+        except sqlite3.Error as error:
+            if not self._goes_to_spare(error):
+                raise
+            self._refuse(error)
+
+    def run_late(self, step: Callable[[], T]) -> T:
+        """``step`` as one transaction; while the ledger cannot be written, ``step`` once more
+        without one: each of its writes then goes as far as it may."""
+        try:
+            with self.transaction():
+                return step()
+        except Denied:  # nothing of it is in the ledger
+            return step()
+        except sqlite3.Error:
+            if not self._waiting:
+                raise
+            return step()
 
     def _goes_to_spare(self, error: Exception) -> bool:
         """The one place that decides whether an error of the ledger sends a fact to the spare
-        ledger: another program's lock does. So does any failure while facts from a lock still
-        wait: they go first, and a pump-off must not fail because they cannot be written."""
-        return is_busy(error) or bool(self._waiting)
+        ledger: one that says the file cannot be written now. So does any failure while facts
+        still wait: they go first, and a pump-off must not fail because they cannot be written."""
+        return cannot_write(error) is not None or bool(self._waiting)
 
-    @staticmethod
-    def _refuse(error: sqlite3.Error) -> NoReturn:
-        """End a write that may go nowhere else: refused for a lock, else with the error."""
-        if not is_busy(error):
+    def _refuse(self, error: sqlite3.Error) -> NoReturn:
+        """End a write that may go nowhere else: refused, or with an error of the program."""
+        self._note(error)
+        refusal = refusals.ledger_refusal(error)
+        if refusal is None:
             raise error
-        raise refusals.ledger_locked() from error
+        raise refusal from error
+
+    def _note(self, error: sqlite3.Error) -> None:
+        """Remember why the ledger cannot be written. A lock is noted by ``Database``."""
+        cause = cannot_write(error)
+        if cause is None or cause == LOCKED:
+            return
+        if self.unwritable != cause:
+            log.error("the control ledger cannot be written (%s): %s", cause, error)
+        self.unwritable, self._probe_at = cause, self._monotonic() + PROBE_SECONDS
+
+    def _require_sound(self) -> None:
+        """Raise the damage found earlier: another write could make it worse."""
+        if self.db.damaged is not None:
+            again = sqlite3.DatabaseError(*self.db.damaged.args)
+            again.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+            raise again
+
+    # --- a process's start and end ------------------------------------------------------------
+
+    def begin_run(self, at: float) -> None:
+        """Part of the start's transaction. A process that did not say that it ended properly may
+        have lost what was only in its memory, an interlock too: the interlock is set. A ledger
+        no process has used yet has nothing to lose."""
+        if self._begun:  # the same process starts again
+            return
+        mark = self.meta(META_CLEAN_STOP)
+        if mark != "1" and (mark or self.events(STARTUP)):
+            log.warning("the last run did not end properly: the pump is switched off once more")
+            self.set_flag(FLAG_INTERLOCK, True)
+            self.event(UNCLEAN_START, {}, at)
+        self.set_meta(META_CLEAN_STOP, "0")
+
+    def run_begun(self) -> None:
+        """The start's transaction is stored."""
+        self._begun = True
+
+    def close(self) -> None:
+        """The last try to write what waits before the process stops; it never raises."""
+        self._probe_at = 0.0
+        try:
+            if self.catch_up() and self._begun and not self._lost:
+                self.set_meta(META_CLEAN_STOP, "1")
+        except Exception:
+            log.exception("the control ledger could not be written at the stop")
+        if self._missing:
+            log.error("control records kept only in memory are lost; the log above has them")
+        if self.spare is not None:
+            self.spare.db.close()
 
     # --- what may wait ------------------------------------------------------------------------
 
     def insert_action(self, record: ActionRecord, fingerprint: str) -> None:
         def fact() -> Fact:
-            if self.action(record.request_id) is not None:
+            found = self._known(record.request_id)
+            # the same one: its insert reported an I/O error and is in the file all the same
+            if found is not None and found != (record, fingerprint):
                 raise sqlite3.IntegrityError(f"{record.request_id} is recorded already")
-            return _Action(record, fingerprint)
+            return Action(record, fingerprint)
 
         insert = super().insert_action
-        self._store(lambda: insert(record, fingerprint), fact, _reach(record))
+        self._store(lambda: insert(record, fingerprint), fact, late_facts.reach(record))
 
     def update_action(self, record: ActionRecord) -> None:
         def fact() -> Fact:
-            found = self.action(record.request_id)
-            return _Action(record, "" if found is None else found[1])
+            found = self._known(record.request_id)
+            return Action(record, "" if found is None else found[1])
 
         update = super().update_action
-        self._store(lambda: update(record), fact, _reach(record))
+        self._store(lambda: update(record), fact, late_facts.reach(record))
 
     def set_flag(self, key: str, value: bool) -> None:
-        reach = Reach.MEMORY if key == FLAG_INTERLOCK and value else Reach.LEDGER
-        self._store(lambda: self.set_meta(key, "1" if value else "0"), _Interlocked, reach)
+        interlock = key == FLAG_INTERLOCK and value
+        reach = Reach.MEMORY if interlock else Reach.LEDGER
+        try:
+            self._store(lambda: self.set_meta(key, "1" if value else "0"), Interlocked, reach)
+        except Exception:
+            if interlock and not self.db.depth:  # whatever the error, the interlock holds
+                self._keep_in_memory(Interlocked())
+            raise
 
     def event(self, kind: str, detail: dict[str, Any], at: float) -> None:
-        happened = _Happened(at, kind, detail)
         reach = Reach.MEMORY if kind in LATE_EVENTS else Reach.LEDGER
-        self._store(lambda: happened.write(self), lambda: happened, reach)
+        write = super().event
+        self._store(lambda: write(kind, detail, at), lambda: Happened(at, kind, detail), reach)
+
+    def _known(self, request_id: str) -> tuple[ActionRecord, str] | None:
+        """What is known of an action; one that cannot be read counts as new."""
+        try:
+            return self.action(request_id)
+        except sqlite3.Error as error:
+            log.warning("action %s could not be looked up: %s", request_id, error)
+            return None
 
     def _store(self, write: Callable[[], None], fact: Callable[[], Fact], reach: Reach) -> None:
         """``write`` it into the ledger, after what waits, or keep the ``fact`` as far as it may
-        go. Inside a transaction the ledger's lock is held already."""
+        go. Inside a transaction the whole of it decides."""
         if self.db.depth:
             write()
             return
         try:
             self._merge()
+            self._require_sound()
             write()
         except sqlite3.Error as error:
             if not self._goes_to_spare(error):
                 raise
             if reach is Reach.LEDGER:
                 self._refuse(error)
+            self._note(error)
             self._keep(fact(), reach, error)
 
     def _keep(self, fact: Fact, reach: Reach, cause: sqlite3.Error) -> None:
-        if not self._store_in_spare(fact):
-            if reach is not Reach.MEMORY:
-                raise NotRecorded("neither the control ledger nor the spare one took it") from cause
-            log.error("a control record is kept only in memory and here: %s", fact.text())
-            self._spare_differs = True
+        if self._store_in_spare(fact):
+            self._waiting.add(fact)
+        elif reach is Reach.MEMORY:
+            self._keep_in_memory(fact)
+        else:
+            raise NotRecorded("neither the control ledger nor the spare one took it") from cause
+
+    def _keep_in_memory(self, fact: Fact) -> None:
+        log.error("a control record is kept only in memory and here: %s", fact.text())
         self._waiting.add(fact)
+        self._missing.add(fact)
+        while len(self._missing.actions) > MEMORY_ACTIONS:
+            self._give_up_one()
+
+    def _give_up_one(self) -> None:
+        """Memory is full: the oldest confirmed pump-off goes first, else the oldest pump-off,
+        else the oldest action. The interlock is never given up."""
+        items = [item.record for item in self._missing.actions.values()]
+        offs = [record for record in items if late_facts.stops_water(record)]
+        confirmed = (record for record in offs if record.state is ActionState.CONFIRMED)
+        gone = next(confirmed, (offs or items)[0]).request_id
+        self._missing.drop(gone)
+        self._waiting.drop(gone)
+        self._lost = True
+        log.error("memory is full: 1 control record was given up; the log above has %s", gone)
 
     # --- the spare ledger ---------------------------------------------------------------------
+
+    def _open_spare(self, path: str) -> Ledger | None:
+        """The spare ledger next to the ledger ``path``; None when it cannot be opened, which
+        counts as one that cannot be written and never stops a start."""
+        if path == ":memory:":
+            return None
+        main, db = Path(path), None
+        file = main.with_name(f"{main.stem}_late{main.suffix}")
+        there = file.exists()
+        try:
+            db = Database(file)
+            spare = Ledger(db)
+            db.never_wait()
+            return spare
+        except sqlite3.Error:
+            log.exception("the spare control ledger could not be opened")
+            self.spare_unread = there
+            if db is not None:
+                db.close()
+            return None
 
     def _recall(self, spare: Ledger) -> None:
         """Take over what an earlier process left waiting. A spare ledger that cannot be read is
@@ -267,41 +355,72 @@ class LateLedger(Ledger):
         merged = self.meta(META_MERGED).split()
         try:
             batch = spare.meta(META_BATCH)
-            waiting = _read(spare, batch) if batch and batch not in merged else _Waiting()
+            left = bool(batch) and batch not in merged
+            waiting = late_facts.read(spare, batch) if left else Waiting()
         except Exception:
             log.exception("the spare control ledger could not be read; it is not used")
             spare.db.close()
-            self.spare = None
+            self.spare, self.spare_unread = None, True
             return
         self._spare_batch = batch
-        self._spare_differs = batch in merged  # the process ended before it was emptied
+        self._spare_old = batch in merged  # the process ended before it was emptied
         if waiting:
-            log.warning("records of a lock wait in the spare control ledger")
+            log.warning("records wait in the spare control ledger")
             self._waiting = waiting
 
     def _store_in_spare(self, fact: Fact) -> bool:
         """False when it took nothing, whatever the database's error."""
-        spare, waiting = self.spare, self._waiting
-        if spare is None:
+        if self.spare is None:
             return False
+        if self._spare_old:
+            return self._write_spare([*self._waiting.facts(), fact])
+        if self._write_spare([*self._missing.facts(), fact]):
+            return True
+        if not self._missing:
+            return False
+        # what is missing may be too much for a full disk: this fact alone may still fit
+        missing = self._missing
+        if not self._write_spare([fact]):
+            return False
+        if isinstance(fact, Action):  # an older state must not be written over it later
+            missing.actions.pop(fact.record.request_id, None)
+        self._missing = missing
+        return True
+
+    def _write_spare(self, facts: list[Fact]) -> bool:
+        spare = self.spare
+        assert spare is not None
         try:
             with spare.db.transaction():
-                if self._spare_differs:
-                    _empty(spare)
-                    waiting.write(spare)
-                spare.set_meta(META_BATCH, waiting.batch)
-                fact.write(spare)
+                if self._spare_old:
+                    late_facts.empty(spare)
+                late_facts.write(spare, facts)
+                spare.set_meta(META_BATCH, self._waiting.batch)
         except sqlite3.Error as error:
             log.warning("the spare control ledger cannot be written: %s", error)
             return False
-        self._spare_batch, self._spare_differs = waiting.batch, False
+        self._spare_batch, self._spare_old = self._waiting.batch, False
+        self._missing = Waiting()
         return True
 
     def _merge(self) -> None:
-        if self._waiting:
+        if not self._waiting:
+            return
+        self._require_sound()
+        try:
             with self.db.transaction():
                 self._write_waiting()
-            self._merged()
+        except sqlite3.Error as error:
+            self._merge_failed(error)
+            raise
+        self._merged()
+
+    def _merge_failed(self, error: sqlite3.Error) -> None:
+        """A commit that reported an I/O error may be in the file after a power cut, this batch's
+        id with it. What is added from now on must not pass as merged then: a new id."""
+        self._note(error)
+        if self._waiting and cannot_write(error) != LOCKED:
+            self._waiting.batch = new_id("late")
 
     def _write_waiting(self) -> None:
         """Inside a transaction of the ledger. The ids kept are those the spare ledger's file may
@@ -309,33 +428,39 @@ class LateLedger(Ledger):
         while the file cannot be read."""
         if not self._waiting:
             return
-        self._waiting.write(self)
+        late_facts.write(self, self._waiting.facts())
         before = self.meta(META_MERGED).split()
         still = [batch for batch in before if self.spare is None or batch == self._spare_batch]
-        kept = [*still[-MERGED_KEPT:], self._waiting.batch]
+        shown = [self._spare_batch] if self._spare_batch else []
+        kept = [*still[-MERGED_KEPT:], *shown, self._waiting.batch]
         self.set_meta(META_MERGED, " ".join(dict.fromkeys(kept)))
 
     def _merged(self) -> None:
         """What waited is in the ledger now, or nothing did."""
         if self._waiting:
-            log.info("the control ledger holds the records of the lock now")
-            self._waiting, self._spare_differs = _Waiting(), True
+            log.info("the control ledger holds the records that waited now")
+            self._waiting, self._missing = Waiting(), Waiting()
+            self._spare_old = True
         self._empty_spare()
 
     def _empty_spare(self) -> None:
         """Remove what is merged. A failure is tried again: the merged id keeps it unread."""
-        if not self._spare_differs:
+        if not self._spare_old:
             return
         if self.spare is not None:
             try:
                 with self.spare.db.transaction():
-                    _empty(self.spare)
+                    late_facts.empty(self.spare)
             except sqlite3.Error as error:
                 log.warning("the spare control ledger could not be emptied: %s", error)
                 return
-        self._spare_batch, self._spare_differs = "", False
+        self._spare_batch, self._spare_old = "", False
 
     # --- reading both -------------------------------------------------------------------------
+
+    def damaged(self) -> bool:
+        """The ledger's file is damaged, so what is read from it may be incomplete."""
+        return self.db.damaged is not None
 
     def action(self, request_id: str) -> tuple[ActionRecord, str] | None:
         waiting = self._waiting.actions.get(request_id)
@@ -353,7 +478,19 @@ class LateLedger(Ledger):
         return found + [r for r in late if right_number in (None, r.right_number)]
 
     def flag(self, key: str) -> bool:
-        return (key == FLAG_INTERLOCK and self._waiting.interlock) or super().flag(key)
+        """A flag that cannot be read, or stands in a damaged file, counts as ``UNREADABLE``
+        says."""
+        if key == FLAG_INTERLOCK and self._waiting.interlock:
+            return True
+        if key not in UNREADABLE:
+            return super().flag(key)
+        try:
+            found = super().flag(key)
+        except sqlite3.Error as error:
+            self._note(error)
+            log.warning("the flag %s cannot be read: %s", key, error)
+            return UNREADABLE[key]
+        return UNREADABLE[key] if self.damaged() else found
 
     def timed_events(self, *kinds: str) -> list[Event]:
         late = [(e.at, e.kind, e.detail) for e in self._waiting.events if e.kind in kinds]
@@ -361,57 +498,3 @@ class LateLedger(Ledger):
 
     def events(self, kind: str) -> list[dict[str, Any]]:
         return super().events(kind) + [e.detail for e in self._waiting.events if e.kind == kind]
-
-
-def _reach(record: ActionRecord) -> Reach:
-    """How far this state of an action may go while the ledger is locked."""
-    if record.settled_at is not None:  # settled afterwards, by a read-back or on site
-        return Reach.LEDGER
-    if record.state not in UNSENT:  # void, or the result of a command that was sent
-        return Reach.MEMORY
-    if _stops_water(record):
-        return Reach.MEMORY
-    return Reach.SPARE if record.right_kind is RightKind.PROTECTION else Reach.LEDGER
-
-
-def _stops_water(record: ActionRecord) -> bool:
-    """A pump-off of the interlock, the watchdog, a protection rule or a person. Not a stage's, a
-    care rule's or a device test's: those can be tried again after the lock."""
-    if record.channel is not Channel.PUMP or record.planned_level != 0 or record.outlet is not None:
-        return False
-    return record.right_kind is RightKind.PROTECTION or rights.persons_pump_off_record(record)
-
-
-def _open_spare(path: str) -> Ledger | None:
-    """The spare ledger next to the ledger ``path``; None when it cannot be opened, which counts
-    as one that cannot be written and never stops a start."""
-    if path == ":memory:":
-        return None
-    main, db = Path(path), None
-    try:
-        db = Database(main.with_name(f"{main.stem}_late{main.suffix}"))
-        spare = Ledger(db)
-        db.never_wait()
-        return spare
-    except sqlite3.Error:
-        log.exception("the spare control ledger could not be opened")
-        if db is not None:
-            db.close()
-        return None
-
-
-def _read(spare: Ledger, batch: str) -> _Waiting:
-    actions = spare.db.query("SELECT record, fingerprint FROM control_actions ORDER BY rowid")
-    events = spare.db.query("SELECT at, kind, detail FROM control_events ORDER BY id")
-    waiting = _Waiting(batch=batch, interlock=spare.flag(FLAG_INTERLOCK))
-    for row in actions:
-        record = ActionRecord.model_validate_json(row["record"])
-        waiting.add(_Action(record, str(row["fingerprint"])))
-    for row in events:
-        waiting.add(_Happened(float(row["at"]), str(row["kind"]), json.loads(row["detail"])))
-    return waiting
-
-
-def _empty(spare: Ledger) -> None:
-    for table in ("control_actions", "control_events", "control_meta"):
-        spare.db.execute(f"DELETE FROM {table}")

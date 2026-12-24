@@ -138,7 +138,7 @@ def test_nothing_goes_past_what_waits(files):
 def test_a_block_that_fails_leaves_nothing_and_keeps_its_error(files):
     ledger = files.open()
 
-    with pytest.raises(sqlite3.IntegrityError), ledger.transaction(late=True):
+    with pytest.raises(sqlite3.IntegrityError), ledger.transaction():
         ledger.insert_action(record("off"), "print")
         ledger.insert_action(record("off"), "print")
 

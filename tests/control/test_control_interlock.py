@@ -284,7 +284,7 @@ async def test_control_restart_marks_in_flight_action_unknown_and_blocks_writes(
     new = fresh.grant(RightKind.STAGE, scope)
     with pytest.raises(Denied) as error:
         await fresh.submit(rig.request(new, Channel.LIGHT, 10))
-    assert error.value.code == "unsettled"
+    assert error.value.code == "interlock"  # the process did not end properly
     assert len(rig.writes()) == writes  # nothing was replayed
     await fresh.onsite_check("alice", "light verified by hand")
     record = await fresh.submit(rig.request(new, Channel.LIGHT, 10))

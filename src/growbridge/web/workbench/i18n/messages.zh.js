@@ -62,6 +62,14 @@ export default {
     "另一个程序占用控制记录已超过 1 分钟。关泵和保护动作照常，其他设备操作都暂停。",
   "msg.alert.database_locked_control.action":
     "如果有人在服务器上用其他软件打开了这个文件，请关掉。一直不关就通知管理员。",
+  "msg.alert.ledger_unwritable":
+    "控制记录写不进去。关泵照常；保护动作只在还能留下记录时照常；其他设备操作都暂停。",
+  "msg.alert.ledger_unwritable.action":
+    "请管理员检查服务器的磁盘空间；空间够而告警还在，说明文件可能损坏，需要从备份恢复。",
+  "msg.alert.spare_ledger_unread":
+    "备用的控制记录读不出来，里面可能有没并入的记录。系统已锁住水泵并再关一次，确认关上后自动解除。",
+  "msg.alert.spare_ledger_unread.action":
+    "请管理员停下服务器，留好数据文件夹里 control_late 开头的文件，把它们移开，再启动。",
   "msg.alert.action_archive_waiting":
     "有 {count} 条设备动作记录没能及时写进存档。设备控制不受影响，系统会自动补写。",
   "msg.alert.action_archive_waiting.action":

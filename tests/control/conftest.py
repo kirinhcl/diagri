@@ -116,9 +116,12 @@ async def rig(build):
 
 @pytest.fixture
 def restart(rig):
-    """A second control service on the same database, bridge and device: a new process."""
+    """A second control service on the same database, bridge and device: a new process. ``clean``:
+    the first one stopped properly before; otherwise it just ended, as in a power cut."""
 
-    def make(host_id=HOST):
+    def make(host_id=HOST, clean=False):
+        if clean:
+            rig.service.ledger.close()
         return ControlService(rig.bridge, rig.db, rig.clock, host_id, rig.sink)
 
     return make

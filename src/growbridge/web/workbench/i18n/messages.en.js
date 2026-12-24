@@ -79,6 +79,14 @@ export default {
     "Another program has held the control records for over a minute. Pump-offs and protection still work; every other device action is on hold.",
   "msg.alert.database_locked_control.action":
     "If someone has this file open in another program on the server, close it. If the alert stays open, tell an administrator.",
+  "msg.alert.ledger_unwritable":
+    "The control records cannot be written. Pump-offs still work; protection works only while a record of it can be kept; every other device action is on hold.",
+  "msg.alert.ledger_unwritable.action":
+    "Ask an administrator to check the server's disk space. If there is room and the alert stays open, the file may be damaged and need restoring from a backup.",
+  "msg.alert.spare_ledger_unread":
+    "The spare control records cannot be read, and may hold records that were not taken over. The pump is locked and switched off once more; the lock ends by itself once that is confirmed.",
+  "msg.alert.spare_ledger_unread.action":
+    "Ask an administrator to stop the server, keep the files whose names begin with control_late in the data folder, move them away and start it again.",
   "msg.alert.action_archive_waiting":
     "{count} device action records could not be written to the archive in time. Device control is not affected; the system writes them again by itself.",
   "msg.alert.action_archive_waiting.action":

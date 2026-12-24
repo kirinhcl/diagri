@@ -255,6 +255,8 @@ export default {
   "alert.kind.backup_unconfigured": "Backups not set up",
   "alert.kind.data_gap": "Data gap",
   "alert.kind.database_locked": "Database locked by another program",
+  "alert.kind.ledger_unwritable": "Control records cannot be written",
+  "alert.kind.spare_ledger": "Spare control records unreadable",
   "alert.kind.external_monitor": "External heartbeat not delivered",
   "alert.kind.frozen_reading": "Frozen reading",
   "alert.kind.frozen_watch": "Frozen-reading check failure",
