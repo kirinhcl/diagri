@@ -173,9 +173,9 @@ async def test_the_backoff_goes_on_where_it_was_once_the_outcome_is_recorded(db,
     assert len(channel.sent) == 2
 
 
-async def test_the_attempt_limit_counts_unrecorded_sends(db, clock):
+async def test_unrecorded_sends_count_towards_the_slower_repeats_of_an_unknown_one(db, clock):
     limited = Outbox(db, clock, base_seconds=BASE, cap_seconds=CAP, max_attempts=2)
-    channel = FakeChannel("failed")
+    channel = FakeChannel("unknown")
     limited.queue_notification("e1", "telegram", "hot")
     fill(db)
 
