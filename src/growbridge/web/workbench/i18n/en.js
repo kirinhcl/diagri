@@ -1,4 +1,5 @@
 import admin from "./admin.en.js";
+import autonomy from "./autonomy.en.js";
 import codes from "./codes.en.js";
 import denials from "./denials.en.js";
 import design from "./design.en.js";
@@ -22,6 +23,7 @@ export default {
   ...design,
   ...stages,
   ...admin,
+  ...autonomy,
   "app.title": "DiAGRI Workbench",
   "app.subtitle": "Workbench",
   "common.hello": "Hello, {name}",

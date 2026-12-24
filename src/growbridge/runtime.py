@@ -93,6 +93,7 @@ from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_safety, treate
 from growbridge.transport import make_transport
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
+from growbridge.workflow.autonomy import build_autonomy
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.settle_rights import SettleRights
@@ -523,6 +524,9 @@ class Runtime:
         await self.outbox.deliver(self.channels)
 
     def _expire(self) -> None:
+        autonomy = self.workflow.autonomy
+        if autonomy is not None and is_free(self.workflow.db):
+            autonomy.record_ends()
         expire_tasks(self)
 
     async def _recover_compute(self) -> None:
@@ -642,6 +646,8 @@ def build_runtime(
     selected = default_channels() if channels is None else dict(channels)
     # only channels that have a sender: a notification queued for any other name is never sent
     notify = tuple(selected)
+    access = None if parts is None else parts.access
+    flow.autonomy = build_autonomy(settings, dbs["workflow"], clock, access, bool(notify))
     notices = LateNotices(outbox)  # alerts are queued through it: a locked outbox loses none
     observer = build_observer(flow, control, archive, book, notices, clock, notify)
     locked_alerts = LockedAlerts(book, notices, clock)

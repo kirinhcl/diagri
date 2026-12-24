@@ -46,6 +46,7 @@ from growbridge.workbench.auth import (
     entry_for,
     host_only,
 )
+from growbridge.workbench.autonomy import add_autonomy_routes
 from growbridge.workbench.catalog import add_catalog_routes
 from growbridge.workbench.common import Body, SecretBody, rejected
 from growbridge.workbench.compute import add_compute_routes
@@ -318,6 +319,8 @@ class Workbench:
             access=access,
             holdout=holdout,
         )
+        if workflow.autonomy is not None:
+            add_autonomy_routes(self.router, self.fresh, workflow.autonomy)
         self._export_routes(archive, runner, holdout)
         sources = SourceStore(self.settings.data_dir / SOURCES_DIR, writable=False)
         add_evidence_routes(self.router, self.operator, archive, workflow, access, sources)
