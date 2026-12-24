@@ -4,5 +4,5 @@
   project's research design by themselves. **The switch has no effect yet**: no model can use it
   until later versions add the changes it allows, and the project page says so. It appears only
   with the new setting `autonomy_enabled`, which is off by default and needs `multi_user`. It ends
-  by itself on its date, when the project gets another owner, and when the server's clock is set
-  back.
+  by itself on its date, when the project gets another owner, when the account that switched it on
+  is disabled, and when the server's clock is set back.

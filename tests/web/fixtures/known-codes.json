@@ -92,7 +92,7 @@
   "findingSource": ["timed_action", "feedback_rule", "feedback_release", "care_step", "end_action", "protection_rule"],
   "findingProblem": ["not_host", "no_action", "other_levels", "daily_hours"],
   "project.autonomy.state": ["off", "on", "unsure"],
-  "project.autonomy.ended": ["switched_off", "expired", "owner_changed", "clock_changed"],
+  "project.autonomy.ended": ["switched_off", "expired", "owner_changed", "account_disabled", "clock_changed"],
   "_sources": {
     "_how": "Codes the console can receive from the server, gathered from src/growbridge on 2026-11-16 (branch feat/console-usability). tests/web/catalog.test.mjs checks that each one has text in en.js and zh.js; tests/workbench/test_console_known_codes.py checks that the enumerable ones are all listed here. Paths below are relative to src/growbridge.",
     "state": "workflow/states.py: every StageState, RoundState and TaskState value. compute/phases.py: the Phase literal (prepared, queued, running, reconcile, fetching, needs_review, failed, done, cancelled). Conversation status entries: agents/dispatch.py _end records state.value (a TaskState) and 'follow_up' (grep -n '_record(task, \"status\"' agents/dispatch.py). Not listed: 'awaiting_choice', which the console makes up itself (it has text and a colour group).",

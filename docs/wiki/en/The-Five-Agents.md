@@ -54,7 +54,9 @@ The switch is meant for one thing: letting the models fill gaps in how a project
 - **Two levels, both off by default.** The deployment sets `autonomy_enabled = true` (it needs `multi_user = true`, see the [configuration reference](Configuration-Reference.md)). Then each project page shows the switch.
 - **Only the project's owner** switches it on or off, with a recent re-authentication: `POST /wb/projects/{project_id}/autonomy` with `{"on": true, "days": 14}` or `{"on": false}`. An administrator sees the state of another's project but cannot change it.
 - **Always with an end.** 14 days unless another length is chosen, 30 at most, counted on the server's clock. Switching it on again sets a new date.
-- **Off when in doubt.** It counts as off when the server's clock is not synchronised or the record cannot be read. It ends when the project gets another owner, or when the server's clock is set back by more than five minutes. The owner can then switch it on again. A change of the clock made while the server is stopped is noticed only if the clock then shows a time before the switching on.
+- **It ends early** when the project gets another owner, or when the server's clock is set back by more than five minutes. The owner can then switch it on again.
+- **It ends with the account.** When an administrator disables the account that switched it on, the switch ends. Administrators still cannot use the switch of another's project themselves.
+- **Off when in doubt.** It counts as off when its record cannot be read. DiAGRI does not check yet whether the server's clock is synchronised (see [Status and known limitations](Status-and-Known-Limitations.md)): today only a clock set back is noticed, and one set back while the server is stopped only if it then shows a time before the switching on.
 - **Recorded.** The workflow database keeps who switched it on, when and until when, and when and why it ended. Rows are only added ([`workflow/autonomy.py`](../../../src/growbridge/workflow/autonomy.py)).
 
 Without a notification channel the page says that what the models do will show only in the workbench.

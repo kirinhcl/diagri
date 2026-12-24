@@ -7,7 +7,8 @@ import zh from "../../src/growbridge/web/workbench/i18n/zh.js";
 import { formControls } from "../../src/growbridge/web/workbench/ui/forms.js";
 import { answerNextDialog, assertNoPendingDialogAnswers, resetDialogs } from "./support/dialogs.mjs";
 import { visibleText } from "./support/leaks.mjs";
-import { FIXTURES, renderPage } from "./support/render-page.mjs";
+import { autonomySection } from "../../src/growbridge/web/workbench/pages/project-autonomy.js";
+import { FIXTURES, renderPage, testCtx } from "./support/render-page.mjs";
 
 afterEach(() => {
   assertNoPendingDialogAnswers();
@@ -88,7 +89,7 @@ test("while it is on, the page says who switched it on, when and until when", as
 });
 
 test("after its end the page says when and why it ended", async () => {
-  const cases = { expired: null, switched_off: "alice", owner_changed: null, clock_changed: null };
+  const cases = { expired: null, switched_off: "alice", owner_changed: null, account_disabled: null, clock_changed: null };
   for (const lang of ["en", "zh"]) {
     for (const [reason, by] of Object.entries(cases)) {
       const ended = { ...ON, state: "off", ended_at: NOW - 60, ended_by: by, end_reason: reason };
@@ -105,6 +106,18 @@ test("when the server cannot tell the time, the page says it counts as off and o
   const { block, text } = await shown({ ...ON, state: "unsure" });
   assert.ok(text.includes(en["project.autonomy.state.unsure"]), text);
   assert.ok(buttonNamed(block, en["project.autonomy.off"]));
+});
+
+test("the notice says switched on only when the server says it is on", async () => {
+  for (const [state, key] of [["on", "project.autonomy.savedOn"], ["unsure", "project.autonomy.savedUnsure"]]) {
+    const notices = [];
+    const ctx = { ...testCtx({ lang: "en", now: NOW, answers: { [PATH]: () => ({ ...ON, state }) } }), notify: (text) => notices.push(text) };
+    const block = autonomySection(ctx, { ...PROJECT, autonomy: OFF });
+    elements(block, "form")[0].dispatchEvent(new Event("submit"));
+    await settle();
+    await settle();
+    assert.deepEqual(notices, [en[key]]);
+  }
 });
 
 test("only a server without a notification channel says that nothing is sent", async () => {

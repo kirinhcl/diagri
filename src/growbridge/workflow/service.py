@@ -221,7 +221,8 @@ class WorkflowService(
         return self.autonomy is not None and self.autonomy.is_on(project_id)
 
     def require_autonomy(self, project_id: str) -> None:
-        """For a model's change, right before it writes: the switch may have ended meanwhile."""
+        """For a model's change, inside the transaction that stores the change, with no await
+        between: a tool in a run's list is no permission, the switch may have ended meanwhile."""
         if not self.autonomy_on(project_id):
             raise denials.autonomy_off(project_id)
 

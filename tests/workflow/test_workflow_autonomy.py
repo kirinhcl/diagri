@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 from access_support import People
+from dispatch_helpers import make_task
 
 from growbridge.archive.db import is_busy
 from growbridge.config import Settings
@@ -11,6 +12,7 @@ from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
 from growbridge.sim.clock import FakeClock
 from growbridge.workflow.autonomy import CLOCK_TOLERANCE_SECONDS, DAY, MAX_DAYS, ProjectAutonomy
+from growbridge.workflow.states import TaskState
 
 
 @pytest.fixture
@@ -21,8 +23,22 @@ def people(world):
 
 
 @pytest.fixture
-def autonomy(world, people):
-    world.svc.autonomy = ProjectAutonomy(world.db, world.clock, people.access)
+def disabled():
+    """The names of the disabled accounts."""
+    return set()
+
+
+@pytest.fixture
+def make(world, people, disabled):
+    """A new service over the same database, as a restart builds it."""
+    return lambda: ProjectAutonomy(
+        world.db, world.clock, people.access, lambda name: name not in disabled
+    )
+
+
+@pytest.fixture
+def autonomy(world, make):
+    world.svc.autonomy = make()
     return world.svc.autonomy
 
 
@@ -130,6 +146,33 @@ def test_a_new_owner_does_not_inherit_the_switch(world, people, switched):
     assert not switched.is_on(world.project_id)  # it does not come back with the first owner
 
 
+def test_a_project_handed_away_and_back_between_two_ticks_stays_off(world, people, switched):
+    world.clock.jump(-CLOCK_TOLERANCE_SECONDS / 2)  # the times alone would not show the order
+    for owner in ("bob", "alice"):
+        args = ("root", "handed over", world.clock.now(), lambda: None)
+        world.svc.store.set_project_owner(world.project_id, owner, *args)
+
+    assert not switched.is_on(world.project_id)
+    switched.record_ends()
+    assert events(world)[-1]["reason"] == "owner_changed"
+
+    switched.switch(world.project_id, people.alice, 1)
+    assert switched.is_on(world.project_id)
+
+
+def test_the_switch_ends_with_the_account_that_switched_it_on(world, switched, disabled):
+    disabled.add("alice")
+
+    assert not switched.is_on(world.project_id)
+    status = switched.status(world.project_id)
+    assert (status.state, status.end_reason, status.ended_by) == ("off", "account_disabled", None)
+
+    switched.record_ends()
+    disabled.clear()
+    assert not switched.is_on(world.project_id)
+    assert events(world)[-1]["reason"] == "account_disabled"
+
+
 # --- time ----------------------------------------------------------------------------------------
 
 
@@ -145,7 +188,7 @@ def test_it_ends_by_itself_at_its_date(world, switched):
     assert (status.state, status.end_reason, status.ended_at) == ("off", "expired", until)
 
 
-def test_the_end_is_recorded_once_and_a_clock_set_back_does_not_undo_it(world, switched):
+def test_the_end_is_recorded_once_and_a_clock_set_back_does_not_undo_it(world, switched, make):
     world.clock.advance(14 * DAY)
     switched.record_ends()
     switched.record_ends()
@@ -157,7 +200,7 @@ def test_the_end_is_recorded_once_and_a_clock_set_back_does_not_undo_it(world, s
     world.clock.jump(-10 * DAY)
 
     assert not switched.is_on(world.project_id)
-    assert not ProjectAutonomy(world.db, world.clock, switched.access).is_on(world.project_id)
+    assert not make().is_on(world.project_id)
 
 
 def test_a_clock_set_back_ends_the_switch_instead_of_making_it_longer(world, people, switched):
@@ -185,10 +228,10 @@ def test_a_person_can_switch_on_right_after_the_clock_was_set_back(world, people
     assert autonomy.is_on(world.project_id)
 
 
-def test_after_a_restart_a_time_before_the_switch_counts_as_a_changed_clock(world, switched):
+def test_after_a_restart_a_time_before_the_switch_counts_as_a_changed_clock(world, switched, make):
     world.clock.jump(-DAY)
 
-    again = ProjectAutonomy(world.db, world.clock, switched.access)
+    again = make()
 
     assert not again.is_on(world.project_id)
     again.record_ends()
@@ -252,6 +295,29 @@ def test_a_stored_time_longer_than_the_limit_means_no(world, switched):
     assert not switched.is_on(world.project_id)
 
 
+def test_an_end_this_version_does_not_know_counts_as_unsure(world, people, switched):
+    switched.switch(world.project_id, people.alice, None)
+    world.db.execute("UPDATE autonomy_switches SET reason = 'from_later' WHERE action = 'end'")
+
+    assert switched.status(world.project_id).state == "unsure"
+    assert not switched.is_on(world.project_id)
+
+
+def test_one_unreadable_row_does_not_keep_the_other_ends_from_being_recorded(
+    world, people, switched
+):
+    broken = world.project_id
+    world.db.execute("UPDATE autonomy_switches SET until = 'soon'")
+    other = world.svc.create_project("another", people.alice)
+    switched.switch(other, people.alice, 1)
+    world.clock.advance(DAY)
+
+    assert switched.status(broken).state == "unsure" and not switched.is_on(broken)
+    switched.record_ends()
+
+    assert (events(world)[-1]["project_id"], events(world)[-1]["action"]) == (other, "end")
+
+
 def test_nothing_is_switched_while_the_database_is_locked(world, people, switched):
     world.db.never_wait()
     held = sqlite3.connect(world.db.path, isolation_level=None)
@@ -301,8 +367,10 @@ async def test_the_runtime_records_an_end_and_waits_for_a_locked_database(tmp_pa
     runtime = runtime_with(tmp_path, clock, multi_user=True, autonomy_enabled=True)
     flow = runtime.workflow
     alice = Actor(kind="operator", id="alice", role="user", reauth_at=clock.now())
+    runtime.operators.add("alice", "correct horse battery staple", "user")  # obviously fake
     project_id = flow.create_project("light series", alice)
     flow.autonomy.switch(project_id, alice, 1)
+    assert flow.autonomy_on(project_id)
     clock.advance(DAY)
     held = sqlite3.connect(flow.db.path, isolation_level=None)
     held.execute("BEGIN IMMEDIATE")
@@ -315,4 +383,22 @@ async def test_the_runtime_records_an_end_and_waits_for_a_locked_database(tmp_pa
         assert flow.db.one(count)["n"] == 2
     finally:
         held.close()
+        await runtime.stop()
+
+
+async def test_an_error_in_the_switch_does_not_hold_up_the_task_deadlines(tmp_path, monkeypatch):
+    clock = FakeClock()
+    runtime = runtime_with(tmp_path, clock, multi_user=True, autonomy_enabled=True)
+
+    def broken():
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(runtime.workflow.autonomy, "record_ends", broken)
+    task = runtime.tasks.create(make_task("auditor", deadline=clock.now() + 60))
+    clock.advance(61)
+    try:
+        with pytest.raises(sqlite3.DatabaseError):  # the tick reports it as a failing step
+            runtime._expire()
+        assert runtime.tasks.get(task.id).state is TaskState.NEEDS_ATTENTION
+    finally:
         await runtime.stop()

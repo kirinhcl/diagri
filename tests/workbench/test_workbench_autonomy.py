@@ -9,7 +9,7 @@ from typing import get_args
 import pytest
 from dispatch_helpers import make_task
 from fastapi.testclient import TestClient
-from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS, Bench
+from workbench_support import LAN_HOST, LAN_PORT, ROLE_TOKENS, SECRET, Bench
 
 from growbridge.agents.tools import ROLE_TOOLS, build_toolset
 from growbridge.api import create_app
@@ -50,7 +50,8 @@ def rebuilt(bench: Bench, autonomy: ProjectAutonomy | None) -> Bench:
 
 def with_autonomy(bench: Bench, notifies: bool = False) -> Bench:
     """The bench as ``autonomy_enabled = true`` builds it."""
-    return rebuilt(bench, ProjectAutonomy(bench.db, bench.clock, bench.access, notifies))
+    args = (bench.db, bench.clock, bench.access, bench.operators.active)
+    return rebuilt(bench, ProjectAutonomy(*args, notifies=notifies))
 
 
 @pytest.fixture
@@ -156,6 +157,28 @@ def test_the_page_shows_an_end_that_came_by_itself(site):
     assert (seen["switched_by"], seen["ended_by"]) == ("alice", None)
 
 
+def test_disabling_the_owners_account_ends_the_switch(site):
+    assert switch(site, site.user("alice"), {"on": True, "days": 14}).status_code == 200
+    root = site.user("root")
+
+    assert site.post(root, "/wb/admin/operators/disable", {"name": "alice"}).status_code == 200
+
+    assert not site.workflow.autonomy_on(site.project_id)
+    seen = shown(site, root)
+    assert (seen["state"], seen["end_reason"]) == ("off", "account_disabled")
+    refused = switch(site, root, {"on": True, "days": 1})  # no new power for administrators
+    assert (refused.status_code, refused.json()["detail"]["reason"]) == (403, "not_owner")
+
+
+def test_the_page_still_opens_with_a_record_this_version_cannot_read(site):
+    alice = site.user("alice")
+    switch(site, alice, {"on": True, "days": 14})
+    switch(site, alice, {"on": False})
+    site.db.execute("UPDATE autonomy_switches SET reason = 'from_later' WHERE action = 'end'")
+
+    assert shown(site, alice)["state"] == "unsure"
+
+
 def test_the_page_knows_whether_a_channel_is_set_up(tmp_path):
     bench = with_autonomy(Bench(tmp_path, multi_user=True), notifies=True)
     try:
@@ -248,6 +271,7 @@ async def what_a_model_gets(runtime, work_root, project_id: str, round_id: str) 
 async def test_a_models_tools_prompts_and_the_sheet_check_do_not_depend_on_the_switch(tmp_path):
     base = runtime_on(tmp_path / "base")
     alice = Actor(kind="operator", id="alice", role="user", reauth_at=base.clock.now())
+    base.operators.add("alice", SECRET, "user")
     project_id = base.workflow.create_project("light series", alice)
     base.workflow.save_protocol(make_protocol(project_id=project_id), alice)
     round_id = base.workflow.create_round(project_id, "protocol-1", alice)

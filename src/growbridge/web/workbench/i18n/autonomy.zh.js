@@ -17,6 +17,7 @@ export default {
   "project.autonomy.ended.switched_off": "有人把它关掉了",
   "project.autonomy.ended.expired": "到了截止时间",
   "project.autonomy.ended.owner_changed": "项目换了所有者",
+  "project.autonomy.ended.account_disabled": "打开它的账号被停用了",
   "project.autonomy.ended.clock_changed": "服务器的时钟被往回调过，截止时间不再可信",
   "project.autonomy.endedBy": "关掉的人",
   "project.autonomy.length": "打开多久",
@@ -28,5 +29,6 @@ export default {
   "project.autonomy.offTitle": "现在关掉吗？",
   "project.autonomy.offLine": "关掉后，模型不能再做这类改动。已经做过的改动保留。",
   "project.autonomy.savedOn": "已打开，到上面显示的时间会自己关上。",
+  "project.autonomy.savedUnsure": "已保存，但目前按关闭处理：原因见下面的状态。",
   "project.autonomy.savedOff": "已关掉。",
 };

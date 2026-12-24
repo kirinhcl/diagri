@@ -524,10 +524,12 @@ class Runtime:
         await self.outbox.deliver(self.channels)
 
     def _expire(self) -> None:
-        autonomy = self.workflow.autonomy
-        if autonomy is not None and is_free(self.workflow.db):
-            autonomy.record_ends()
-        expire_tasks(self)
+        try:
+            expire_tasks(self)
+        finally:  # neither may hold up the other
+            autonomy = self.workflow.autonomy
+            if autonomy is not None and is_free(self.workflow.db):
+                autonomy.record_ends()
 
     async def _recover_compute(self) -> None:
         if self.compute is not None:  # rate-limited inside: reconciles what nobody answered
@@ -646,8 +648,8 @@ def build_runtime(
     selected = default_channels() if channels is None else dict(channels)
     # only channels that have a sender: a notification queued for any other name is never sent
     notify = tuple(selected)
-    access = None if parts is None else parts.access
-    flow.autonomy = build_autonomy(settings, dbs["workflow"], clock, access, bool(notify))
+    operators = Operators(dbs["workflow"], clock)
+    flow.autonomy = build_autonomy(settings, flow, operators.active, bool(notify))
     notices = LateNotices(outbox)  # alerts are queued through it: a locked outbox loses none
     observer = build_observer(flow, control, archive, book, notices, clock, notify)
     locked_alerts = LockedAlerts(book, notices, clock)
@@ -689,7 +691,7 @@ def build_runtime(
         runner=ConfirmatoryRunner(dbs["agents"], clock, sandbox, data_dir / "analysis"),
         holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
         sandbox=sandbox,
-        operators=Operators(dbs["workflow"], clock),
+        operators=operators,
         compute=build_compute(
             compute_backend,
             dbs["compute"],

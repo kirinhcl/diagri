@@ -50,8 +50,8 @@ function controls(ctx, project, view) {
     parse: (text) => ({ value: Number(text) }),
   };
   const onSubmit = async ({ days }) => {
-    await ctx.api.post(path, { on: true, days }, { action: submitLabel });
-    afterWrite(ctx, ctx.t("project.autonomy.savedOn"));
+    const saved = await ctx.api.post(path, { on: true, days }, { action: submitLabel });
+    afterWrite(ctx, ctx.t(saved?.state === "on" ? "project.autonomy.savedOn" : "project.autonomy.savedUnsure"));
   };
   const form = simpleForm({ fields: [field], submitLabel, onSubmit, ctx });
   if (!open) return [form];

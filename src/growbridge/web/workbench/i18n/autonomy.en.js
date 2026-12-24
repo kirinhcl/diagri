@@ -17,6 +17,7 @@ export default {
   "project.autonomy.ended.switched_off": "It was switched off",
   "project.autonomy.ended.expired": "Its date was reached",
   "project.autonomy.ended.owner_changed": "The project has another owner",
+  "project.autonomy.ended.account_disabled": "The account that switched it on was disabled",
   "project.autonomy.ended.clock_changed": "The server's clock was set back, so its date could not be trusted",
   "project.autonomy.endedBy": "Switched off by",
   "project.autonomy.length": "For how long",
@@ -28,5 +29,6 @@ export default {
   "project.autonomy.offTitle": "Switch this off now?",
   "project.autonomy.offLine": "Models may then make no further changes of this kind. What was already changed stays.",
   "project.autonomy.savedOn": "Switched on; it ends by itself on the date shown.",
+  "project.autonomy.savedUnsure": "Saved, but it counts as off for now: see its state below.",
   "project.autonomy.savedOff": "Switched off.",
 };

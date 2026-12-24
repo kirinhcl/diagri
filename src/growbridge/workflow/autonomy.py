@@ -2,23 +2,27 @@
 
 A project's owner allows the model roles, for some days, to fill gaps in the research design
 themselves. Nothing in this module changes a protocol, a stage or a device, and no model tool uses
-the switch yet. Whatever does later asks ``WorkflowService.autonomy_on``, and asks again right
-before it writes (``require_autonomy``): a model run keeps the tool list it started with, and the
-switch may end while it runs.
+the switch yet. A model run keeps the tool list it started with, and the switch may end while it
+runs, so a tool in the list is no permission: each change calls
+``WorkflowService.require_autonomy`` inside the transaction that stores it, with no await between.
 
 The table is only ever appended to: a row for each switching on (who, when, until when) and one
 for its end (when, by whom or why). The state is the last row's.
 
-The answer is no when in doubt: the clock is not synchronised, the record cannot be read, or the
-project has another owner than the one who switched it on. The times are the server's. A clock set
-back must neither lengthen the switch nor bring an ended one back, so the runtime's tick records
-each end (``record_ends``), and a clock that goes back by more than ``CLOCK_TOLERANCE_SECONDS``
-ends every switch. Only a change made while the server is stopped can pass unseen, as long as the
-clock does not go back to before the switching on.
+The answer is no when in doubt: the record cannot be read, the project has changed hands since the
+switching on, or the account that switched it on is disabled (it could no longer switch it off,
+and nobody else may). The times are the server's. A clock set back must neither lengthen the
+switch nor bring an ended one back, so the runtime's tick records each end (``record_ends``), and
+a clock that goes back by more than ``CLOCK_TOLERANCE_SECONDS`` ends every switch. Only a change
+made while the server is stopped can pass unseen, as long as the clock does not go back to before
+the switching on. An unsynchronised clock (``Clock.synced`` false) also means no, but nothing sets
+that in a deployment yet: DiAGRI does not check the host's synchronisation, so today only a clock
+set back is noticed.
 """
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from typing import Any, Literal
 
 from growbridge.archive.clock import Clock
@@ -29,12 +33,15 @@ from growbridge.ports import Actor
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.permissions import require_operator
+from growbridge.workflow.service import WorkflowService
 
 NAMESPACE = "autonomy_switches"
 STEPS = (
     "CREATE TABLE autonomy_switches(id INTEGER PRIMARY KEY AUTOINCREMENT,"
     " project_id TEXT NOT NULL, action TEXT NOT NULL CHECK (action IN ('on', 'end')),"
     " actor TEXT NOT NULL, at REAL NOT NULL, until REAL, reason TEXT NOT NULL DEFAULT '',"
+    # the project's last change of owner then (wf_project_owner_events.id, 0 for none)
+    " owner_event INTEGER NOT NULL DEFAULT 0,"
     " CHECK (action = 'end' OR until IS NOT NULL))",
     "CREATE INDEX autonomy_switches_project ON autonomy_switches(project_id, id)",
 )
@@ -44,13 +51,14 @@ MAX_DAYS = 30
 CLOCK_TOLERANCE_SECONDS = 300  # a smaller step back is an ordinary correction
 SYSTEM = "system"  # the actor of an end nobody pressed
 
-EndReason = Literal["switched_off", "expired", "owner_changed", "clock_changed"]
+EndReason = Literal["switched_off", "expired", "owner_changed", "account_disabled", "clock_changed"]
+UNREADABLE = (ValueError, TypeError, LookupError)  # what a row of another version raises here
 
 log = logging.getLogger(__name__)
 
 
 class AutonomyStatus(Model):
-    """``unsure`` counts as off: the server cannot tell now whether the date has passed. The
+    """``unsure`` counts as off: the server cannot trust its clock or read the record now. The
     ``switched_*`` fields and ``until`` are the last switching on's, also after its end."""
 
     state: Literal["off", "on", "unsure"]
@@ -63,8 +71,16 @@ class AutonomyStatus(Model):
 
 
 class ProjectAutonomy:
-    def __init__(self, db: Database, clock: Clock, access: Access, notifies: bool = False):
+    def __init__(
+        self,
+        db: Database,
+        clock: Clock,
+        access: Access,
+        active: Callable[[str], bool],
+        notifies: bool = False,
+    ):
         self.db, self.clock, self.access = db, clock, access
+        self.active = active  # whether an operator's account is active (``Operators.active``)
         self.notifies = notifies  # whether any notification channel is set up, for the page
         self._latest = 0.0  # the latest synchronised time ``record_ends`` saw
         db.migrate(NAMESPACE, STEPS)
@@ -80,6 +96,13 @@ class ProjectAutonomy:
             return False
 
     def status(self, project_id: str) -> AutonomyStatus:
+        try:
+            return self._status(project_id)
+        except UNREADABLE:
+            log.warning("a record of the autonomy switch cannot be read: it counts as off")
+            return AutonomyStatus(state="unsure")
+
+    def _status(self, project_id: str) -> AutonomyStatus:
         last = self._last(project_id)
         if last is None:
             return AutonomyStatus(state="off")
@@ -111,13 +134,21 @@ class ProjectAutonomy:
 
     def _over(self, row: Any, now: float) -> EndReason | None:
         """Why the switching on in ``row`` no longer holds, if it does not."""
-        if self.access.store.project_owner(row["project_id"]) != row["actor"]:
+        project_id = row["project_id"]
+        changed = self._owner_event(project_id) != row["owner_event"]  # also there and back
+        if changed or self.access.store.project_owner(project_id) != row["actor"]:
             return "owner_changed"
+        if not self.active(row["actor"]):
+            return "account_disabled"
         if not self.clock.synced:
             return None  # nothing can be said about the time
         if now < max(row["at"], self._latest) - CLOCK_TOLERANCE_SECONDS:
             return "clock_changed"
         return "expired" if now >= row["until"] else None
+
+    def _owner_event(self, project_id: str) -> int:
+        events = self.access.store.owner_events(project_id)  # newest first
+        return events[0]["id"] if events else 0
 
     # --- writing -------------------------------------------------------------------------------
 
@@ -146,7 +177,14 @@ class ProjectAutonomy:
             "SELECT * FROM autonomy_switches WHERE action = 'on' AND id IN"
             " (SELECT MAX(id) FROM autonomy_switches GROUP BY project_id)"
         )
-        over = [(row["project_id"], reason) for row in rows if (reason := self._over(row, now))]
+        over = []
+        for row in rows:
+            try:
+                reason = self._over(row, now)
+            except UNREADABLE:
+                continue  # counts as off already, and must not hold up the others
+            if reason is not None:
+                over.append((row["project_id"], reason))
         if over:
             with self.db.transaction():
                 for project_id, reason in over:
@@ -165,9 +203,9 @@ class ProjectAutonomy:
         reason: str = "",
     ) -> None:
         self.db.execute(
-            "INSERT INTO autonomy_switches(project_id, action, actor, at, until, reason)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
-            (project_id, action, actor, at, until, reason),
+            "INSERT INTO autonomy_switches(project_id, action, actor, at, until, reason,"
+            " owner_event) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (project_id, action, actor, at, until, reason, self._owner_event(project_id)),
         )
 
 
@@ -184,9 +222,9 @@ def _ended(begun: Any, reason: EndReason, at: float, by: str | None) -> Autonomy
 
 
 def build_autonomy(
-    settings: Settings, db: Database, clock: Clock, access: Access | None, notifies: bool
+    settings: Settings, flow: WorkflowService, active: Callable[[str], bool], notifies: bool
 ) -> ProjectAutonomy | None:
     """The switch, or None (and no table) where the deployment or the multi-user rules are off."""
-    if access is None or not settings.autonomy_enabled:
+    if flow.access is None or not settings.autonomy_enabled:
         return None
-    return ProjectAutonomy(db, clock, access, notifies)
+    return ProjectAutonomy(flow.db, flow.clock, flow.access, active, notifies)
