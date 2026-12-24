@@ -49,7 +49,7 @@ export default {
   "devices.pump.result.unconfirmed": "The pump-off was not confirmed, so the pump may still be on. While the connection works, the system keeps repeating the pump-off. Check the pump on site.",
   "devices.pump.result.refused": "No pump-off was sent.",
   "devices.pump.result.lost": "No result came back, so whether the pump is off is not known. You can press again; check the pump on site.",
-  // The same pump-off on the stage page and in the task list; kept here because en.js is full.
+  // The same pump-off on the stage page and in the task list. New texts of the stage page go in stages.en.js.
   "stage.pumpOff.note": "Works in every state of the stage and needs no takeover. It does not change the stage: later scheduled watering still runs. To prevent that, pause the stage.",
   "tasks.notRun.pump_off_command": "The pump was switched off before this watering started, so the system does not start it again.",
   "tasks.notRun.window_passed": "The two hours ended before the check of the device was finished.",

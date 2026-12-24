@@ -49,7 +49,7 @@ export default {
   "devices.pump.result.unconfirmed": "没有确认水泵已关，水泵可能还开着。连接正常时系统会自动重复关泵。请到现场查看水泵。",
   "devices.pump.result.refused": "没有发出关泵。",
   "devices.pump.result.lost": "没有收到结果，不知道水泵是否已关。可以再按一次；请到现场查看水泵。",
-  // The same pump-off on the stage page and in the task list; kept here because zh.js is full.
+  // The same pump-off on the stage page and in the task list. New texts of the stage page go in stages.zh.js.
   "stage.pumpOff.note": "阶段处于任何状态都可以用，不需要接管，也不改变阶段的状态：之后安排的浇水照常进行。要阻止它们，请暂停阶段。",
   "tasks.notRun.pump_off_command": "这次浇水开始之前水泵被关掉了，所以系统不会再启动它。",
   "tasks.notRun.window_passed": "设备还没有检查完，两小时就过了。",
