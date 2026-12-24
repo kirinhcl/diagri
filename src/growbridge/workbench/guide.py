@@ -31,6 +31,7 @@ from growbridge.guide.draft import (
     lookup_hits,
     step_states,
 )
+from growbridge.guide.draft_tool import scale_estimate
 from growbridge.guide.options import (
     StepOptions,
     crop_label,
@@ -42,13 +43,11 @@ from growbridge.guide.services import GuideServices
 from growbridge.guide.sheet import latest_draft, shown_answers, shown_blocks
 from growbridge.guide.steps import (
     ANSWERED,
-    MAX_BLOCKS,
     StepId,
     answer_problems,
     parse_answer,
 )
 from growbridge.guide.store import EventKind, GuideEvent, GuideSession
-from growbridge.planning.design import estimate_sample_size
 from growbridge.ports import Actor, Denied
 from growbridge.workbench.catalog import proposal_view
 from growbridge.workbench.common import Body, rejected
@@ -446,12 +445,13 @@ def add_guide_routes(
         effect: Annotated[float, Query(gt=0, allow_inf_nan=False)],
         sd: Annotated[float, Query(gt=0, allow_inf_nan=False)],
         design: Literal["paired_block", "two_group"],
+        layout: Literal["series", "tents"] = "series",
     ):
         try:
-            n = estimate_sample_size(effect, sd, design=design)
+            n, limit = scale_estimate(layout, effect, sd, design)
         except (OverflowError, ValueError) as exc:
             raise _invalid("scale", f"no sample size for these numbers: {exc}") from None
-        return {"n": n, "design": design, "over_limit": n > MAX_BLOCKS}
+        return {"n": n, "design": design, "over_limit": n > limit, "limit": limit}
 
     @router.post("/guide/sessions/{session_id}/saved")
     async def record_saved(session_id: PathId, body: SavedIn, actor: Operator):
