@@ -53,9 +53,10 @@ async def _post(client: httpx.AsyncClient, url: str, payload: dict) -> Outcome:
 
 
 def _combine(outcomes: Sequence[Outcome]) -> Outcome:
+    """``failed`` only when no recipient can have it: a failed message is sent again soonest."""
     if all(o == "accepted" for o in outcomes):
         return "accepted"
-    return "unknown" if "unknown" in outcomes else "failed"
+    return "failed" if all(o == "failed" for o in outcomes) else "unknown"
 
 
 class TelegramChannel:

@@ -1,5 +1,6 @@
 """A channel that is down for long: the outbox keeps trying for seven days, then gives up aloud."""
 
+import asyncio
 import logging
 import sqlite3
 from contextlib import contextmanager
@@ -269,6 +270,122 @@ def test_a_worse_message_keeps_the_age_of_one_waiting_up_to_a_day(outbox, clock,
     outbox.queue_alert("e1", "telegram", "critical", "hot")
 
     assert outbox.oldest_undelivered() == (first if keeps_age else clock.now())
+
+
+class SlowWorld:
+    """Channels whose sends take time, alerts that arrive meanwhile, and a job that is cut off."""
+
+    def __init__(self, outbox, clock, seconds, arrive_every, job_limit=300.0):
+        self.job_limit = job_limit
+        self.outbox = outbox
+        self.clock = clock
+        self.seconds = seconds  # channel name -> how long a send takes; 0 is a working one
+        self.arrive_every = arrive_every
+        self.next_arrival = clock.now()
+        self.queued: dict[str, float] = {}
+        self.sent: dict[str, list[tuple[float, str]]] = {name: [] for name in seconds}
+        self.cuts = 0
+        self.job_ends = 0.0
+
+    def pass_time(self, seconds):
+        end = self.clock.now() + seconds
+        while self.next_arrival <= end:
+            self.clock.advance(self.next_arrival - self.clock.now())
+            event_id = f"new{len(self.queued)}"
+            self.queued[event_id] = self.clock.now()
+            for name in self.seconds:
+                self.outbox.queue_alert(event_id, name, "critical", event_id)
+            self.next_arrival += self.arrive_every
+        self.clock.advance(end - self.clock.now())
+
+    def channel(self, name):
+        world = self
+
+        class Channel:
+            async def send(self, text):
+                left = world.job_ends - world.clock.now()
+                if world.seconds[name] > left:
+                    world.pass_time(left)
+                    raise asyncio.CancelledError
+                world.pass_time(world.seconds[name])
+                world.sent[name].append((world.clock.now(), text.removeprefix("[critical] ")))
+                return "failed" if world.seconds[name] else "accepted"
+
+        return Channel()
+
+    async def run(self, seconds):
+        channels = {name: self.channel(name) for name in self.seconds}
+        end = self.clock.now() + seconds
+        while self.clock.now() < end:
+            self.job_ends = self.clock.now() + self.job_limit
+            try:
+                await self.outbox.deliver(channels)
+            except asyncio.CancelledError:
+                self.cuts += 1
+            self.pass_time(1)
+
+
+@pytest.mark.parametrize("seconds", [10.0, 25.0])
+@pytest.mark.parametrize("sends_before_the_cut", [2.5, 100])
+async def test_a_dead_channel_costs_a_working_one_at_most_one_send(
+    db, outbox, clock, seconds, sends_before_the_cut
+):
+    for number in range(200):
+        outbox.queue_alert(f"old{number}", "email", "critical", f"old{number}")
+    speed = {"email": seconds, "telegram": 0.0}
+    limit = min(300.0, sends_before_the_cut * seconds)
+    world = SlowWorld(outbox, clock, speed, arrive_every=170, job_limit=limit)
+
+    await world.run(6 * HOUR)
+
+    delays = [at - world.queued[event_id] for at, event_id in world.sent["telegram"]]
+    assert len(delays) > 120
+    assert max(delays) <= seconds + 2  # the send under way, and the next tick
+    assert sends_before_the_cut > 3 or world.cuts > 100
+    recorded = db.one("SELECT COUNT(*) AS n FROM observer_deliveries WHERE channel = 'email'")
+    assert recorded["n"] == len(world.sent["email"])  # a cut loses no outcome
+
+
+async def test_the_first_try_of_a_new_alert_does_not_wait_for_a_backlog(outbox, clock):
+    for number in range(200):
+        outbox.queue_alert(f"old{number}", "email", "critical", f"old{number}")
+    await outbox.deliver({"email": FakeChannel(clock, "failed")})  # each was tried once
+    clock.advance(HOUR)
+    world = SlowWorld(outbox, clock, {"email": 10.0}, arrive_every=10 * MINUTE)
+    await world.run(6 * HOUR)
+
+    first_try: dict[str, float] = {}
+    for at, event_id in world.sent["email"]:
+        first_try.setdefault(event_id, at)
+    waits = [
+        first_try[event_id] - at for event_id, at in world.queued.items() if clock.now() - at > 60
+    ]
+    # the send under way, at most one overdue retry, its own send, and the next tick
+    assert waits and max(waits) <= 32
+
+
+async def test_a_waiting_alert_is_not_starved_by_new_ones(outbox, clock):
+    outbox.queue_alert("old", "email", "critical", "old")
+    world = SlowWorld(outbox, clock, {"email": 29.0}, arrive_every=29)  # all that can be sent
+
+    await world.run(8 * HOUR)
+
+    assert [event_id for _, event_id in world.sent["email"]].count("old") >= 3
+
+
+async def test_the_order_is_never_tried_then_fewest_attempts_then_age(db, outbox, clock):
+    for event_id, attempts in (("a", 3), ("b", 1), ("c", 0), ("d", 1), ("e", 0)):
+        clock.advance(1)
+        outbox.queue_alert(event_id, "telegram", "critical", event_id)
+        db.execute(
+            "UPDATE observer_outbox SET attempts = ?, status = ? WHERE event_id = ?",
+            (attempts, "failed" if attempts else "pending", event_id),
+        )
+    channel = FakeChannel(clock, "accepted")
+
+    await outbox.deliver({"telegram": channel})
+
+    assert channel.texts == [f"[critical] {event_id}" for event_id in "cebda"]
 
 
 async def test_outcomes_kept_in_memory_stay_bounded(db, outbox, clock, caplog):

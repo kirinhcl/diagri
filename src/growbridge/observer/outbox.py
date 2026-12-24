@@ -8,6 +8,11 @@ losing an alert. After many attempts an ``unknown`` one is repeated only every
 ``UNKNOWN_REPEAT_SECONDS``. A send that does not answer within ``SEND_LIMIT_SECONDS`` is
 ``unknown`` too, so one silent channel cannot hold up the notifications queued behind it.
 
+The channels take turns, so the backlog of one that is down costs another at most the send under
+way. Within a channel what was never tried goes first, then the fewest attempts, then the oldest;
+every ``OVERDUE_TURN``-th send goes to one that has been kept waiting, so new notifications cannot
+hold back a retry for ever.
+
 ``GIVE_UP_SECONDS`` after it was queued a notification is given up: logged once, not sent any more
 and no longer undelivered. That is stored as the status ``given_up``, so a clock that is set back
 does not revive it. Only a worse message for the same alert is sent again, as a new one.
@@ -42,6 +47,7 @@ KEEP_AGE_SECONDS = 86400.0
 # is not accepted and is due, so after a rollback this keeps them from sending it.
 NEVER = 1e12
 CLOCK_STEP_SECONDS = 60.0  # a clock set back by more than this does not hold up a retry
+OVERDUE_TURN = 4  # of a channel's sends, one in this many goes to a retry overdue by the cap
 KEPT_SENDS = 20  # of one notification, while they cannot be recorded
 MAX_BACKOFF_EXPONENT = 30
 SEND_LIMIT_SECONDS = 30.0  # the longest one send may take before its outcome counts as unknown
@@ -73,6 +79,17 @@ class _Sent:
     outcome: str
     attempts: int  # of this text, this one included
     at: float
+    next_at: float
+
+
+@dataclass(frozen=True)
+class _Due:
+    """A notification that may be sent now."""
+
+    event_id: str
+    channel: str
+    text: str
+    attempts: int  # of this text so far
     next_at: float
 
 
@@ -118,6 +135,10 @@ class Outbox:
         # when this process queued what is still undelivered, on the monotonic clock: a wall
         # clock that is put right must not make a fresh notification look days old
         self._queued: dict[tuple[str, str], float] = {}
+        # kept from one delivery to the next, since a delivery may be cut off after any send
+        self._turns = 0
+        self._last_turn: dict[str, int] = {}  # by channel: the turn it last had
+        self._sends: dict[str, int] = {}  # by channel: sends that ended
         db.migrate(NAMESPACE, STEPS)
 
     def queue_notification(self, event_id: str, channel: str, text: str) -> bool:
@@ -251,7 +272,25 @@ class Outbox:
         exponent = min(max(attempts - 1, 0), MAX_BACKOFF_EXPONENT)
         return min(self.cap_seconds, self.base_seconds * 2**exponent)
 
-    def _due(self, channels: Mapping[str, NotifyChannel]) -> list[tuple[str, str, str, int]]:
+    def _next(
+        self, channels: Mapping[str, NotifyChannel], tried: Collection[tuple[str, str]]
+    ) -> _Due | None:
+        """What to send next. ``None`` ends the delivery: nothing is due, or one it has ``tried``
+        is due again (a retry, or a worse message). The next delivery then goes on by the same
+        rules, so each delivery tries a notification once at most."""
+        due = self._due(channels)
+        if not due or any((item.event_id, item.channel) in tried for item in due):
+            return None
+        channel = min((item.channel for item in due), key=lambda name: self._last_turn.get(name, 0))
+        waiting = [item for item in due if item.channel == channel]  # oldest first
+        if self._sends.get(channel, 0) % OVERDUE_TURN == OVERDUE_TURN - 1:
+            longest = min(waiting, key=lambda item: item.next_at)
+            if self.clock.now() - longest.next_at > self.cap_seconds:
+                return longest
+        return min(waiting, key=lambda item: item.attempts)
+
+    def _due(self, channels: Mapping[str, NotifyChannel]) -> list[_Due]:
+        """Every notification that may be sent now, oldest first."""
         now = self.clock.now()
         due = []
         for row in self._open_rows():
@@ -265,7 +304,7 @@ class Outbox:
             # further ahead than any delay: the clock was set back since
             latest = now + self._delay(attempts, outcome) + CLOCK_STEP_SECONDS
             if next_at <= now or next_at > latest:
-                due.append((event_id, channel, text, attempts))
+                due.append(_Due(event_id, channel, text, attempts, next_at))
         return due
 
     def _last_unrecorded(self, event_id: str, channel: str, text: str) -> _Sent | None:
@@ -319,9 +358,9 @@ class Outbox:
         return None
 
     async def deliver(self, channels: Mapping[str, NotifyChannel]) -> int:
-        """Try every due notification once; returns how many were accepted. An outcome that cannot
-        be recorded does not keep the others waiting: the first such error is raised at the end.
-        """
+        """Try the due notifications, each once at most, until ``_next`` ends it; returns how many
+        were accepted. An outcome that cannot be recorded does not keep the others waiting: the
+        first such error is raised at the end."""
         accepted = 0
         failure: sqlite3.Error | None = None
         # The event loop waits with a write for another connection's lock: no write of an outcome
@@ -333,10 +372,13 @@ class Outbox:
         # notifications from being given up
         error = self._give_up()
         failure = failure or error
-        for event_id, name, text, attempts in self._due(channels):
-            row = self._row(event_id, name)
-            if row is None or row["text"] != text:
-                continue  # replaced by a worse message during an earlier send: next time
+        tried: set[tuple[str, str]] = set()
+        # chosen anew after every send: what was queued meanwhile does not wait for the rest
+        while (item := self._next(channels, tried)) is not None:
+            event_id, name, text = item.event_id, item.channel, item.text
+            tried.add((event_id, name))
+            self._turns += 1
+            self._last_turn[name] = self._turns  # before the send, which may be cut off
             try:
                 # not wait_for: on 3.11 it drops a cancel of the job that meets a finished send
                 async with asyncio.timeout(SEND_LIMIT_SECONDS):
@@ -345,7 +387,8 @@ class Outbox:
                 # it may have been sent before the error; log the type only, never the text
                 log.warning("channel %s raised %s; outcome unknown", name, type(error).__name__)
                 outcome = "unknown"
-            self._keep(event_id, name, text, attempts, outcome)
+            self._keep(event_id, name, text, item.attempts, outcome)
+            self._sends[name] = self._sends.get(name, 0) + 1
             accepted += outcome == "accepted"
             error = self._record(event_id, name, wait=failure is None)
             failure = _first_failure(failure, error, event_id, name)

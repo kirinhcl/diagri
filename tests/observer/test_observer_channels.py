@@ -93,6 +93,22 @@ async def test_telegram_partial_delivery_is_not_reported_as_accepted(telegram_en
     assert await channel.send("x") == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [(200, 403, "unknown"), (403, 200, "unknown"), (403, 500, "unknown"), (403, 403, "failed")],
+)
+async def test_telegram_is_failed_only_when_every_chat_certainly_failed(
+    telegram_env, first, second, expected
+):
+    def handler(request):
+        status = first if b'"111"' in request.content else second
+        return httpx.Response(status, json={"ok": status == 200})
+
+    channel = TelegramChannel(["111", "222"], client=client_for(handler))
+
+    assert await channel.send("x") == expected
+
+
 async def test_email_channel_builds_a_message_for_the_recipients():
     sent = []
     channel = EmailChannel(["ops@example.invalid"], sender=sent.append, subject="GrowBridge")
