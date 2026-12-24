@@ -172,7 +172,7 @@ There is no restore command. The steps below are not covered by a test, apart fr
 
 In every other case:
 
-1. Stop the daemon. For a new machine, first do step 1 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
+1. Stop the daemon. If it still runs with the alert `ledger_unwritable` open, first follow the order in that row of the [Troubleshooting runbook](Troubleshooting-Runbook.md#other-alerts): a usable backup ready, the pump checked at the tent, and only then the stop. For a new machine, first do step 1 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
 2. Check each backup file against its manifest. You do not need the backup when you move to a new machine and all six databases of the old one are sound (step 3).
 3. Move the old `*.sqlite3` files of the six databases, and the `-wal` and `-shm` files next to them, out of the data directory. Copy the six backup files in, or on a new machine the old machine's own six databases if they are sound.
 
