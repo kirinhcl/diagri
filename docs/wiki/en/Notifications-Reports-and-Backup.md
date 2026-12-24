@@ -93,6 +93,15 @@ There is no command that clears the queue. A notification that was not accepted 
 
 The 7 days follow the host's clock. If that clock is moved ahead by 7 days or more and DiAGRI restarts, notifications queued before the restart and not delivered yet are given up, with the same log line.
 
+### When the service cannot start
+
+A service that cannot start because of its databases or their disk raises no alert and queues nothing. In DiAGRI mode (`auto_research` on) it sends one critical message itself on every configured channel ([`start_notice.py`](../../../src/growbridge/start_notice.py)): "DiAGRI cannot start (disk full). Protection, watering and the workbench are not running. ..."
+
+- **When.** Once the starts have failed for 60 seconds, not at every restart. A good start ends the fault, and so do 10 minutes without a failed start: the next failure counts as a new fault, with 60 seconds and a message of its own. No message says that the fault is over.
+- **Tried again.** A channel that does not accept the message is tried again by later failed starts, at the same intervals as other notifications, for up to 7 days. Chats that accepted it are left out.
+- **What is noted.** A small file in `$XDG_RUNTIME_DIR`, `/dev/shm` or the temporary directory holds what was sent, without chat ids, addresses or text. Where it cannot be written, as on a Mac with a full disk, no message is sent and the log says so.
+- **No message** is sent for a wrong configuration or a mistake in the program, or while another service holds `daemon.lock`.
+
 ## The heartbeat to an outside monitor
 
 What is implemented, in [`observer/health.py`](../../../src/growbridge/observer/health.py) and [`observer/channels.py`](../../../src/growbridge/observer/channels.py):
@@ -163,14 +172,19 @@ There is no restore command. The steps below are not covered by a test, apart fr
 
 In every other case:
 
-1. Stop the daemon. For a new machine, first do step 1 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
-2. Check each backup file against its manifest.
-3. Move the old `*.sqlite3` files of the six databases, and the `-wal` and `-shm` files next to them, out of the data directory. Copy the six backup files in.
+1. Stop the daemon. If it still runs with the alert `ledger_unwritable` open, first follow the order in that row of the [Troubleshooting runbook](Troubleshooting-Runbook.md#other-alerts): a usable backup ready, the pump checked at the tent, and only then the stop. For a new machine, first do step 1 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md).
+2. Check each backup file against its manifest. You do not need the backup when you move to a new machine and all six databases of the old one are sound (step 3).
+3. Move the old `*.sqlite3` files of the six databases, and the `-wal` and `-shm` files next to them, out of the data directory. Copy the six backup files in, or on a new machine the old machine's own six databases if they are sound.
 
-   Two more files are in no backup. `growbridge.sqlite3` holds the readings received since the backup, which are added to the archive after the start. `control_late.sqlite3` may hold the only record of a pump-off, of an unknown result or of the pump interlock. Each belongs together with the `-wal` and `-shm` files next to it.
+   Two more files are in no backup. `growbridge.sqlite3` holds the readings received since the backup, which are added to the archive after the start. `control_late.sqlite3` may hold the only record of a pump-off, of an unknown result or of the pump interlock. Each belongs together with the `-wal` and `-shm` files next to it, if they are there: a proper stop leaves none, a crash does.
 
    - **On the same machine**, move away only the files of the six databases and leave these two where they are. If `growbridge.sqlite3` is lost or damaged as well, move away together what is left of its three files. The readings from between the backup and the loss cannot be recovered then, unless you find the original file later (see above).
-   - **On a new machine**, copy both from the old machine's data directory, each together with its `-wal` and `-shm` files, once the old service is stopped and can no longer write. Do it before step 4: that command is the first to open the control records, and it takes over what `control_late.sqlite3` holds. If the old machine cannot be read, go to the pump and check that it is off.
+   - **On a new machine**, in every case first check at the tent that the pump is off. Then copy from the old machine's data directory once the old service is stopped and can no longer write, and before step 4: that command is the first to open the control records, and it takes over what `control_late.sqlite3` holds. Copy every file together with its `-wal` and `-shm` files, if they are there.
+     - **The six databases:** if all six are sound, copy them instead of the backup files. They hold everything up to the stop, the backup only what there was when it was made. To find out, copy them to an empty folder and run `sqlite3 <file> "PRAGMA integrity_check"` on each copy (a tool outside the product); it must answer `ok`. If one is not sound, use the six backup files: never mix the two, since their records refer to each other.
+     - **`control_late.sqlite3`:** copy it in either case.
+     - **`growbridge.sqlite3`:** copy it only if it is sound. Leave a damaged one out, since it can keep the service from starting; a new file is made, and only the readings that were not archived yet are lost.
+
+     Step 4 is needed with the old machine's own databases too.
 4. Raise the recovery number:
 
    ```sh
@@ -179,7 +193,7 @@ In every other case:
 
 5. Continue at step 4 of "Restore from backup or a new write host" in the [Troubleshooting runbook](Troubleshooting-Runbook.md): register a new machine, start `serve`, approve the safety configuration again and look at each stage.
 
-**What a restore does to the recovery number.** Copying files back changes nothing: the restored control database carries the recovery number it had when the backup was made, and nothing detects that a restore happened. Step 4 is what makes the restore safe. The bump raises the number by one, revokes every write right, voids queued writes and every approval, moves each unfinished stage to `recovery_check`, and makes every earlier session and the earlier safety approval invalid. Why this is required is on [Control and safety model](Control-and-Safety-Model.md).
+**What a restore does to the recovery number.** Copying files back changes nothing: the restored control database carries the recovery number it had when the backup or the copy was made, and nothing detects that a restore happened. Step 4 is what makes the restore safe. The bump raises the number by one, revokes every write right, voids queued writes and every approval, moves each unfinished stage to `recovery_check`, and makes every earlier session and the earlier safety approval invalid. Why this is required is on [Control and safety model](Control-and-Safety-Model.md).
 
 ## See also
 

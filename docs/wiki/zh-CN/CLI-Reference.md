@@ -127,6 +127,7 @@ growbridge [-h] [--version] [--config CONFIG]
 | 工作流数据库读不了，目录文件读不了或写不了，或并入后的结果违反目录或锁的规则 | `catalog fold` | `catalog fold refused: <reason>`（`catalog.toml` 和 `catalog.lock.json` 都保持原样；只有已替换的 `catalog.toml` 放回原样也失败时例外，这时原因里写明哪个文件已替换、两者对不上） | 1 |
 | 至少有一个条目被跳过 | `catalog fold` | `skipped:` 行；其余条目照常并入 | 1 |
 | 另一个守护进程持有 `data_dir` 上的锁 | `serve` | `A daemon already owns this data directory` | 2 |
+| 启动时数据库或它所在的磁盘不能用 | DiAGRI 模式下的 `serve` | 泵可能开着时先关泵，到了该通知的时候再[通知人](Notifications-Reports-and-Backup.md#服务启动不了时)，最后是原来错误的回溯 | 1 |
 | 有模型角色令牌短于 32 个字符 | DiAGRI 模式下的 `serve` | `growbridge: the token of role '<role>' is shorter than 32 characters` | 1 |
 | 守护进程没有应答，或返回了错误 | `status`、`dashboard` | 回溯；返回错误时是带有守护进程 `detail` 的 `RuntimeError` | 1 |
 | 密码短于 12 个字符 | `operator add` | `the secret needs at least 12 characters` | 2 |

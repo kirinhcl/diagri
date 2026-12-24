@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ from e2e_support import STAGE, World, local
 from full_disk_support import FULL, PAGE, Faulty, break_db, sqlite_error
 
 import growbridge.runtime
-from growbridge import cli, start_pump_off
+from growbridge import cli, start_notice, start_pump_off
 from growbridge.archive.db import Database
 from growbridge.archive.models import Channel, RightKind, SamplingPlan
 from growbridge.config import Settings
@@ -71,6 +72,11 @@ class Site:
         monkeypatch.setattr(cli, "_serve_listeners", self._listen)
         monkeypatch.setattr(start_pump_off, "make_transport", lambda _settings: self.sim)
         monkeypatch.setattr(start_pump_off, "_roots", lambda: [self.memory])
+        self.told: list[tuple[bool, bool]] = []  # at each notice: pump on, link open
+        self.channels = {}
+        self.later = 0.0  # added to the clock of the notice
+        monkeypatch.setattr(start_notice, "default_channels", lambda: self.channels)
+        monkeypatch.setattr(start_notice, "_now", lambda: time.monotonic() + self.later)
         monkeypatch.setattr(sys, "argv", ["growbridge", "serve"])
 
     def _build(self, settings, **options):
@@ -86,6 +92,19 @@ class Site:
 
     def serve(self) -> None:
         cli.main()
+
+    async def send(self, _text: str) -> str:
+        """The site is its own notification channel."""
+        self.told.append((self.pump_is_on(), self.sim.connected))
+        return "accepted"
+
+    def serve_for_minutes(self, error: type[BaseException]) -> None:
+        """Starts that all end with ``error``, with a channel to tell; 40 s between them."""
+        self.channels = {"telegram": self}
+        for _ in range(4):
+            with pytest.raises(error):
+                self.serve()
+            self.later += 40
 
     async def _water(self, crash: Path) -> None:
         runtime = BUILD(self.settings, lambda _settings: self.sim, channels={})
@@ -443,15 +462,116 @@ async def test_a_stage_resumes_by_itself_the_same_way_afterwards(site, failed_st
     await world.shutdown()
 
 
+# --- people are told ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("proper_stop", [False, True])
+def test_people_are_told_once_after_the_pump_is_off_and_the_link_closed(site, proper_stop):
+    """Also when no pump-off is called for: nothing waters or protects the plants all the same."""
+    if proper_stop:
+        site.stop_properly()
+    else:
+        site.crash_while_watering()
+    site.breaks = lambda runtime: break_db(runtime.control.db, "readonly")
+    site.serve_for_minutes(Denied)
+    assert site.told == [(proper_stop, False)]
+    if proper_stop:
+        assert_left_alone(site)
+    else:
+        assert_switched_off_once(site)
+
+
+def test_a_good_start_ends_the_fault_for_the_notice_too(crashed):
+    def fails(runtime):
+        break_db(runtime.control.db, "readonly")
+
+    crashed.breaks = fails
+    crashed.serve_for_minutes(Denied)
+    crashed.breaks = lambda _runtime: None
+    crashed.serve()
+    assert crashed.served == 1 and not list(crashed.memory.iterdir())
+    crashed.breaks = fails
+    with pytest.raises(Denied):
+        crashed.serve()
+    assert len(crashed.told) == 1  # not at once
+    crashed.serve_for_minutes(Denied)
+    assert len(crashed.told) == 2
+
+
+def test_people_are_told_although_the_pump_off_fails(crashed, monkeypatch):
+    async def fails(_settings):
+        raise RuntimeError("simulated")
+
+    monkeypatch.setattr(start_pump_off, "_switch_off", fails)
+    crashed.breaks = lambda runtime: break_db(runtime.control.db, "readonly")
+    crashed.serve_for_minutes(Denied)
+    assert crashed.told == [(True, False)]
+
+
+def test_people_are_told_of_a_folder_that_takes_no_write_at_all(read_only):
+    read_only.serve_for_minutes(PermissionError)
+    assert read_only.told == [(False, False)]
+    assert_switched_off_once(read_only)
+
+
+@pytest.mark.parametrize(
+    ("why", "error"),
+    [
+        ("configuration", SystemExit),
+        ("program", ZeroDivisionError),
+        ("after the start", sqlite3.OperationalError),
+        ("bridge alone", sqlite3.OperationalError),
+    ],
+)
+def test_nobody_is_told_of_another_end(crashed, monkeypatch, why, error):
+    full = sqlite_error(FULL)
+    if why == "configuration":
+        monkeypatch.setenv("GROWBRIDGE_ROLE_TOKEN_PLANNER", "short")
+    elif why == "program":
+        crashed.breaks = lambda _runtime: 1 / 0
+    elif why == "after the start":
+
+        async def fails(*_args):
+            raise full
+
+        monkeypatch.setattr(cli, "_serve_listeners", fails)
+    else:
+        crashed.settings = crashed.settings.model_copy(update={"auto_research": False})
+
+        def create_app(_settings):
+            raise full
+
+        monkeypatch.setattr("growbridge.api.create_app", create_app)
+    crashed.serve_for_minutes(error)
+    assert crashed.told == []
+
+
+def test_nobody_is_told_while_another_service_runs(crashed):
+    crashed.breaks = lambda runtime: break_db(runtime.control.db, "readonly")
+    with (crashed.data / "daemon.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        crashed.serve_for_minutes(SystemExit)
+    assert crashed.told == []
+
+
 # --- as a process ---------------------------------------------------------------------------------
 
 CHILD = """
 import functools
+import os
 import sys
+import time
 from pathlib import Path
+import httpx
 import growbridge.runtime
-from growbridge import cli, start_pump_off
+from growbridge import cli, start_notice, start_pump_off
 from growbridge.sim.device import SimulatedTransport
+def answer(request):  # stands in for the network
+    sent = [c for c in sim.commands if c["method"] == "setConfigField"]
+    print("notice", request.url.host, "after", len(sent), "writes; link", sim.connected)
+    return httpx.Response(200, json={"ok": True})
+httpx.AsyncClient = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(answer))
+start_notice._now = lambda: time.monotonic() + float(os.environ.get("LATER", 0))
 memory = Path(sys.argv.pop())
 sim = SimulatedTransport()
 sim.external_change("outlet", "O4", mOnOff=1)
@@ -469,8 +589,8 @@ finally:
 """
 
 
-def test_the_process_ends_with_the_error_and_the_status_of_the_failed_start(crashed, tmp_path):
-    spoil_file(crashed.data / "archive.sqlite3")
+def run_process(crashed, tmp_path, **extra) -> subprocess.CompletedProcess:
+    """``serve`` as a process of its own; it must end as the failed start does."""
     config = tmp_path / "config.toml"
     config.write_text(
         f'device = "SIMULATED"\ntoken = "{"x" * 32}"\ndata_dir = "{crashed.data}"\n'
@@ -480,13 +600,41 @@ def test_the_process_ends_with_the_error_and_the_status_of_the_failed_start(cras
     env = {name: value for name, value in os.environ.items() if not name.startswith("GROWBRIDGE_")}
     child = subprocess.run(
         [sys.executable, "-c", CHILD, "--config", str(config), "serve", str(crashed.memory)],
-        env=env,
+        env=env | extra,
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
     assert child.returncode == 1, child.stderr
+    assert child.stderr.rstrip().endswith("DatabaseError: file is not a database")
+    return child
+
+
+def test_the_process_ends_with_the_error_and_the_status_of_the_failed_start(crashed, tmp_path):
+    spoil_file(crashed.data / "archive.sqlite3")
+    child = run_process(crashed, tmp_path)
     assert child.stdout.strip() == "writes [(['outlet', 'O4'], 0)]", child.stderr
     assert "the pump was switched off and read back off" in child.stderr
-    assert child.stderr.rstrip().endswith("DatabaseError: file is not a database")
+
+
+def test_the_process_switches_the_pump_off_then_tells_people_and_keeps_secrets(crashed, tmp_path):
+    """With the real Telegram channel over a stand-in for the network."""
+    spoil_file(crashed.data / "archive.sqlite3")
+    secret, chat = "0:made-up-bot-token", "-100777001"
+    env = {"GROWBRIDGE_TELEGRAM_TOKEN": secret, "GROWBRIDGE_TELEGRAM_CHAT_IDS": chat}
+    first = run_process(crashed, tmp_path, **env)
+    assert "notice" not in first.stdout
+    for file in crashed.memory.glob("growbridge-start-*/*"):
+        file.unlink()  # as after a pump-off that was not confirmed: this start sends one again
+    second = run_process(crashed, tmp_path, **env, LATER="61")
+    assert second.stdout.splitlines() == [
+        "notice api.telegram.org after 1 writes; link False",
+        "writes [(['outlet', 'O4'], 0)]",
+    ], second.stderr
+    third = run_process(crashed, tmp_path, **env, LATER="122")
+    assert "notice" not in third.stdout
+    markers = [file.read_text() for file in crashed.memory.glob("*/*")]
+    assert len(markers) == 2  # the pump-off's mark and the notice's
+    for private in (secret, chat, "x" * 32, "api.telegram.org"):
+        assert private not in "".join([first.stderr, second.stderr, third.stderr, *markers])
