@@ -1,7 +1,7 @@
 import pytest
 from vocab_support import TEST_CATALOG, WITH_OLD
 
-from growbridge.archive.models import Allocation
+from growbridge.archive.models import Allocation, Treatment
 from growbridge.guide import compose as compose_module
 from growbridge.guide.compose import (
     MAX_ALLOCATIONS,
@@ -214,6 +214,15 @@ def test_review_names_the_steps_to_change_for_its_problems():
     assert review(chosen_from(stale), **KEYS, **REVIEW).problem_steps == ("scale",)
     broken = {**carried_answers(make_protocol()), "analysis": {"method": "paired_block"}}
     assert review(chosen_from(broken), **KEYS, **REVIEW).problem_steps == ("analysis",)
+
+
+def test_review_sends_a_carried_text_level_back_to_the_treatments():
+    high = Treatment(id="high", name="h", factors={"light": "high"})
+    control = Treatment(id="control", name="c", factors={"light": 40})
+    carried = carried_answers(make_protocol(treatments=(control, high)))
+    r = review(chosen_from(carried), **KEYS, **REVIEW)
+    assert not r.ready and len(r.problems) == 1
+    assert r.problem_steps == ("treatments",)
 
 
 def test_review_names_a_missing_step_without_a_protocol():

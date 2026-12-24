@@ -44,6 +44,13 @@ def test_valid_treatments_have_no_problems():
     assert answer_problems("treatments", answer, TEST_CATALOG) == ()
 
 
+@pytest.mark.parametrize("value", ["high", "", "nan", float("nan")])
+def test_a_factor_the_device_applies_needs_a_number(value):
+    answer = treatments(t("a", {"light": 40}), t("b", {"light": value}))
+    (problem,) = answer_problems("treatments", answer, TEST_CATALOG)
+    assert problem.startswith("treatment b: factor light ") and f'not "{value}"' in problem
+
+
 def test_the_control_must_be_one_of_the_treatments():
     answer = treatments(t("a", {"light": 40}), t("b", {"light": 70}), control="z")
     assert any("z" in p for p in answer_problems("treatments", answer, TEST_CATALOG))
