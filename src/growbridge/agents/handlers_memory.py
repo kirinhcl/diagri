@@ -1,5 +1,6 @@
-"""``read_round_history``: every role may read one round of its own project in full (memory design
-2026-11-17, section 5.5). Read-only; another project's round reads exactly as an unknown one.
+"""``list_project_rounds`` and ``read_round_history``: every role may list the rounds and snapshots
+of its own project, and read one round in full (memory design 2026-11-17, section 5.5). Read-only;
+another project's round reads exactly as an unknown one.
 """
 
 from __future__ import annotations
@@ -7,8 +8,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
+from pydantic import Field
+
 from growbridge.agents.context import task_language
 from growbridge.agents.handlers_common import Deps, ToolInput, bound_task
+from growbridge.agents.memory_project import (
+    DEFAULT_PAGE,
+    MAX_PAGE,
+    project_rounds,
+    read_reports,
+    report_artifacts,
+    rounds_page,
+)
 from growbridge.agents.memory_rounds import round_record
 from growbridge.agents.memory_sources import MemorySources
 from growbridge.agents.tools import Tool
@@ -38,6 +49,30 @@ async def read_round_history(deps: Deps, data: RoundHistoryInput) -> dict:
     src, project_id = _sources(deps)
     record = round_record(src, project_id, data.round_id)
     return {**record, "episodes": _round_episodes(src, project_id, windows, gaps)}
+
+
+class ProjectRoundsInput(ToolInput):
+    before_round_id: str | None = Field(
+        default=None,
+        description="Leave it out for the newest rounds. For the next page, pass the "
+        "next_before_round_id of the page before.",
+    )
+    limit: int = Field(default=DEFAULT_PAGE, ge=1, le=MAX_PAGE)
+
+
+async def list_project_rounds(deps: Deps, data: ProjectRoundsInput) -> dict:
+    """The report files are hashed and read in a thread. Everything else, the scope included, is
+    read after the last of them with nothing awaited in between; a report published meanwhile
+    is read too."""
+    reports: dict[str, dict | None] = {}
+    while True:
+        src, project_id = _sources(deps)
+        page = rounds_page(src, project_id, data.before_round_id, data.limit)
+        found = report_artifacts(src, page)
+        unread = {key: artifact for key, artifact in found.items() if key not in reports}
+        if not unread:
+            return project_rounds(src, deps.runner, project_id, page, reports)
+        reports = {**reports, **await in_thread(lambda stop, files=unread: read_reports(files))}
 
 
 def _sources(deps: Deps) -> tuple[MemorySources, str]:
@@ -77,11 +112,28 @@ def _round_episodes(
 def memory_tools(deps: Deps) -> list[Tool]:
     return [
         Tool(
+            "list_project_rounds",
+            "List every round of this project, newest first, a page at a time: its state, "
+            "protocol, number among that protocol's rounds (protocol_round), stages, the data "
+            "snapshots frozen from it and its report's label and conclusion. The *_left_out "
+            "counts say how many are not shown. A null stage_index means the system does not "
+            "know which stage it was: do not guess it. confirmatory_run is the snapshot's one "
+            "pre-registered analysis: missing (an operator has not started it), pending "
+            "(running), done, failed (it cannot be repeated), not_registered (its protocol "
+            "version has no registered script) or unknown. The run of a snapshot whose complete is "
+            "false cannot be started: do not wait or ask for it. An invalidated snapshot must not "
+            "be used. experiment_in_several_rounds means a report on that snapshot is refused; "
+            "snapshots_unavailable means the round has an experiment whose snapshots no tool can "
+            "read. Read one round in full with read_round_history.",
+            ProjectRoundsInput,
+            lambda data: list_project_rounds(deps, data),
+        ),
+        Tool(
             "read_round_history",
             "Read one earlier round of this project in full: its report (or why it cannot be "
             "used: invalid, held_out, unavailable), the decisions people made and the device's "
             "episodes while it ran. Background only.",
             RoundHistoryInput,
             lambda data: read_round_history(deps, data),
-        )
+        ),
     ]

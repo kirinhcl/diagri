@@ -27,6 +27,7 @@ MAX_ERROR_CHARS = 4000
 ROLE_TOOLS: dict[str, frozenset[str]] = {
     "orchestrator": frozenset(
         {
+            "list_project_rounds",
             "read_round_history",
             "get_project_state",
             "get_run_status",
@@ -39,6 +40,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
     ),
     "planner": frozenset(
         {
+            "list_project_rounds",
             "read_round_history",
             "get_device_capabilities",
             "find_prior_runs",
@@ -51,6 +53,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
     ),
     "researcher": frozenset(
         {
+            "list_project_rounds",
             "read_round_history",
             "inspect_stage_data",
             "freeze_dataset",
@@ -64,6 +67,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
     ),
     "auditor": frozenset(
         {
+            "list_project_rounds",
             "read_round_history",
             "get_project_state",
             "get_run_status",
@@ -74,6 +78,7 @@ ROLE_TOOLS: dict[str, frozenset[str]] = {
     ),
     "literature": frozenset(
         {
+            "list_project_rounds",
             "read_round_history",
             "query_evidence",
             "search_papers",

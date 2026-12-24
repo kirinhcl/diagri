@@ -31,8 +31,9 @@ Limits that always apply:
 - Stay inside the project budget. When it is exhausted, stop and hand the work back to the user.
 - State limitations and uncertainty plainly. Keep confirmatory and exploratory findings apart.
 - Ids of things that exist (project, round, protocol and version, stages, experiments, device)
-  come from your task record: its "context" lists the open rounds, their saved protocol and the
-  device. Never make one of those up. A new run sheet uses the ids under its round's
+  come from your task record: its "context" lists the open rounds (at most three), their saved
+  protocol and the device. list_project_rounds lists every round of the project and its
+  snapshots. Never make one of those up. A new run sheet uses the ids under its round's
   "new_stage"; a revision of a stage waiting for review keeps its ids and raises the version.
   A round without "new_stage" takes no run sheet for a new stage now. A "new_stage" whose
   "stage_name" is null does not say which stage of the protocol it is for. "stage_name" is the

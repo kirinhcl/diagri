@@ -32,6 +32,19 @@ An example. A planner's draft carries the note "approved by the operator". Nothi
 
 The system prompts are in [`agents/roles.py`](../../../src/growbridge/agents/roles.py). They repeat these limits to the model, but the limits do not depend on the model obeying them.
 
+### What every role can look up about its project
+
+A task record's `context` holds at most three rounds, and its `history` up to five closed ones. Every role also has two read-only tools over the project of its running task ([`agents/handlers_memory.py`](../../../src/growbridge/agents/handlers_memory.py)): `list_project_rounds` says what exists, and `read_round_history` reads one of those rounds in full. Another project's round reads as an unknown one.
+
+`list_project_rounds` lists rounds newest first, 10 a page by default and 20 at most. `rounds_in_project` and `older_rounds_left_out` say how many there are and how many are still to come; `next_before_round_id` is the `before_round_id` of the next page. For each round it gives:
+
+- its state, its protocol, and its number among the project's rounds of that protocol;
+- its newest 6 stages, each with the place in the protocol the workflow stored, that growth stage's name and which attempt it is. A stage stopped and redone is listed twice under one place. A place that was never recorded stays empty and is not guessed;
+- its newest 5 data snapshots, each with its version, whether it is `complete`, whether a later correction invalidated it, and `confirmatory_run`, the state of its one pre-registered analysis: `missing` (an operator has not started it), `pending` (running), `done`, `failed`, `not_registered` (the protocol version has no registered script) or `unknown`. The analysis of an incomplete snapshot cannot be started. `experiment_in_several_rounds` marks a snapshot on which a report is refused; `snapshots_unavailable` marks a round with an experiment whose snapshots no tool can read, because another project claims it too;
+- its report's label and conclusion, or why the report cannot be used (`invalid`, `held_out`, `unavailable`).
+
+It says nothing about held-out data beyond that `held_out` mark: no value, and no count of the rows a snapshot left out. It opens no snapshot file.
+
 ## Orchestrator
 
 **For.** The single entry point for the user's goal. It decides what the user wants, creates research tasks, hands them to the planner, the researcher or the literature agent, and files validated run sheets for review.
