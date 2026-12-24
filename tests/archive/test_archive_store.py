@@ -25,7 +25,7 @@ from growbridge.sim.clock import START
 
 def ingest(archive, source, device, limit=500) -> int:
     """One batch, as the archive step takes it."""
-    return archive.ingest(source.read_after(archive.cursor(source), limit), device)
+    return archive.ingest(source.read_after(archive.progress.reached(source), limit), device)
 
 
 def cursors(archive) -> dict[str, int]:

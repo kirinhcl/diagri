@@ -13,6 +13,9 @@ class ListSource:
     def received_at(self, cursor):
         return next((s.received_at for s in self.samples if s.cursor == cursor), None)
 
+    def times_after(self, cursor, limit):
+        return [(s.cursor, s.received_at) for s in self.read_after(cursor, limit)]
+
     def read_after(self, cursor, limit):
         return [s for s in self.samples if s.cursor > cursor][:limit]
 

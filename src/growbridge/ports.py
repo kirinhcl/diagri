@@ -341,6 +341,10 @@ class SampleSource(Protocol):
         """When that row was received; None when it is not there any more."""
         ...
 
+    def times_after(self, cursor: int, limit: int) -> Sequence[tuple[int, float]]:
+        """The numbers of the rows that follow, and when each was received."""
+        ...
+
     def read_after(self, cursor: int, limit: int) -> Sequence[RawSample]: ...
 
 

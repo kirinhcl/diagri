@@ -191,18 +191,19 @@ class Archive:
             self._touch()
 
     def cursor(self, source: SampleSource) -> int:
-        """The last row of the source that is archived, whichever device it came from."""
-        return self.progress.reached(source)
+        """The last row of the source that may be deleted, whichever device it came from: it and
+        all rows before it are archived."""
+        return self.progress.deletable(source)
 
     def ingest(self, batch: Sequence[RawSample], device_id: str) -> int:
-        """Store the rows that follow ``cursor`` in the source, and the progress, in one
-        transaction; returns new records.
+        """Store the rows that follow ``progress.reached`` in the source, and the progress, in
+        one transaction; returns new records.
 
         Every sample goes to the device and the stage its own row names; nothing is worked out
         here. ``device_id`` is the device in use: its progress is noted, like that of each device
         in the batch, so that a program that asks for one device's progress goes on from here.
         While another connection holds the write lock it raises at once (``is_busy``) and stores
-        nothing: the rows stay in the source, and the next call takes them from the cursor.
+        nothing: the rows stay in the source, and the next call takes them from there.
         """
         if not batch:
             return 0

@@ -44,7 +44,7 @@ class SampleIngest:
             archive, source = runtime.archive, runtime.source
             source.check(archive.progress.lines().get(runtime._device, 0))
             for _ in range(BATCHES_PER_TICK):
-                batch = source.read_after(archive.cursor(source), BATCH)
+                batch = source.read_after(archive.progress.reached(source), BATCH)
                 locked = not self._store(runtime, batch)
                 if locked:
                     break

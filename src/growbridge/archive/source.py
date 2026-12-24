@@ -8,6 +8,8 @@ from growbridge.archive.db import Database
 from growbridge.ports import UNKNOWN_DEVICE, WHOLE_FILE, RawSample, SampleSource
 from growbridge.store import Store
 
+PRUNE_ROWS = 5000  # looked up before one deletion of old rows, which comes once an hour
+
 
 class SourceRewound(RuntimeError):
     """The legacy table's newest rowid is below the archive cursor: rowids were reused."""
@@ -63,6 +65,10 @@ class LegacySampleSource:
         row = self.store.db.execute(sql, (cursor,)).fetchone()
         return None if row is None else row[0]
 
+    def times_after(self, cursor: int, limit: int) -> list[tuple[int, float]]:
+        sql = "SELECT rowid, at FROM samples WHERE rowid > ? ORDER BY rowid LIMIT ?"
+        return self.store.db.execute(sql, (cursor, limit)).fetchall()
+
     def check(self, cursor: int) -> None:
         """Raise ``SourceRewound`` when the table ends below the cursor."""
         self.observe()
@@ -96,20 +102,20 @@ class LegacySampleSource:
 class FileProgress:
     """How far the archive has taken the source's rows (the archive's table ``ingest_cursor``).
 
-    The program before this one kept a cursor for each device, and none says which file it counts
-    in: ``growbridge.sqlite3`` is in no backup, so it may be a new one that starts at row 1. A
-    cursor therefore counts only when the row it stands on is in the archive, received at the same
-    moment. Below the line ``WHOLE_FILE``, which only this program writes, no row was left out.
-    Below a device's line some may be: that program went on from it in a new file too, and left
-    the rows before it out. So the highest line that counts is the progress only if the first row
-    left above ``WHOLE_FILE`` (or above 0, when that line does not count) is archived; if not, the
-    rows are taken from there. The devices' lines never go back and are kept up for a program that
-    reads one device's line only.
+    Only the line ``WHOLE_FILE`` is used, which only this program writes. It may be from another
+    file: ``growbridge.sqlite3`` is in no backup, so it can start again at row 1, or be an older
+    copy, and the program before this one may have run on it meanwhile. That program keeps a line
+    for each device, goes on from it in any file, and leaves the rows before it out. So the line
+    counts only while its own row and the first row left are archived, each with the time it was
+    received. If it does not count, the rows are taken from the first one again and ``ids`` passes
+    over those the archive has. The first batch sets the line, so that happens once. The devices'
+    lines never go back and are kept up for a program that reads one device's line only.
 
-    Limits: rows left out behind an archived first row are not noticed. That takes a loss while
-    the program before this one ran, and then an older copy put back or another device used first.
-    And after an older copy was put back and the clock set back, a new row with the number and the
-    time of an archived one is taken for that one.
+    No row is deleted on the strength of a line: ``deletable`` looks each one up. Rows left out
+    behind an archived one are not noticed at first. They stay until the rows before them are
+    deleted; then they are the first ones left, and are archived. What cannot be told: after an
+    older copy was put back and the clock set back, a new row with the number and the time of an
+    archived one is taken for that one.
     """
 
     def __init__(self, db: Database):
@@ -120,22 +126,26 @@ class FileProgress:
         return {row["device_id"]: int(row["cursor"]) for row in rows}
 
     def reached(self, source: SampleSource) -> int:
-        lines, top = self.lines(), source.top()
-
-        def counts(cursor: int) -> bool:
-            at = source.received_at(cursor)
-            # a row that is gone was deleted as archived: a new file has all its rows
-            return at is None or self._has(cursor, at, lines)
-
-        present = sorted({line for line in lines.values() if line <= top}, reverse=True)
-        cursor = next((line for line in present if counts(line)), 0)
+        """The row after which archiving goes on."""
+        lines = self.lines()
         whole = lines.get(WHOLE_FILE, 0)
-        floor = whole if whole in present and counts(whole) else 0
-        if cursor > floor:
-            first = source.read_after(floor, 1)[0]
-            if first.cursor <= cursor and not self._has(first.cursor, first.received_at, lines):
-                return floor  # ``ids`` passes over the rows above it that are archived
-        return cursor
+        if not 0 < whole <= source.top():
+            return 0
+        rows = {row: at for row, at in source.times_after(0, 1) if row <= whole}
+        at = source.received_at(whole)
+        if at is not None:  # a row that is gone was deleted: a new file has all its rows
+            rows[whole] = at
+        return 0 if self._missing(rows, lines) else whole
+
+    def deletable(self, source: SampleSource) -> int:
+        """The last row that may be deleted. Every row up to it has been found in the archive,
+        so at most ``PRUNE_ROWS`` are let go at a time."""
+        whole = self.reached(source)
+        rows = {row: at for row, at in source.times_after(0, PRUNE_ROWS) if row <= whole}
+        missing = self._missing(rows, self.lines())
+        if missing:
+            return min(missing) - 1
+        return max(rows) if len(rows) == PRUNE_ROWS else whole
 
     def ids(self, batch: Sequence[RawSample]) -> list[str | None]:
         """The id of each row's record; None: the archive has the row already. Ordinarily
@@ -149,7 +159,7 @@ class FileProgress:
         for item in batch:
             cursor, at = item.cursor, item.received_at
             plain = f"{item.device_id}:{cursor}"
-            if stored and any(stored.get(name) == at for name in _names(lines, cursor, at)):
+            if stored and _is_in(stored, lines, cursor, at):
                 found.append(None)
             else:
                 found.append(_timed(plain, at) if plain in stored else plain)
@@ -165,8 +175,10 @@ class FileProgress:
                 (device, cursor),
             )
 
-    def _has(self, cursor: int, received_at: float, devices: Iterable[str]) -> bool:
-        return received_at in self._stored({cursor: received_at}, devices).values()
+    def _missing(self, rows: dict[int, float], devices: Iterable[str]) -> set[int]:
+        """Those of the rows that the archive does not have."""
+        stored = self._stored(rows, devices)
+        return {row for row, at in rows.items() if not _is_in(stored, devices, row, at)}
 
     def _stored(self, rows: dict[int, float], devices: Iterable[str]) -> dict[str, float]:
         """Record id and time of every record that has the number of one of the rows, given as
@@ -176,6 +188,10 @@ class FileProgress:
         names = [name for cursor, at in rows.items() for name in _names(devices, cursor, at)]
         sql = "SELECT id, at FROM samples WHERE id IN (SELECT value FROM json_each(?))"
         return {row["id"]: row["at"] for row in self.db.query(sql, (json.dumps(names),))}
+
+
+def _is_in(stored: dict[str, float], devices: Iterable[str], cursor: int, at: float) -> bool:
+    return any(stored.get(name) == at for name in _names(devices, cursor, at))
 
 
 def _names(devices: Iterable[str], cursor: int, received_at: float) -> list[str]:
