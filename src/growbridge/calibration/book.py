@@ -82,19 +82,21 @@ class CalibrationBook:
     def _record_pump(
         self, run: CalibrationRun, unentered: Sequence[str]
     ) -> CalibrationResult | NoResult:
-        entries = self.store.pump_entries(run.run_id)
         if run.pump_seconds is None:
             raise ValueError(f"calibration {run.run_id} has no durations")
-        data = pump_data(run.pump_seconds, entries, unentered)
-        if isinstance(data, NoResult):
-            return data
-        return self.store.add_result(
-            run.run_id,
-            data=data,
-            measured_at=max(entry.at for entry in entries),
-            constants=CONSTANTS["pump"],
-            steps=(),
-        )
+        # it has the file's write lock before the read: no correction can come in between
+        with self.store.db.transaction():
+            entries = self.store.pump_entries(run.run_id)
+            data = pump_data(run.pump_seconds, entries, unentered)
+            if isinstance(data, NoResult):
+                return data
+            return self.store.add_result(
+                run.run_id,
+                data=data,
+                measured_at=max(entry.at for entry in entries),
+                constants=CONSTANTS["pump"],
+                steps=(),
+            )
 
     # --- reading -------------------------------------------------------------------------------
 

@@ -1,6 +1,7 @@
 """Results, when they are outdated, and what other parts of DiAGRI may read."""
 
 import json
+import sqlite3
 
 import pytest
 from calibration_records import (
@@ -15,6 +16,7 @@ from calibration_records import (
     store_steps,
 )
 
+from growbridge.archive.db import Database, is_busy
 from growbridge.calibration.book import MAX_AGE_SECONDS, CalibrationBook, DeviceNow
 from growbridge.calibration.convert import ml_for, ppfd_at
 from growbridge.calibration.models import Mark, NoResult
@@ -23,6 +25,7 @@ from growbridge.calibration.settle import (
     EXHAUST_LEVELS,
     LIGHT_LEVELS,
     METHOD_VERSION,
+    pump_data,
 )
 from growbridge.calibration.store import CalibrationStore
 
@@ -252,6 +255,36 @@ def test_a_series_with_a_result_takes_no_new_amount(store, book):
     assert book.record(run.run_id, "pump") == result
     assert ranges(book)["pump"]["ml_per_second"] == pytest.approx(10.0)
     store.end_run(run.run_id, "finished")
+
+
+def test_no_correction_comes_between_the_amounts_and_their_result(store, book, clock, monkeypatch):
+    """Another store on the same file corrects an amount after it was read for the result."""
+    run = store.start_run(new_run("pump"))
+    entries = pump_series(run.run_id)
+    for entry in entries:
+        store.add_pump_entry(entry)
+    other = CalibrationStore(Database(store.db.path), clock)
+    other.db.never_wait()  # the lock is held by this very thread
+    fix = pump_entry(9, 5.0, 90.0, run.run_id, request_id="pump-5", corrects="entry-5")
+    refused = []
+
+    def correct_then_work_out(*args):
+        try:
+            other.add_pump_entry(fix)
+        except sqlite3.OperationalError as error:
+            refused.append(is_busy(error))
+        return pump_data(*args)
+
+    monkeypatch.setattr("growbridge.calibration.book.pump_data", correct_then_work_out)
+    try:
+        result = book.record(run.run_id, "pump")
+        assert refused == [True]
+        with pytest.raises(ValueError, match="has a result"):
+            other.add_pump_entry(fix)  # tried again once the lock is gone
+        assert other.pump_entries(run.run_id) == entries
+        assert other.latest(DEVICE, "pump") == result
+    finally:
+        other.db.close()
 
 
 def test_a_series_without_enough_amounts_stays_open(store, book):

@@ -249,7 +249,8 @@ class CalibrationStore:
         steps: Sequence[int],
         conditions: Conditions | None = None,
     ) -> CalibrationResult:
-        """The next version for the run's device and the part; a run gives one for each part."""
+        """The next version for the run's device and the part; a run gives one for each part.
+        Call it in the transaction that read the amounts."""
         with self.db.transaction():
             run = self.run(run_id)
             if data.part not in run.parts:
