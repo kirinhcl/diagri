@@ -461,8 +461,15 @@ function scaleFields(ctx) {
   ];
 }
 
-// The standard deviation field and the two buttons that fill the number of blocks (or rounds).
-function helper(ctx, { session, box, activeCount, changed }) {
+// Which standard deviation the estimate needs: side by side it is always for one tent per treatment.
+function sdHintKey(layout, method) {
+  if (layout !== "tents") return "guide.scale.sdHint";
+  return method === "two_group" ? "guide.scale.sdHintTentsGroups" : "guide.scale.sdHintTentsPaired";
+}
+
+// The standard deviation field and the two buttons that fill the number of blocks (or rounds). sync() follows a
+// changed layout: its hint and button text, and what the last estimate said is cleared.
+function helper(ctx, { session, box, layoutNow, activeCount, changed }) {
   const spread = fieldSet(ctx, [{ name: "sd", label: ctx.t("guide.scale.sd"), hint: ctx.t("guide.scale.sdHint"), type: "number" }]);
   const analysis = answerOf(session, "analysis");
   const known = analysis.target_effect !== undefined && Boolean(analysis.method);
@@ -479,14 +486,17 @@ function helper(ctx, { session, box, activeCount, changed }) {
     box.hidden = true;
     if (!(Number(typed) > 0)) return setFieldError(entry, ctx.t(typed === "" ? "form.required" : "form.badNumber"));
     pilot.replaceChildren();
+    const layout = layoutNow();
     try {
-      const found = await ctx.api.get(`/guide/sample-size?effect=${enc(analysis.target_effect)}&sd=${enc(Number(typed))}&design=${enc(analysis.method)}`);
+      // The estimate is two-sided, so only the size of the effect counts, as in the draft.
+      const found = await ctx.api.get(`/guide/sample-size?effect=${enc(Math.abs(analysis.target_effect))}&sd=${enc(Number(typed))}&design=${enc(analysis.method)}&layout=${enc(layout)}`);
+      if (layoutNow() !== layout) return null; // counted for the other layout's field
       // An estimate above the guide's limit is left out of the field: it usually means two units were mixed.
-      if (found && found.over_limit === true) pilot.replaceChildren(note(ctx.t("guide.scale.overLimit")));
+      if (found && found.over_limit === true) pilot.replaceChildren(note(ctx.t("guide.scale.overLimit", { limit: found.limit })));
       else if (Number.isSafeInteger(found && found.n)) fill(found.n);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
-      showErrors(box, error, ctx);
+      if (layoutNow() === layout) showErrors(box, error, ctx);
     }
     return null;
   };
@@ -494,7 +504,16 @@ function helper(ctx, { session, box, activeCount, changed }) {
     fill(PILOT_BLOCKS);
     pilot.replaceChildren(note(ctx.t("guide.scale.pilot")));
   };
-  return h("div", { class: "guide-helper" }, ...spread.rows, button("guide-estimate", ctx.t("guide.scale.estimate"), estimate), button("guide-unknown", ctx.t("guide.scale.dontKnow"), dontKnow), pilot);
+  const estimateButton = button("guide-estimate", ctx.t("guide.scale.estimate"), estimate);
+  const hint = [...spread.entry("sd").row.children].find((el) => el.classList.contains("field-hint"));
+  const sync = () => {
+    const layout = layoutNow();
+    hint.textContent = ctx.t(sdHintKey(layout, analysis.method));
+    estimateButton.textContent = ctx.t(layout === "tents" ? "guide.scale.estimateRounds" : "guide.scale.estimate");
+    pilot.replaceChildren();
+  };
+  const element = h("div", { class: "guide-helper" }, ...spread.rows, estimateButton, button("guide-unknown", ctx.t("guide.scale.dontKnow"), dontKnow), pilot);
+  return { element, sync };
 }
 
 function seedRow(ctx, seed) {
@@ -567,7 +586,9 @@ function scaleBody(ctx, { session, options, defaults, post, box, extra, base, do
   const isSeries = () => layout.chosen()[0] !== "tents";
   const activeCount = () => fields.entry(isSeries() ? "blocks" : "rounds");
   let table = null;
+  let estimator = null;
   const sync = () => {
+    if (estimator) estimator.sync();
     fields.entry("blocks").row.toggleAttribute("hidden", !isSeries());
     fields.entry("rounds").row.toggleAttribute("hidden", isSeries());
     if (table) table.redraw();
@@ -575,6 +596,7 @@ function scaleBody(ctx, { session, options, defaults, post, box, extra, base, do
   const layout = choiceGroup({ name: "layout", legend: ctx.t("guide.scale.layout"), items: layouts, selected: first ? [first] : [], onChange: sync });
   const current = () => ({ layout: layout.chosen()[0], values: { units: linesOf(fields.entry("units").input.value), [isSeries() ? "blocks" : "rounds"]: Number(activeCount().input.value) } });
   table = tableNote(ctx, { session, before, current });
+  estimator = helper(ctx, { session, box, layoutNow: () => (isSeries() ? "series" : "tents"), activeCount, changed: table.redraw });
   for (const name of ["blocks", "rounds", "units"]) for (const kind of ["input", "change"]) fields.entry(name).input.addEventListener(kind, table.redraw);
   sync();
   const seed = before.randomization_seed ?? defaults.randomization_seed;
@@ -590,7 +612,7 @@ function scaleBody(ctx, { session, options, defaults, post, box, extra, base, do
   };
   const count = [fields.entry("blocks").row, fields.entry("rounds").row];
   const rest = [fields.entry("units").row, fields.entry("stages").row, seed === undefined ? null : seedRow(ctx, seed), table.element];
-  return { content: [layout.element, ...count, helper(ctx, { session, box, activeCount, changed: table.redraw }), ...rest], submit };
+  return { content: [layout.element, ...count, estimator.element, ...rest], submit };
 }
 
 // --- the card ----------------------------------------------------------------------------------------

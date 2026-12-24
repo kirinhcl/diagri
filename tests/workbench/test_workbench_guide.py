@@ -5,7 +5,7 @@ from vocab_support import WITH_OLD
 from workbench_support import Bench
 
 from growbridge.guide.steps import MAX_BLOCKS, MAX_ROUNDS
-from growbridge.planning.design import estimate_sample_size
+from growbridge.planning.design import estimate_rounds, estimate_sample_size
 from growbridge.sim.fixtures import make_protocol
 
 GUIDE = "/wb/guide/sessions"
@@ -365,7 +365,40 @@ def test_sample_size_matches_the_design_helper(operator, design):
     r = operator.get("/wb/guide/sample-size", params=params).json()
 
     n = estimate_sample_size(0.15, 0.1, design=design)
-    assert r == {"n": n, "design": design, "over_limit": False}
+    assert r == {"n": n, "design": design, "over_limit": False, "limit": MAX_BLOCKS}
+    assert operator.get("/wb/guide/sample-size", params={**params, "layout": "series"}).json() == r
+
+
+@pytest.mark.parametrize(("design", "rounds"), [("paired_block", 10), ("two_group", 18)])
+def test_the_rounds_of_tents_match_the_design_helper(operator, design, rounds):
+    params = {"effect": 1, "sd": 1, "design": design, "layout": "tents"}
+
+    r = operator.get("/wb/guide/sample-size", params=params).json()
+
+    assert estimate_rounds(1, 1, design=design) == rounds
+    assert r == {"n": rounds, "design": design, "over_limit": False, "limit": MAX_ROUNDS}
+
+
+@pytest.mark.parametrize(
+    ("layout", "sd", "over", "limit"),
+    [
+        ("series", 4.9, True, MAX_BLOCKS),
+        ("tents", 4.9, False, MAX_ROUNDS),
+        ("tents", 5.1, True, MAX_ROUNDS),
+    ],
+)
+def test_each_layout_has_its_own_limit(operator, layout, sd, over, limit):
+    params = {"effect": 1, "sd": sd, "design": "paired_block", "layout": layout}
+
+    r = operator.get("/wb/guide/sample-size", params=params).json()
+
+    assert (r["over_limit"], r["limit"]) == (over, limit)
+
+
+def test_a_sample_size_for_an_unknown_layout_is_refused(operator):
+    params = {"effect": 1, "sd": 1, "design": "paired_block", "layout": "field"}
+
+    assert operator.get("/wb/guide/sample-size", params=params).status_code == 422
 
 
 def test_a_sample_size_needs_positive_numbers(operator):

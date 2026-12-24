@@ -67,7 +67,25 @@ Two floors apply. The result is never below 2 (`MIN_SAMPLE_SIZE`). For `paired_b
 
 Examples computed by the function: an effect of 0.5 with `sd` 1.0 needs 34 blocks. An effect of 100 with `sd` 0.1 still needs 6 blocks, because of the floor.
 
-The `sd` must describe how much rounds differ from each other. Variation between plants inside one tent is not that number; section 6.3 of the architecture document says a one-tent pilot cannot supply it.
+For a series, the `sd` must describe how much rounds differ from each other. Variation between plants inside one tent is not that number; section 6.3 of the architecture document says a one-tent pilot cannot supply it.
+
+### Tents side by side: counting rounds
+
+When the treatments run side by side in tents, every round is one block, and `estimate_rounds` counts the rounds. The guided setup uses it for a side-by-side scale, in the draft and in the scale editor. Its `sd` is always for **one tent per treatment**, from round to round:
+
+| Method | `sd` is the standard deviation of | Rounds |
+| --- | --- | --- |
+| `paired_block` | the difference between one tent of each of two treatments in the same round | the `paired_block` formula with `sd` |
+| `two_group` | the value of one tent under the same treatment | the `paired_block` formula with `√2 × sd` |
+
+- **The result is not divided by the number of tents per treatment.** Tents of one treatment in the same round share that round's batch, season and handling, and the report averages them into one value. The evidence is the number of rounds. More tents per treatment add power, but they never replace a round. Dividing would be right only if the treatment effect were exactly the same in every round, which no data can promise beforehand.
+- **`two_group` is counted as pairs**, because the report compares the treatments within each round. The difference of two independent values has a standard deviation of `√2 × sd`; when tents in the same round vary together the true value is smaller, so this is the cautious choice. The floor of 6 rounds (for `alpha` 0.05) applies here too: with 4 rounds the smallest possible p-value is 0.125.
+- **6 rounds is the least that can conclude at all, not a promise of 80 % power.** When the effect is only about 1.4 to 1.8 times the standard deviation of the difference, 6 rounds have a simulated power of about 0.6 at the lower end, rising to 0.8 at the upper end.
+- **More than two treatments** do not change the count. Each treatment is compared with the control on its own, and there is no correction for multiple comparisons, in the count or in the report.
+
+Examples: an effect of 0.5 with `sd` 1.0 needs 34 rounds for `paired_block` and 65 for `two_group`, with any number of tents per treatment. An effect of 2 with `sd` 1.0 needs 6 rounds for `two_group`.
+
+The planner's `estimate_sample_size` tool does not know the layout. For `two_group` it gives units per group, which is not the number of rounds side by side.
 
 ## The estimate and the test, worked by hand
 
