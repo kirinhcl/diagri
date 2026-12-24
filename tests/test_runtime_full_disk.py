@@ -11,7 +11,7 @@ import pytest_asyncio
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 
 from e2e_support import STAGE, World, local
-from full_disk_support import FULL, HOW, Faulty, break_db
+from full_disk_support import FULL, HOW, IOERR, Faulty, break_db
 
 from growbridge.archive.clock import SystemClock
 from growbridge.archive.models import (
@@ -25,6 +25,7 @@ from growbridge.archive.models import (
 )
 from growbridge.config import Settings
 from growbridge.control.late_space import RESERVED_BYTES, SIMULATED_BYTES
+from growbridge.control.ledger import FLAG_INTERLOCK
 from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
 from growbridge.sim.clock import FakeClock
@@ -355,6 +356,64 @@ async def test_a_pump_action_without_a_result_sets_the_interlock_with_controls_o
 
     assert not pump_is_on(world) and len(writes(world)) == pump_offs(world) == 1
     assert not second.control.interlocked()
+
+
+def unreadable(runtime) -> None:
+    """No statement on the control ledger works any more."""
+    Faulty(runtime.control.db, IOERR, lambda _sql, _params: True)
+
+
+async def beats(world, runtime, count: int) -> int:
+    """How many pump-offs the device received during ``count`` seconds."""
+    before = pump_offs(world)
+    for _ in range(count):
+        await world.beat(runtime)
+    return pump_offs(world) - before
+
+
+@pytest.mark.parametrize("ended", ["stop", "cut"])
+async def test_with_controls_off_an_unreadable_ledger_alone_sends_nothing(world, ended):
+    """Nor is it forgotten: the next start with control on switches the pump off once."""
+    reading = await booted(world, controls=False)
+    unreadable(reading)
+
+    assert await beats(world, reading, 40) == 0 and writes(world) == []
+
+    await end(world, reading, ended)
+    await booted(world, controls=True)
+    assert len(writes(world)) == pump_offs(world) == 1
+
+
+@pytest.mark.parametrize("left", ["a watering", "an interlock", "an interlock in the spare"])
+async def test_what_the_last_run_left_open_still_sends_with_controls_off(world, left):
+    """The ledger becomes unreadable after the start, before any tick has read it. The pump reads
+    off, so the watchdog has no reason to send."""
+    first = await booted(world, controls=True)
+    ledger = first.control.ledger
+    if left == "a watering":  # cut off while the pump ran
+        record = ActionRecord(
+            request_id="run-1",
+            state=ActionState.MAYBE_SENT,
+            channel=Channel.PUMP,
+            planned_level=1,
+            right_number=1,
+            right_kind=RightKind.MANUAL,
+            trigger="test",
+            created_at=world.clock.now(),
+        )
+        ledger.insert_action(record, "print")
+    else:
+        if left == "an interlock in the spare":
+            unreadable(first)
+        ledger.set_flag(FLAG_INTERLOCK, True)
+    await power_cut(world, first)
+    world.settings = world.settings.model_copy(update={"controls_enabled": False})
+    second = await world.boot(channels={})
+    unreadable(second)
+
+    assert await beats(world, second, 3) == 1
+
+    assert len(writes(world)) == 1
 
 
 # --- the reserved room ---------------------------------------------------------------------------
