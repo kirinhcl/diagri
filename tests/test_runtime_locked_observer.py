@@ -3,6 +3,7 @@ it, so the ticks, the protection rules and the pump's switch-off go on, and ever
 and sent afterwards."""
 
 import asyncio
+import logging
 import sqlite3
 import sys
 from pathlib import Path
@@ -126,9 +127,9 @@ def _stored(runtime, kind) -> list:
 
 async def test_which_databases_never_wait_after_the_start(runtime):
     waiting = {Path(db.path).stem: db.one("PRAGMA busy_timeout")[0] for db in runtime.databases}
-    for name in ("observer", "control", "agents"):
+    for name in ("observer", "control", "workflow", "agents"):
         assert waiting.pop(name) == 0
-    assert waiting == {"archive": 5000, "workflow": 5000, "compute": 5000}
+    assert waiting == {"archive": 5000, "compute": 5000}
 
 
 async def test_a_host_that_is_not_registered_does_not_wait_either(world):
@@ -275,6 +276,36 @@ async def test_a_lock_of_ten_minutes_fails_the_run_health(world, runtime, lock, 
     row = _stored(runtime, "run_health")[-1]
     assert len(_stored(runtime, "run_health")) == earlier + 1
     assert (row["count"], row["resolved_at"]) == (1, world.clock.now())
+
+
+async def test_the_watchdogs_alert_is_kept_and_sent_after_the_lock(world, runtime, lock):
+    before = len(_sent(runtime))
+    release = lock()
+    world.sim.external_change("outlet", "O4", mOnOff=1)
+    await world.beat(runtime)
+    assert world.sim.config["outlet"]["O4"]["mOnOff"] == 0
+    assert _stored(runtime, "pump_unexpected") == [] and len(_sent(runtime)) == before
+    release()
+
+    for _ in range(3):
+        await world.beat(runtime)
+
+    [row] = _stored(runtime, "pump_unexpected")
+    assert (row["severity"], row["count"]) == ("critical", 1)
+    assert len([text for text in _sent(runtime)[before:] if "pump was on" in text]) == 1
+
+
+async def test_a_stop_during_the_lock_ends_and_names_what_is_lost(runtime, lock, waits, caplog):
+    lock()
+    runtime.alert("demo", "k", "the text stays out of the log")
+
+    with caplog.at_level(logging.ERROR):
+        await runtime.stop()
+
+    lost = [r.getMessage() for r in caplog.records if r.name == "growbridge.runtime_locks"]
+    assert any("1 alerts" in text and "demo k" in text for text in lost)
+    assert any("1 notifications" in text for text in lost)
+    assert "stays out" not in "".join(lost) and set(waits) == {0}
 
 
 async def test_a_stop_stores_what_waits(world, runtime, lock):

@@ -57,6 +57,9 @@ class InterventionMirror:
                 item["detail"],
                 item["operator"],
             )
+            # when it happened: one that waited for a locked workflow database is copied later
+            at = (item["at"], record_id)
+            self.db.execute("UPDATE interventions SET at = ? WHERE id = ?", at)
             self.db.execute("INSERT INTO intervention_mirror VALUES (?, ?)", (key, record_id))
 
 

@@ -393,7 +393,7 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
         return self.ledger.flag(FLAG_TRANSPORT_STOPPED)
 
     def interlocked(self) -> bool:
-        return self.ledger.flag(FLAG_INTERLOCK)
+        return self.ledger.interlocked()
 
     def controls_enabled(self) -> bool:
         return self.bridge.settings.controls_enabled

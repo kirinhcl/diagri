@@ -13,7 +13,8 @@ leaves on the read-back alone (``readback_only``); that pause looks at the evide
 time automatic resume is considered (``pump_off_cleared``), and resumes once it holds.
 
 ``StageRecovery`` is a mixin of ``WorkflowService``: it uses the service's ``store``, ``control``
-and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant`` and ``_runtime`` helpers.
+and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant``, ``_require_writable`` and
+``_runtime`` helpers.
 """
 
 from collections.abc import Callable, Collection, Mapping
@@ -21,6 +22,7 @@ from dataclasses import replace
 from typing import Any
 
 from growbridge.archive.clock import Clock
+from growbridge.archive.db import Database
 from growbridge.archive.models import RightKind, RunSheet
 from growbridge.ports import Actor, ControlPort, Denied, PumpOffClearance, StageRuntime
 from growbridge.workflow.access import Access, guard_stage
@@ -50,6 +52,7 @@ RIGHT_LOST = "right_lost"  # the history event of a stage whose write right is n
 
 
 class StageRecovery:
+    db: Database
     store: WorkflowStore
     control: ControlPort
     clock: Clock
@@ -94,9 +97,10 @@ class StageRecovery:
         if not self.control.transport_stopped() or self.control.interlocked():
             return
         numbers: dict[str, int] = {}
-        self._grant(stage, self._sheet(stage), Grant(RightKind.CARE, "care_right"), numbers)
-        if numbers:
-            self.store.update_stage(stage, **numbers)
+        with self.db.transaction():  # first: a lock leaves no right behind that nobody names
+            self._grant(stage, self._sheet(stage), Grant(RightKind.CARE, "care_right"), numbers)
+            if numbers:
+                self.store.update_stage(stage, **numbers)
 
     def _care_due(self, stage: StageRow) -> bool:
         """Whether the stage's state goes with care. A running or paused one lacks it only after
@@ -243,6 +247,7 @@ class StageRecovery:
                 reason="onsite_check_not_open",
                 params={"stage_id": stage_id, "state": stage.state.value},
             )
+        self._require_writable()  # the check clears the interlock: only together with its record
         await self.control.onsite_check(actor.id, note)
         recovering = stage.state is S.RECOVERY_CHECK
         plan = Plan(

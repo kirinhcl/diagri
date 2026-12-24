@@ -34,7 +34,7 @@
 | 包 | 负责什么 |
 | --- | --- |
 | [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线；找数据缺口时只读取样本的时间。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
-| [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。 |
+| [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。`late_interventions.py`：别的程序占用工作流库期间留在内存里的内容，以及 `require_writable`：交回写入权之前先看一次锁。 |
 | [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。`late_ledger.py` 在账本被锁、磁盘满或文件损坏期间，把关泵和保护的记录放进备用账本；`late_facts.py` 规定哪些内容可以迟到，`late_space.py` 为它们预留 16 MB。`pump_off.py`：联锁、看门狗和操作员的关泵，不等任何记录。 |
 | [`executor/`](../../../src/growbridge/executor) | `ExecutorEngine`：按已批准的运行单逐拍执行的确定性程序。规则求值在 `rules.py`，时钟是否可信和连接中断的处理在 `outage.py`。 |
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
@@ -71,7 +71,7 @@
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案，设备和阶段照抄收到时存下的；数据库被锁时下个 tick 再试。 |
-| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。账本因其他原因写不进时，它立刻发出 `ledger_unwritable`；备用账本读不出时发出 `spare_ledger`。`LockedRecords`：AI 助手的记录被锁满 60 秒时发出警告 `database_locked`，放锁后关闭。 |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。账本因其他原因写不进时，它立刻发出 `ledger_unwritable`；备用账本读不出时发出 `spare_ledger`。`LockedRecords`：实验流程记录（严重）或 AI 助手的记录（警告）被锁满 60 秒时发出 `database_locked`，放锁后关闭。 |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。`ActionCopies`：tick 的 `actions` 步骤，补写档案缺少的动作记录，并发出告警 `action_archive`。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |
@@ -229,6 +229,13 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 - **测试。** [`tests/research/test_research_sandbox.py`](../../../tests/research/test_research_sandbox.py) 里的 macOS 测试和 [`tests/research/test_research_sandbox_linux.py`](../../../tests/research/test_research_sandbox_linux.py) 和 [`tests/research/test_research_sandbox_limits_linux.py`](../../../tests/research/test_research_sandbox_limits_linux.py) 里的 Linux 测试，就是新后端必须复现的行为，只是跳过条件要换成它自己的：不能联网、不能写到 `out_dir` 之外、拿不到父进程的凭据、超时后脚本被终止，以及限额停下脚本并在 `stopped_by` 里写明自己。[`tests/research/test_research_analysis.py`](../../../tests/research/test_research_analysis.py) 最后几个测试说明：Python 在里面起不来的后端在启动时就被拒绝，确证分析的那次机会不会被用掉。
 
 现在有两个后端：macOS 上的 `SeatbeltSandbox` 和 Linux 上的 `BubblewrapSandbox`。macOS 的配置默认全部拒绝：脚本只能启动解释器自己的可执行文件，所以不能派生进程、不能联网、不能使用系统服务和共享内存；它只能读取 Python 需要的系统路径、解释器的安装目录、快照、脚本所在目录和 `out_dir`。一个小的引导程序先设好限额，再把自己替换成脚本。这个后端用之前，要有一个探测脚本在同样的配置和引导程序下启动并写入它的输出目录，每个进程对每个解释器和禁读列表做一次；做不到时分析脚本会被拒绝，日志里写明原因。macOS 不对它强制内存上限，所以父进程在它的物理内存占用超过 4 GiB 时，或者读不到仍在运行的脚本的内存占用时，停下这次运行。Linux 后端需要 `/usr/bin/bwrap`、`/usr/bin/prlimit` 和 `/usr/bin/systemd-run`；`prlimit` 在 bwrap 启动之前设好地址空间和上面的限额。每个脚本都在一个临时的用户 scope 里运行，它的 cgroup 限制内存（4 GiB，不用交换区）和进程加线程数（256）；内核在内存上限处杀掉的运行，`stopped_by` 为 `memory`。每个进程先用一个探测脚本证明自己确实隔离，并且 cgroup 正好在两个上限处拦住探测脚本，而不只是在某处拦住它；做不到时分析脚本会被拒绝，日志里写明原因。解释器所在的安装目录以只读方式挂载；通往解释器的路上若有符号链接不在任何挂载里，会在沙箱里照原样重建。例如 uv 虚拟环境的 `.python/cpython-3.12-<platform>` 指向带完整版本号的目录。没有这个链接，虚拟环境的 `python` 在沙箱里根本启动不了，探测也就会拒绝这个后端。
+
+### 新的阶段事件
+
+- **文件。** [`ports.py`](../../../src/growbridge/ports.py) 的 `StageEventKind`，以及 [`workflow/service.py`](../../../src/growbridge/workflow/service.py) 的 `_plan_event`：事件对阶段做什么。
+- **契约。** 别的程序占用工作流库期间，`report` 会报错。上报方如果会再次看到原因（执行 Agent 每个 tick 都看），不用另外处理：它会再报。上报方只说一次的事件，必须加进 [`workflow/late_interventions.py`](../../../src/growbridge/workflow/late_interventions.py) 的 `said_once`。这样它会留在内存里等待，`report` 照常返回。不加的话，锁来得不巧，这个事件就永远丢了。
+- **交接。** 先交回写入权、再记到工作流库的代码，要在交接的前一刻调用 `require_writable`；交接时等待过、之后还要授权的，授权前再调用一次。
+- **测试。** [`tests/workflow/test_workflow_locked.py`](../../../tests/workflow/test_workflow_locked.py) 覆盖这两类事件和各处交接。
 
 ### 新增控制台页面
 
