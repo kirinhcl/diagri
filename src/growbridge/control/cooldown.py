@@ -16,9 +16,13 @@ class PumpCooldown:
         self._clock = clock
         self._started: float | None = None  # monotonic; None: no start known to this process
 
-    def start(self, now: float) -> None:
-        """A pump run starts; ``now`` is its wall time, stored for the next process."""
+    def store(self, now: float) -> None:
+        """A pump run is about to start; ``now`` is its wall time, stored for the next process.
+        Only ``began`` makes it count here: the step it is stored in may still fail."""
         self._ledger.set_meta(META_LAST_IRRIGATION, str(now))
+
+    def began(self) -> None:
+        """The start is stored. Nothing may be awaited between the two."""
         self._started = self._clock.monotonic()
 
     def recall(self) -> None:

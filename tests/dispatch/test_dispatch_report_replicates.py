@@ -2,6 +2,8 @@
 make its evidence look independent. A stored protocol without replication goes on running and is
 still reported, with the lower count."""
 
+import random
+
 import pytest
 from test_dispatch_researcher import (
     _deps_with_confirmatory_runs,
@@ -16,10 +18,12 @@ from test_dispatch_researcher import (
     _to_analysis,
 )
 
+from growbridge.agents import handlers_report
 from growbridge.archive import snapshot as snapshots
 from growbridge.archive.models import Allocation, Treatment
 from growbridge.planning.design import randomize_tents
 from growbridge.research.notes import note
+from growbridge.research.stats import unit_table
 from growbridge.sim.clock import START
 from growbridge.sim.fixtures import make_protocol
 from growbridge.workflow import design_checks
@@ -174,6 +178,61 @@ async def test_two_blocks_of_one_round_are_still_one_replicate(env, tmp_path):
     assert report["estimate"]["blocks"] == 2
     assert report["label"] == "descriptive"
     assert report["reasons"][0] == NO_REPLICATES
+
+
+@pytest.mark.parametrize("empty", ["control", "high"])
+async def test_a_round_allocated_to_a_side_but_without_its_value_is_no_replicate(
+    env, tmp_path, empty
+):
+    """Both complete blocks are in round 1. Round 2 repeats block 1, but only one side was
+    measured there: the other side has one round of its own."""
+    allocations = tuple(
+        Allocation(round=n, block=block, unit=f"b{block}-{treatment}", treatment_id=treatment)
+        for n, block in ((1, 1), (1, 2), (2, 1))
+        for treatment in ("control", "high")
+    )
+    _saved(env, allocations, rounds=2, blocks=2)
+
+    report = await _published(env, _tent_rounds(env, 2, without=(2, empty)), tmp_path)
+
+    assert report["estimate"]["blocks"] == 2
+    assert report["estimate"]["effect"] == pytest.approx(1.0)
+    assert report["label"] == "descriptive"
+    assert report["reasons"] == [NO_REPLICATES]
+
+
+def test_the_count_is_never_above_the_rounds_allocated_with_data():
+    """Random plans with random gaps: counting a side's own values only ever lowers the count
+    that the allocations, the complete blocks and the rounds with any value would give."""
+    generator = random.Random(SEED)
+    sides = ("control", "high")
+    lowered = 0
+    for _ in range(300):
+        cells = [(n, b, t) for n in (1, 2, 3) for b in (1, 2, 3) for t in sides]
+        plan = tuple(
+            Allocation(round=n, block=b, unit=f"b{b}-{t}", treatment_id=t)
+            for n, b, t in generator.sample(cells, 10)
+        )
+        rows = [
+            _measurement(f"e{a.round}", 4.0, f"m{i}", position=a.unit)
+            for i, a in enumerate(plan)
+            if generator.random() < 0.6
+        ]
+        table = unit_table(rows, plan, rows[0].metric, {"e1": 1, "e2": 2, "e3": 3})
+        blocks = handlers_report._complete_blocks(table, *sides)
+        with_data = {int(row.experiment_id[1:]) for row in rows}
+        allocated = (
+            {a.round for a in plan if a.treatment_id == t and a.block in blocks} & with_data
+            for t in sides
+        )
+        before = min(len(blocks), *map(len, allocated))
+
+        count = handlers_report._replicates(table, sides, blocks)
+
+        assert count <= before
+        assert (count == 0) == (not blocks)
+        lowered += count < before
+    assert lowered  # the plans do include the case
 
 
 async def test_a_one_tent_series_keeps_its_label(env, tmp_path):
