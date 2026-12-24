@@ -296,6 +296,17 @@ test("the sample-size helper fills the blocks", async () => {
   assert.equal(read.path, "/guide/sample-size?effect=0.15&sd=0.4&design=paired_block&layout=series");
 });
 
+test("a target effect below zero is estimated by its size, as the draft does", async () => {
+  const view = session(BEFORE.scale, { answers: { analysis: { ...ANSWERS.analysis, target_effect: -0.15 } } });
+  const { element, ctx } = await open("scale", { view, answers: { "GET /guide/sample-size": () => ({ n: 6, over_limit: false, limit: 100 }) } });
+  change(named(element, "sd")[0], "0.4");
+  byClass(element, "guide-estimate")[0].dispatchEvent(new Event("click"));
+  await flush();
+  const read = ctx.api.calls.find((call) => call.path.startsWith("/guide/sample-size"));
+  assert.match(read.path, /\?effect=0\.15&/, "the route refuses an effect below zero");
+  assert.equal(named(element, "blocks")[0].value, "6");
+});
+
 test("the sample-size helper fills the rounds of tents side by side", async () => {
   const answers = { "GET /guide/sample-size": () => ({ n: 18, design: "paired_block", over_limit: false, limit: 200 }) };
   const { element, ctx } = await open("scale", { answers });

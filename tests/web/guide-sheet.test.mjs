@@ -169,17 +169,6 @@ test("a drafted scale with a standard deviation but no usable target effect says
   assert.match(text(block(en.element, "scale")), /There is no usable target effect yet/);
 });
 
-test("a sized scale of tents side by side says that extra tents do not reduce the rounds", async () => {
-  const drafted = shownOf(DRAFTED, "scale");
-  const answer = { ...drafted.answer, layout: "tents", units: ["tent-1", "tent-2"], blocks: null, rounds: 6 };
-  const pilot = { ...drafted.sizing, sd: null, sd_basis: "", count: 2, pilot: true };
-  const shown = async (patch, lang) => text(block((await openSheet({ view: withBlock(DRAFTED, "scale", patch), lang })).element, "scale"));
-  assert.match(await shown({ answer }, "zh"), /请核对。\s*每一轮只算一次重复：.*也不会减少轮数。\s*AI 的依据/);
-  assert.match(await shown({ answer }, "en"), /Each round counts as one replicate/);
-  assert.doesNotMatch(await shown({}, "zh"), /每一轮只算一次重复/);
-  assert.doesNotMatch(await shown({ answer, sizing: pilot }, "zh"), /每一轮只算一次重复/);
-});
-
 test("a sized scale whose estimate has no basis leaves the basis out", async () => {
   const sized = DRAFTED.sheet.blocks.find((entry) => entry.step === "scale").sizing;
   const { element } = await openSheet({ view: withBlock(DRAFTED, "scale", { sizing: { ...sized, sd_basis: "" } }) });

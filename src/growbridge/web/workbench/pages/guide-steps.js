@@ -488,7 +488,8 @@ function helper(ctx, { session, box, layoutNow, activeCount, changed }) {
     pilot.replaceChildren();
     const layout = layoutNow();
     try {
-      const found = await ctx.api.get(`/guide/sample-size?effect=${enc(analysis.target_effect)}&sd=${enc(Number(typed))}&design=${enc(analysis.method)}&layout=${enc(layout)}`);
+      // The estimate is two-sided, so only the size of the effect counts, as in the draft.
+      const found = await ctx.api.get(`/guide/sample-size?effect=${enc(Math.abs(analysis.target_effect))}&sd=${enc(Number(typed))}&design=${enc(analysis.method)}&layout=${enc(layout)}`);
       if (layoutNow() !== layout) return null; // counted for the other layout's field
       // An estimate above the guide's limit is left out of the field: it usually means two units were mixed.
       if (found && found.over_limit === true) pilot.replaceChildren(note(ctx.t("guide.scale.overLimit", { limit: found.limit })));

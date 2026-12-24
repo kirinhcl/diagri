@@ -7,3 +7,8 @@
 - The scale editor's estimate follows the same rule as the draft. It says which standard deviation
   to enter for the chosen layout, and allows up to 200 rounds for tents side by side instead of
   stopping at 100. Setups and protocols already saved are not counted again.
+
+### Fixed
+
+- The scale editor can estimate the size of an experiment whose target effect is a decrease.
+  Before, it refused a target effect below zero.
