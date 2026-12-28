@@ -11,6 +11,7 @@ Model roles can never hold any tool in ``CONTROL_TOOLS``, regardless of how they
 from __future__ import annotations
 
 import inspect
+import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -136,9 +137,15 @@ class RoleSpec:
         }
         margin = config.get("deadline_margin")
         if margin is not None:
+            if isinstance(margin, bool) or not isinstance(margin, int | float):
+                raise ValueError(
+                    f"role {name!r} 'deadline_margin' must be a finite positive number"
+                )
             margin = float(margin)
-            if margin <= 0:
-                raise ValueError(f"role {name!r} 'deadline_margin' must be positive")
+            if not math.isfinite(margin) or margin <= 0:
+                raise ValueError(
+                    f"role {name!r} 'deadline_margin' must be a finite positive number"
+                )
         return cls(
             name=name,
             tools=tools,
@@ -179,7 +186,7 @@ class RoleRegistry:
 
     def register(self, spec: RoleSpec, *, replace: bool = False) -> RoleSpec:
         """Register one role after verifying it holds no control tool."""
-        if not spec.name or not isinstance(spec.name, str):
+        if not isinstance(spec.name, str) or not spec.name.strip():
             raise ValueError("role name must be a non-empty string")
         if spec.name in self._specs and not replace:
             raise ValueError(f"role {spec.name!r} is already registered")
@@ -358,6 +365,10 @@ class RoleRegistry:
             names = {tool.name for tool in built}
             if names != spec.tools or names & CONTROL_TOOLS:
                 raise RuntimeError(f"handlers for {name!r} do not match the role's tool list")
+            if any(tool.reads_web for tool in built) and not spec.reads_web:
+                raise RuntimeError(
+                    f"role {name!r} includes web-reading tool(s) and must declare reads_web=True"
+                )
             built_all[name] = built
         return built_all
 

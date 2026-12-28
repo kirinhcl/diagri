@@ -271,8 +271,8 @@ def build_orchestrator_tools(
     targets = tuple(sorted(active.delegatable_targets(role)))
     create_input_model, delegate_input_model = _delegation_models(targets)
     web_reading_roles = active.web_reading_roles
-    # the literature agent is named only while the server can run it
-    literature = deps.literature is not None
+    # the literature agent is named only while the server can run it and this role can target it
+    literature = deps.literature is not None and "literature" in targets
     roles_note = AGENTS_NOTE + (LITERATURE_NOTE if literature else "")
     extra_targets = [t for t in targets if t not in _DEFAULT_TARGETS]
     if extra_targets:

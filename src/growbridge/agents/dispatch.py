@@ -67,6 +67,7 @@ from growbridge.agents.tools import (
     Tool,
     ToolOutcome,
     Toolset,
+    WebIsolatingToolset,
     build_toolset,
 )
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
@@ -143,7 +144,7 @@ class ReplayedRun(Model):
 def role_price(config: RoleModel) -> TokenPrice:
     """What the cost budget is charged per token: the role's own price when it states one."""
     if config.input_per_mtok is None or config.output_per_mtok is None:
-        return DEFAULT_PRICE  # only the default model may leave the price out (config.py)
+        return DEFAULT_PRICE  # only the default model and scripted provider may omit price
     return TokenPrice.from_stated(config.input_per_mtok, config.output_per_mtok)
 
 
@@ -258,7 +259,7 @@ def _has_claim(db: Database, trigger_event_id: str) -> bool:
 class Dispatcher:
     def __init__(
         self,
-        client: ModelClient,
+        client: ModelClient | None,
         roles: Mapping[str, RoleModel],
         tools: Mapping[str, Sequence[Tool]],
         tasks: TaskBoard,
@@ -564,21 +565,26 @@ class Dispatcher:
             else base
         )
         last = _LastTurn(client) if client is not None else None
-        # outermost: the time limit is judged, and the trace's clock read, after the wait
-        toolset = PatientToolset(
-            wrap(limited),
-            self._ready,
-            lambda outcome: last.outcomes.append(outcome) if last is not None else None,
-        )
         ledger = RunLedger()  # what this run searched and read, learnt from its own results
+
+        def on_tool_end(outcome: ToolOutcome) -> None:
+            if last is not None:
+                last.outcomes.append(outcome)
+            # Track RunLedger and verified deliverables at the tool boundary so every harness
+            # (built-in or external) gets server-enforced accounting without trusting self-reports.
+            ledger.record_outcome(outcome)
+            if delivered(role, outcome, registry=self.role_registry):
+                deliveries.append(outcome.name)
+
+        # Latch web isolation around wrap(limited) so external harnesses cannot bypass it even if
+        # they do not manage ``restricted`` themselves, and replay/trace still observe every call.
+        web_guard = WebIsolatingToolset(wrap(limited))
+        # outermost: the time limit is judged, and the trace's clock read, after the wait
+        toolset = PatientToolset(web_guard, self._ready, on_tool_end)
 
         async def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
             if last is not None:
                 last.taken()
-            ledger.observe(reply, outcomes)
-            deliveries.extend(
-                o.name for o in outcomes if delivered(role, o, registry=self.role_registry)
-            )
             await self._record_turn(task, reply, outcomes)
 
         request = HarnessRequest(
@@ -606,10 +612,10 @@ class Dispatcher:
             except asyncio.CancelledError:
                 self._keep_last_turn(task, last)
                 raise
-        for name in result.deliverables:
-            if name not in deliveries:
-                deliveries.append(name)
-        return result.to_agent_run()
+        run = result.to_agent_run()
+        if web_guard.restricted and not run.web_restricted:
+            run = run.model_copy(update={"web_restricted": True})
+        return run
 
     async def _ready(self) -> None:
         """Before each tool call: until no other program holds a database that the tools or the
@@ -740,12 +746,13 @@ class Dispatcher:
         for a program that holds the task database: the trigger is claimed, so no later run could
         make up for them."""
         after: ResearchTask | None = None
-        if not self.role_registry.is_lead(task.owner_role) and self._delegated_by_lead(task):
+        lead = None if self.role_registry.is_lead(task.owner_role) else self._delegating_lead(task)
+        if lead is not None:
             after = follow_up(
                 task,
                 state,
                 self._outcome(task, state, said, reason),
-                lead_role=self.role_registry.lead_role,
+                lead_role=lead,
             )
         detail = checked("chat_end", code, params or {})
 
@@ -806,13 +813,14 @@ class Dispatcher:
             log.exception("literature summary of task %s counted nothing", task.id)
             return literature_summary(None, task, state)
 
-    def _delegated_by_lead(self, task: ResearchTask) -> bool:
+    def _delegating_lead(self, task: ResearchTask) -> str | None:
         if task.parent_task_id is None:
-            return False
+            return None
         try:
-            return self.role_registry.is_lead(self.tasks.get(task.parent_task_id).owner_role)
+            parent_role = self.tasks.get(task.parent_task_id).owner_role
         except Denied:
-            return False
+            return None
+        return parent_role if self.role_registry.is_lead(parent_role) else None
 
     def _move(self, task: ResearchTask, state: TaskState, reason: str) -> bool:
         """Move the task from in progress; a task someone else already moved stays where it is."""

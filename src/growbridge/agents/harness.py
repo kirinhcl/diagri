@@ -195,7 +195,7 @@ class HarnessRegistry:
         self._factories: dict[str, HarnessFactory] = dict(factories or {})
 
     def register(self, name: str, factory: HarnessFactory, *, replace: bool = False) -> None:
-        if not name or not isinstance(name, str):
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("harness name must be a non-empty string")
         if name in self._factories and not replace:
             raise ValueError(f"harness {name!r} is already registered")

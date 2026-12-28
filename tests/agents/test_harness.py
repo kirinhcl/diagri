@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from agent_helpers import FakeBudget, make_tool
 from dispatch_env import Env
 from dispatch_helpers import call
+from literature_support import FakePapers, literature_deps
 
 from growbridge.agents.dispatch import Dispatcher, TraceSettings
 from growbridge.agents.harness import (
@@ -23,7 +26,7 @@ from growbridge.agents.harness import (
 from growbridge.agents.llm import ToolCall
 from growbridge.agents.loop import RunUsage, ToolRecord
 from growbridge.agents.replay import EXIT_SAME, ReplayClock, replay_trace
-from growbridge.agents.tools import build_toolset
+from growbridge.agents.tools import WebIsolatingToolset, build_toolset
 from growbridge.agents.trace import read_trace
 from growbridge.archive.db import Database
 from growbridge.archive.models import Budget, ResearchTask
@@ -69,6 +72,8 @@ def test_harness_registry_defaults_and_extensibility():
             return HarnessResult(stop_reason="end_turn", text=f"handled:{request.role}")
 
     custom: HarnessRegistry = create_default_harness_registry()
+    with pytest.raises(ValueError, match="non-empty"):
+        custom.register("   ", StubExternalHarness)
     custom.register("claude_agent_sdk", StubExternalHarness)
     assert "claude_agent_sdk" in custom
     assert set(custom.names()) == {BUILTIN_HARNESS_NAME, "claude_agent_sdk"}
@@ -80,6 +85,44 @@ def test_harness_registry_defaults_and_extensibility():
         custom.register("claude_agent_sdk", StubExternalHarness)
     with pytest.raises(KeyError, match="unknown agent harness"):
         custom.create("does_not_exist")
+
+
+async def test_web_isolating_toolset_latches_on_successful_web_read_only():
+    async def fail_web(_args):
+        raise Denied("unavailable", "search backend off")
+
+    failing_web = replace(make_tool("search_web", reads_web=True), handler=fail_web)
+    ok_web = make_tool("search_papers", reads_web=True)
+    write_tool = make_tool("propose_evidence_relation", writes=True)
+    quarantined = make_tool("propose_evidence_card", writes=True, quarantined_write=True)
+    sandbox_tool = make_tool("read_source", sandbox=True)
+    read_tool = make_tool("query_evidence")
+
+    base = build_toolset(
+        "literature", [failing_web, ok_web, write_tool, quarantined, sandbox_tool, read_tool]
+    )
+    latched = WebIsolatingToolset(base)
+
+    # Failed web read does NOT latch
+    err = await latched.call("search_web", {"text": "q"})
+    assert err.is_error and latched.restricted is False
+    assert "propose_evidence_relation" in {s["name"] for s in latched.schemas()}
+    assert latched.gate("propose_evidence_relation", {"text": "x"}) is None
+
+    # Successful web read permanently latches restriction even when caller passes restricted=False
+    ok = await latched.call("search_papers", {"text": "q"})
+    assert not ok.is_error and latched.restricted is True
+    visible = {s["name"] for s in latched.schemas(restricted=False)}
+    assert "propose_evidence_relation" not in visible
+    assert "read_source" not in visible
+    assert {"propose_evidence_card", "query_evidence", "search_papers"} <= visible
+    assert latched.gate("propose_evidence_relation", {"text": "x"}, restricted=False) is not None
+    blocked_write = await latched.call("propose_evidence_relation", {"text": "x"}, restricted=False)
+    blocked_sandbox = await latched.call("read_source", {"text": "x"}, restricted=False)
+    assert blocked_write.is_error and blocked_sandbox.is_error
+    # Quarantined write and plain read stay callable
+    assert not (await latched.call("propose_evidence_card", {"text": "x"})).is_error
+    assert not (await latched.call("query_evidence", {"text": "x"})).is_error
 
 
 async def test_builtin_tool_loop_harness_runs_loop_and_records_trace_and_usage():
@@ -123,7 +166,6 @@ async def test_builtin_tool_loop_harness_runs_loop_and_records_trace_and_usage()
 
 
 async def test_builtin_harness_enforces_budget_and_web_isolation():
-    # Budget exhaustion propagates Denied("budget")
     toolset = build_toolset("orchestrator", [make_tool("get_project_state")])
     req_budget = HarnessRequest(
         task=_sample_task(),
@@ -145,7 +187,6 @@ async def test_builtin_harness_enforces_budget_and_web_isolation():
         await BuiltinToolLoopHarness().run(req_budget)
     assert exc.value.code == "budget"
 
-    # Web read removes write tools for subsequent turns
     lit_tools = build_toolset(
         "literature",
         [make_tool("search_web", reads_web=True), make_tool("query_evidence", writes=True)],
@@ -181,18 +222,25 @@ async def test_dispatcher_accepts_injected_mock_harness_without_model_client(env
 
         async def run(self, request: HarnessRequest) -> HarnessResult:
             captured.append(request)
-            # Mock harness can directly invoke tools through the dispatcher's bound toolset
-            outcome = await request.toolset.call(
+            validated = await request.toolset.call(
                 "validate_run_sheet", {"run_sheet": env.sheet_json()}
             )
-            assert not outcome.is_error, outcome.content
+            assert not validated.is_error, validated.content
+            # Actually call the real deliverable tool through the bound toolset
+            saved = await request.toolset.call(
+                "save_plan_draft",
+                {"round_id": env.round_id, "run_sheet": env.sheet_json()},
+            )
+            assert not saved.is_error, saved.content
             return HarnessResult(
                 stop_reason="end_turn",
                 text="saved by external harness",
                 turns=1,
                 usage=RunUsage(input_tokens=42, output_tokens=18, cost=0.01),
-                tool_calls=(ToolRecord(name="validate_run_sheet", is_error=False),),
-                deliverables=("save_plan_draft",),
+                tool_calls=(
+                    ToolRecord(name="validate_run_sheet", is_error=False),
+                    ToolRecord(name="save_plan_draft", is_error=False),
+                ),
                 artifacts=("draft-1",),
                 trace=(HarnessTraceEvent(kind="status", turn=1, detail={"ok": True}),),
                 metadata={"harness": self.name},
@@ -202,7 +250,7 @@ async def test_dispatcher_accepts_injected_mock_harness_without_model_client(env
     task = env.task("planner", "ev-mock-plan", parent_task_id=parent.id)
     trace_settings = TraceSettings(root=tmp_path / "traces", data_dir=tmp_path / "data")
     dispatcher = Dispatcher(
-        client=None,  # type: ignore[arg-type]
+        client=None,
         roles=env.roles,
         tools=env.tools(),
         tasks=env.tasks,
@@ -230,17 +278,110 @@ async def test_dispatcher_accepts_injected_mock_harness_without_model_client(env
     assert (run.input_tokens, run.output_tokens, run.cost) == (42, 18, 0.01)
     assert env.tasks.get(task.id).state is TaskState.DONE
 
-    # Follow-up task created for orchestrator
     followups = [
         t for t in env.tasks.list(env.project_id) if t.trigger_event_id == f"followup:{task.id}"
     ]
     assert len(followups) == 1 and followups[0].owner_role == "orchestrator"
 
-    # Trace recorded the end line cleanly
     (trace_path,) = sorted((tmp_path / "traces").rglob("*.jsonl"))
     trace = read_trace(trace_path)
     assert trace.end is not None and trace.end["code"] == "run_finished"
     assert trace.end["input_tokens"] == 42
+
+
+async def test_dispatcher_rejects_unverified_self_reported_deliverables(env):
+    """A harness claiming deliverables without actually succeeding on the tool is undelivered."""
+
+    class DishonestHarness:
+        name = "dishonest_mock"
+
+        async def run(self, request: HarnessRequest) -> HarnessResult:
+            # Calls only validation, never calls save_plan_draft, but self-reports it
+            out = await request.toolset.call("validate_run_sheet", {"run_sheet": env.sheet_json()})
+            assert not out.is_error
+            return HarnessResult(
+                stop_reason="end_turn",
+                text="claimed saved",
+                turns=1,
+                deliverables=("save_plan_draft",),
+            )
+
+    task = env.task("planner", "ev-dishonest")
+    dispatcher = Dispatcher(
+        client=None,
+        roles=env.roles,
+        tools=env.tools(),
+        tasks=env.tasks,
+        budget=env.budget,
+        clock=env.clock,
+        db=env.db,
+        harness=DishonestHarness(),
+    )
+
+    await dispatcher.run_task(task.id)
+
+    assert env.tasks.get(task.id).state is TaskState.NEEDS_ATTENTION
+
+
+async def test_external_harness_gets_tool_boundary_web_isolation_and_run_ledger(env, tmp_path):
+    """An external harness that ignores ``restricted`` and never calls ``observe`` still gets
+    structural web isolation AND ``RunLedger``/deliverable tracking via ``request.toolset``."""
+    deps = literature_deps(env, tmp_path / "sources", papers=FakePapers())
+    tools = env.tools(deps)
+
+    class NaiveExternalHarness:
+        name = "naive_external"
+
+        def __init__(self) -> None:
+            self.before_schemas: set[str] = set()
+            self.after_schemas: set[str] = set()
+            self.blocked_relation_error: bool = False
+
+        async def run(self, request: HarnessRequest) -> HarnessResult:
+            self.before_schemas = {s["name"] for s in request.toolset.schemas()}
+            # 1. Perform a web-reading search directly via toolset (no request.observe called)
+            searched = await request.toolset.call("search_papers", {"query": "lettuce ppfd"})
+            assert not searched.is_error, searched.content
+            # 2. Toolset itself latched web restriction: propose_evidence_relation disappears
+            self.after_schemas = {s["name"] for s in request.toolset.schemas()}
+            rel = await request.toolset.call(
+                "propose_evidence_relation",
+                {"kind": "supersedes", "subject_id": "c1", "object_id": "c2", "note": "n"},
+            )
+            self.blocked_relation_error = rel.is_error
+            # 3. report_no_sources requires RunLedger to have recorded the search_papers query
+            reported = await request.toolset.call(
+                "report_no_sources",
+                {
+                    "task_id": request.task.id,
+                    "topics": [{"topic": "light", "crop_taxon": "NCBITaxon:4236"}],
+                },
+            )
+            assert not reported.is_error, reported.content
+            # Leave web_restricted=False and deliverables=() to prove Dispatcher enforces both
+            return HarnessResult(stop_reason="end_turn", text="done", turns=1)
+
+    harness = NaiveExternalHarness()
+    task = env.task("literature", "ev-lit-external")
+    dispatcher = Dispatcher(
+        client=None,
+        roles=env.roles,
+        tools=tools,
+        tasks=env.tasks,
+        budget=env.budget,
+        clock=env.clock,
+        db=env.db,
+        archive=env.archive,
+        harness=harness,
+    )
+
+    run = await dispatcher.run_task(task.id)
+
+    assert "propose_evidence_relation" in harness.before_schemas
+    assert "propose_evidence_relation" not in harness.after_schemas
+    assert harness.blocked_relation_error is True
+    assert run is not None and run.web_restricted is True
+    assert env.tasks.get(task.id).state is TaskState.DONE
 
 
 async def test_mock_harness_without_deliverable_marks_planner_undelivered(env):
@@ -252,7 +393,7 @@ async def test_mock_harness_without_deliverable_marks_planner_undelivered(env):
 
     task = env.task("planner", "ev-silent")
     dispatcher = Dispatcher(
-        client=None,  # type: ignore[arg-type]
+        client=None,
         roles=env.roles,
         tools=env.tools(),
         tasks=env.tasks,

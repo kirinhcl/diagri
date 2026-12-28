@@ -124,6 +124,8 @@ def test_registering_role_with_control_tool_is_denied():
 
 def test_declarative_config_rejects_unknown_fields_and_invalid_deliverables():
     reg = RoleRegistry()
+    with pytest.raises(ValueError, match="non-empty"):
+        reg.register(RoleSpec(name="   ", tools=frozenset(), system="hi"))
     with pytest.raises(ValueError, match="unknown role config"):
         reg.register_config("bad", {"system": "hi", "tools": [], "bogus": True})
     with pytest.raises(ValueError, match="non-empty 'system'"):
@@ -133,6 +135,9 @@ def test_declarative_config_rejects_unknown_fields_and_invalid_deliverables():
             "bad",
             {"system": "hi", "tools": ["a"], "deliverables": {"missing_tool": None}},
         )
+    for bad_margin in (0, -1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="deadline_margin"):
+            reg.register_config("bad", {"system": "hi", "tools": [], "deadline_margin": bad_margin})
 
 
 def test_delegation_and_tool_whitelist_validation():
@@ -247,6 +252,37 @@ def test_build_role_tools_supports_custom_role_builder_and_verifies_match(env):
     with pytest.raises(RuntimeError, match="do not match"):
         build_role_tools(env.deps, registry=bad_reg)
 
+    # Custom role with a reads_web=True tool MUST declare reads_web=True
+    unsafe_web_reg = RoleRegistry()
+    unsafe_web_reg.register(
+        RoleSpec(
+            name="scout",
+            tools=frozenset({"fetch_web_page"}),
+            system="scout",
+            tool_builder=lambda _deps: [make_tool("fetch_web_page", reads_web=True)],
+            include_memory_tools=False,
+            reads_web=False,
+        )
+    )
+    with pytest.raises(RuntimeError, match="reads_web=True"):
+        build_role_tools(env.deps, registry=unsafe_web_reg)
+
+    # Declaring reads_web=True satisfies the check
+    safe_web_reg = RoleRegistry()
+    safe_web_reg.register(
+        RoleSpec(
+            name="scout",
+            tools=frozenset({"fetch_web_page"}),
+            system="scout",
+            tool_builder=lambda _deps: [make_tool("fetch_web_page", reads_web=True)],
+            include_memory_tools=False,
+            reads_web=True,
+        )
+    )
+    assert [t.name for t in build_role_tools(env.deps, registry=safe_web_reg)["scout"]] == [
+        "fetch_web_page"
+    ]
+
 
 async def test_dispatcher_runs_custom_coordinator_and_phenotyper_end_to_end(env):
     reg = RoleRegistry()
@@ -359,3 +395,65 @@ async def test_custom_web_reading_role_is_isolated_from_lead_conversation(env):
     msg = dispatcher.message_for(orch_task)
     assert "INJECTED PROMPT FROM WEB" not in msg
     assert "hello" in msg
+
+
+async def test_multi_lead_follow_up_routes_back_to_actual_delegating_lead(env):
+    """When both orchestrator and a custom lead exist, follow-ups return to the delegating lead."""
+    reg = create_default_role_registry()
+    reg.register(
+        RoleSpec(
+            name="phenotyper",
+            tools=frozenset({"ping"}),
+            system="You are the phenotyper.",
+            include_memory_tools=False,
+            delegatable=True,
+        )
+    )
+    reg.register(
+        RoleSpec(
+            name="coordinator",
+            tools=frozenset({"ping"}),
+            system="You are the secondary lead coordinator.",
+            include_memory_tools=False,
+            is_lead=True,
+            can_delegate_to=frozenset({"phenotyper"}),
+        )
+    )
+    assert reg.lead_role == "orchestrator"
+    assert reg.lead_roles == frozenset({"orchestrator", "coordinator"})
+
+    orch_parent = env.task("orchestrator", "ev-orch-parent")
+    coord_parent = env.task("coordinator", "ev-coord-parent")
+    orch_child = env.task("phenotyper", "ev-child-orch", parent_task_id=orch_parent.id)
+    coord_child = env.task("phenotyper", "ev-child-coord", parent_task_id=coord_parent.id)
+
+    dispatcher = Dispatcher(
+        ScriptedClient([text_reply("done 1"), text_reply("done 2")]),
+        {**env.roles, "coordinator": RoleModel(), "phenotyper": RoleModel()},
+        {
+            **env.tools(),
+            "coordinator": [make_tool("ping")],
+            "phenotyper": [make_tool("ping")],
+        },
+        env.tasks,
+        env.budget,
+        env.clock,
+        env.db,
+        role_registry=reg,
+    )
+
+    await dispatcher.run_task(orch_child.id)
+    await dispatcher.run_task(coord_child.id)
+
+    (orch_fu,) = [
+        t
+        for t in env.tasks.list(env.project_id)
+        if t.trigger_event_id == f"followup:{orch_child.id}"
+    ]
+    (coord_fu,) = [
+        t
+        for t in env.tasks.list(env.project_id)
+        if t.trigger_event_id == f"followup:{coord_child.id}"
+    ]
+    assert orch_fu.owner_role == "orchestrator"
+    assert coord_fu.owner_role == "coordinator"

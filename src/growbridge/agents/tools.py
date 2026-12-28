@@ -202,6 +202,47 @@ class Toolset:
         return ToolOutcome(name=tool.name, content=_serialise(result))
 
 
+class WebIsolatingToolset:
+    """Stateful web-isolation latch over ``inner``.
+
+    Once any tool with ``reads_web=True`` succeeds (``not outcome.is_error``), ``restricted``
+    latches to ``True`` for the rest of the run: subsequent ``schemas``, ``gate``, and ``call``
+    invocations hide and refuse sandbox and non-quarantined write tools regardless of whether the
+    caller (built-in loop or external harness) tracks ``restricted`` itself.
+    """
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self._restricted = False
+
+    @property
+    def restricted(self) -> bool:
+        return self._restricted
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return self._inner.names
+
+    def schemas(self, restricted: bool = False) -> list[dict]:
+        return self._inner.schemas(restricted or self._restricted)
+
+    def reads_web(self, name: str) -> bool:
+        return self._inner.reads_web(name)
+
+    def external(self, name: str) -> bool:
+        return self._inner.external(name)
+
+    def gate(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome | None:
+        return self._inner.gate(name, raw_input, restricted or self._restricted)
+
+    async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
+        effective = restricted or self._restricted
+        outcome = await self._inner.call(name, raw_input, effective)
+        if self._inner.reads_web(name) and not outcome.is_error:
+            self._restricted = True
+        return outcome
+
+
 class PatientToolset:
     """``inner``, whose calls begin only once ``ready`` returned: a call that could not be recorded
     now waits instead of costing the model a turn. A call that has begun is never repeated.

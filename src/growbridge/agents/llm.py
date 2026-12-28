@@ -7,10 +7,13 @@ unless explicitly injected by callers (for example in tests). Optional SDKs (suc
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import math
 import os
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -167,6 +170,69 @@ def _block_attr(block: Any, key: str, default: Any = None) -> Any:
     return getattr(block, key, default)
 
 
+def _is_loopback_host(hostname: str) -> bool:
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _has_control_chars(value: str) -> bool:
+    return "\r" in value or "\n" in value
+
+
+def _validate_base_url(raw_url: str, *, sends_credentials: bool) -> str:
+    if not isinstance(raw_url, str):
+        raise ValueError("base_url must be a non-empty http(s) URL without CR/LF")
+    cleaned = raw_url.strip()
+    if not cleaned or _has_control_chars(cleaned):
+        raise ValueError("base_url must be a non-empty http(s) URL without CR/LF")
+    if "?" in cleaned or "#" in cleaned:
+        raise ValueError("base_url must not contain a query string or fragment")
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"base_url scheme must be http or https, got {parsed.scheme!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("base_url must not contain embedded credentials (userinfo)")
+    if parsed.query or parsed.fragment:
+        raise ValueError("base_url must not contain a query string or fragment")
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("base_url must include a hostname")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"base_url has an invalid port: {exc}") from None
+    if scheme == "http" and sends_credentials and not _is_loopback_host(hostname):
+        raise ValueError(
+            "refusing to send credentials over plaintext http to a non-loopback host; use https"
+        )
+    return cleaned.rstrip("/")
+
+
+def _validate_timeout(timeout: Any) -> float:
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+        raise ValueError("timeout must be a finite positive number")
+    value = float(timeout)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("timeout must be a finite positive number")
+    return value
+
+
+def _validate_headers(extra_headers: Mapping[str, str] | None) -> dict[str, str]:
+    cleaned: dict[str, str] = {}
+    for key, value in (extra_headers or {}).items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise ValueError("extra_headers keys and values must be strings")
+        if _has_control_chars(key) or _has_control_chars(value):
+            raise ValueError("extra_headers must not contain CR or LF characters")
+        cleaned[key] = value
+    return cleaned
+
+
 def to_openai_messages(system: str, messages: Sequence[dict]) -> list[dict[str, Any]]:
     """Translate DiAGRI's Anthropic-style turn history into OpenAI chat-completions messages."""
     out: list[dict[str, Any]] = []
@@ -219,15 +285,18 @@ def to_openai_messages(system: str, messages: Sequence[dict]) -> list[dict[str, 
                                 },
                             }
                         )
+                text_joined = "".join(text_parts)
                 assistant_msg: dict[str, Any] = {
                     "role": "assistant",
-                    "content": "".join(text_parts) if text_parts else None,
+                    "content": text_joined if (text_joined or not tool_calls) else None,
                 }
                 if tool_calls:
                     assistant_msg["tool_calls"] = tool_calls
                 out.append(assistant_msg)
             else:
-                out.append({"role": "assistant", "content": content})
+                out.append(
+                    {"role": "assistant", "content": "" if content is None else str(content)}
+                )
         else:
             out.append(dict(message))
     return out
@@ -278,26 +347,77 @@ def _parse_tool_arguments(name: str, raw: Any) -> dict[str, Any]:
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"invalid JSON tool arguments for {name!r}: {exc}") from exc
+            raise ValueError(f"invalid JSON tool arguments for {name!r}: {exc}") from None
         if not isinstance(parsed, dict):
             raise ValueError(f"tool arguments for {name!r} must decode to a JSON object")
         return parsed
     raise ValueError(f"unsupported tool arguments type for {name!r}: {type(raw).__name__}")
 
 
-def parse_openai_response(payload: Mapping[str, Any]) -> ModelReply:
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, parsed)
+
+
+def _error_summary(raw_error: Any) -> str:
+    if isinstance(raw_error, Mapping):
+        kind = raw_error.get("type") or raw_error.get("code")
+        msg = raw_error.get("message")
+        if kind and msg:
+            return f"{kind}: {str(msg)[:200]}"
+        if msg:
+            return str(msg)[:200]
+        if kind:
+            return str(kind)[:200]
+    return str(raw_error)[:200]
+
+
+def parse_openai_response(payload: Any) -> ModelReply:
     """Turn an OpenAI-compatible ``/chat/completions`` JSON body into a ``ModelReply``."""
-    choices = payload.get("choices") or ()
-    if not choices:
+    if not isinstance(payload, Mapping):
+        raise ValueError(
+            f"OpenAI-compatible response must be a JSON object, got {type(payload).__name__}"
+        )
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        if "error" in payload:
+            raise ValueError(
+                f"OpenAI-compatible endpoint returned error: {_error_summary(payload['error'])}"
+            )
         raise ValueError("OpenAI-compatible response contained no choices")
     choice = choices[0]
-    message = choice.get("message") or {}
+    if not isinstance(choice, Mapping):
+        raise ValueError("OpenAI-compatible response choice must be a JSON object")
+    message = choice.get("message")
+    if message is None:
+        message = {}
+    elif not isinstance(message, Mapping):
+        raise ValueError("OpenAI-compatible response message must be a JSON object")
+
     text = _extract_openai_text(message.get("content"))
+    raw_calls = message.get("tool_calls") or ()
+    if not isinstance(raw_calls, list | tuple):
+        raise ValueError("OpenAI-compatible response tool_calls must be a list")
     calls_list: list[ToolCall] = []
-    for index, raw_call in enumerate(message.get("tool_calls") or ()):
-        func = raw_call.get("function") or {}
-        name = str(func.get("name", ""))
-        call_id = str(raw_call.get("id") or f"call_{index + 1}")
+    for index, raw_call in enumerate(raw_calls):
+        if not isinstance(raw_call, Mapping):
+            raise ValueError("OpenAI-compatible tool call entry must be a JSON object")
+        func = raw_call.get("function")
+        if not isinstance(func, Mapping):
+            raise ValueError("OpenAI-compatible tool call is missing a function object")
+        raw_name = func.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("OpenAI-compatible tool call is missing a valid function name")
+        name = raw_name.strip()
+        raw_id = raw_call.get("id")
+        call_id = (
+            raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else f"call_{index + 1}"
+        )
         args = _parse_tool_arguments(name, func.get("arguments"))
         calls_list.append(ToolCall(id=call_id, name=name, input=args))
     calls = tuple(calls_list)
@@ -307,9 +427,9 @@ def parse_openai_response(payload: Mapping[str, Any]) -> ModelReply:
         stop_reason = "max_tokens"
     elif finish == "content_filter":
         stop_reason = "refusal"
-    elif finish in ("tool_calls", "function_call") or (finish == "stop" and calls):
+    elif calls and finish in ("tool_calls", "function_call", "stop", None):
         stop_reason = "tool_use"
-    elif finish == "stop" or finish is None:
+    elif finish in ("stop", "tool_calls", "function_call", None):
         stop_reason = "end_turn"
     else:
         stop_reason = str(finish)
@@ -320,17 +440,23 @@ def parse_openai_response(payload: Mapping[str, Any]) -> ModelReply:
     for call in calls:
         blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": call.input})
 
-    usage = payload.get("usage") or {}
-    details = usage.get("prompt_tokens_details") or {}
-    cache_read = int(details.get("cached_tokens") or 0) if isinstance(details, Mapping) else 0
-    cache_write = int(details.get("cache_write_tokens") or 0) if isinstance(details, Mapping) else 0
+    raw_usage = payload.get("usage")
+    usage = raw_usage if isinstance(raw_usage, Mapping) else {}
+    raw_details = usage.get("prompt_tokens_details")
+    details = raw_details if isinstance(raw_details, Mapping) else {}
+    prompt_tokens = _non_negative_int(usage.get("prompt_tokens"))
+    cache_read = _non_negative_int(details.get("cached_tokens"))
+    cache_write = _non_negative_int(details.get("cache_write_tokens"))
+    # OpenAI's prompt_tokens includes cached tokens, whereas DiAGRI's TokenPrice.cost() bills
+    # input_tokens (uncached) and cache_read_tokens/cache_write_tokens separately.
+    uncached_input = max(0, prompt_tokens - cache_read - cache_write)
     return ModelReply(
         stop_reason=stop_reason,
         text=text,
         tool_calls=calls,
         content=blocks,
-        input_tokens=int(usage.get("prompt_tokens") or 0),
-        output_tokens=int(usage.get("completion_tokens") or 0),
+        input_tokens=uncached_input,
+        output_tokens=_non_negative_int(usage.get("completion_tokens")),
         cache_write_tokens=cache_write,
         cache_read_tokens=cache_read,
     )
@@ -353,30 +479,80 @@ class OpenAICompatibleClient:
         http_client: httpx.AsyncClient | None = None,
         extra_headers: Mapping[str, str] | None = None,
     ):
-        resolved_url = (
-            base_url
-            or os.environ.get("GROWBRIDGE_OPENAI_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
-            or DEFAULT_OPENAI_BASE_URL
-        )
-        self.base_url = resolved_url.rstrip("/")
+        self.timeout = _validate_timeout(timeout)
         if api_key is not None:
-            self.api_key = api_key
+            resolved_key = api_key
         else:
-            self.api_key = (
+            resolved_key = (
                 os.environ.get("GROWBRIDGE_OPENAI_API_KEY")
                 or os.environ.get("OPENAI_API_KEY")
                 or ""
             )
-        self.timeout = timeout
+        if not isinstance(resolved_key, str) or _has_control_chars(resolved_key):
+            raise ValueError("api_key must be a string without CR or LF characters")
+        self.api_key = resolved_key.strip()
+        self.extra_headers = _validate_headers(extra_headers)
+        sends_creds = bool(self.api_key) or any(
+            k.lower() in ("authorization", "x-api-key", "api-key") and v.strip()
+            for k, v in self.extra_headers.items()
+        )
+        resolved_url = (
+            base_url
+            if base_url is not None
+            else (
+                os.environ.get("GROWBRIDGE_OPENAI_BASE_URL")
+                or os.environ.get("OPENAI_BASE_URL")
+                or DEFAULT_OPENAI_BASE_URL
+            )
+        )
+        self.base_url = _validate_base_url(resolved_url, sends_credentials=sends_creds)
         self._http_client = http_client
-        self.extra_headers = dict(extra_headers or {})
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json", **self.extra_headers}
+        headers: dict[str, str] = {"Content-Type": "application/json"}
+        seen: dict[str, str] = {"content-type": "Content-Type"}
+        for key, value in self.extra_headers.items():
+            lowered = key.lower()
+            if lowered == "content-type":
+                continue
+            if lowered == "authorization" and self.api_key:
+                continue
+            if lowered in seen:
+                headers.pop(seen[lowered], None)
+            seen[lowered] = key
+            headers[key] = value
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
+
+    async def _post(self, url: str, body: dict[str, Any]) -> httpx.Response:
+        # Never let raw httpx exceptions escape: they carry the full request URL and headers
+        # (including Authorization), which would otherwise land in traces and logs.
+        try:
+            if self._http_client is not None:
+                response = await self._http_client.post(
+                    url,
+                    headers=self._headers(),
+                    json=body,
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                )
+            else:
+                async with httpx.AsyncClient(
+                    timeout=self.timeout, follow_redirects=False
+                ) as client:
+                    response = await client.post(url, headers=self._headers(), json=body)
+            response.raise_for_status()
+            return response
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            raise RuntimeError(f"OpenAI-compatible endpoint returned HTTP {status}") from None
+        except httpx.TimeoutException:
+            raise TimeoutError(
+                f"OpenAI-compatible request timed out after {self.timeout:g}s"
+            ) from None
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"OpenAI-compatible request failed ({type(exc).__name__})") from None
 
     async def create(
         self,
@@ -396,15 +572,12 @@ class OpenAICompatibleClient:
         }
         if tools:
             body["tools"] = to_openai_tools(tools)
-        url = f"{self.base_url}/chat/completions"
-        if self._http_client is not None:
-            response = await self._http_client.post(url, headers=self._headers(), json=body)
-            response.raise_for_status()
-            return parse_openai_response(response.json())
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.post(url, headers=self._headers(), json=body)
-            response.raise_for_status()
-            return parse_openai_response(response.json())
+        response = await self._post(f"{self.base_url}/chat/completions", body)
+        try:
+            payload = response.json()
+        except ValueError:
+            raise ValueError("OpenAI-compatible response is not valid JSON") from None
+        return parse_openai_response(payload)
 
 
 ClientFactory = Callable[..., ModelClient]
@@ -418,14 +591,21 @@ def _build_openai_compatible(**kwargs: Any) -> ModelClient:
     return OpenAICompatibleClient(**kwargs)
 
 
-def _build_scripted(**kwargs: Any) -> ModelClient:
-    from growbridge.sim.llm import ScriptedClient
-
-    replies = kwargs.pop("replies", ())
+def _build_scripted(*, client: ModelClient | None = None, **kwargs: Any) -> ModelClient:
     if kwargs:
         unknown = ", ".join(sorted(kwargs))
         raise TypeError(f"unexpected keyword argument(s) for scripted client: {unknown}")
-    return ScriptedClient(replies)
+    if client is not None:
+        if not callable(getattr(client, "create", None)):
+            raise TypeError("scripted client must implement ModelClient.create")
+        return client
+    raise Denied(
+        "unavailable",
+        "provider 'scripted' requires passing client=... or registering a 'scripted' factory "
+        "on ProviderRegistry",
+        reason="unavailable",
+        params={},
+    )
 
 
 def _build_claude_code(**kwargs: Any) -> ModelClient:
@@ -446,7 +626,7 @@ class ProviderRegistry:
         self._factories: dict[str, ClientFactory] = dict(factories or {})
 
     def register(self, name: str, factory: ClientFactory, *, replace: bool = False) -> None:
-        if not name or not isinstance(name, str):
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("provider name must be a non-empty string")
         if name in self._factories and not replace:
             raise ValueError(f"provider {name!r} is already registered")
