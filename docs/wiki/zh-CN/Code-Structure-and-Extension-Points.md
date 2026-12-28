@@ -69,6 +69,7 @@
 | [`runtime_background.py`](../../../src/growbridge/runtime_background.py) | `Background`：要等远程服务或长时间读取的每拍步骤作为后台任务运行，同名的任务同一时间最多一个。`hold` 让失败的任务隔一段时间才再启动。 |
 | [`runtime_backup.py`](../../../src/growbridge/runtime_backup.py) | `Backups`：按计划对各个数据库做在线备份。 |
 | [`runtime_compute.py`](../../../src/growbridge/runtime_compute.py) | 根据设置和环境变量决定 `serve` 是否启动计算服务，以及它的输入检查。 |
+| [`runtime_health.py`](../../../src/growbridge/runtime_health.py) | 运行健康检查看什么：每一项的上限和已经过去的时间。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案，设备和阶段照抄收到时存下的；数据库被锁时下个 tick 再试。 |
 | [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。账本因其他原因写不进时，它立刻发出 `ledger_unwritable`；备用账本读不出时发出 `spare_ledger`。`LockedRecords`：实验流程记录（严重）、AI 助手的记录或远程计算的记录（都是警告）被锁满 60 秒时发出 `database_locked`，放锁后关闭。 |
