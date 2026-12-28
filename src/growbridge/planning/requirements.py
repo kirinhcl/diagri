@@ -26,6 +26,20 @@ class Requirement(Model):
         """The value as a finding or a note shows it when it is no number."""
         return f'"{self.value}"'
 
+    @property
+    def settable(self) -> bool:
+        """Whether the device can be set to exactly this value: a level is a whole number."""
+        if isinstance(self.value, str):
+            return False
+        return self.measure != "level" or float(self.value).is_integer()
+
+    @property
+    def level(self) -> int | float | str:
+        """A level as it is compared and shown: whole as 70, else as it is (70.5), a text quoted."""
+        if isinstance(self.value, str):
+            return self.quoted
+        return int(self.value) if self.settable else self.value
+
 
 def _number(value: object) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
