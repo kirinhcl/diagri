@@ -38,6 +38,7 @@ from growbridge.research.holdout import HoldoutRegistry
 from growbridge.vocab import Variable
 from growbridge.vocab.checks import check_measurement
 from growbridge.workbench.admin import add_admin_routes
+from growbridge.workbench.agents_status import add_agent_status_routes
 from growbridge.workbench.analysis import add_analysis_routes
 from growbridge.workbench.auth import (
     SESSION_SECONDS,
@@ -57,6 +58,7 @@ from growbridge.workbench.device_writes import (  # noqa: F401  # its bodies sta
     add_device_write_routes,
 )
 from growbridge.workbench.devices import DeviceParts
+from growbridge.workbench.events import WorkbenchEventStore, add_event_routes
 from growbridge.workbench.evidence import add_evidence_routes
 from growbridge.workbench.evidence_relations import add_evidence_relation_routes
 from growbridge.workbench.export import add_export_routes
@@ -66,6 +68,7 @@ from growbridge.workbench.holdouts import add_holdout_routes
 from growbridge.workbench.kept import kept
 from growbridge.workbench.manual_tasks import add_manual_task_routes
 from growbridge.workbench.model_tasks import add_model_task_routes
+from growbridge.workbench.pwa import add_pwa_routes
 from growbridge.workbench.reads import add_read_routes
 from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
@@ -267,6 +270,7 @@ class Workbench:
         guide: GuideServices | None = None,
         tests: DeviceTests | None = None,
         hand: HandControl | None = None,
+        events: WorkbenchEventStore | None = None,
     ):
         self.access = access  # multi-user rules; None when multi_user is off
         self.locks = locks
@@ -278,6 +282,7 @@ class Workbench:
         self.settings = settings
         self.alerts = alerts
         self.clock = workflow.clock
+        self.events = events or WorkbenchEventStore(workflow.store.db, self.clock)
         for role, token in role_tokens.items():
             if len(token) < MIN_ROLE_TOKEN_LENGTH:
                 raise ValueError(
@@ -286,6 +291,7 @@ class Workbench:
         self.roles = dict(role_tokens)
         self.origins = allowed_origins(settings)
         self.router = APIRouter(prefix="/wb", route_class=GuardedRoute)
+        self.router.events = self.events  # type: ignore[attr-defined]
         self._dependencies()
         self._session_routes()
         self._stage_routes()
@@ -319,7 +325,24 @@ class Workbench:
             conversation,
             access=access,
             holdout=holdout,
+            events=self.events,
         )
+        add_agent_status_routes(
+            self.router,
+            self.operator,
+            workflow,
+            archive,
+            control,
+            self.clock,
+            tasks=tasks,
+            budget=budget,
+            conversation=conversation,
+            access=access,
+            locks=locks,
+            local_device=local,
+        )
+        add_event_routes(self.router, self.operator, workflow, self.events, access=access)
+        add_pwa_routes(self.router)
         if workflow.autonomy is not None:
             add_autonomy_routes(self.router, self.fresh, workflow.autonomy)
         self._export_routes(archive, runner, holdout)
@@ -342,7 +365,9 @@ class Workbench:
         if compute is not None and tasks is not None:
             add_compute_routes(self.router, self.operator, self.fresh, compute, tasks, access)
         if tasks is not None and budget is not None:
-            add_model_task_routes(self.router, self.fresh, tasks, budget, access)
+            add_model_task_routes(
+                self.router, self.fresh, tasks, budget, access, events=self.events
+            )
         if access is not None and locks is not None:
             devices = None
             if hand is not None:
@@ -511,6 +536,25 @@ class Workbench:
                 "greenhouses": [] if self.locks is None else list(self.locks.held_by(actor.id)),
             }
 
+    def _emit_stage_event(
+        self,
+        event_type: str,
+        stage_id: str,
+        payload: dict[str, Any],
+        *,
+        needs_you: bool = False,
+    ) -> None:
+        row = self.workflow.store.find_stage(stage_id)
+        project_id = None if row is None else row.project_id
+        device_id = None if row is None else row.device_id
+        self.events.publish_best_effort(
+            event_type,
+            {"stage_id": stage_id, **payload},
+            project_id=project_id,
+            device_id=device_id,
+            needs_you=needs_you,
+        )
+
     # --- stages --------------------------------------------------------------------------------
 
     def _stage_routes(self) -> None:
@@ -521,27 +565,56 @@ class Workbench:
         @router.post("/stages/{stage_id}/approve")
         async def approve(stage_id: str, actor: Fresh, body: Approve):
             approval = workflow.approve(stage_id, actor, body.expected_digest)
+            self._emit_stage_event(
+                "chamber.state", stage_id, {"action": "approved", "operator": actor.id}
+            )
             return approval.model_dump(mode="json")
 
         @router.post("/stages/{stage_id}/start")
         async def start(stage_id: str, actor: Operator):
-            return runtime_json(await workflow.start_stage(stage_id, actor))
+            runtime = await workflow.start_stage(stage_id, actor)
+            self._emit_stage_event(
+                "chamber.state",
+                stage_id,
+                {"action": "started", "state": runtime.state.value, "operator": actor.id},
+            )
+            return runtime_json(runtime)
 
         @router.post("/stages/{stage_id}/pause")
         async def pause(stage_id: str, actor: Operator, body: Pause | None = None):
             reason = body.reason if body else Pause().reason
             order = kept(lambda _: workflow.pause_stage(stage_id, actor, reason), "pause")
-            return runtime_json(await order)
+            runtime = await order
+            self._emit_stage_event(
+                "chamber.state",
+                stage_id,
+                {"action": "paused", "state": runtime.state.value, "operator": actor.id},
+                needs_you=True,
+            )
+            return runtime_json(runtime)
 
         @router.post("/stages/{stage_id}/resume")
         async def resume(stage_id: str, actor: Fresh, body: Resume | None = None):
             renew = body.renew_approval if body else False
-            return runtime_json(await workflow.resume_stage(stage_id, actor, renew))
+            runtime = await workflow.resume_stage(stage_id, actor, renew)
+            self._emit_stage_event(
+                "chamber.state",
+                stage_id,
+                {"action": "resumed", "state": runtime.state.value, "operator": actor.id},
+            )
+            return runtime_json(runtime)
 
         @router.post("/stages/{stage_id}/stop")
         async def stop(stage_id: str, actor: Operator):
             order = kept(lambda _: workflow.stop_stage(stage_id, actor), "stop")
-            return runtime_json(await order)
+            runtime = await order
+            self._emit_stage_event(
+                "chamber.state",
+                stage_id,
+                {"action": "stopped", "state": runtime.state.value, "operator": actor.id},
+                needs_you=True,
+            )
+            return runtime_json(runtime)
 
     def _intervention_routes(self) -> None:
         router, workflow = self.router, self.workflow
@@ -551,13 +624,25 @@ class Workbench:
         @router.post("/stages/{stage_id}/takeover")
         async def takeover(stage_id: str, actor: Fresh):
             order = kept(lambda edge: workflow.takeover(stage_id, actor, edge), "takeover")
-            return runtime_json(await order)
+            runtime = await order
+            self._emit_stage_event(
+                "chamber.takeover",
+                stage_id,
+                {"action": "takeover", "state": runtime.state.value, "operator": actor.id},
+                needs_you=True,
+            )
+            return runtime_json(runtime)
 
         @router.post("/stages/{stage_id}/handback")
         async def handback(stage_id: str, actor: Operator, body: Handback | None = None):
             accept = body.accept_as_intervention if body else False
             renew = body.renew_approval if body else False
             runtime, differences = await workflow.handback(stage_id, actor, accept, renew)
+            self._emit_stage_event(
+                "chamber.takeover",
+                stage_id,
+                {"action": "handback", "state": runtime.state.value, "operator": actor.id},
+            )
             return {
                 "stage": runtime_json(runtime),
                 "differences": [item.model_dump(mode="json") for item in differences],
@@ -761,6 +846,7 @@ def create_workbench(
     guide: GuideServices | None = None,
     tests: DeviceTests | None = None,
     hand: HandControl | None = None,
+    events: WorkbenchEventStore | None = None,
 ) -> APIRouter:
     """The ``/wb`` router. ``alerts`` adds the alert list and mark-as-read routes when given;
     ``tasks`` and ``budget`` together add the call budget and research goal routes; ``runner``
@@ -769,5 +855,5 @@ def create_workbench(
     the goal routes) records each goal and adds the project conversation read."""
     args = (workflow, control, archive, operators, settings, role_tokens)
     more = (alerts, tasks, budget, runner, holdout, compute, conversation)
-    users = {"access": access, "locks": locks, "tests": tests, "hand": hand}
+    users = {"access": access, "locks": locks, "tests": tests, "hand": hand, "events": events}
     return Workbench(*args, *more, notes=notes, guide=guide, **users).router

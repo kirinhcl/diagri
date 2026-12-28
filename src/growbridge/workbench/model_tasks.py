@@ -12,7 +12,7 @@ report's confirmatory claims; one in ``reconcile`` waits on its compute attempt,
 """
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from pydantic import StringConstraints
@@ -43,6 +43,7 @@ def add_model_task_routes(
     tasks: TaskBoard,
     budget: ProjectBudget,
     access: Access | None = None,
+    events: Any = None,
 ) -> None:
     """Mount the routes on ``router``; ``fresh`` is the workbench's operator dependency that also
     asks for a recent re-authentication."""
@@ -62,6 +63,12 @@ def add_model_task_routes(
     async def end_task(task_id: PathId, body: EndIn, actor: Fresh):
         owned(task_id, actor)
         task = tasks.end(task_id, f"operator:{actor.id}:end:{task_id}", body.reason)
+        if events is not None:
+            events.publish_best_effort(
+                "bot.state",
+                {"role": task.owner_role, "task_id": task.id, "state": task.state.value},
+                project_id=task.project_id,
+            )
         return {"task_id": task.id, "state": task.state.value}
 
     @router.post("/tasks/{task_id}/retry")
@@ -70,6 +77,12 @@ def add_model_task_routes(
         if task.state is TaskState.NEEDS_ATTENTION:  # a repeat is answered as the retry was
             require_budget_left(budget, task.project_id)
         old, new = tasks.retry(task_id, f"operator:{actor.id}:retry:{task_id}")
+        if events is not None:
+            events.publish_best_effort(
+                "bot.state",
+                {"role": new.owner_role, "task_id": new.id, "state": new.state.value},
+                project_id=new.project_id,
+            )
         return {
             "task_id": old.id,
             "state": old.state.value,
