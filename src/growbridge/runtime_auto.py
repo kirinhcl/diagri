@@ -425,8 +425,8 @@ def before_bridge_closes(
         except TimeoutError:
             if pumps_off:
                 log.warning(
-                    "a device write was still under way after %s s of the shutdown hook; the "
-                    "bridge stops now, and the result of that write may stay unknown",
+                    "a device write, which may be a pump-off, was still under way after %s s of "
+                    "the shutdown hook; the bridge stops now, and its result may stay unknown",
                     SHUTDOWN_HOOK_SECONDS,
                 )
                 return

@@ -8,25 +8,37 @@ request that never ends cannot keep the hook from running; and the on-site liste
 before the lifespan shutdown, so none of its requests still runs when the bridge stops.
 """
 
+import ast
 import asyncio
+import inspect
 import logging
 import re
 import signal
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from growbridge import cli, runtime_auto, runtime_background, runtime_backup, service, store
+from growbridge import (
+    api,
+    cli,
+    runtime,
+    runtime_auto,
+    runtime_background,
+    runtime_backup,
+    service,
+    store,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_SCRIPTS = ("scripts/install_linux.py", "scripts/bootstrap_split.py")
 LIMIT = 20.0  # real seconds for the subprocess to start or stop
-WRITE_UNDER_WAY = "a device write was still under way"
+WRITE_UNDER_WAY = "a device write, which may be a pump-off, was still under way"
 
 SERVED = r"""
 import asyncio
@@ -320,7 +332,54 @@ def stop_timeouts() -> list[int]:
     return found
 
 
+def awaited(function, inner: str | None = None) -> list[str]:
+    """What ``function`` awaits, in the order of its source (``inner``: a function inside it)."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    if inner is not None:
+        kinds = (ast.AsyncFunctionDef, ast.FunctionDef)
+        (tree,) = (n for n in ast.walk(tree) if isinstance(n, kinds) and n.name == inner)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Await):
+            call = node.value.func if isinstance(node.value, ast.Call) else node.value
+            found.append((node.lineno, node.col_offset, ast.unparse(call)))
+        elif isinstance(node, ast.AsyncWith | ast.AsyncFor):
+            found.append((node.lineno, node.col_offset, type(node).__name__))
+    return [text for _, _, text in sorted(found)]
+
+
+def test_the_stop_awaits_only_the_steps_its_budget_counts():
+    """A step added to the stop makes this fail: the budget has no room for one. Give a new step a
+    place in ``test_the_stop_fits_in_the_services_stop_timeout`` and at
+    ``runtime_auto.SHUTDOWN_HOOK_SECONDS`` before listing it here. What a listed step awaits
+    itself, and work that blocks without an await, does not show here."""
+    assert awaited(api.create_app, "lifespan") == ["bridge.start", "on_shutdown", "bridge.stop"]
+    assert awaited(cli._serve_auto_research) == [
+        "runtime.start",
+        "_serve_listeners",  # both drains, then the lifespan above
+        "asyncio.gather",  # the ticker and the agents, cancelled
+        "stopping",  # the hook, when a second signal skipped the lifespan
+        "runtime.stop",
+    ]
+    assert awaited(runtime_auto.before_bridge_closes, "hook") == ["asyncio.wait_for"]
+    assert awaited(runtime.Runtime.stop) == [
+        "self.background.close",
+        "self.backups.close",
+        "self.bridge.stop",
+    ]
+    assert awaited(service.Bridge.stop) == [
+        "asyncio.gather",  # the jobs of the bridge-only mode
+        "self.end_link",
+    ]
+    assert awaited(service.Bridge.end_link) == [
+        "asyncio.gather",  # a link without a limit
+        "asyncio.wait",  # until the deadline
+        "asyncio.gather",  # cut off: waits for nothing any more
+    ]
+
+
 def test_the_stop_fits_in_the_services_stop_timeout():
+    """The limits of the steps the test above lists add up to less than the service gets."""
     timeouts = stop_timeouts()
     # one after the other: the on-site listener drains, then the loopback one, the hook runs, the
     # link to the edge closes, the background jobs and the backup end, the last readings are saved

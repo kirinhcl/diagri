@@ -87,7 +87,7 @@ async def assert_ended(transport, ssh, ops):
     async with asyncio.timeout(LIMIT):
         await asyncio.wait({transport.reader_task})
     assert ssh.closed and ssh.terminated.is_set()
-    assert not transport.connected
+    assert not transport.connected and transport.halted
     with pytest.raises(ConnectionError):
         await transport.send(PUMP_ON)
     assert ssh.ops == ops

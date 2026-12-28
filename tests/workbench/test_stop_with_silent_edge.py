@@ -7,6 +7,7 @@ machine may add, and without the limit every one of those stops takes longer tha
 """
 
 import asyncio
+import contextlib
 import gc
 import json
 import logging
@@ -328,6 +329,28 @@ async def test_a_command_cut_off_in_a_full_pipe_leaves_no_unread_error(scaled):
     assert unread == []
 
 
+async def test_a_request_whose_send_fails_after_its_answer_did_reads_both(scaled, monkeypatch):
+    """The bridge ends every pending answer first; the send fails only when the pipe breaks. The
+    request alone: a stopped bridge's task would keep the answer from being collected here."""
+    unread = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, context: unread.append(context["message"]))
+    bridge = scaled.bridge
+
+    async def send(_command) -> None:
+        for answer in bridge.pending.values():
+            answer.set_exception(service.BridgeError("BLE connection ended"))
+        raise BrokenPipeError("ssh is gone")
+
+    monkeypatch.setattr(bridge.transport, "send", send)
+    with contextlib.suppress(BrokenPipeError):
+        await bridge.request("getDevSta")
+        raise AssertionError("the request did not fail")
+
+    gc.collect()
+    assert unread == []
+
+
 # --- orders -------------------------------------------------------------------------------------
 
 
@@ -400,7 +423,7 @@ async def test_the_whole_stop_with_two_listeners_keeps_its_budget(world, scaled,
             except asyncio.CancelledError:
                 continue
 
-    held, both = [], asyncio.Event()
+    held, both, one_drained = [], asyncio.Event(), asyncio.Event()
     router = APIRouter()
 
     @router.get("/hold")
@@ -408,7 +431,10 @@ async def test_the_whole_stop_with_two_listeners_keeps_its_budget(world, scaled,
         held.append(1)
         if len(held) == 2:
             both.set()
-        await asyncio.Event().wait()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            one_drained.set()
 
     ports = SimpleNamespace(port=free_port(), lan_bind="127.0.0.1", lan_port=free_port())
     hook = before_bridge_closes(scaled)
@@ -427,7 +453,7 @@ async def test_the_whole_stop_with_two_listeners_keeps_its_budget(world, scaled,
     try:
         signal.raise_signal(signal.SIGTERM)
         async with asyncio.timeout(LIMIT):
-            await asyncio.sleep(9.5 * SCALE)  # a write given while the listeners still drain
+            await one_drained.wait()  # the write is given while the second listener drains
             order = await hand_write(scaled)
             await serving
             await scaled.stop()
