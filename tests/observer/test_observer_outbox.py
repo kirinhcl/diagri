@@ -4,7 +4,6 @@ import sqlite3
 
 import pytest
 
-from growbridge.archive.db import is_busy
 from growbridge.observer import outbox as outbox_module
 from growbridge.observer.outbox import Outbox
 
@@ -49,14 +48,16 @@ def test_an_alert_queued_already_and_not_worse_needs_no_lock(outbox, db):
         assert outbox.queue_alert("e2", "telegram", "critical", "hot") is False
         assert db.locked_since is None  # no write was tried
 
-        for event_id in ("e1", "new"):  # worse, and not queued yet
-            with pytest.raises(sqlite3.OperationalError) as caught:
-                outbox.queue_alert(event_id, "telegram", "critical", "very hot")
-            assert is_busy(caught.value)
+        for event_id in ("e1", "new"):  # worse, and not queued yet: they wait in memory
+            assert outbox.queue_alert(event_id, "telegram", "critical", "very hot") is False
+        assert db.locked_since is not None and outbox.waiting
     finally:
         blocker.close()
-    assert outbox.queue_alert("e1", "telegram", "critical", "very hot") is True
-    assert outbox.queue_alert("new", "telegram", "critical", "very hot") is True
+    assert outbox.queue_alert("next", "telegram", "critical", "very hot") is True
+    assert not outbox.waiting
+    texts = db.query("SELECT event_id, text FROM observer_outbox WHERE event_id != 'e2'")
+    hot = "[critical] very hot"
+    assert {tuple(row) for row in texts} == {("e1", hot), ("new", hot), ("next", hot)}
 
 
 async def test_accepted_notification_is_not_sent_twice(outbox):

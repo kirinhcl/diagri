@@ -351,7 +351,7 @@
 | researcher | `submit_compute_job` | write | `task_id`、`template_id` | 按已登记的模板提交一个计算作业。 |
 | researcher | `get_compute_job` | read | `task_id`、`attempt_id` | 读取任务所属项目的计算作业的状态。 |
 | researcher | `fetch_compute_artifacts` | write | `task_id`、`attempt_id` | 取回并校验任务所属项目的计算作业的输出。 |
-| researcher | `publish_research_report` | write | `task_id`、`protocol_id`、`treatment_id`、`snapshots` | 发布本轮的报告；带 `round_id` 且报告为最终版时，还会交付轮次。返回 `treatment_check`：设备记录的档位和分配处理不符的轮次（按方案偏离计算），以及样本里没有档位、无法核对的轮次；`manual_task_check`：每轮计划的人工任务数和没有按时完成的次数；`server_notes`：服务器加进报告的每条说明，含中英文。别的项目的留出集 `holdout_id` 按不存在的留出集拒绝，它的那一次读取不会被用掉。 |
+| researcher | `publish_research_report` | write | `task_id`、`protocol_id`、`treatment_id`、`snapshots` | 发布本轮的报告；带 `round_id` 且报告为最终版时，还会交付轮次。引用的快照里至少要有一份属于这一轮：这一轮用的是别的协议时以 `snapshots_other_protocol` 拒绝，没有任何引用的实验在这一轮运行时以 `snapshot_round_mismatch` 拒绝，什么都不会发布。引用了几个轮次的报告可以交付其中任何一轮。返回 `treatment_check`：设备记录的档位和分配处理不符的轮次（按方案偏离计算），以及样本里没有档位、无法核对的轮次；`manual_task_check`：每轮计划的人工任务数和没有按时完成的次数；`server_notes`：服务器加进报告的每条说明，含中英文。别的项目的留出集 `holdout_id` 按不存在的留出集拒绝，它的那一次读取不会被用掉。 |
 | researcher | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | researcher | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | auditor | `get_project_state` | read | `project_id` | 与编排 Agent 相同。 |

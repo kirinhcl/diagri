@@ -362,10 +362,12 @@ _register(
     ("dependency_not_found", ("task_id",)),
     # mixed_protocol and not_this_protocol refine "scope"; these two sites raise "param"
     ("snapshots_mixed_protocol", ()),
+    # protocol_id: the one the report names, or the one the round to deliver runs
     ("snapshots_other_protocol", ("protocol_id",)),
     ("experiment_in_several_rounds", ("experiment_id",)),
     ("round_not_allocated", ("round", "version")),
-    # round: the one the server has; stated_round: the one the model gave
+    # round: the one the server has for the experiment; stated_round: the one the model gave for
+    # it, or the number of the round to deliver when no cited experiment ran in that round
     ("snapshot_round_mismatch", ("experiment_id", "stated_round", "round")),
     action=False,
 )

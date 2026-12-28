@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from growbridge.archive.db import BUSY_SECONDS, Database, is_busy
+from growbridge.archive.db import BUSY_SECONDS, Database
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.archive.store import Archive
 from growbridge.control import action_archive
@@ -637,21 +637,6 @@ def locked(rig, tmp_path):
     db.close()
 
 
-@pytest.fixture
-def waits(monkeypatch) -> list[int]:
-    """How long (ms) each statement that met a lock was allowed to wait for it: 0 for one that
-    gave up at once. Unlike a measured time, it does not depend on the machine's speed."""
-    allowed, met = [], Database._met
-
-    def noted(db, error):
-        if is_busy(error):
-            allowed.append(db.connection.execute("PRAGMA busy_timeout").fetchone()[0])
-        met(db, error)
-
-    monkeypatch.setattr(Database, "_met", noted)
-    return allowed
-
-
 def _written_later(rig, archive, blocker, request_id) -> None:
     assert archive.actions() == ()
     blocker.execute("ROLLBACK")
@@ -661,7 +646,7 @@ def _written_later(rig, archive, blocker, request_id) -> None:
     assert rows == [rig.service.receipt(request_id)]
 
 
-async def test_a_locked_archive_is_compared_in_full_without_waiting(rig, locked, waits):
+async def test_a_locked_archive_is_compared_in_full_without_waiting(rig, locked, database_waits):
     archive, blocker = locked
     names = [f"r{index:05}" for index in range(MANY)]
     with rig.db.transaction():
@@ -673,12 +658,12 @@ async def test_a_locked_archive_is_compared_in_full_without_waiting(rig, locked,
         await copy.catch_up()
 
     assert time.monotonic() - started < FULL_WAIT
-    assert set(waits) == {0}
+    database_waits.assert_none_waited()
     assert copy.checked and copy.unarchived("experiment-1") == keys(*names)
     blocker.execute("ROLLBACK")
 
 
-def test_comparing_a_settled_record_does_not_wait_for_a_locked_archive(rig, locked, waits):
+def test_comparing_a_settled_record_does_not_wait_for_a_locked_archive(rig, locked, database_waits):
     settled = record("a", ActionState.UNKNOWN, settled_at=2000.0)
     store(rig, settled)
     started = time.monotonic()
@@ -686,23 +671,25 @@ def test_comparing_a_settled_record_does_not_wait_for_a_locked_archive(rig, lock
     rig.service.action_archive.publish([settled])
 
     assert time.monotonic() - started < FULL_WAIT
-    assert set(waits) == {0}
+    database_waits.assert_none_waited()
     _written_later(rig, *locked, "a")
 
 
-async def test_a_protection_write_does_not_wait_for_a_locked_archive(rig, locked, waits):
+async def test_a_protection_write_does_not_wait_for_a_locked_archive(rig, locked, database_waits):
     request = rig.request(rig.service.protection_right(), Channel.LIGHT, 0, "protect")
     started = time.monotonic()
 
     sent = await rig.service.submit(request)
 
     assert time.monotonic() - started < FULL_WAIT
-    assert set(waits) == {0}
+    database_waits.assert_none_waited()
     assert sent.state is ActionState.CONFIRMED and rig.writes()
     _written_later(rig, *locked, "protect")
 
 
-async def test_an_operators_pump_off_does_not_wait_for_a_locked_archive(rig, locked, waits):
+async def test_an_operators_pump_off_does_not_wait_for_a_locked_archive(
+    rig, locked, database_waits
+):
     rig.sim.external_change("outlet", "O4", mOnOff=1)
     started = time.monotonic()
 
@@ -711,7 +698,7 @@ async def test_an_operators_pump_off_does_not_wait_for_a_locked_archive(rig, loc
     )
 
     assert time.monotonic() - started < FULL_WAIT
-    assert set(waits) == {0}
+    database_waits.assert_none_waited()
     assert sent.state is ActionState.CONFIRMED
     assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
     _written_later(rig, *locked, "off")

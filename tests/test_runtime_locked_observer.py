@@ -1,6 +1,6 @@
 """The real runtime while another program holds the alert database's write lock: no write waits for
-it, so the ticks, the protection rules and the pump's switch-off go on, and every alert is stored
-and sent afterwards."""
+it, so the ticks, the protection rules and the pump's switch-off go on; a critical alert is sent
+at once, and every alert is stored afterwards."""
 
 import asyncio
 import logging
@@ -202,7 +202,7 @@ async def test_the_interlocks_pump_off_is_confirmed(world, runtime, lock, waits)
     assert set(waits) == {0}
 
 
-async def test_every_alert_is_stored_and_sent_once_after_the_lock(world, runtime, lock):
+async def test_every_alert_is_sent_once_during_the_lock_and_stored_after_it(world, runtime, lock):
     runtime.alert("demo", "worse", "mild", "warning")
     await world.beat(runtime)
     before = len(_sent(runtime))
@@ -213,7 +213,8 @@ async def test_every_alert_is_stored_and_sent_once_after_the_lock(world, runtime
     assert runtime.resolve_alert("demo", "short")
     for _ in range(3):
         await world.beat(runtime)
-    assert len(_sent(runtime)) == before
+    assert sorted(_sent(runtime)[before:]) == ["[critical] bad", "[critical] came and went"]
+    assert _stored(runtime, "demo")[0]["count"] == 1  # nothing is written yet
     release()
 
     for _ in range(3):
@@ -278,13 +279,14 @@ async def test_a_lock_of_ten_minutes_fails_the_run_health(world, runtime, lock, 
     assert (row["count"], row["resolved_at"]) == (1, world.clock.now())
 
 
-async def test_the_watchdogs_alert_is_kept_and_sent_after_the_lock(world, runtime, lock):
+async def test_the_watchdogs_alert_is_sent_during_the_lock_and_kept(world, runtime, lock):
     before = len(_sent(runtime))
     release = lock()
     world.sim.external_change("outlet", "O4", mOnOff=1)
     await world.beat(runtime)
     assert world.sim.config["outlet"]["O4"]["mOnOff"] == 0
-    assert _stored(runtime, "pump_unexpected") == [] and len(_sent(runtime)) == before
+    assert _stored(runtime, "pump_unexpected") == []
+    assert len([text for text in _sent(runtime)[before:] if "pump was on" in text]) == 1
     release()
 
     for _ in range(3):
