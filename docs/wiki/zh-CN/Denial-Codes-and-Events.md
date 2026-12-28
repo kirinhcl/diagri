@@ -111,6 +111,7 @@
 | `database_locked` | 严重 | 别的程序占用控制记录（`control.sqlite3`）已满 60 秒，从第一次写入遇到锁算起（键和参数 `database` 都是 `control`）。在那之前没有告警说明被锁。关泵和保护照常；其他写入都以 `unsettled`、原因 `ledger_locked` 拒绝，不会因此产生 `write_refused`。放锁后的第一个 tick 关闭。 |
 | `database_locked` | 严重 | 别的程序占用实验流程记录（`workflow.sqlite3`）已满 60 秒，从第一次检查遇到锁算起，tick 每秒检查一次（键和参数 `database` 都是 `workflow`）。关泵和保护照常。阶段的状态不会变化，人的操作以 `unavailable`、原因 `database_locked` 拒绝。系统的干预记录，以及只会报告一次的暂停，留在内存里等待。放锁后的第一个 tick 关闭。 |
 | `database_locked` | 警告 | 别的程序占用 AI 助手的记录（`agents.sqlite3`）已满 60 秒，从第一次写入遇到锁算起（键和参数 `database` 都是 `agents`）。设备控制不受影响；不会开始新的模型任务，进行中的工作放锁后存入。放锁后的第一个 tick 关闭。 |
+| `database_locked` | 警告 | 别的程序占用远程计算的记录（`compute.sqlite3`）已满 60 秒，从第一次写入遇到锁算起（键和参数 `database` 都是 `compute`）。设备控制不受影响；不会提交、查询或取回作业，集群已给出的答复放锁后存入。放锁后的第一个 tick 关闭。 |
 | `ledger_unwritable` | 严重 | 控制记录（`control.sqlite3`）写不进（键 `control`；参数 `cause` 是 `full`、`readonly`、`io` 或 `damaged`）。写入失败后的第一个 tick 发出。关泵照常，保护只在还能留下记录时照常；其他写入都以 `unsettled`、原因 `ledger_unwritable` 拒绝，不会因此产生 `write_refused`。真的写成功、并且没有记录在等时关闭；文件损坏时，要修复文件并重启才关闭。磁盘满时，这条告警本身可能要等有了空间才存得下。它和 `database_locked` 不会同时开着。 |
 | `spare_ledger` | 警告 | 启动时备用控制记录（`control_late.sqlite3`）在，但读不出来（键 `control`）。里面可能有联锁，所以 `controls_enabled` 开着时置上联锁，直到一次关泵得到确认。这个文件不再使用，也不改动。下次启动读得出它，或者它不在了，就关闭。 |
 | `safety_below_minimum` | 严重 | 正在生效的安全设置里有规则把通道设在控制器最低档位（`exhaust_min_level`）以下，它们的保护写入会被拒绝，而且没有 stage 可以为此发出 `write_refused`。这只会发生在设置下限之前批准的安全设置上，新的审批会拒绝这样的规则。每个 tick 检查一次；只有一条告警（键 `safety`），改正后的安全设置生效时关闭。参数 `names`（规则 id）、`channel`、`min`。 |

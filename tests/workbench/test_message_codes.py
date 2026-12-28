@@ -160,7 +160,7 @@ def test_the_alert_codes_the_runtime_picks_by_outcome_are_registered() -> None:
         assert {f"{family}_failed", f"{family}_attention"} <= set(CODES["alert"])
     # runtime_auto picks a pause notice's code by whether a local switch blocks the resume
     assert {runtime_auto.PENDING, runtime_auto.BLOCKED} <= set(CODES["alert"])
-    assert len(CODES["alert"]) == 51
+    assert len(CODES["alert"]) == 52
 
 
 def literal_text(node: ast.expr | None) -> str | None:
