@@ -71,6 +71,7 @@ CODES: dict[str, dict[str, Code]] = {
         "database_locked_control": Code(("database",)),  # which one, for the technical details
         "database_locked_workflow": Code(("database",)),
         "database_locked_agents": Code(("database",)),
+        "database_locked_compute": Code(("database",)),
         "ledger_unwritable": Code(("cause",)),  # full, readonly, io or damaged: details too
         "spare_ledger_unread": Code(),
         # error and request_ids are for the technical details, not placeholders

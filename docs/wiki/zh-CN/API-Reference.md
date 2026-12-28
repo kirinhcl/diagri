@@ -340,7 +340,7 @@
 | planner | `estimate_sample_size` | read | `effect`、`sd` | 估算需要多少个区组（并行时是轮数）。 |
 | planner | `validate_run_sheet` | read | `run_sheet` | 校验运行单，但不保存。带 `round_id` 时，还会像 `save_plan_draft` 一样检查运行单是否执行了本轮分配的处理。 |
 | planner | `query_evidence` | read | 无 | 按 `ids`、`text` 或 `variable` 搜索任务所在项目看得到的证据卡；每张卡标明操作员是否已核实以及它的状态。已被取代、已撤回或依赖失效的卡不出现在搜索结果里，只计入 `hidden_inactive`；按 ID 点名要时，只返回它的状态和替代它的卡。 |
-| planner | `save_plan_draft` | write | `round_id`、`run_sheet` | 提交运行单草稿，等操作员审阅。它不做审批。没有执行本轮分配处理的运行单（`treatment_not_applied`）不会保存；唯一的例外是问题只在于处理的值不是数字（旧协议里可能有），这时该发现不阻断，草稿会保存。 |
+| planner | `save_plan_draft` | write | `round_id`、`run_sheet` | 提交运行单草稿，等操作员审阅。它不做审批。没有执行本轮分配处理的运行单（`treatment_not_applied`）不会保存；唯一的例外是问题只在于设备无法设成处理的值（旧协议里可能有）：值不是数字，或者档位是 70.5 这样的小数，而运行单设的是紧挨着它下方的整数档位（70）。这时该发现不阻断，草稿会保存。 |
 | planner | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | planner | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | researcher | `inspect_stage_data` | read | `task_id`、`stage_id` | 按冻结会用的时间窗汇总一个已启动阶段的数据（覆盖率、缺口、样本数、各通道取值范围、各指标的人工测量、人工任务是否按时完成、已有快照），不写入任何东西。留出批次的测量只给条数。 |
