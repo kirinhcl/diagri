@@ -129,7 +129,9 @@ def _session_token(request: Request) -> str:
     return request.cookies.get(COOKIE, "")
 
 
-def _accounts_routes(router, fresh, operators, store, admin, recovery) -> None:
+def _accounts_routes(
+    router, fresh, operators, store, admin, recovery, on_session_change=None
+) -> None:
     Admin = Annotated[Actor, Depends(admin)]  # noqa: N806
     Fresh = Annotated[Actor, Depends(fresh)]  # noqa: N806
 
@@ -153,6 +155,8 @@ def _accounts_routes(router, fresh, operators, store, admin, recovery) -> None:
             operators.disable(body.name, by=actor.id)
         except ValueError as error:
             raise _account_refused(error, body.name) from error
+        if on_session_change is not None:
+            on_session_change()
         return {"disabled": body.name}
 
     @router.post("/admin/operators/secret")
@@ -162,10 +166,14 @@ def _accounts_routes(router, fresh, operators, store, admin, recovery) -> None:
             await operators.reset_secret_async(body.name, body.secret, **acting)
         except ValueError as error:
             raise _account_refused(error, body.name) from error
+        if on_session_change is not None:
+            on_session_change()
         return {"reset": body.name}
 
 
-def _lock_routes(router, fresh, operators, locks, store, access, admin) -> None:
+def _lock_routes(
+    router, fresh, operators, locks, store, access, admin, on_session_change=None
+) -> None:
     Admin = Annotated[Actor, Depends(admin)]  # noqa: N806
     Fresh = Annotated[Actor, Depends(fresh)]  # noqa: N806
 
@@ -176,6 +184,8 @@ def _lock_routes(router, fresh, operators, locks, store, access, admin) -> None:
     @router.post("/admin/greenhouses/{greenhouse_id}/release")
     async def force_release(greenhouse_id: PathId, body: NoteIn, actor: Fresh, _admin: Admin):
         await locks.release(greenhouse_id, actor.id, force=True, note=body.note)
+        if on_session_change is not None:
+            on_session_change()
         return {"released": greenhouse_id}
 
     @router.post("/admin/projects/{project_id}/owner")
@@ -183,6 +193,8 @@ def _lock_routes(router, fresh, operators, locks, store, access, admin) -> None:
         eligible = _transferable(operators, store, project_id, body.owner)
         now = locks.clock.now()
         store.set_project_owner(project_id, body.owner, actor.id, body.note, now, eligible)
+        if on_session_change is not None:
+            on_session_change()
         return {"project_id": project_id, "owner": body.owner}
 
 
@@ -194,11 +206,14 @@ def add_admin_routes(
     locks: GreenhouseLocks,
     store: WorkflowStore,
     access: Access,
+    on_session_change: Callable[[], None] | None = None,
 ) -> None:
     async def admin(actor: Annotated[Actor, Depends(operator)]) -> Actor:
         access.require_admin(actor)
         return actor
 
     # The locks hold the control service the sessions are bound to (its recovery number).
-    _accounts_routes(router, fresh, operators, store, admin, locks.control.recovery_number)
-    _lock_routes(router, fresh, operators, locks, store, access, admin)
+    _accounts_routes(
+        router, fresh, operators, store, admin, locks.control.recovery_number, on_session_change
+    )
+    _lock_routes(router, fresh, operators, locks, store, access, admin, on_session_change)

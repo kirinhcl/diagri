@@ -172,3 +172,69 @@ def test_agents_refuses_model_role_token_in_single_user_mode(tmp_path, role):
     resp = bench.lan.get(f"/wb/projects/{bench.project_id}/agents", headers=bench.model(role))
     assert resp.status_code == 403
     assert resp.json()["detail"]["code"] == "model_role"
+
+
+def test_agents_recent_actions_reads_newest_past_500_entries(tmp_path):
+    bench = Bench(tmp_path)
+    alice = bench.user("alice")
+    bench.seed_round_as("alice")
+    pid = bench.project_id
+    bench.budget.set(pid, Budget(max_calls=10, max_cost=5.0))
+
+    for i in range(520):
+        bench.clock.advance(1)
+        bench.conversation.add(pid, "orchestrator", "tool", f"step_{i}", None, {})
+
+    body = alice.get(f"/wb/projects/{pid}/agents").json()
+    orch = _by_role(body)["orchestrator"]
+    assert [a["summary"] for a in orch["recent_actions"]] == ["step_519", "step_518", "step_517"]
+
+
+def test_agents_unset_budget_started_at_isolation_and_non_overlapping_counts(tmp_path):
+    bench = Bench(tmp_path)
+    alice = bench.user("alice")
+    bench.seed_round_as("alice")
+    pid = bench.project_id
+    # Budget service is mounted but no budget set for this project -> ready tasks wait
+    t1 = bench.tasks.create(_task("t-old", pid, "orchestrator", "Old work"))
+    bench.conversation.add(pid, "orchestrator", "reply", "old reply", t1.id, {})
+    bench.tasks.transition(t1.id, TaskState.DONE, "ev-done", "finished")
+
+    bench.clock.advance(30)
+    t2 = bench.tasks.create(_task("t-new", pid, "orchestrator", "Fresh task"))
+    # Dependency-blocked task on planner should count ONLY in waiting, not in_progress
+    bench.tasks.create(_task("t-blocked", pid, "planner", "Blocked work", depends_on=(t2.id,)))
+
+    ev = bench.router.events.publish("bot.state", {"role": "orchestrator"}, project_id=pid)
+
+    body = alice.get(f"/wb/projects/{pid}/agents").json()
+    cards = _by_role(body)
+    assert body["latest_event_seq"] == ev.seq
+    assert cards["orchestrator"]["state"] == "waiting"
+    assert cards["orchestrator"]["current_task"]["task_id"] == "t-new"
+    # Fresh task must not inherit t-old's timestamp
+    assert cards["orchestrator"]["started_at"] is None
+    assert cards["planner"]["task_counts"]["in_progress"] == 0
+    assert cards["planner"]["task_counts"]["waiting"] == 1
+
+
+def test_agents_chambers_prefer_running_stage_over_newer_pending_stage(tmp_path):
+    bench = Bench.full(tmp_path)
+    alice = bench.user("alice")
+    bench.pending_as("alice", stage_id="stage-running")
+    bench.approve(alice, stage_id="stage-running")
+    assert bench.post(alice, "/wb/stages/stage-running/start").status_code == 200
+
+    # Add a newer pending_review stage on the same device (e.g. next round draft)
+    bench.clock.advance(60)
+    bench.round_id = bench.workflow.create_round(
+        bench.project_id, "protocol-1", bench.actor("alice")
+    )
+    sheet2 = bench.sheet("stage-next")
+    bench.workflow.submit_run_sheet(bench.round_id, sheet2, bench.actor("alice"))
+
+    body = alice.get(f"/wb/projects/{bench.project_id}/agents").json()
+    sim = next(c for c in body["chambers"] if c["device_id"] == "SIMULATED")
+    assert sim["stage_id"] == "stage-running"
+    assert sim["stage_state"] == "running"
+    assert sim["control_mode"] == "stage"

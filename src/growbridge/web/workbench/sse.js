@@ -11,6 +11,7 @@ export const EVENT_TYPES = [
   "chamber.takeover",
   "queue.position",
   "imaging.done",
+  "stream.resync",
 ];
 
 const INITIAL_RETRY_MS = 2000;
@@ -38,6 +39,7 @@ export function createEventStream(
     onEvent,
     onState,
     onFallbackPoll,
+    initialLastEventId = "",
     eventTypes = EVENT_TYPES,
     EventSourceCtor = typeof EventSource === "function" ? EventSource : null,
     initialRetryMs = INITIAL_RETRY_MS,
@@ -47,7 +49,7 @@ export function createEventStream(
 ) {
   let closed = false;
   let source = null;
-  let lastEventId = "";
+  let lastEventId = initialLastEventId ? String(initialLastEventId) : "";
   let retryDelay = initialRetryMs;
   let reconnectTimer = null;
   let fallbackTimer = null;

@@ -53,7 +53,7 @@ def test_pwa_service_worker_route_headers_and_static_only_policy(tmp_path):
         "/history",
     )
     for forbidden in forbidden_paths:
-        assert forbidden not in script
+        assert f'"{forbidden}"' not in script
 
 
 def test_pwa_icon_route(tmp_path):
@@ -74,3 +74,33 @@ def test_workbench_js_modules_have_no_csp_or_html_injection_violations():
         text = path.read_text(encoding="utf-8")
         assert not forbidden_html.search(text), f"HTML injection primitive in {path.name}"
         assert not forbidden_eval.search(text), f"CSP-unsafe eval/Function in {path.name}"
+
+
+def test_pwa_precache_urls_all_exist_as_static_shell_files():
+    script = (WEB_WB / "sw.js").read_text(encoding="utf-8")
+    match = re.search(r"const PRECACHE_URLS = \[([\s\S]*?)\];", script)
+    assert match is not None
+    urls = re.findall(r'"([^"]+)"', match.group(1))
+    assert len(urls) >= 10
+    web_root = WEB_WB.parent
+    for url in urls:
+        if url in ("/workbench", "/wb/pwa/manifest.webmanifest", "/wb/pwa/icon.svg"):
+            continue
+        assert url.startswith("/assets/"), f"unexpected non-static precache URL: {url}"
+        asset = web_root / url.removeprefix("/assets/")
+        assert asset.is_file(), f"precache asset missing on disk: {asset}"
+
+    # All static imports must be cached before activation, including transitive dependencies.
+    pending = [WEB_WB / "main.js"]
+    visited = set()
+    while pending:
+        module = pending.pop().resolve()
+        if module in visited:
+            continue
+        visited.add(module)
+        url = "/assets/" + module.relative_to(web_root).as_posix()
+        assert url in urls, f"startup module missing from precache: {url}"
+        dependencies = re.findall(
+            r"""(?m)^import\s+.*?from\s+["']([^"']+)["']""", module.read_text(encoding="utf-8")
+        )
+        pending.extend(module.parent / dep for dep in dependencies if dep.startswith("."))

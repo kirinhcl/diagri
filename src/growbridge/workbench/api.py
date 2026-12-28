@@ -340,8 +340,16 @@ class Workbench:
             access=access,
             locks=locks,
             local_device=local,
+            events=self.events,
         )
-        add_event_routes(self.router, self.operator, workflow, self.events, access=access)
+        add_event_routes(
+            self.router,
+            self.operator,
+            workflow,
+            self.events,
+            access=access,
+            revalidate=self._revalidate_operator,
+        )
         add_pwa_routes(self.router)
         if workflow.autonomy is not None:
             add_autonomy_routes(self.router, self.fresh, workflow.autonomy)
@@ -376,7 +384,7 @@ class Workbench:
                 self.router, self.operator, self.fresh, locks, access, self.device_tests, devices
             )
             routes = (self.router, self.operator, self.fresh, operators, locks, workflow.store)
-            add_admin_routes(*routes, access)
+            add_admin_routes(*routes, access, on_session_change=self.events.notify_waiters)
 
     def _export_routes(
         self, archive: Archive | None, runner: ConfirmatoryRunner | None, holdout: Any
@@ -451,6 +459,15 @@ class Workbench:
             )
         return actor
 
+    def _revalidate_operator(self, request: Request) -> Actor | None:
+        """Re-check an active SSE stream's operator session and current role; None once invalid."""
+        try:
+            actor = self.operator_actor(request)
+            require_operator(actor, self.clock.now())
+            return actor
+        except Denied:
+            return None
+
     def _dependencies(self) -> None:
         async def principal(request: Request) -> Actor:
             header = request.headers.get("authorization")
@@ -512,6 +529,7 @@ class Workbench:
             request: Request, response: Response, actor: Annotated[Actor, Depends(operator)]
         ):
             self.operators.logout(request.cookies.get(COOKIE, ""))
+            self.events.notify_waiters()
             response.delete_cookie(COOKIE, path="/wb")
             return {"operator": None}
 

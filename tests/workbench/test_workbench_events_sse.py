@@ -11,6 +11,41 @@ import pytest
 from workbench_support import LAN_HOST, LAN_PORT, SECRET, Bench
 
 from growbridge.archive.models import Budget
+from growbridge.workbench import events as events_mod
+from growbridge.workbench.auth import SESSION_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_replay_rechecks_session_between_events_in_the_same_batch(tmp_path):
+    bench = Bench(tmp_path)
+    bench.operators.add("alice", SECRET, "user")
+    bench.seed_round_as("alice")
+    actor = bench.actor("alice")
+    for i in range(2):
+        bench.router.events.publish("bot.report", {"index": i}, project_id=bench.project_id)
+
+    class ConnectedRequest:
+        async def is_disconnected(self):
+            return False
+
+    stream = events_mod._event_stream(
+        ConnectedRequest(),
+        bench.router.events,
+        cursor=0,
+        project_id=bench.project_id,
+        needs_you_only=False,
+        access=None,
+        resolve_actor=lambda: actor,
+        follow=False,
+        max_events=None,
+        heartbeat_seconds=20,
+    )
+    async with asyncio.timeout(5):
+        assert (await anext(stream)).startswith("retry:")
+        assert "bot.report" in await anext(stream)
+        actor = None
+        with pytest.raises(StopAsyncIteration):
+            await anext(stream)
 
 
 def _parse_sse(body: str) -> tuple[list[dict], list[str]]:
@@ -212,7 +247,8 @@ def test_events_refuse_unauthenticated_and_model_role_tokens(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_live_sse_pushes_new_events_and_heartbeats_in_real_time(tmp_path):
+async def test_live_sse_pushes_new_events_and_heartbeats_in_real_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(events_mod, "DEFAULT_HEARTBEAT_SECONDS", 0.02)
     bench = Bench(tmp_path)
     bench.operators.add("alice", SECRET, "user")
     bench.seed_round_as("alice")
@@ -235,13 +271,14 @@ async def test_live_sse_pushes_new_events_and_heartbeats_in_real_time(tmp_path):
             bench.router.events.publish("bot.report", {"msg": "live ping"}, project_id=pid)
 
         task = asyncio.create_task(publish_later())
-        async with client.stream(
-            "GET",
-            f"/wb/projects/{pid}/events?follow=true&max_events=1&heartbeat_seconds=0.02",
-        ) as resp:
-            assert resp.status_code == 200
-            async for chunk in resp.aiter_text():
-                received.append(chunk)
+        async with asyncio.timeout(5):
+            async with client.stream(
+                "GET",
+                f"/wb/projects/{pid}/events?follow=true&max_events=1",
+            ) as resp:
+                assert resp.status_code == 200
+                async for chunk in resp.aiter_text():
+                    received.append(chunk)
         await task
 
     full = "".join(received)
@@ -250,3 +287,159 @@ async def test_live_sse_pushes_new_events_and_heartbeats_in_real_time(tmp_path):
     assert events[0]["event"] == "bot.report"
     assert events[0]["data"]["payload"]["msg"] == "live ping"
     assert "heartbeat" in comments
+
+
+@pytest.mark.parametrize("header", ["²", "٩", "9" * 5000, str(1 << 63), "-1"])
+def test_invalid_last_event_ids_fall_back_without_integer_conversion_errors(header):
+    assert events_mod.parse_last_event_id(header, None) == 0
+    assert events_mod.parse_last_event_id(header, 7) == 7
+    assert events_mod.parse_last_event_id("0" * 5000 + "7", None) == 7
+
+
+def test_last_event_id_rejects_unicode_digits_overflow_and_small_heartbeat(tmp_path):
+    bench = Bench(tmp_path)
+    alice = bench.user("alice")
+    bench.seed_round_as("alice")
+    pid = bench.project_id
+    ev1 = bench.router.events.publish("bot.state", {"role": "orchestrator"}, project_id=pid)
+
+    # Unicode superscript digit ("²".isdigit() is True in Python) must NOT 500
+    resp_unicode = alice.get(
+        f"/wb/projects/{pid}/events?follow=false",
+        headers={b"Last-Event-ID": "²".encode()},
+    )
+    assert resp_unicode.status_code == 200
+    events_u, _ = _parse_sse(resp_unicode.text)
+    assert [int(e["id"]) for e in events_u] == [ev1.seq]
+
+    # SQLite int64 overflow in header must NOT 500
+    resp_overflow = alice.get(
+        f"/wb/projects/{pid}/events?follow=false",
+        headers={"Last-Event-ID": "99999999999999999999999999"},
+    )
+    assert resp_overflow.status_code == 200
+
+    # SQLite int64 overflow in query param is rejected cleanly with 422
+    resp_q_overflow = alice.get(
+        f"/wb/projects/{pid}/events?follow=false&last_event_id=99999999999999999999999999"
+    )
+    assert resp_q_overflow.status_code == 422
+
+    # Sub-minimum heartbeat_seconds is rejected with 422 (anti-DoS)
+    assert alice.get(f"/wb/projects/{pid}/events?heartbeat_seconds=0.001").status_code == 422
+    assert alice.get("/wb/me/events?heartbeat_seconds=1.0").status_code == 422
+
+
+def test_ahead_of_db_last_event_id_emits_stream_resync(tmp_path):
+    bench = Bench(tmp_path)
+    alice = bench.user("alice")
+    bench.seed_round_as("alice")
+    pid = bench.project_id
+    ev1 = bench.router.events.publish("bot.state", {"role": "orchestrator"}, project_id=pid)
+
+    resp = alice.get(
+        f"/wb/projects/{pid}/events?follow=false",
+        headers={"Last-Event-ID": "999999"},
+    )
+    assert resp.status_code == 200
+    events, _ = _parse_sse(resp.text)
+    assert len(events) == 1
+    assert events[0]["event"] == "stream.resync"
+    assert events[0]["data"]["payload"]["latest_seq"] == ev1.seq
+
+
+def test_device_only_event_respects_locked_at_boundary(tmp_path):
+    bench = Bench.full(tmp_path)
+    alice = bench.user("alice")
+    bob = bench.user("bob")
+    bench.lock("alice", "gh-01")
+
+    # Device-only event published while Alice holds gh-01
+    bench.router.events.publish(
+        "chamber.state",
+        {"note": "alice device event"},
+        project_id=None,
+        device_id="SIMULATED",
+        needs_you=True,
+    )
+    bench.clock.advance(60)
+    # Alice releases gh-01 and Bob locks it later
+    assert (
+        bench.post(alice, "/wb/greenhouses/gh-01/release", {"plants_removed": True}).status_code
+        == 200
+    )
+    bench.clock.advance(10)
+    bench.lock("bob", "gh-01")
+    bench.clock.advance(5)
+    ev_bob = bench.router.events.publish(
+        "chamber.state",
+        {"note": "bob device event"},
+        project_id=None,
+        device_id="SIMULATED",
+        needs_you=True,
+    )
+
+    resp = bob.get("/wb/me/events?follow=false&include_all=true")
+    assert resp.status_code == 200
+    events, _ = _parse_sse(resp.text)
+    assert [int(e["id"]) for e in events] == [ev_bob.seq]
+    assert "alice device event" not in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke_kind", ["logout", "expire", "disable", "reset_secret", "recovery"])
+@pytest.mark.parametrize("stream_scope", ["project", "me"])
+async def test_active_sse_closes_immediately_when_session_invalidated(
+    tmp_path, monkeypatch, revoke_kind, stream_scope
+):
+    monkeypatch.setattr(events_mod, "DEFAULT_HEARTBEAT_SECONDS", 0.03)
+    bench = Bench.full(tmp_path)
+    bench.operators.add("alice", SECRET, "user")
+    bench.operators.add("root", SECRET, "admin")
+    bench.seed_round_as("alice")
+    pid = bench.project_id
+
+    transport = httpx.ASGITransport(app=bench.app)
+    base_url = f"http://{LAN_HOST}:{LAN_PORT}"
+    headers = {"origin": base_url, "x-growbridge-ui": "1"}
+
+    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
+        assert (
+            await client.post(
+                "/wb/login", json={"name": "alice", "secret": SECRET}, headers=headers
+            )
+        ).status_code == 200
+
+        async def revoke_and_publish():
+            await asyncio.sleep(0.03)
+            if revoke_kind == "logout":
+                await client.post("/wb/logout", headers=headers)
+            elif revoke_kind == "expire":
+                bench.clock.advance(SESSION_SECONDS + 5)
+            elif revoke_kind == "disable":
+                bench.operators.disable("alice", by="root")
+                bench.router.events.notify_waiters()
+            elif revoke_kind == "reset_secret":
+                bench.operators.reset_secret("alice", "new secret phrase 1234", by="root")
+                bench.router.events.notify_waiters()
+            elif revoke_kind == "recovery":
+                bench.control.bump_recovery("SSE revocation test")
+                bench.router.events.notify_waiters()
+            bench.router.events.publish(
+                "bot.report", {"secret": "must-not-deliver"}, project_id=pid, needs_you=True
+            )
+
+        stream_path = (
+            f"/wb/projects/{pid}/events?follow=true"
+            if stream_scope == "project"
+            else "/wb/me/events?follow=true"
+        )
+        received: list[str] = []
+        async with asyncio.timeout(5):
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(revoke_and_publish())
+                async with client.stream("GET", stream_path) as resp:
+                    assert resp.status_code == 200
+                    async for chunk in resp.aiter_text():
+                        received.append(chunk)
+        assert "must-not-deliver" not in "".join(received)

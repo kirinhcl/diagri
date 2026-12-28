@@ -17,6 +17,7 @@ from growbridge.archive.models import ResearchTask
 from growbridge.archive.store import Archive
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.environment import latest_reading
+from growbridge.workbench.events import WorkbenchEventStore
 from growbridge.workbench.rounds import PathId, ProjectBudget
 from growbridge.workbench.scope import project_read
 from growbridge.workflow import denials
@@ -57,6 +58,18 @@ WORKING_DIRECT_STATES = frozenset({TaskState.COMPUTING, TaskState.FETCHING})
 INTERRUPTED_STATES = frozenset({TaskState.NEEDS_ATTENTION, TaskState.RECONCILE})
 REVIEW_STATES = frozenset({TaskState.NEEDS_REVIEW})
 
+# Priority order when picking the representative stage for a chamber: live/active states first so
+# a running or manually taken-over stage is never shadowed by a newer pending or stopped stage.
+STAGE_PRIORITY: dict[StageState, int] = {
+    StageState.RUNNING: 0,
+    StageState.MANUAL: 1,
+    StageState.RECOVERY_CHECK: 2,
+    StageState.PAUSED: 3,
+    StageState.PENDING_REVIEW: 4,
+    StageState.STOPPED: 5,
+    StageState.ENDED: 6,
+}
+
 RECENT_ACTION_LIMIT = 3
 ACTION_SUMMARY_CHARS = 160
 CONVERSATION_SCAN_LIMIT = 500
@@ -89,18 +102,58 @@ def _budget_snapshot(budget: ProjectBudget | None, project_id: str) -> dict[str,
     }
 
 
-def _budget_exhausted(snapshot: dict[str, Any] | None) -> bool:
-    if snapshot is None:
+def _budget_blocked(budget: ProjectBudget | None, snapshot: dict[str, Any] | None) -> bool:
+    """Whether model calls for this project are blocked by an unset or exhausted budget."""
+    if budget is None:
         return False
+    if snapshot is None:
+        return True
     return snapshot["calls_left"] <= 0 or snapshot["cost_left"] <= 0
 
 
-def _project_stages(workflow: WorkflowService, project_id: str) -> list[StageRow]:
-    rows = workflow.store.db.query(
-        "SELECT * FROM wf_stages WHERE project_id = ? ORDER BY rowid DESC",
+def _project_stages_by_device(workflow: WorkflowService, project_id: str) -> dict[str, StageRow]:
+    """Representative stage per device for ``project_id``, preferring active stages over ended."""
+    store = workflow.store
+    # Public API for live/review stages first.
+    live_states = (
+        StageState.RUNNING,
+        StageState.MANUAL,
+        StageState.RECOVERY_CHECK,
+        StageState.PAUSED,
+        StageState.PENDING_REVIEW,
+    )
+    candidates: list[StageRow] = [
+        row for row in store.stages_in(live_states) if row.project_id == project_id
+    ]
+    # Also include finished stages of this project via public find_stage lookup.
+    seen_ids = {row.stage_id for row in candidates}
+    id_rows = store.db.query(
+        "SELECT stage_id FROM wf_stages WHERE project_id = ? ORDER BY rowid DESC",
         (project_id,),
     )
-    return [workflow.store._stage_row(row) for row in rows]
+    for rec in id_rows:
+        stage_id = rec["stage_id"]
+        if stage_id in seen_ids:
+            continue
+        stage = store.find_stage(stage_id)
+        if stage is not None:
+            candidates.append(stage)
+            seen_ids.add(stage_id)
+
+    best: dict[str, StageRow] = {}
+    for stage in candidates:
+        device_id = stage.device_id
+        if not device_id:
+            continue
+        current = best.get(device_id)
+        if current is None:
+            best[device_id] = stage
+            continue
+        new_rank = STAGE_PRIORITY.get(stage.state, len(STAGE_PRIORITY))
+        old_rank = STAGE_PRIORITY.get(current.state, len(STAGE_PRIORITY))
+        if new_rank < old_rank or (new_rank == old_rank and stage.state_at > current.state_at):
+            best[device_id] = stage
+    return best
 
 
 def _control_mode(stage: StageRow | None) -> str:
@@ -131,11 +184,7 @@ def _visible_chambers(
     local_device: str,
 ) -> list[dict[str, Any]]:
     """Chambers associated with this project or held by the caller, strictly access-filtered."""
-    stages = _project_stages(workflow, project_id)
-    stage_by_device: dict[str, StageRow] = {}
-    for stage in stages:
-        if stage.device_id and stage.device_id not in stage_by_device:
-            stage_by_device[stage.device_id] = stage
+    stage_by_device = _project_stages_by_device(workflow, project_id)
 
     device_meta: dict[str, dict[str, Any]] = {}
     if locks is not None:
@@ -170,8 +219,9 @@ def _visible_chambers(
             if access is None or access.is_admin(actor):
                 local_sample = raw_latest
             else:
+                # Fail closed: require a recorded lock timestamp at or before the sample.
                 locked_at = access.locks.locked_at(local_device)
-                if locked_at is None or raw_latest["timestamp"] >= locked_at:
+                if locked_at is not None and raw_latest["timestamp"] >= locked_at:
                     experiment_id = raw_latest.get("experiment_id")
                     if experiment_id is not None:
                         exp_projects = workflow.store.projects_of_experiment(experiment_id)
@@ -201,13 +251,17 @@ def _visible_chambers(
 def _recent_actions_by_role(
     conversation: ConversationLog | None, project_id: str
 ) -> dict[str, list[dict[str, Any]]]:
+    """Newest ``RECENT_ACTION_LIMIT`` actions per role from the tail of the conversation log."""
     if conversation is None:
         return {}
-    entries = conversation.entries(project_id, after=0, limit=CONVERSATION_SCAN_LIMIT)
+    entries = conversation.recent(
+        project_id,
+        ("tool", "reply", "status"),
+        CONVERSATION_SCAN_LIMIT,
+        skip_roles=("user",),
+    )
     by_role: dict[str, list[dict[str, Any]]] = {}
     for entry in reversed(entries):
-        if entry.role == "user" or entry.kind not in ("tool", "reply", "status"):
-            continue
         bucket = by_role.setdefault(entry.role, [])
         if len(bucket) >= RECENT_ACTION_LIMIT:
             continue
@@ -243,7 +297,7 @@ def _build_role_card(
     state_since: dict[str, float],
     recent_actions: list[dict[str, Any]],
     budget_view: dict[str, Any] | None,
-    budget_out: bool,
+    budget_blocked: bool,
     chamber_ids: list[str],
 ) -> dict[str, Any]:
     is_classic = role in CLASSIC_ROLES
@@ -271,7 +325,7 @@ def _build_role_card(
         head = min(ready_in_progress, key=lambda t: ready_order.get(t.id, 10**9))
         pos = ready_order.get(head.id, 0)
         current_task = head
-        if budget_out:
+        if budget_blocked:
             state = "waiting"
         elif pos == 0:
             state = "working"
@@ -294,8 +348,10 @@ def _build_role_card(
     started_at: float | None = None
     if current_task is not None:
         started_at = state_since.get(current_task.id)
-        if started_at is None and recent_actions:
-            started_at = recent_actions[0]["at"]
+        if started_at is None:
+            matching = [a["at"] for a in recent_actions if a["task_id"] == current_task.id]
+            if matching:
+                started_at = min(matching)
 
     last_activity_at: float | None = None
     candidates = [a["at"] for a in recent_actions]
@@ -344,7 +400,7 @@ def _build_role_card(
             "total": questions_count,
         },
         "task_counts": {
-            "in_progress": len(in_progress) + len(direct_working) + len(remote_queued),
+            "in_progress": len(ready_in_progress) + len(direct_working) + len(remote_queued),
             "waiting": len(blocked_in_progress) + review_count,
             "done": len(done),
             "needs_attention": attention_count,
@@ -368,6 +424,7 @@ def compute_project_agents(
     access: Access | None = None,
     locks: GreenhouseLocks | None = None,
     local_device: str = "",
+    events: WorkbenchEventStore | None = None,
 ) -> dict[str, Any]:
     """Compute the pure-code status cards payload for ``project_id``."""
     listed = () if tasks is None else tasks.list(project_id)
@@ -386,7 +443,7 @@ def compute_project_agents(
 
     recent_by_role = _recent_actions_by_role(conversation, project_id)
     budget_view = _budget_snapshot(budget, project_id)
-    budget_out = _budget_exhausted(budget_view)
+    blocked = _budget_blocked(budget, budget_view)
 
     chambers = _visible_chambers(
         workflow,
@@ -415,7 +472,7 @@ def compute_project_agents(
             state_since=state_since,
             recent_actions=recent_by_role.get(role, []),
             budget_view=budget_view,
-            budget_out=budget_out,
+            budget_blocked=blocked,
             chamber_ids=chamber_ids,
         )
         for role in role_order
@@ -440,6 +497,7 @@ def compute_project_agents(
         "budget": budget_view,
         "chambers": chambers,
         "agents": cards,
+        "latest_event_seq": 0 if events is None else events.latest_seq(),
         "generated_at": clock.now(),
     }
 
@@ -458,6 +516,7 @@ def add_agent_status_routes(
     access: Access | None = None,
     locks: GreenhouseLocks | None = None,
     local_device: str = "",
+    events: WorkbenchEventStore | None = None,
 ) -> None:
     """Mount ``GET /wb/projects/{project_id}/agents`` on ``router``."""
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
@@ -481,4 +540,5 @@ def add_agent_status_routes(
             access=access,
             locks=locks,
             local_device=local_device,
+            events=events,
         )

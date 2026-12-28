@@ -240,7 +240,7 @@ async function sendGoal(ctx, { view, parts, problem, refresh, scrollToEnd }) {
   }
 }
 
-export function conversationSection(ctx, project) {
+export function conversationSection(ctx, project, { onEntries } = {}) {
   const view = chatLog(ctx);
   const problem = errorBox();
   const parts = messageForm(ctx, project);
@@ -265,6 +265,7 @@ export function conversationSection(ctx, project) {
     view.add(entries);
     last = entries.reduce((most, entry) => Math.max(most, entry.seq), last);
     shown = true;
+    if (typeof onEntries === "function") onEntries(entries);
     if (follow) scrollToEnd();
   };
 

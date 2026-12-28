@@ -59,7 +59,7 @@
 
 ## 工作台路由
 
-工作台是 DiAGRI 模式下操作员使用的 HTTP 接口：`/wb` 下的一组 JSON 路由，由 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `create_workbench` 构建，只在 `auto_research = true` 时挂载。发起和掌控一轮研究的路由在 [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py) 里。操作员控制台是 `/workbench` 下的一个网页，只调用这些路由（见[启用 DiAGRI](Enable-DiAGRI.md)）；`web/workbench/` 之外的 `web/` 文件是桥接控制台。共 86 个路由；打开 `multi_user` 时再多 21 个（见[多用户路由](#多用户路由)），再打开 `autonomy_enabled` 时又多 1 个。[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py)、[`workbench/environment.py`](../../../src/growbridge/workbench/environment.py) 和 [`workbench/rulebook.py`](../../../src/growbridge/workbench/rulebook.py) 里的十个读取路由（`/wb/safety`、`/wb/inbox`、`/wb/projects`、`/wb/projects/{project_id}`、阶段的读数、测量和历史，以及 `/wb/environment`、`/wb/capabilities` 和 `/wb/rulebook`）总是挂载：没有传入的服务，[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) 在待办里直接略过。其中两个告警路由只在传入告警簿时才存在，预算、目标和处置任务的路由（[`workbench/model_tasks.py`](../../../src/growbridge/workbench/model_tasks.py)）只在传入任务板和调用预算时才存在，三个分析路由（[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)）只在传入确认性分析运行器时才存在，两个留出集路由（[`workbench/holdouts.py`](../../../src/growbridge/workbench/holdouts.py)）只在传入留出数据登记时才存在，两个结果导出路由（[`workbench/export.py`](../../../src/growbridge/workbench/export.py)）只在传入档案时才存在，十一个引导路由（[`workbench/guide.py`](../../../src/growbridge/workbench/guide.py) 和 [`workbench/guide_draft.py`](../../../src/growbridge/workbench/guide_draft.py)）只在传入引导记录库时才存在。运行时总是全部都传。
+工作台是 DiAGRI 模式下操作员使用的 HTTP 接口：`/wb` 下的一组 JSON 路由，由 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `create_workbench` 构建，只在 `auto_research = true` 时挂载。发起和掌控一轮研究的路由在 [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py) 里。操作员控制台是 `/workbench` 下的一个网页，只调用这些路由（见[启用 DiAGRI](Enable-DiAGRI.md)）；`web/workbench/` 之外的 `web/` 文件是桥接控制台。共 92 个路由；打开 `multi_user` 时再多 21 个（见[多用户路由](#多用户路由)），再打开 `autonomy_enabled` 时又多 1 个。[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py)、[`workbench/environment.py`](../../../src/growbridge/workbench/environment.py) 和 [`workbench/rulebook.py`](../../../src/growbridge/workbench/rulebook.py) 里的十个读取路由（`/wb/safety`、`/wb/inbox`、`/wb/projects`、`/wb/projects/{project_id}`、阶段的读数、测量和历史，以及 `/wb/environment`、`/wb/capabilities` 和 `/wb/rulebook`）总是挂载：没有传入的服务，[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) 在待办里直接略过。其中两个告警路由只在传入告警簿时才存在，预算、目标和处置任务的路由（[`workbench/model_tasks.py`](../../../src/growbridge/workbench/model_tasks.py)）只在传入任务板和调用预算时才存在，三个分析路由（[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)）只在传入确认性分析运行器时才存在，两个留出集路由（[`workbench/holdouts.py`](../../../src/growbridge/workbench/holdouts.py)）只在传入留出数据登记时才存在，两个结果导出路由（[`workbench/export.py`](../../../src/growbridge/workbench/export.py)）只在传入档案时才存在，十一个引导路由（[`workbench/guide.py`](../../../src/growbridge/workbench/guide.py) 和 [`workbench/guide_draft.py`](../../../src/growbridge/workbench/guide_draft.py)）只在传入引导记录库时才存在。运行时总是全部都传。
 
 | 调用方 | 凭据 | 检查 |
 | --- | --- | --- |
@@ -76,6 +76,7 @@
 | `POST` | `/wb/logout` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
 | `POST` | `/wb/reauth` | 操作员 | 局域网、覆盖网络 | 否 | `locked` |
 | `GET` | `/wb/me` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry` |
+| `GET` | `/wb/me/events` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
 | `POST` | `/wb/stages/{stage_id}/approve` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state`、`approval_invalid` |
 | `POST` | `/wb/stages/{stage_id}/start` | 操作员 | 局域网、覆盖网络 | 否 | `state`、`approval_invalid`、`safety_conflict`、`interlock`、授予类拒绝码 |
 | `POST` | `/wb/stages/{stage_id}/pause` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
@@ -123,6 +124,8 @@
 | `POST` | `/wb/projects/{project_id}/budget` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state` |
 | `POST` | `/wb/goals` | 操作员 | 局域网、覆盖网络 | 否 | `budget`、`state` |
 | `GET` | `/wb/projects/{project_id}/conversation` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
+| `GET` | `/wb/projects/{project_id}/agents` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
+| `GET` | `/wb/projects/{project_id}/events` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `POST` | `/wb/tasks/{task_id}/end` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state` |
 | `POST` | `/wb/tasks/{task_id}/retry` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`budget`、`state` |
 | `POST` | `/wb/protocols/{protocol_id}/analysis` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state`、`script_hash`、`param` |
@@ -158,6 +161,9 @@
 | `GET` | `/wb/safety` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
 | `GET` | `/wb/capabilities` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
 | `GET` | `/wb/rulebook` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
+| `GET` | `/wb/pwa/manifest.webmanifest` | 任何人 | 局域网、覆盖网络 | 否 | 无 |
+| `GET` | `/wb/pwa/sw.js` | 任何人 | 局域网、覆盖网络 | 否 | 无 |
+| `GET` | `/wb/pwa/icon.svg` | 任何人 | 局域网、覆盖网络 | 否 | 无 |
 
 最后三十个路由只给操作员用，其中的十八个读取路由也一样：角色令牌会以 `model_role` 被拒绝。
 
@@ -169,6 +175,7 @@
 | `POST` | `/wb/logout` | 无 | `{"operator": null}`；Cookie 被删除 |
 | `POST` | `/wb/reauth` | `secret`（1 到 256） | `reauth_seconds` |
 | `GET` | `/wb/me` | 无 | `kind`、`id`、`operator`、`entry`、`reauth_at`、`timezone`（即设置 `report_timezone`，控制台显示时间用的时区） |
+| `GET` | `/wb/me/events` | 可选请求头 `Last-Event-ID`；可选查询参数 `last_event_id`、`include_all`（布尔，默认 `false`）、`follow`（布尔，默认 `true`）、`max_events`（1 到 500）、`heartbeat_seconds`（5 到 120） | 服务器推送事件流（`text/event-stream`），汇总当前操作员可见的跨项目事件（默认仅推送 `needs_you` 事件），带单调递增 `id`、支持 `Last-Event-ID` 断线补发、定期 `: heartbeat` 心跳与持续会话复核 |
 | `POST` | `/wb/stages/{stage_id}/approve` | `expected_digest`（必填，1 到 128 个字符，不接受其他字段）：审阅过的运行单的摘要。当前运行单与它不同时，路由以 `state` 拒绝；缺少请求体或该字段、或带了其他字段时，以 `422` 拒绝 | 这次的 `Approval` |
 | `POST` | `/wb/stages/{stage_id}/start` | 无 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/pause` | 可选 `reason`（最长 200，默认 `operator request`） | 阶段运行信息 |
@@ -215,6 +222,8 @@
 | `POST` | `/wb/projects/{project_id}/budget` | `max_calls`（整数，0 到 1000000）、`max_cost`（美元，0 到 1000000） | `project_id`、`max_calls`、`max_cost`、`remaining_calls`、`remaining_cost` |
 | `POST` | `/wb/goals` | `project_id`、`goal`（去掉首尾空白后 1 到 2000）；可选 `round_id`、`constraints`（最多 20 条，每条 1 到 500）、`request_id`、`language`（`en` 或 `zh`；控制台发送页面语言，缺省时任务用 `zh` 写） | `task_id`、`state`、`reused`。新目标同时写进项目对话。目标的 `language` 存在它的任务上（`ResearchTask.language`，记录语言之前创建的任务为 `null`），模型从这个目标创建或处理的每个任务都沿用它：模型用这种语言写给操作员看的文字 |
 | `GET` | `/wb/projects/{project_id}/conversation` | 查询参数 `after`（一个 `seq`，默认 0） | `entries`，从旧到新，最多 500 条：`seq`、`task_id`、`role`（`user` 或某个模型角色）、`kind`（`message`、`reply`、`tool`、`status`）、`text`、`detail`（工具调用时有 `input`、`is_error`、`result`，都会截短；`status` 条目有 `reason`，以及说明任务为何结束的 `code` 和 `params`，有代码之前写下的条目没有这两项）、`at` |
+| `GET` | `/wb/projects/{project_id}/agents` | 无 | 纯代码计算的零 Token Bot 状态卡：`project_id`、`project_name`、`team_spec`、`harness`、`budget`、`chambers`、`agents`（各角色的 `state`、`queue_position`、`current_task`、`started_at`、`budget_used`、`chambers`、`has_agent_write_right`、`recent_actions`、`pending`、`task_counts`、`last_activity_at`）、`latest_event_seq` 与 `generated_at` |
+| `GET` | `/wb/projects/{project_id}/events` | 可选请求头 `Last-Event-ID`；可选查询参数 `last_event_id`、`follow`（布尔，默认 `true`）、`max_events`（1 到 500）、`heartbeat_seconds`（5 到 120） | 该项目的服务器推送事件流（`text/event-stream`），带单调递增 `id`、支持 `Last-Event-ID` 断线补发、`: heartbeat` 心跳以及持续会话与项目权限复核 |
 | `POST` | `/wb/tasks/{task_id}/end` | `reason`（去掉首尾空白后 1 到 500 个字符） | `task_id`、`state`（`ended`）。只结束处于 `needs_attention` 的任务，任务记录里留下理由和操作员。其他状态的任务以 `state`（`task_not_needing_attention`）拒绝；同一操作员重复同一请求，得到与第一次相同的回答 |
 | `POST` | `/wb/tasks/{task_id}/retry` | 无 | `task_id`、`state`（`ended`）、`retry_task_id`、`retry_state`（`in_progress`）：原任务结束，新任务提出同一个问题，由模型循环去运行。重复请求得到同一个新任务。项目调用预算用完时以 `budget` 拒绝，其他状态的任务以 `state`（`task_not_needing_attention`）拒绝 |
 | `POST` | `/wb/protocols/{protocol_id}/analysis` | `project_id`（1 到 100）、`script`（文本，1 到 20000 个字符，只编译、从不运行） | `protocol_id`、`version`、`script_sha256`、`frozen_at`、`note`（冻结的脚本不能更正） |
@@ -250,6 +259,9 @@
 | `GET` | `/wb/safety` | 无 | `safety`：已批准的 `SafetyConfig`（含 `frozen`：每个传感器的 `minutes` 和 `max_gap_seconds`），没有批准过时为 `null`；`highest_version`：这台设备批准过的最高版本，没有生效的配置时（例如恢复之后）也照样给出，第一次批准之前为 `null`。新的批准必须高于它 |
 | `GET` | `/wb/capabilities` | 无 | `level_ranges`（`light`、`exhaust`、`fan`、`pump` 各一个 `[最小, 最大]`）、`min_running_levels`（控制器让某个通道运行的最低档位，来自 `exhaust_min_level`：`{"exhaust": 25}`，没有下限时为 `{}`）、`sensors`（设备上报的每个传感器名及其单位）和 `max_pump_seconds`（水泵一次最长运行时间）。取自设备能力和桥接自己的上限；控制台用它们给表单标出范围，读取失败时从不自己填值 |
 | `GET` | `/wb/rulebook` | 无 | `version`、`sha256`、`sources`（各含 `id`、`citation`、`url`、`role`）和 `rules`（各含 `id`、`layer`、`enforcement`、`text_en`、`text_zh`、`sources`、`checked_by` 和 `replaced_by`）：检查所依据的设计规则手册。每个操作员读到的都一样；角色令牌以 `model_role` 被拒绝 |
+| `GET` | `/wb/pwa/manifest.webmanifest` | 无 | 固定 Web App 清单（`application/manifest+json`），用于 `/workbench` PWA 外壳，不含任何用户或实验数据 |
+| `GET` | `/wb/pwa/sw.js` | 无 | 最小静态外壳 Service Worker（`application/javascript`，`Service-Worker-Allowed: /workbench`），仅缓存静态外壳资源，绝不缓存任何接口或用户数据 |
+| `GET` | `/wb/pwa/icon.svg` | 无 | 固定 DiAGRI SVG 应用图标（`image/svg+xml`） |
 
 `GET /wb/experiments/{experiment_id}/variables` 返回该实验的测量可以使用的变量，也就是已声明的人工变量（已声明的 sensor 或 factor 变量不在其中）：`{"experiment_id": "...", "variables": [{"id", "label_en", "label_zh", "unit", "method", "min", "max", "deprecated"}]}`，按 `id` 排序。操作员和角色令牌都可以读取。没有任何阶段运行的实验以 `scope` 拒绝。`POST /wb/measurements` 在以下情况以 422 `param` 拒绝并列出每一个问题：实验没有声明变量、指标未声明（列出已声明的 ID）、变量种类不对、单位不对（给出正确单位）、数值超出 `min` 和 `max`（闭区间）。`POST /wb/protocols` 在以下情况以 422 `param` 拒绝并列出每一个问题：`variables` 为空或有重复、某个 ID 未知、是别名、或已弃用而更早的版本没有声明过、主要终点未声明或不是人工变量、处理的因子键不是目录里的因子 ID。见[变量目录](Variable-Catalog.md)。
 

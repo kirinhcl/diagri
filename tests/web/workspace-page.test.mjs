@@ -270,3 +270,49 @@ test("Service Worker strictly caches only static shell assets and never API/expe
   assert.equal(runFetch("POST", "https://lab.example/wb/goals"), false);
   assert.equal(runFetch("GET", "https://evil.example/assets/workbench/main.js"), false);
 });
+
+
+test("workspace preserves Orchestrator textarea and project select across refreshes without duplicate polling", async () => {
+  const result = await renderPage("workspace", {}, { lang: "en", fixtures: AGENTS_FIXTURE });
+  const { element, ctx, refresh, cleanup } = result;
+  try {
+    // No fixed main.js pollSeconds while SSE drives live updates (fallback polling lives in sse.js)
+    assert.equal(result.pollSeconds, undefined);
+    // Unified conversation cursor: only one /conversation fetch on initial mount (no duplicate after=0)
+    const convCalls = ctx.api.calls.filter((c) => c.path.includes("/conversation"));
+    assert.equal(convCalls.length, 1);
+
+    const textareaBefore = findAll(element, (n) => n.localName === "textarea")[0];
+    const selectBefore = findAll(element, (n) => n.localName === "select" && (n.getAttribute("class") || "").includes("ws-project-select"))[0];
+    assert.ok(textareaBefore);
+    assert.ok(selectBefore);
+    textareaBefore.value = "Draft goal in progress";
+
+    await refresh();
+
+    const textareaAfter = findAll(element, (n) => n.localName === "textarea")[0];
+    const selectAfter = findAll(element, (n) => n.localName === "select" && (n.getAttribute("class") || "").includes("ws-project-select"))[0];
+    assert.equal(textareaAfter, textareaBefore, "Orchestrator textarea node must stay mounted across refreshes");
+    assert.equal(textareaAfter.value, "Draft goal in progress");
+    assert.equal(selectAfter, selectBefore, "Project select node must stay mounted across refreshes");
+  } finally {
+    if (typeof cleanup === "function") cleanup();
+  }
+});
+
+test("SSE client starts from initialLastEventId when given", () => {
+  const urls = [];
+  class FakeEventSource {
+    constructor(url) {
+      urls.push(url);
+    }
+    addEventListener() {}
+    close() {}
+  }
+  const stream = createEventStream("/wb/projects/p1/events", {
+    EventSourceCtor: FakeEventSource,
+    initialLastEventId: "12",
+  });
+  assert.equal(urls[0], "/wb/projects/p1/events?last_event_id=12");
+  stream.close();
+});

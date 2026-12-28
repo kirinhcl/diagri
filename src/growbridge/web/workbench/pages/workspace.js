@@ -1,24 +1,25 @@
 // Orca-style three-column multi-bot workspace:
 // Left rail: operator/project switcher, pinned Orchestrator, specialist bots with live status dots,
 //            and owned chamber thumbnail cards.
-// Center pane: Orchestrator overview & conversation, specialist bot zero-token status card &
-//              activity feed, or selected chamber telemetry view.
+// Center pane: Orchestrator overview & conversation (permanently mounted so input focus survives
+//              live SSE updates), specialist bot zero-token status card & activity feed, or selected
+//              chamber telemetry view.
 // Right pane: Needs-you pending decisions, setpoint change audit/revert placeholder, and
 //             harness/team status.
-import { singleFlight } from "../api.js";
 import { formatAge, formatMoney, formatNumber } from "../format.js";
 import { labelOr } from "../i18n.js";
 import { hrefFor } from "../router.js";
 import { createEventStream } from "../sse.js";
 import { clear, h } from "../ui/dom.js";
-import { deviceName, displayName, nameDetails, roleLabel } from "../ui/names.js";
+import { deviceName, displayName, roleLabel } from "../ui/names.js";
 import { keyValues, note, techDetails, timeText } from "../ui/section.js";
 import { statePill } from "../ui/status.js";
 import { conversationSection } from "./conversation.js";
 import { describe, inboxCounts, inboxTarget, normalizeInbox } from "./inbox.js";
 
-const POLL_SECONDS = 8;
+const FALLBACK_POLL_MS = 8000;
 const MAX_AUDIT_EVENTS = 25;
+const MAX_CONVERSATION_ENTRIES = 500;
 
 const array = (value) => (Array.isArray(value) ? value : []);
 
@@ -82,82 +83,54 @@ function botSummaryText(ctx, agent) {
   return botStateText(ctx, agent);
 }
 
-// --- Left rail -----------------------------------------------------------------------------------
+// --- Left rail updatable sections ----------------------------------------------------------------
 
-function renderRail(ctx, state, actions) {
-  const { projects, selectedProjectId, agentsData, selection } = state;
-  const operator = (ctx.me && ctx.me.operator) || "";
-
-  const projectSelect = h(
-    "select",
+function makeBotItem(ctx, state, actions, agent, isLead) {
+  const active = state.selection.kind === "bot" && state.selection.id === agent.role;
+  const pending = agent.pending && agent.pending.total > 0 ? h("span", { class: "ws-badge", text: String(agent.pending.total) }) : null;
+  const button = h(
+    "button",
     {
-      class: "input ws-project-select",
-      attrs: { "aria-label": ctx.t("ws.rail.project") },
-      on: { change: (event) => actions.selectProject(event.target.value) },
+      class: ["ws-bot-item", active ? "ws-item-active" : "", isLead ? "ws-bot-lead" : ""],
+      attrs: { type: "button", "aria-pressed": active ? "true" : "false" },
+      on: { click: () => actions.select({ kind: "bot", id: agent.role }) },
     },
-    projects.length
-      ? projects.map((item) =>
-          h("option", {
-            attrs: { value: item.project_id, selected: item.project_id === selectedProjectId },
-            text: displayName(ctx, "project", item),
-          }),
-        )
-      : [h("option", { attrs: { value: "" }, text: ctx.t("ws.rail.noProjects") })],
+    h("span", { class: botDotClass(agent.state), attrs: { "aria-hidden": "true" } }),
+    h(
+      "span",
+      { class: "ws-bot-copy" },
+      h("span", { class: "ws-bot-title" }, h("strong", { text: roleLabel(ctx.t, agent.role) }), h("span", { class: "ws-bot-state", text: botStateText(ctx, agent) })),
+      h("span", { class: "ws-bot-summary", text: botSummaryText(ctx, agent) }),
+    ),
+    pending,
   );
+  return h("li", {}, button);
+}
 
-  const switcher = h(
-    "div",
-    { class: "ws-rail-block ws-switcher" },
-    h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.operator") }),
-    h("p", { class: "ws-operator-name", text: operator || ctx.t("common.unknown") }),
-    h("label", { class: "ws-rail-kicker", text: ctx.t("ws.rail.project") }),
-    projectSelect,
-  );
-
-  const agents = array(agentsData && agentsData.agents);
+function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot }) {
+  const agents = array(state.agentsData && state.agentsData.agents);
   const lead = agents.find((a) => a.is_lead) || agents[0] || null;
   const specialists = agents.filter((a) => a !== lead);
 
-  const makeBotItem = (agent, isLead) => {
-    const active = selection.kind === "bot" && selection.id === agent.role;
-    const pending = agent.pending && agent.pending.total > 0 ? h("span", { class: "ws-badge", text: String(agent.pending.total) }) : null;
-    const button = h(
-      "button",
-      {
-        class: ["ws-bot-item", active ? "ws-item-active" : "", isLead ? "ws-bot-lead" : ""],
-        attrs: { type: "button", "aria-pressed": active ? "true" : "false" },
-        on: { click: () => actions.select({ kind: "bot", id: agent.role }) },
-      },
-      h("span", { class: botDotClass(agent.state), attrs: { "aria-hidden": "true" } }),
-      h(
-        "span",
-        { class: "ws-bot-copy" },
-        h("span", { class: "ws-bot-title" }, h("strong", { text: roleLabel(ctx.t, agent.role) }), h("span", { class: "ws-bot-state", text: botStateText(ctx, agent) })),
-        h("span", { class: "ws-bot-summary", text: botSummaryText(ctx, agent) }),
-      ),
-      pending,
-    );
-    return h("li", {}, button);
-  };
+  clear(leadSlot);
+  if (lead) {
+    leadSlot.append(h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.orchestrator") }), h("ul", { class: "ws-bot-list" }, makeBotItem(ctx, state, actions, lead, true)));
+  }
 
-  const leadBlock = lead
-    ? h("div", { class: "ws-rail-block" }, h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.orchestrator") }), h("ul", { class: "ws-bot-list" }, makeBotItem(lead, true)))
-    : null;
-
-  const botsBlock = h(
-    "div",
-    { class: "ws-rail-block" },
+  clear(botsSlot);
+  botsSlot.append(
     h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.bots") }),
-    h("ul", { class: "ws-bot-list" }, specialists.map((agent) => makeBotItem(agent, false))),
+    h("ul", { class: "ws-bot-list" }, specialists.map((agent) => makeBotItem(ctx, state, actions, agent, false))),
   );
 
-  const chambers = array(agentsData && agentsData.chambers);
+  clear(chambersSlot);
+  const chambers = array(state.agentsData && state.agentsData.chambers);
   const chamberCards = chambers.length
     ? h(
         "ul",
         { class: "ws-chamber-list" },
         chambers.map((chamber) => {
-          const active = selection.kind === "chamber" && selection.id === chamber.device_id;
+          const active = state.selection.kind === "chamber" && state.selection.id === chamber.device_id;
           const metrics = chamberMetrics(ctx, chamber).slice(0, 4);
           const modeLabel = labelOr(ctx.t, "ws.chamber.mode", chamber.control_mode || "idle");
           return h(
@@ -186,21 +159,26 @@ function renderRail(ctx, state, actions) {
         }),
       )
     : note(ctx.t("ws.rail.noChambers"));
-
-  const chambersBlock = h("div", { class: "ws-rail-block" }, h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.chambers") }), chamberCards);
-
-  return h("aside", { class: "ws-rail", attrs: { "aria-label": ctx.t("ws.rail.bots") } }, switcher, leadBlock, botsBlock, chambersBlock);
+  chambersSlot.append(h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.chambers") }), chamberCards);
 }
 
-// --- Center pane ---------------------------------------------------------------------------------
+// --- Center pane updatable views -----------------------------------------------------------------
 
-function renderOrchestratorPane(ctx, state, actions) {
-  const { projectDetail, agentsData, inboxData, chatHost } = state;
+function updateOrchestratorHeader(ctx, state, actions, { orchHeadSlot, orchOverviewSlot }) {
+  const { projectDetail, agentsData, inboxData } = state;
   const agents = array(agentsData && agentsData.agents);
   const activeCount = agents.filter((a) => a.state === "working" || a.state === "queued").length;
   const inboxItems = normalizeInbox(inboxData).items.filter((item) => !item.project_id || item.project_id === state.selectedProjectId);
   const roundsCount = array(projectDetail && projectDetail.rounds).length;
   const autonomyOn = Boolean(agentsData && agentsData.harness && agentsData.harness.autonomy_switch_on);
+
+  clear(orchHeadSlot);
+  orchHeadSlot.append(
+    h("div", {}, h("h2", { text: roleLabel(ctx.t, "orchestrator") }), h("p", { class: "ws-pane-sub", text: displayName(ctx, "project", projectDetail) })),
+    projectDetail
+      ? h("a", { class: "button button-quiet", attrs: { href: hrefFor("project", { projectId: projectDetail.project_id }) }, text: ctx.t("ws.orch.openProject") })
+      : null,
+  );
 
   const summary = h(
     "div",
@@ -230,22 +208,8 @@ function renderOrchestratorPane(ctx, state, actions) {
       ),
   );
 
-  const head = h(
-    "header",
-    { class: "ws-pane-head" },
-    h("div", {}, h("h2", { text: roleLabel(ctx.t, "orchestrator") }), h("p", { class: "ws-pane-sub", text: displayName(ctx, "project", projectDetail) })),
-    projectDetail
-      ? h("a", { class: "button button-quiet", attrs: { href: hrefFor("project", { projectId: projectDetail.project_id }) }, text: ctx.t("ws.orch.openProject") })
-      : null,
-  );
-
-  return h(
-    "section",
-    { class: "ws-pane ws-center-inner" },
-    head,
-    h("div", { class: "ws-card" }, h("h3", { text: ctx.t("ws.orch.overview") }), summary, collabPills),
-    h("div", { class: "ws-card ws-chat-wrap" }, chatHost),
-  );
+  clear(orchOverviewSlot);
+  orchOverviewSlot.append(h("h3", { text: ctx.t("ws.orch.overview") }), summary, collabPills);
 }
 
 function renderBotPane(ctx, state, agent, actions) {
@@ -388,29 +352,8 @@ function renderChamberPane(ctx, chamber) {
 
 // --- Right governance & harness inspector --------------------------------------------------------
 
-function renderRightPane(ctx, state, actions) {
+function updateInspectorContent(ctx, state, slot) {
   const { rightTab, inboxData, auditEvents, agentsData } = state;
-
-  const tabs = [
-    ["all", ctx.t("ws.right.tabAll")],
-    ["needs", ctx.t("ws.right.tabNeeds")],
-    ["audit", ctx.t("ws.right.tabAudit")],
-    ["harness", ctx.t("ws.right.tabHarness")],
-  ];
-
-  const tabBar = h(
-    "div",
-    { class: "ws-tabbar", attrs: { role: "tablist" } },
-    tabs.map(([id, label]) =>
-      h("button", {
-        class: ["ws-tab", rightTab === id ? "ws-tab-active" : ""],
-        attrs: { type: "button", role: "tab", "aria-selected": rightTab === id ? "true" : "false" },
-        on: { click: () => actions.setRightTab(id) },
-        text: label,
-      }),
-    ),
-  );
-
   const show = (id) => rightTab === "all" || rightTab === id;
 
   // 1. Needs you
@@ -522,7 +465,8 @@ function renderRightPane(ctx, state, actions) {
       )
     : null;
 
-  return h("aside", { class: "ws-inspector", attrs: { "aria-label": ctx.t("ws.needs.title") } }, tabBar, needsSection, auditSection, harnessSection);
+  clear(slot);
+  slot.append(needsSection, auditSection, harnessSection);
 }
 
 // --- Page entry ----------------------------------------------------------------------------------
@@ -555,9 +499,10 @@ export async function render(ctx, params = {}) {
     inboxData: inboxPayload,
     conversationEntries: [],
     auditEvents: [],
+    seenAuditSeqs: new Set(),
     selection: { kind: "bot", id: "orchestrator" },
     rightTab: "all",
-    connState: "connecting",
+    connState: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting",
     darkTheme: false,
     chat: null,
     chatHost: h("div", { class: "ws-chat-host" }),
@@ -566,78 +511,194 @@ export async function render(ctx, params = {}) {
   let projectStream = null;
   let meStream = null;
   let disposed = false;
+  let refreshing = false;
+  let dirty = false;
 
+  // Persistent DOM scaffold: left switcher, Orchestrator chatHost, and right tab bar stay mounted
+  // across SSE and polling updates so input focus, scroll position, and dropdown state are kept.
   const root = h("div", { class: "page workspace-page" });
-  const topStrip = h("div", { class: "ws-topstrip" });
-  const grid = h("div", { class: "ws-grid" });
+
+  // Top strip with persistent buttons and an updatable connection badge slot.
+  const connSlot = h("span", { class: "ws-conn-slot" });
+  const themeBtn = h("button", {
+    class: "button button-quiet",
+    attrs: { type: "button" },
+    text: ctx.t("ws.themeDark"),
+    on: {
+      click: () => {
+        state.darkTheme = !state.darkTheme;
+        root.className = state.darkTheme ? "page workspace-page ws-dark" : "page workspace-page";
+        themeBtn.textContent = state.darkTheme ? ctx.t("ws.themeLight") : ctx.t("ws.themeDark");
+      },
+    },
+  });
+  const refreshBtn = h("button", {
+    class: "button button-quiet",
+    attrs: { type: "button" },
+    text: ctx.t("ws.refresh"),
+    on: { click: () => scheduleRefresh() },
+  });
+  const topStrip = h(
+    "div",
+    { class: "ws-topstrip" },
+    h("div", { class: "ws-top-title" }, h("h1", { text: ctx.t("ws.title") }), connSlot),
+    h("div", { class: "ws-top-actions" }, themeBtn, refreshBtn),
+  );
+
+  // Left rail: persistent operator/project switcher + updatable bot/chamber slots.
+  const operatorName = (ctx.me && ctx.me.operator) || ctx.t("common.unknown");
+  const projectSelect = h(
+    "select",
+    {
+      class: "input ws-project-select",
+      attrs: { "aria-label": ctx.t("ws.rail.project") },
+      on: { change: (event) => actions.selectProject(event.target.value) },
+    },
+    projects.map((item) =>
+      h("option", {
+        attrs: { value: item.project_id, selected: item.project_id === state.selectedProjectId },
+        text: displayName(ctx, "project", item),
+      }),
+    ),
+  );
+  const switcher = h(
+    "div",
+    { class: "ws-rail-block ws-switcher" },
+    h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.operator") }),
+    h("p", { class: "ws-operator-name", text: operatorName }),
+    h("label", { class: "ws-rail-kicker", text: ctx.t("ws.rail.project") }),
+    projectSelect,
+  );
+  const leadSlot = h("div", { class: "ws-rail-block" });
+  const botsSlot = h("div", { class: "ws-rail-block" });
+  const chambersSlot = h("div", { class: "ws-rail-block" });
+  const railEl = h("aside", { class: "ws-rail", attrs: { "aria-label": ctx.t("ws.rail.bots") } }, switcher, leadSlot, botsSlot, chambersSlot);
+
+  // Center pane: persistent Orchestrator pane (keeps chatHost mounted!) + detail pane for bot/chamber.
+  const orchHeadSlot = h("header", { class: "ws-pane-head" });
+  const orchOverviewSlot = h("div", { class: "ws-card" });
+  const orchPane = h(
+    "section",
+    { class: "ws-pane ws-center-inner" },
+    orchHeadSlot,
+    orchOverviewSlot,
+    h("div", { class: "ws-card ws-chat-wrap" }, state.chatHost),
+  );
+  const detailSlot = h("div", { class: "ws-detail-slot", attrs: { hidden: true } });
+  const centerEl = h("div", { class: "ws-center" }, orchPane, detailSlot);
+
+  // Right inspector: persistent tab bar + updatable content slot.
+  const tabDefs = [
+    ["all", ctx.t("ws.right.tabAll")],
+    ["needs", ctx.t("ws.right.tabNeeds")],
+    ["audit", ctx.t("ws.right.tabAudit")],
+    ["harness", ctx.t("ws.right.tabHarness")],
+  ];
+  const tabButtons = new Map();
+  const tabBar = h(
+    "div",
+    { class: "ws-tabbar", attrs: { role: "tablist" } },
+    tabDefs.map(([id, label]) => {
+      const btn = h("button", {
+        class: ["ws-tab", id === state.rightTab ? "ws-tab-active" : ""],
+        attrs: { type: "button", role: "tab", "aria-selected": id === state.rightTab ? "true" : "false" },
+        on: { click: () => actions.setRightTab(id) },
+        text: label,
+      });
+      tabButtons.set(id, btn);
+      return btn;
+    }),
+  );
+  const inspectorSlot = h("div", { class: "ws-inspector-slot" });
+  const rightEl = h("aside", { class: "ws-inspector", attrs: { "aria-label": ctx.t("ws.needs.title") } }, tabBar, inspectorSlot);
+
+  const grid = h("div", { class: "ws-grid" }, railEl, centerEl, rightEl);
   root.append(topStrip, grid);
 
-  const renderTopStrip = () => {
-    clear(topStrip);
-    const titleGroup = h("div", { class: "ws-top-title" }, h("h1", { text: ctx.t("ws.title") }), connBadgeView(ctx, state.connState));
-    const themeBtn = h("button", {
-      class: "button button-quiet",
-      attrs: { type: "button" },
-      text: state.darkTheme ? ctx.t("ws.themeLight") : ctx.t("ws.themeDark"),
-      on: {
-        click: () => {
-          state.darkTheme = !state.darkTheme;
-          root.className = state.darkTheme ? "page workspace-page ws-dark" : "page workspace-page";
-          renderTopStrip();
-        },
-      },
-    });
-    const refreshBtn = h("button", {
-      class: "button button-quiet",
-      attrs: { type: "button" },
-      text: ctx.t("ws.refresh"),
-      on: { click: () => refreshAll() },
-    });
-    topStrip.append(titleGroup, h("div", { class: "ws-top-actions" }, themeBtn, refreshBtn));
+  const updateConnBadge = () => {
+    if (disposed) return;
+    const effective = typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : state.connState;
+    clear(connSlot);
+    connSlot.append(connBadgeView(ctx, effective));
   };
 
-  const renderGrid = () => {
-    clear(grid);
-    const rail = renderRail(ctx, state, actions);
-    let center;
+  const updateCenterPane = () => {
+    if (disposed) return;
+    updateOrchestratorHeader(ctx, state, actions, { orchHeadSlot, orchOverviewSlot });
     if (state.selection.kind === "chamber") {
       const chamber = array(state.agentsData && state.agentsData.chambers).find((c) => c.device_id === state.selection.id);
-      center = chamber ? renderChamberPane(ctx, chamber) : renderOrchestratorPane(ctx, state, actions);
+      if (chamber) {
+        orchPane.hidden = true;
+        detailSlot.hidden = false;
+        clear(detailSlot);
+        detailSlot.append(renderChamberPane(ctx, chamber));
+        return;
+      }
     } else {
       const agent = array(state.agentsData && state.agentsData.agents).find((a) => a.role === state.selection.id);
-      if (agent && !agent.is_lead) center = renderBotPane(ctx, state, agent, actions);
-      else center = renderOrchestratorPane(ctx, state, actions);
+      if (agent && !agent.is_lead) {
+        orchPane.hidden = true;
+        detailSlot.hidden = false;
+        clear(detailSlot);
+        detailSlot.append(renderBotPane(ctx, state, agent, actions));
+        return;
+      }
     }
-    const right = renderRightPane(ctx, state, actions);
-    grid.append(rail, h("div", { class: "ws-center" }, center), right);
+    // Default / Orchestrator: keep orchPane (and its chatHost textarea) continuously attached.
+    orchPane.hidden = false;
+    detailSlot.hidden = true;
+  };
+
+  const updateTabs = () => {
+    for (const [id, btn] of tabButtons) {
+      const active = id === state.rightTab;
+      btn.className = active ? "ws-tab ws-tab-active" : "ws-tab";
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    }
   };
 
   const redraw = () => {
     if (disposed) return;
-    renderTopStrip();
-    renderGrid();
+    updateConnBadge();
+    updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+    updateCenterPane();
+    updateTabs();
+    updateInspectorContent(ctx, state, inspectorSlot);
+  };
+
+  const recordEntries = (entries) => {
+    if (!entries.length) return;
+    const seen = new Set(state.conversationEntries.map((e) => e.seq));
+    for (const entry of entries) {
+      if (!seen.has(entry.seq)) {
+        state.conversationEntries.push(entry);
+        seen.add(entry.seq);
+      }
+    }
+    if (state.conversationEntries.length > MAX_CONVERSATION_ENTRIES) {
+      state.conversationEntries = state.conversationEntries.slice(-MAX_CONVERSATION_ENTRIES);
+    }
   };
 
   const mountChatForProject = async () => {
     if (!state.projectDetail) return;
+    state.conversationEntries = [];
     clear(state.chatHost);
-    state.chat = conversationSection(ctx, state.projectDetail);
+    state.chat = conversationSection(ctx, state.projectDetail, { onEntries: recordEntries });
     state.chatHost.append(state.chat.element);
     await state.chat.refresh();
   };
 
   const loadProjectData = async (projectId, { rebuildChat = false } = {}) => {
     const encoded = encodeURIComponent(projectId);
-    const [detail, agents, conv, inbox] = await Promise.all([
+    const [detail, agents, inbox] = await Promise.all([
       ctx.api.get(`/projects/${encoded}`),
       ctx.api.get(`/projects/${encoded}/agents`),
-      ctx.api.get(`/projects/${encoded}/conversation?after=0`).catch(() => ({ entries: [] })),
       ctx.api.get("/inbox").catch(() => ({ items: [], truncated: {} })),
     ]);
     if (disposed || state.selectedProjectId !== projectId) return;
     state.projectDetail = detail;
     state.agentsData = agents;
-    state.conversationEntries = array(conv && conv.entries);
     state.inboxData = inbox;
     ctx.setCounts(inboxCounts(inbox));
     if (rebuildChat || !state.chat) {
@@ -648,55 +709,111 @@ export async function render(ctx, params = {}) {
     redraw();
   };
 
-  const refreshAll = singleFlight(async () => {
-    if (disposed) return;
-    await loadProjectData(state.selectedProjectId, { rebuildChat: false });
-  });
+  // Safe serialized refresh with a trailing dirty pass so rapid SSE events never lose final state
+  // and transient network/5xx errors never cause unhandled promise rejections.
+  const scheduleRefresh = () => {
+    if (disposed) return Promise.resolve();
+    if (refreshing) {
+      dirty = true;
+      return Promise.resolve();
+    }
+    refreshing = true;
+    return (async () => {
+      try {
+        do {
+          dirty = false;
+          try {
+            await loadProjectData(state.selectedProjectId, { rebuildChat: false });
+          } catch {
+            // Keep existing view intact on transient refresh errors; SSE/fallback will retry.
+          }
+        } while (dirty && !disposed);
+      } finally {
+        refreshing = false;
+      }
+    })();
+  };
 
   const handleIncomingEvent = (msg) => {
     if (disposed) return;
     const envelope = msg && msg.envelope;
     if (envelope && ["action.applied", "action.reverted", "action.needs_review"].includes(envelope.type)) {
-      state.auditEvents = [envelope, ...state.auditEvents].slice(0, MAX_AUDIT_EVENTS);
+      const seq = envelope.seq;
+      if (seq === undefined || seq === null || !state.seenAuditSeqs.has(seq)) {
+        if (seq !== undefined && seq !== null) state.seenAuditSeqs.add(seq);
+        state.auditEvents = [envelope, ...state.auditEvents].slice(0, MAX_AUDIT_EVENTS);
+      }
     }
-    refreshAll();
+    scheduleRefresh();
   };
 
   const connectStreams = () => {
     if (projectStream) projectStream.close();
     if (meStream) meStream.close();
+    const initialSeq = state.agentsData && typeof state.agentsData.latest_event_seq === "number" && state.agentsData.latest_event_seq > 0
+      ? String(state.agentsData.latest_event_seq)
+      : "";
     const projectPath = `/wb/projects/${encodeURIComponent(state.selectedProjectId)}/events`;
     projectStream = createEventStream(projectPath, {
+      initialLastEventId: initialSeq,
       onEvent: handleIncomingEvent,
       onState: (next) => {
         state.connState = typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : next;
-        renderTopStrip();
+        updateConnBadge();
       },
-      onFallbackPoll: () => refreshAll(),
+      onFallbackPoll: () => scheduleRefresh(),
+      fallbackPollMs: FALLBACK_POLL_MS,
     });
     meStream = createEventStream("/wb/me/events", {
-      onEvent: () => refreshAll(),
+      initialLastEventId: initialSeq,
+      onEvent: () => scheduleRefresh(),
       onFallbackPoll: null,
     });
   };
 
+  const onOnline = () => {
+    updateConnBadge();
+    scheduleRefresh();
+  };
+  const onOffline = () => {
+    updateConnBadge();
+  };
+  const onVisibility = () => {
+    if (typeof document !== "undefined" && !document.hidden) scheduleRefresh();
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+
   const actions = {
     select(next) {
       state.selection = next;
-      renderGrid();
+      updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+      updateCenterPane();
     },
     setRightTab(tab) {
       state.rightTab = tab;
-      renderGrid();
+      updateTabs();
+      updateInspectorContent(ctx, state, inspectorSlot);
     },
     async selectProject(projectId) {
       if (!projectId || projectId === state.selectedProjectId) return;
       state.selectedProjectId = projectId;
       state.selection = { kind: "bot", id: "orchestrator" };
       state.auditEvents = [];
+      state.seenAuditSeqs = new Set();
       ctx.replaceHash(hrefFor("workspace", { projectId }));
-      await loadProjectData(projectId, { rebuildChat: true });
-      connectStreams();
+      try {
+        await loadProjectData(projectId, { rebuildChat: true });
+        connectStreams();
+      } catch {
+        // Leave connection badge / fallback intact if project switch fails transiently.
+      }
     },
   };
 
@@ -705,12 +822,18 @@ export async function render(ctx, params = {}) {
 
   return {
     element: root,
-    refresh: refreshAll,
-    pollSeconds: POLL_SECONDS,
+    refresh: scheduleRefresh,
     cleanup: () => {
       disposed = true;
       if (projectStream) projectStream.close();
       if (meStream) meStream.close();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onOnline);
+        window.removeEventListener("offline", onOffline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
     },
   };
 }
