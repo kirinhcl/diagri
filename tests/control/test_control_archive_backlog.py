@@ -20,6 +20,7 @@ MOST_DELAY = 0.5  # seconds a command may lose to the catch-up in all
 BACKLOG = 1500  # with SLOW_WRITE more than any command here can sit out
 SLOW_WRITE = 0.005  # what storing one record takes on a slow disk
 SHORT_STEP = 0.05  # one step of a catch-up, with room for a slow machine
+SEVERAL = 8  # steps to judge that by
 FEW = 60
 WATERING_SECONDS = 4.0  # ended early, long before that
 
@@ -134,13 +135,16 @@ async def test_a_command_loses_little_to_a_catch_up(rig, archive, radio, monkeyp
     await command(rig)
 
     lost, still_running = steps[before:], not freeze.done()
+    async with asyncio.timeout(10):
+        while len(steps) < SEVERAL and not freeze.done():
+            await asyncio.sleep(0.001)
     freeze.cancel()
     await asyncio.gather(freeze, return_exceptions=True)
     assert still_running, "the backlog was too small to show anything"
     assert sum(lost) <= MOST_DELAY, f"{len(lost)} steps"
-    # a command that waits for the device meets more of them; the least does not depend on how
-    # slow the machine is now and then
-    assert min(steps) < SHORT_STEP
+    # The command often ends within the first rest, but one that waits for the device meets more
+    # steps, so each must be short. The least of several: a stall of the machine in one is no fault.
+    assert len(steps) >= SEVERAL and min(steps) < SHORT_STEP
     if command is not _protect:
         assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
     if watering is not None:
