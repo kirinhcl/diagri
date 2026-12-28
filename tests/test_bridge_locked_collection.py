@@ -3,17 +3,40 @@
 import asyncio
 import sqlite3
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 
 from growbridge import service
+from growbridge.archive.db import is_busy
 from growbridge.protocol import encode
 from growbridge.service import Bridge, BridgeError
 from growbridge.sim.device import SimulatedTransport
+from growbridge.store import BUSY_SECONDS, Store
 
-QUICK_SECONDS = 2.0  # not having waited for the lock, which takes 5 s
+FULL_WAIT = BUSY_SECONDS  # the least a wait for the lock takes; without one, milliseconds
 WAIT_SECONDS = 10.0
+
+
+@pytest.fixture
+def waits(monkeypatch) -> list[int]:
+    """How long (ms) each write that met the lock was allowed to wait for it: 0 for one that gave
+    up at once. Unlike a measured time, it does not depend on the machine's speed."""
+    allowed, transaction = [], Store._transaction
+
+    @contextmanager
+    def noted(store):
+        try:
+            with transaction(store):
+                yield
+        except sqlite3.Error as error:
+            if is_busy(error):
+                allowed.append(store.db.execute("PRAGMA busy_timeout").fetchone()[0])
+            raise
+
+    monkeypatch.setattr(Store, "_transaction", noted)
+    return allowed
 
 
 @pytest.fixture
@@ -38,7 +61,7 @@ async def until(condition) -> None:
 # --- the answer ----------------------------------------------------------------------------------
 
 
-async def test_a_command_gets_its_answer_while_the_database_is_locked(bridge, blocker):
+async def test_a_command_gets_its_answer_while_the_database_is_locked(bridge, blocker, waits):
     core, device = bridge
     before = stored(core)
     device.set_sensor("temp", 31.0)
@@ -46,7 +69,8 @@ async def test_a_command_gets_its_answer_while_the_database_is_locked(bridge, bl
 
     reply = await core.request("getDevSta")
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < FULL_WAIT
+    assert set(waits) == {0}
     assert reply["data"]["sensor"]["temp"] == 31.0
     assert core.data["sensor"]["temp"] == 31.0
     assert core.last_error is None and core.connected
@@ -55,7 +79,7 @@ async def test_a_command_gets_its_answer_while_the_database_is_locked(bridge, bl
     assert stored(core) == before + 2
 
 
-async def test_a_refusal_by_the_device_arrives_while_the_database_is_locked(bridge, blocker):
+async def test_a_refusal_by_the_device_arrives_while_the_database_is_locked(bridge, blocker, waits):
     core, device = bridge
     device.reject_keys = {"O4"}
     await core.request("getDevSta")  # a reading that waits
@@ -64,7 +88,8 @@ async def test_a_refusal_by_the_device_arrives_while_the_database_is_locked(brid
     with pytest.raises(BridgeError, match="Device rejected setConfigField: code 500"):
         await core.set_outlet(4, False)
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < FULL_WAIT
+    assert set(waits) == {0}
 
 
 def _fail(*_args, **_kwargs):
@@ -243,7 +268,7 @@ async def test_an_unexpected_error_while_trying_again_does_not_end_the_connectio
 
 
 @pytest.mark.parametrize("locked", [True, False])
-async def test_a_stop_stores_what_it_can_and_does_not_wait(settings, locked, caplog):
+async def test_a_stop_stores_what_it_can_and_does_not_wait(settings, locked, waits, caplog):
     core = Bridge(settings, lambda _: SimulatedTransport())
     await core.start()
     await until(lambda: core.connected and core.identity)
@@ -254,11 +279,13 @@ async def test_a_stop_stores_what_it_can_and_does_not_wait(settings, locked, cap
         await core.request("getDevSta")
     if not locked:
         other.execute("ROLLBACK")
+    waits.clear()
     started = time.monotonic()
 
     await core.stop()
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < FULL_WAIT
+    assert set(waits) == ({0} if locked else set())
     if locked:
         other.execute("ROLLBACK")
     assert other.execute("SELECT COUNT(*) FROM samples").fetchone()[0] == before + 3 * (not locked)
