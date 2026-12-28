@@ -72,6 +72,7 @@ from growbridge.workbench.rounds import ProjectBudget, add_round_routes
 from growbridge.workbench.scope import project_read, project_write, stage_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access, refuse_role_token
+from growbridge.workflow.auto_resume import assumed
 from growbridge.workflow.device_test import DeviceTests
 from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
@@ -228,12 +229,11 @@ def runtime_json(runtime: StageRuntime) -> dict:
 
 
 def resumes_by_itself(workflow: WorkflowService, stage: StageRuntime) -> bool | None:
-    """Whether the system may still end the stage's pause; None when it is not paused."""
+    """Whether the system may still end the stage's pause, now or once the edge's pump-off report
+    it waits for comes in; None when the stage is not paused."""
     if stage.state is not StageState.PAUSED:
         return None
-    if workflow.auto_resume_reason_for(stage.stage_id) is not None:
-        return True
-    return workflow.awaits_pump_off_evidence(stage.stage_id)
+    return workflow.auto_resume_reason_for(stage.stage_id, assumed) is not None
 
 
 VARIABLE_FIELDS = ("id", "label_en", "label_zh", "unit", "method", "min", "max", "deprecated")

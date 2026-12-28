@@ -105,6 +105,19 @@ async def test_a_pause_of_an_outage_pause_holds(world, kind):
     assert open_alerts(again) == {"stage_waiting"}
 
 
+async def test_a_pause_does_not_close_the_alert_of_a_stage_that_waits_for_a_person_anyway(world):
+    runtime = await running(world)
+    await reported(world, runtime, OUTAGES[0])
+    await reported(world, runtime, StageEventKind.ALERT_PAUSE, "alert-0001")  # dropped
+    await beats(world, runtime, 2)
+    assert open_alerts(runtime) == {"stage_waiting"}
+
+    await pressed(world, runtime, "pause")
+
+    await stays_paused(world, runtime)
+    assert open_alerts(runtime) == {"stage_waiting"}
+
+
 async def test_a_pause_of_a_restarts_pause_holds_over_the_next_restart(world):
     runtime = await restarted(world, await running(world))
     await pressed(world, runtime, "pause")

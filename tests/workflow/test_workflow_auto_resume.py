@@ -5,8 +5,8 @@ from growbridge.ports import Denied, Difference, StageEventKind
 from growbridge.workflow.auto_resume import (
     AUTO_EVENTS,
     auto_resume_reason,
+    before_kept,
     evidence_entry,
-    kept_paused,
     may_end_by_itself,
     pause_cause,
     paused_by_operator,
@@ -321,10 +321,10 @@ def test_a_pause_that_waits_for_a_person_cannot_end_by_itself(event):
 
 
 def test_a_pause_is_kept_from_the_persons_row_until_the_stage_moves():
-    assert not kept_paused(OUTAGE) and not kept_paused([*OUTAGE, EXPIRY])
-    assert kept_paused([*OUTAGE, KEPT]) and kept_paused([*OUTAGE, KEPT, EXPIRY])
-    assert not kept_paused([*OUTAGE, KEPT, *RESTART])
-    assert not kept_paused([START, row("pause", "running", "paused")])  # its own row says it
+    assert before_kept(OUTAGE) is None and before_kept([*OUTAGE, EXPIRY]) is None
+    assert before_kept([*OUTAGE, KEPT]) == before_kept([*OUTAGE, KEPT, EXPIRY]) == OUTAGE
+    assert before_kept([*OUTAGE, KEPT, *RESTART]) is None
+    assert before_kept([START, row("pause", "running", "paused")]) is None  # its own row says it
 
 
 async def outage_pause(world, **detail):

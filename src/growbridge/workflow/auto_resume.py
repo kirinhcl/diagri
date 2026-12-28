@@ -31,6 +31,11 @@ def _never(_entry: Row) -> bool:
     return False
 
 
+def assumed(_entry: Row) -> bool:
+    """A ``Cleared`` for what may still happen: the evidence may come in later."""
+    return True
+
+
 def auto_resume_reason(history: Sequence[Row], cleared: Cleared = _never) -> str | None:
     """The reason the latest pause may be resumed automatically, or None when it may not.
 
@@ -73,23 +78,26 @@ def paused_by_operator(history: Sequence[Row]) -> bool:
 
 def may_end_by_itself(history: Sequence[Row]) -> bool:
     """Whether the latest pause is one the system may end, now or once the pump-off evidence it
-    waits for comes in. A person's pause of such a stage is a history row of its own (paused to
-    paused, event ``pause``): being the latest one, it keeps the stage paused."""
-    return _outage_reason(history, past_expiry=False, cleared=lambda _entry: True) is not None
+    waits for comes in; by the history alone, so something else may still block it. A person's
+    pause of such a stage is a history row of its own (paused to paused, event ``pause``): being
+    the latest one, it keeps the stage paused."""
+    return auto_resume_reason(history, assumed) is not None
 
 
 def any_pause(_history: Sequence[Row]) -> bool:
     return True
 
 
-def kept_paused(history: Sequence[Row]) -> bool:
-    """For a paused stage: a person asked for a pause since the stage last entered ``paused``."""
-    for row in reversed(history):
+def before_kept(history: Sequence[Row]) -> Sequence[Row] | None:
+    """For a paused stage: the history up to a person's request to keep it paused, made since it
+    last entered ``paused``; None without one."""
+    for at in range(len(history) - 1, -1, -1):
+        row = history[at]
         if (row["from"], row["to"]) != ("paused", "paused"):
-            return False
+            return None
         if row["event"] == OPERATOR_PAUSE:
-            return True
-    return False
+            return history[:at]
+    return None
 
 
 def given_again_after(overtaken_by: Callable[[Sequence[Row]], bool]) -> Callable[[Order], Order]:

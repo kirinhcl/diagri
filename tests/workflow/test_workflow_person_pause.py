@@ -12,7 +12,9 @@ import pytest
 from growbridge.archive.models import Channel, RightKind
 from growbridge.ports import Denied, Difference, PumpOffClearance
 from growbridge.ports import StageEventKind as Kind
+from growbridge.workbench.api import resumes_by_itself
 from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.states import RoundState
 
 LIMIT = 30  # seconds before a test that hangs fails
 STAGE = "stage-1"
@@ -211,6 +213,93 @@ async def test_a_waiting_stage_says_whether_a_person_keeps_it_paused(world):
     await restarted(world)  # as after a plain pause: somebody has to look again
     (waiting,) = world.svc.waiting_stages()
     assert (waiting["event"], waiting["held"]) == ("recovery_exit", False)
+
+
+# --- a pause that something else keeps from ending ------------------------------------------------
+
+
+async def a_dropped_alert(world):
+    await world.report(Kind.ALERT_PAUSE)  # the stage is paused: recorded, not applied
+
+
+async def an_order_left_open(world):
+    """A takeover of the paused stage was cut off; the next process finds its note."""
+    _, task = await held(world, order(world, "takeover"))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await restarted(world)
+
+
+async def a_finished_round(world):
+    world.svc.store.update_round(world.round_id, state=RoundState.DELIVERED)
+
+
+BLOCKS = [a_dropped_alert, an_order_left_open, a_finished_round]
+blocked = pytest.mark.parametrize("block", BLOCKS, ids=lambda f: f.__name__)
+
+
+@ending
+async def test_the_page_says_that_such_a_pause_may_end_by_itself(world, paused):
+    await paused(world)
+    assert resumes_by_itself(world.svc, world.svc.stage(STAGE)) is True
+    await pause(world)
+    assert resumes_by_itself(world.svc, world.svc.stage(STAGE)) is False
+
+
+@blocked
+@ending
+async def test_the_page_never_says_so_while_something_else_blocks_it(world, paused, block):
+    await paused(world)
+    await block(world)
+    assert resumes_by_itself(world.svc, world.svc.stage(STAGE)) is False
+
+    pump_evidence(world, edge=True)  # the edge's report changes nothing about that
+    assert world.svc.auto_resume_reason_for(STAGE) is None
+    assert resumes_by_itself(world.svc, world.svc.stage(STAGE)) is False
+
+
+async def test_the_unknown_result_of_the_run_itself_does_not_block_it(world):
+    await world.running()
+    await world.report(Kind.PUMP_OFF_UNCONFIRMED)
+    await world.report(Kind.RESULT_UNKNOWN)  # dropped in the recovery, settled before its exit
+    world.clock.advance(5)
+    pump_evidence(world, edge=False)
+    await world.svc.try_exit_recovery(STAGE)
+    world.clock.advance(5)
+    assert resumes_by_itself(world.svc, world.svc.stage(STAGE)) is True
+
+    await world.report(Kind.RESULT_UNKNOWN)  # a later one is for a person
+    assert resumes_by_itself(world.svc, world.svc.stage(STAGE)) is False
+
+
+@blocked
+async def test_a_press_does_not_hide_a_stage_that_waited_for_a_person_anyway(world, block):
+    await by_an_outage(world)
+    await block(world)
+
+    await pause(world)
+
+    assert len(held_rows(world)) == 1  # stored all the same: a restart must find it
+    (waiting,) = world.svc.waiting_stages()
+    assert waiting["held"] is False
+    await assert_waits_for_a_person(world)
+
+
+async def test_an_alert_that_comes_after_the_press_is_not_hidden_either(world):
+    await by_an_outage(world)
+    await pause(world)
+    await a_dropped_alert(world)
+    (waiting,) = world.svc.waiting_stages()
+    assert waiting["held"] is False
+
+
+async def test_a_kept_stage_stays_out_of_the_alerts_past_its_longest_wait(world):
+    await by_an_outage(world)
+    await pause(world)
+    await world.report(Kind.MAX_WAIT_EXPIRED)
+    (waiting,) = world.svc.waiting_stages()
+    assert waiting["held"] is True
 
 
 # --- what ends it -------------------------------------------------------------------------------

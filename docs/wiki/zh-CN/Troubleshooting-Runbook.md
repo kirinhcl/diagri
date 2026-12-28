@@ -25,7 +25,7 @@
 Stage STAGE_ID is paused after external_change: {"differences": [{"actual": 5, "channel": "light", "expected": 60, "field": "level"}]}
 ```
 
-`recovery_check` 的告警级别是 `critical`，`paused` 是 `warning`。阶段离开这个状态时告警自动解除。操作员自己要求的暂停不产生告警（[`runtime.py`](../../../src/growbridge/runtime.py) 的 `_stage_alerts`）。
+`recovery_check` 的告警级别是 `critical`，`paused` 是 `warning`。阶段离开这个状态时告警自动解除。操作员自己要求的暂停不产生告警；操作员用**保持暂停**留住的暂停也不产生，直到重启；按下之前就在等人的阶段，告警保留（[`runtime.py`](../../../src/growbridge/runtime.py) 的 `_stage_alerts`）。
 
 工作台仍然既不返回阶段历史，也不返回事件。这两样都在数据目录的 `workflow.sqlite3` 里：`wf_history` 记录每一次状态变化和对应的事件名，事件携带的内容记在 `detail` 列；`wf_events` 记录每一个事件 ID（表结构见 [`workflow/store.py`](../../../src/growbridge/workflow/store.py)）。只读查询可以看到一个阶段的历史。这是产品之外的变通办法，未验证：
 

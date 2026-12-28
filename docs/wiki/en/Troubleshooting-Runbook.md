@@ -25,7 +25,7 @@ How to send workbench requests is in [Run a research round](Run-a-Research-Round
 Stage STAGE_ID is paused after external_change: {"differences": [{"actual": 5, "channel": "light", "expected": 60, "field": "level"}]}
 ```
 
-The severity is `critical` for `recovery_check` and `warning` for `paused`. The alert is resolved when the stage leaves that state. A pause that an operator asked for raises none (`_stage_alerts` in [`runtime.py`](../../../src/growbridge/runtime.py)).
+The severity is `critical` for `recovery_check` and `warning` for `paused`. The alert is resolved when the stage leaves that state. A pause that an operator asked for raises none, and neither does one that an operator keeps with **Keep paused**, until a restart; a stage that waited for a person before that press keeps its alert (`_stage_alerts` in [`runtime.py`](../../../src/growbridge/runtime.py)).
 
 The workbench still returns neither the stage history nor the event. Both are in `workflow.sqlite3` in the data directory: `wf_history` holds every state change with the event name and, in `detail`, what the event carried; `wf_events` holds every event id (tables in [`workflow/store.py`](../../../src/growbridge/workflow/store.py)). A read-only query shows the history of a stage. It is a workaround outside the product and not verified:
 

@@ -52,9 +52,10 @@ from growbridge.workflow.auto_resume import (
     PUMP_OFF_CLEARED,
     Cleared,
     any_pause,
+    assumed,
     auto_resume_reason,
+    before_kept,
     given_again_after,
-    kept_paused,
     may_end_by_itself,
     pause_cause,
     pause_gap_seconds,
@@ -303,28 +304,33 @@ class WorkflowService(
             return self._runtime(stage)
         return await self._resume(stage, actor, "resume", {"by": actor.id}, renew=renew_approval)
 
-    def auto_resume_reason_for(self, stage_id: str) -> str | None:
+    def auto_resume_reason_for(
+        self, stage_id: str, cleared: Cleared | None = None, history: Sequence[dict] | None = None
+    ) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
         since the stage stopped running (it arrived while the stage could not act on it) or still
         waits in memory for a locked database, None after an order to stop writing that was not
-        carried out, and None in a finished round, where only a person resumes."""
+        carried out, and None in a finished round, where only a person resumes. To show or alert,
+        never to resume: ``cleared`` stands in for the evidence, ``history`` for the stage's."""
         rnd = self.store.round(self.store.stage(stage_id).round_id)
         if rnd.state in ROUND_TERMINAL or self._waits_in_memory(stage_id):
             return None
         if self.orders.left_open(stage_id):
             return None
-        return self._outage_reason(stage_id, auto_resume_reason)
+        rows = self.store.history(stage_id) if history is None else history
+        reason = auto_resume_reason(rows, cleared or self.pump_off_cleared)
+        return self._outage_reason(stage_id, reason, rows)
 
     def pause_cause_for(self, stage_id: str) -> str | None:
         """The outage that caused the latest pause, also once it reached its longest wait; the
         operator's resume and a restart's recovery may then put back what it changed."""
-        return self._outage_reason(stage_id, pause_cause)
+        rows = self.store.history(stage_id)
+        return self._outage_reason(stage_id, pause_cause(rows, self.pump_off_cleared), rows)
 
     def _outage_reason(
-        self, stage_id: str, read: Callable[[Sequence[dict], Cleared], str | None]
+        self, stage_id: str, reason: str | None, history: Sequence[dict]
     ) -> str | None:
-        history = self.store.history(stage_id)
-        reason = read(history, self.pump_off_cleared)  # the evidence is looked at again
+        """``reason``, unless a pause signal was dropped since the stage stopped running."""
         if reason is None:
             return None
         left = next((r["at"] for r in reversed(history) if r["from"] == "running"), None)
@@ -607,14 +613,18 @@ class WorkflowService(
     def waiting_stages(self) -> tuple[dict, ...]:
         """Every stage that is paused or in recovery check, with the history entry that put it
         there: ``stage_id``, ``state``, and the entry's ``entry`` id, ``at``, ``event`` and
-        ``detail``; ``held``: a person has asked since then that it stays paused."""
+        ``detail``; ``held``: only since a person asked to keep it paused does it wait for one."""
         found = []
         for stage in self.store.stages_in((S.PAUSED, S.RECOVERY_CHECK)):
             entry = self.store.entered(stage.stage_id, stage.state)
             if entry is not None:
-                own = {"held": kept_paused(self.store.history(stage.stage_id)), **entry}
+                own = {"held": self._held(stage.stage_id), **entry}
                 found.append({"stage_id": stage.stage_id, "state": stage.state.value, **own})
         return tuple(found)
+
+    def _held(self, stage_id: str) -> bool:
+        before = before_kept(self.store.history(stage_id))
+        return before is not None and bool(self.auto_resume_reason_for(stage_id, assumed, before))
 
     def _sheet(self, stage: StageRow) -> RunSheet:
         return self.store.run_sheet(stage.run_sheet_id, stage.run_sheet_version)

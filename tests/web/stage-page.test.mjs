@@ -299,8 +299,8 @@ test("a pump-off that never gets an answer frees the button after a few seconds,
 
 // --- keeping a stage paused whose pause would end by itself ------------------------------------------
 const KEEP = {
-  en: { label: "Keep paused", reason: "Reason (optional)", note: /This pause ends by itself\. Press this and the stage stays paused until a person resumes it\./, before: /by itself, once the conditions hold/, after: /when a person resumes it/ },
-  zh: { label: "保持暂停", reason: "原因（可选）", note: /这次暂停会自己结束。按下后，阶段一直停到有人恢复它。/, before: /条件满足后自动恢复/, after: /等人恢复/ },
+  en: { label: "Keep paused", reason: "Reason (optional)", note: /This pause may end by itself\. Press this and the stage stays paused until a person resumes it\./, before: /by itself if the conditions are met/, after: /when a person resumes it/ },
+  zh: { label: "保持暂停", reason: "原因（可选）", note: /这次暂停可能会自己结束。按下后，阶段一直停到有人恢复它。/, before: /条件满足时自动恢复/, after: /等人恢复/ },
 };
 
 async function pausedPage(lang, resumes) {
@@ -341,6 +341,7 @@ for (const lang of ["en", "zh"]) {
     assert.deepEqual(sent.map((call) => [call.path, call.body]), [[page.path, { reason: "roots" }]]);
     assert.equal(page.group(), undefined);
     assert.match(visibleText(part(page.element, "status")), words.after);
+    assert.doesNotMatch(visibleText(part(page.element, "status")), words.before);
   });
 }
 

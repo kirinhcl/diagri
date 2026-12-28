@@ -40,9 +40,9 @@ test("a pending end shows a banner and a pause time shows its row", () => {
 
 test("the status says how a paused stage resumes", () => {
   const cases = [
-    ["zh", true, /怎样恢复.*条件满足后自动恢复/],
+    ["zh", true, /怎样恢复.*条件满足时自动恢复，或由人恢复/],
     ["zh", false, /怎样恢复.*等人恢复/],
-    ["en", true, /Resumes.*by itself, once the conditions hold/],
+    ["en", true, /Resumes.*by itself if the conditions are met, or when a person resumes it/],
     ["en", false, /Resumes.*when a person resumes it/],
   ];
   for (const [lang, resumes, expected] of cases) {

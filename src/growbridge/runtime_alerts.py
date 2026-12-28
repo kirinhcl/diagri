@@ -30,9 +30,10 @@ def stage_alerts(runtime: Any) -> None:
 
     The key names the history entry, so a new cause is a new alert and a new notification.
     A pause that an operator asked for raises none, nor does one an operator has since asked to
-    keep (``held``, until a restart), and neither does a pause the system may still end by
-    itself: ``auto_resume_pending`` says that one resumes on its own. Once that pause reached
-    its longest wait it waits for a person, and this alert comes back. A pause
+    keep (``held``: until a restart, and only while nothing else blocks its end), and neither
+    does a pause the system may still end by itself: ``auto_resume_pending`` says that one
+    resumes on its own. Once that pause reached its longest wait it waits for a person, and
+    this alert comes back. A pause
     left on the pump-off read-back alone alerts one automatic check after it began, not at
     once: the edge's report taken later in the same tick may still let it resume.
     """

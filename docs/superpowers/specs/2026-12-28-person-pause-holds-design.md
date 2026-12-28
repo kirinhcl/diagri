@@ -65,16 +65,16 @@
 
 ### 页面
 
-- `GET /wb/stages/{id}` 对操作员多一个字段 `resumes_by_itself`：暂停时为真或假，其他状态为空。为真的条件是 `auto_resume_reason_for` 有理由，或仍在等关泵证据。模型角色得到的回答不变。
-- 状态栏在暂停时多一行。真：“怎样恢复：条件满足后自动恢复” / “Resumes: by itself, once the conditions hold”。假：“怎样恢复：等人恢复” / “Resumes: when a person resumes it”。
-- 字段为真时，控制区第一个是“保持暂停” / “Keep paused”，说明“这次暂停会自己结束。按下后，阶段一直停到有人恢复它。” / “This pause ends by itself. Press this and the stage stays paused until a person resumes it.”，原因可选。它用同一个暂停接口。按过后按钮消失。
+- `GET /wb/stages/{id}` 对操作员多一个字段 `resumes_by_itself`：暂停时为真或假，其他状态为空。为真的条件是：假定关泵证据到了，`auto_resume_reason_for` 会给出理由。用的是同一道判断，所以被丢弃或还在内存里的暂停信号、没做完的命令、已结束的轮次都使它为假。模型角色得到的回答不变。
+- 状态栏在暂停时多一行。真：“怎样恢复：条件满足时自动恢复，或由人恢复” / “Resumes: by itself if the conditions are met, or when a person resumes it”。假：“怎样恢复：等人恢复” / “Resumes: when a person resumes it”。
+- 字段为真时，控制区第一个是“保持暂停” / “Keep paused”，说明“这次暂停可能会自己结束。按下后，阶段一直停到有人恢复它。” / “This pause may end by itself. Press this and the stage stays paused until a person resumes it.”，原因可选。它用同一个暂停接口。按过后按钮消失。
 - 历史里这一行（`paused → paused` 的 `pause`）写“操作员让阶段保持暂停” / “An operator kept the stage paused”。
 - `auto_resume_pending` 的处理办法改为“如果要让它保持暂停，请在阶段页点‘保持暂停’。” / “To keep it paused, use ‘Keep paused’ on the stage page.” 按下后这条告警最多 30 秒内关闭（下一次自动检查）。
 
 ### 告警和浇水
 
 - 人让它保持暂停之后，不发 `stage_waiting`，与人按的普通暂停一样；重启后会发，也与现在一样。`waiting_stages()` 每项多一个 `held`，`stage_alerts` 看它；没有这个键当作假。
-- 原来就要等人的暂停（例如告警）不加行，所以它的 `stage_waiting` 不会被一次按键关掉。
+- 原来就要等人的暂停，它的 `stage_waiting` 不会被一次按键关掉。按历史就要等人的（例如告警）不加行。按历史可能自己结束、但另有原因挡住的（被丢弃或还在内存里的暂停信号、没做完的命令、已结束的轮次）照样加行，因为重启后要靠它，但 `held` 为假，告警保留；按下之后才出现这样的原因时也会告警。
 - `paused_by_operator` 把这一行算作人的暂停：错过的自动浇水记为“操作员暂停了阶段或接管了它”。
 
 ## 4. 第二个 PR：系统的暂停
@@ -87,13 +87,13 @@
 
 重启后离开恢复核对的历史行，`unfinished_order` 会是事件名；页面显示“没有做完的暂停：告警触发了暂停”这类文字，用已有的 `history.event.*`。阶段等人，`stage_waiting` 自动出现。被杀的 `pump_off_unconfirmed` 即使后来有关泵证据也等人，偏安全。
 
-`service.py` 会超过 800 行（原型 808），所以这个 PR 先把 `report`、`_take`、`_drop`、`_plan_event` 和事件集合原样移到新的 `workflow/service_events.py`，原来的导入名保留。
+`report`、`_take`、`_drop`、`_plan_event` 和事件集合已在第一个 PR 里原样移到 `workflow/service_events.py`（否则 `service.py` 超过 800 行），原来的导入名保留。
 
 ## 5. 会改的文件（开发的认领）
 
 **第一个 PR（T-0343）**
 
-- `src/growbridge/workflow/auto_resume.py`、`src/growbridge/workflow/service.py`（净增约 22 行，命令表之后约 795 行；放不下就把判断放进 `auto_resume.py`）
+- `src/growbridge/workflow/auto_resume.py`、`src/growbridge/workflow/service.py`、`src/growbridge/workflow/service_events.py`（新，只搬移）
 - `src/growbridge/runtime_alerts.py`、`src/growbridge/workbench/api.py`
 - `src/growbridge/web/workbench/` 的 `stage-rules.js`、`pages/stage-actions.js`、`pages/stage.js`、`pages/stage-history.js`
 - `src/growbridge/web/workbench/i18n/` 的 `stages.en.js`、`stages.zh.js`、`messages.en.js`、`messages.zh.js`
@@ -103,7 +103,7 @@
 
 **第二个 PR（T-0344，另开分支）**
 
-- `src/growbridge/workflow/service_events.py`（新）、`src/growbridge/workflow/service.py`、`src/growbridge/workflow/stage_orders.py`
+- `src/growbridge/workflow/service_events.py`、`src/growbridge/workflow/service.py`、`src/growbridge/workflow/stage_orders.py`
 - `src/growbridge/web/workbench/pages/stage-history.js`，`i18n/` 的 `codes.en.js`、`codes.zh.js`
 - `tests/workflow/test_stage_orders.py`、`tests/workflow/test_workflow_events.py`、`tests/workflow/test_workflow_service_size.py`、`tests/e2e/test_e2e_orders_survive_a_kill.py`、`tests/web/stage-history.test.mjs`、`tests/web/fixtures/known-codes.json`
 - 两种语言的 `Workflow-and-State-Machines.md`、`Control-and-Safety-Model.md`、`Denial-Codes-and-Events.md`、`Troubleshooting-Runbook.md`、`Code-Structure-and-Extension-Points.md`
@@ -151,11 +151,11 @@
 ## 9. 决定
 
 1. 人暂停一个可能自己恢复的阶段，记成一行 `paused → paused` 的 `pause` 历史，从此只有人能恢复；重启不解除。
-2. 这一行必须存下才算成功；原来就要等人的暂停不加行。
+2. 这一行必须存下才算成功；按历史原来就要等人的暂停不加行。
 3. 最长等待仍从最初的暂停算；人恢复时仍按断线的规则改回差异。
 4. 暂停、停止、接管被系统的暂停抢先时自动重试；停止和接管被另一个人抢先时仍拒绝。
 5. 阶段页显示暂停会不会自己结束；会的时候才有“保持暂停”。
-6. 人让它保持暂停后不再发 `stage_waiting`，直到重启。
+6. 人让它保持暂停后不再发 `stage_waiting`，直到重启；另有原因挡住自动恢复的，告警保留。
 7. 要等人的系统暂停，在第一次等待之前记进命令表，做完在同一事务里删；断线和读数过期不记。
 8. 要等人的系统事件被抢先时，按新状态再处理一次，不再无声丢掉。
 9. 分两个 PR，第二个先移出事件代码。

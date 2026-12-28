@@ -1,7 +1,7 @@
 ### Added
 
-- The stage page says whether a paused stage resumes by itself or waits for a person. While it
-  would resume by itself, a new button, "Keep paused", keeps it paused until a person resumes it.
+- The stage page says whether a paused stage may resume by itself or waits for a person. While it
+  may resume by itself, a new button, "Keep paused", keeps it paused until a person resumes it.
 
 ### Fixed
 
