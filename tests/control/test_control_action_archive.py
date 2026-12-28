@@ -589,12 +589,43 @@ def test_a_result_that_arrives_after_a_start_closed_its_action_is_archived(
     assert sink.states("a") == ["unknown", "confirmed"]
 
 
-async def test_a_device_command_never_reads_the_archive(rig, sink, monkeypatch):
-    monkeypatch.setattr(sink, "last_action", _unreadable)
+async def _protect(rig) -> ActionRecord:
+    right = rig.service.approve_safety(make_safety(), "alice")
+    return await rig.service.submit(rig.request(right, Channel.LIGHT, 0, "a"))
 
-    sent = await light(rig, rig.stage_right(), 40, "a")
 
-    assert sent.state is ActionState.CONFIRMED
+async def _interlock_off(rig) -> ActionRecord:
+    assert await rig.service.pump_off()
+    return rig.service.receipt(rig.service.last_pump_off_id())
+
+
+async def _operators_off(rig) -> ActionRecord:
+    request = PumpOffRequest(request_id="a", operator="alice", trigger="operator")
+    return await rig.service.operator_pump_off(request)
+
+
+async def _watering(rig) -> ActionRecord:
+    pump = rig.request(rig.manual_right(), Channel.PUMP, 1, "a")
+    return await rig.service.irrigate(pump, 0.01)
+
+
+COMMANDS = {
+    "ordinary": lambda rig: light(rig, rig.stage_right(), 40, "a"),
+    "protection": _protect,
+    "interlock": _interlock_off,
+    "operator": _operators_off,
+    "watering": _watering,
+}
+
+
+@pytest.mark.parametrize("command", COMMANDS.values(), ids=COMMANDS)
+async def test_a_device_command_never_reads_the_archive(rig, sink, monkeypatch, command):
+    read = []
+    monkeypatch.setattr(sink, "last_action", lambda *key: read.append(key))
+
+    sent = await command(rig)
+
+    assert sent.state is ActionState.CONFIRMED and read == []
     assert sink.actions[-1] == sent and not rig.service.action_archive.waiting
 
 
@@ -702,3 +733,19 @@ async def test_an_operators_pump_off_does_not_wait_for_a_locked_archive(
     assert sent.state is ActionState.CONFIRMED
     assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
     _written_later(rig, *locked, "off")
+
+
+@pytest.mark.parametrize("command", [_interlock_off, _watering])
+async def test_no_other_pump_off_waits_for_a_locked_archive(rig, locked, database_waits, command):
+    if command is _interlock_off:
+        rig.sim.external_change("outlet", "O4", mOnOff=1)
+    started = time.monotonic()
+
+    sent = await command(rig)
+
+    assert time.monotonic() - started < FULL_WAIT
+    database_waits.assert_none_waited()
+    assert sent.state is ActionState.CONFIRMED
+    assert rig.writes()[-1]["params"]["O4"]["mOnOff"] == 0
+    assert rig.sim.config["outlet"]["O4"]["mOnOff"] == 0
+    _written_later(rig, *locked, sent.request_id)
