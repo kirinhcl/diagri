@@ -421,12 +421,15 @@ def _steering_routes(
 
     @router.post("/rounds/{round_id}/choice")
     async def choose_after_stop(round_id: PathId, body: ChoiceIn, actor: Operator):
-        state = await workflow.choose_after_stop(round_id, body.choice, actor, body.stage_id)
+        choice = workflow.choose_after_stop(round_id, body.choice, actor, body.stage_id)
+        state = await asyncio.shield(choice)  # it may be an abort
         return {"round_id": round_id, "state": state.value}
 
     @router.post("/rounds/{round_id}/abort")
     async def abort_round(round_id: PathId, actor: Operator):
-        state = await workflow.abort_round(round_id, actor)
+        # shielded: a service stop that cancels the request while a hand-over waits for the device
+        # does not lose the abort, or the stage would go on after the restart
+        state = await asyncio.shield(workflow.abort_round(round_id, actor))
         return {"round_id": round_id, "state": state.value}
 
 
