@@ -5,6 +5,7 @@ import { clearOnHandOver } from "./intents.js";
 import { LANGS, initialLang, makeT } from "./i18n.js";
 import { inboxCounts } from "./pages/inbox.js";
 import * as loginPage from "./pages/login.js";
+import { initPwa } from "./pwa.js";
 import { PAGES, homeFor, hrefFor, parseHash } from "./router.js";
 import { askSecret } from "./ui/dialog.js";
 import { clear, h } from "./ui/dom.js";
@@ -34,6 +35,8 @@ const state = {
   at: null,
   poll: null,
   timer: null,
+  cleanup: null,
+  pwa: null,
   token: 0,
   returnTo: null,
 };
@@ -61,6 +64,7 @@ function applyLanguage(lang) {
   state.t = makeT(lang);
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
   document.title = state.t("app.title");
+  if (state.pwa) state.pwa.syncText();
 }
 
 async function setLang(lang) {
@@ -194,7 +198,11 @@ async function showPage(page, params, token) {
   }
   frame.main.setAttribute("aria-busy", "true");
   const result = await renderPage(page, ctx, params);
-  if (token !== state.token) return;
+  if (token !== state.token) {
+    if (typeof result.cleanup === "function") result.cleanup();
+    return;
+  }
+  state.cleanup = typeof result.cleanup === "function" ? result.cleanup : null;
   frame.main.removeAttribute("aria-busy");
   clear(frame.main).append(result.element);
   dropDetachedDraftSavers(); // the forms of the page before are gone
@@ -242,6 +250,14 @@ async function loadMe(token) {
 async function route() {
   const token = ++state.token;
   stopPolling();
+  if (typeof state.cleanup === "function") {
+    try {
+      state.cleanup();
+    } catch {
+      // ignore teardown errors on navigation
+    }
+    state.cleanup = null;
+  }
   const { page, params } = parseHash(location.hash);
   try {
     if (page === "login") return await showLogin(token);
@@ -303,6 +319,7 @@ function onVisibilityChange() {
 
 function start() {
   applyLanguage(initialLang(readLanguage(), navigator.language));
+  state.pwa = initPwa(() => state.t);
   document.body.append(notices);
   window.addEventListener("hashchange", () => route());
   document.addEventListener("visibilitychange", onVisibilityChange);
