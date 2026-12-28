@@ -79,26 +79,6 @@ def lock(world, tmp_path):
         blocker.close()
 
 
-@pytest.fixture
-def waits(monkeypatch) -> list[int]:
-    """How long (ms) each statement that met a lock was allowed to wait for it: 0 for one that
-    gave up at once. Unlike a measured time, it does not depend on the machine's speed."""
-    allowed, met = [], db_module.Database._met
-
-    def noted(db, error):
-        if db_module.is_busy(error):
-            allowed.append(db.connection.execute("PRAGMA busy_timeout").fetchone()[0])
-        met(db, error)
-
-    monkeypatch.setattr(db_module.Database, "_met", noted)
-    return allowed
-
-
-def _assert_none_waited(waits: list[int]) -> None:
-    assert waits, "no statement met the lock"
-    assert set(waits) == {0}
-
-
 def _received(runtime) -> list[int]:
     db = runtime.bridge.store.db
     return [row[0] for row in db.execute("SELECT rowid FROM samples ORDER BY rowid")]
@@ -163,7 +143,7 @@ async def _start_second_stage(world, runtime, project: str) -> None:
 # --- the loop goes on ----------------------------------------------------------------------------
 
 
-async def test_ticks_go_on_while_the_archive_is_locked(world, runtime, lock, waits):
+async def test_ticks_go_on_while_the_archive_is_locked(world, runtime, lock, database_waits):
     before = len(_archived(runtime))
     release = lock()
 
@@ -172,7 +152,7 @@ async def test_ticks_go_on_while_the_archive_is_locked(world, runtime, lock, wai
         assert await _timed_tick(world, runtime) < FULL_WAIT
         assert runtime.executor.heartbeat() > beat
 
-    _assert_none_waited(waits)
+    database_waits.assert_none_waited()
     assert len(_archived(runtime)) == before
     for kind in (KIND, "tick_step", "backup", "run_health"):
         assert _alerts(runtime, kind) == []
@@ -183,7 +163,9 @@ async def test_ticks_go_on_while_the_archive_is_locked(world, runtime, lock, wai
     assert {stage for _, stage in _archived(runtime)[before:]} == {STAGE}
 
 
-async def test_the_pump_goes_off_on_time_while_the_archive_is_locked(world, runtime, lock, waits):
+async def test_the_pump_goes_off_on_time_while_the_archive_is_locked(
+    world, runtime, lock, database_waits
+):
     writes, releases = [], []
     send = world.sim.send
 
@@ -220,7 +202,7 @@ async def test_the_pump_goes_off_on_time_while_the_archive_is_locked(world, runt
 
     (on, on_at), (off, off_at) = writes
     assert (on, off) == (1, 0)
-    _assert_none_waited(waits)
+    database_waits.assert_none_waited()
     # the lock is taken after the pump-on, so a wait that holds up the pump-off ends later than this
     assert off_at - on_at < FULL_WAIT
     assert record.state is ActionState.CONFIRMED
@@ -248,7 +230,7 @@ async def test_a_protection_rule_reaches_the_device_while_the_archive_is_locked(
 
 
 async def test_a_stop_during_the_lock_is_quick_and_the_next_start_archives_the_rest(
-    world, runtime, lock, waits
+    world, runtime, lock, database_waits
 ):
     before = len(_archived(runtime))
     release = lock()
@@ -259,7 +241,7 @@ async def test_a_stop_during_the_lock_is_quick_and_the_next_start_archives_the_r
     await runtime.stop()
 
     assert time.monotonic() - started < FULL_WAIT
-    _assert_none_waited(waits)
+    database_waits.assert_none_waited()
     release()
     restarted = await world.boot(channels={"email": RecordingChannel()})
     assert len(_archived(restarted)) == before

@@ -28,21 +28,6 @@ def table(db):
     return db
 
 
-@pytest.fixture
-def waits(monkeypatch) -> list[int]:
-    """How long (ms) each statement that met a lock was allowed to wait for it: 0 for one that
-    gave up at once. Unlike a measured time, it does not depend on the machine's speed."""
-    allowed, met = [], Database._met
-
-    def noted(db, error):
-        if is_busy(error):
-            allowed.append(db.connection.execute("PRAGMA busy_timeout").fetchone()[0])
-        met(db, error)
-
-    monkeypatch.setattr(Database, "_met", noted)
-    return allowed
-
-
 def _timeout(db) -> int:
     return db.one("PRAGMA busy_timeout")[0]
 
@@ -70,7 +55,7 @@ def _in_thread(work):
 
 
 def test_a_transaction_that_does_not_wait_fails_at_once_and_leaves_the_connection_usable(
-    table, blocker, waits
+    table, blocker, database_waits
 ):
     before = _timeout(table)
     blocker.execute("BEGIN IMMEDIATE")
@@ -80,7 +65,7 @@ def test_a_transaction_that_does_not_wait_fails_at_once_and_leaves_the_connectio
         pytest.fail("the block ran without the lock")
 
     assert time.monotonic() - started < FULL_WAIT
-    assert waits == [0]
+    assert database_waits == [0]
     assert is_busy(caught.value)
     assert _timeout(table) == before == db_module.BUSY_SECONDS * 1000
     assert table.depth == 0
@@ -182,7 +167,7 @@ def test_a_database_that_waits_notes_no_lock(table, blocker):
 # --- transaction_in_thread -----------------------------------------------------------------------
 
 
-def test_a_thread_waiting_for_the_lock_lets_others_use_the_database(table, blocker, waits):
+def test_a_thread_waiting_for_the_lock_lets_others_use_the_database(table, blocker, database_waits):
     blocker.execute("BEGIN IMMEDIATE")
 
     def write():
@@ -192,12 +177,13 @@ def test_a_thread_waiting_for_the_lock_lets_others_use_the_database(table, block
     thread, errors = _in_thread(write)
     try:
         deadline = time.monotonic() + JOIN_SECONDS
-        while not waits and time.monotonic() < deadline:
+        while not database_waits and time.monotonic() < deadline:
             time.sleep(0.01)  # until the thread has met the lock: it is waiting then
         started = time.monotonic()
         assert _items(table) == []
         assert time.monotonic() - started < FULL_WAIT
-        assert set(waits) == {0}  # each try, made while it holds the database, is over at once
+        # each try, made while it holds the database, is over at once
+        database_waits.assert_none_waited()
         assert thread.is_alive()
     finally:
         blocker.execute("ROLLBACK")
@@ -207,7 +193,7 @@ def test_a_thread_waiting_for_the_lock_lets_others_use_the_database(table, block
     assert _items(table) == ["a"]
 
 
-def test_a_thread_gives_up_when_the_lock_stays(table, blocker, waits, monkeypatch):
+def test_a_thread_gives_up_when_the_lock_stays(table, blocker, database_waits, monkeypatch):
     monkeypatch.setattr(db_module, "BUSY_SECONDS", 0.3)
     blocker.execute("BEGIN IMMEDIATE")
     started = time.monotonic()
@@ -217,7 +203,7 @@ def test_a_thread_gives_up_when_the_lock_stays(table, blocker, waits, monkeypatc
 
     assert is_busy(caught.value)
     assert 0.3 <= time.monotonic() - started < FULL_WAIT
-    assert set(waits) == {0}
+    database_waits.assert_none_waited()
     assert table.depth == 0
 
 
@@ -238,7 +224,7 @@ def test_an_error_inside_the_block_is_not_tried_again(table):
 # --- migrate -------------------------------------------------------------------------------------
 
 
-def test_a_migration_with_nothing_to_do_needs_no_lock(db, blocker, waits):
+def test_a_migration_with_nothing_to_do_needs_no_lock(db, blocker, database_waits):
     steps = ["CREATE TABLE made(id TEXT)"]
     db.migrate("demo", steps)
     blocker.execute("BEGIN IMMEDIATE")
@@ -247,7 +233,7 @@ def test_a_migration_with_nothing_to_do_needs_no_lock(db, blocker, waits):
     db.migrate("demo", steps)
 
     assert time.monotonic() - started < FULL_WAIT
-    assert waits == []  # it did not even ask for the lock
+    assert database_waits == []  # it did not even ask for the lock
     blocker.execute("ROLLBACK")
     db.migrate("demo", [*steps, "ALTER TABLE made ADD COLUMN note TEXT"])
     db.execute("INSERT INTO made(id, note) VALUES ('a', 'b')")

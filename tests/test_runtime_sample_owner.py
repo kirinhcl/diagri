@@ -37,21 +37,6 @@ FILES = {
 }
 
 
-@pytest.fixture
-def waits(monkeypatch) -> list[int]:
-    """How long (ms) each statement that met a lock was allowed to wait for it: 0 for one that
-    gave up at once. Unlike a measured time, it does not depend on the machine's speed."""
-    allowed, met = [], db_module.Database._met
-
-    def noted(db, error):
-        if db_module.is_busy(error):
-            allowed.append(db.connection.execute("PRAGMA busy_timeout").fetchone()[0])
-        met(db, error)
-
-    monkeypatch.setattr(db_module.Database, "_met", noted)
-    return allowed
-
-
 class Notes:
     """What is true of each reading, noted when it is received; the test keeps it up to date."""
 
@@ -300,7 +285,7 @@ async def test_readings_after_a_stage_are_its_own_and_never_an_earlier_ones(
 
 
 async def test_a_backup_that_meets_a_lock_on_the_workflow_delays_no_answer(
-    world, runtime, lock, waits, monkeypatch, tmp_path
+    world, runtime, lock, database_waits, monkeypatch, tmp_path
 ):
     """The thread of a backup and the readings share the connection and its ``lock``. The readings
     begin while the thread holds it and asks for the file's write lock: it is refused at once."""
@@ -324,7 +309,7 @@ async def test_a_backup_that_meets_a_lock_on_the_workflow_delays_no_answer(
         await _read(world, runtime, 3)
 
         assert time.monotonic() - started < FULL_WAIT and not saving.done()
-        assert set(waits) == {0}
+        database_waits.assert_none_waited()
         release()
         assert await saving == last_backup(db)
 
