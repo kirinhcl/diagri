@@ -5,10 +5,11 @@ bearer token. Fields in a request body that claim an identity, a permission or a
 ignored. Model roles may read and may submit a draft run sheet, nothing else.
 """
 
+import asyncio
 import hmac
 import logging
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
@@ -219,6 +220,26 @@ class GuardedRoute(APIRoute):
                 return refusal(database_locked())
 
         return guarded
+
+
+async def kept(order: Coroutine[Any, Any, StageRuntime], name: str) -> StageRuntime:
+    """The answer of ``order``, which goes on when its request is cancelled (a service stop, once
+    the open requests have had their time): a lost pause, stop or takeover would let the stage go
+    on by itself after the restart. Not for an order that gives writing back to the system."""
+    task = asyncio.ensure_future(order)
+    try:
+        await asyncio.wait({task})  # not shield: before 3.14 it drops a later error unsaid
+    except asyncio.CancelledError:
+        task.add_done_callback(lambda done: _log_unheard(done, name))
+        raise
+    return task.result()
+
+
+def _log_unheard(done: "asyncio.Task[StageRuntime]", name: str) -> None:
+    if done.cancelled():
+        log.error("the %s whose request was cancelled was cut off before it was saved", name)
+    elif error := done.exception():
+        log.error("the %s whose request was cancelled then failed", name, exc_info=error)
 
 
 def runtime_json(runtime: StageRuntime) -> dict:
@@ -529,7 +550,8 @@ class Workbench:
         @router.post("/stages/{stage_id}/pause")
         async def pause(stage_id: str, actor: Operator, body: Pause | None = None):
             reason = body.reason if body else Pause().reason
-            return runtime_json(await workflow.pause_stage(stage_id, actor, reason))
+            order = workflow.pause_stage(stage_id, actor, reason)
+            return runtime_json(await kept(order, "pause"))
 
         @router.post("/stages/{stage_id}/resume")
         async def resume(stage_id: str, actor: Fresh, body: Resume | None = None):
@@ -538,7 +560,7 @@ class Workbench:
 
         @router.post("/stages/{stage_id}/stop")
         async def stop(stage_id: str, actor: Operator):
-            return runtime_json(await workflow.stop_stage(stage_id, actor))
+            return runtime_json(await kept(workflow.stop_stage(stage_id, actor), "stop"))
 
     def _intervention_routes(self) -> None:
         router, workflow = self.router, self.workflow
@@ -547,7 +569,7 @@ class Workbench:
 
         @router.post("/stages/{stage_id}/takeover")
         async def takeover(stage_id: str, actor: Fresh):
-            return runtime_json(await workflow.takeover(stage_id, actor))
+            return runtime_json(await kept(workflow.takeover(stage_id, actor), "takeover"))
 
         @router.post("/stages/{stage_id}/handback")
         async def handback(stage_id: str, actor: Operator, body: Handback | None = None):
@@ -561,7 +583,8 @@ class Workbench:
 
         @router.post("/stages/{stage_id}/onsite-check")
         async def onsite_check(stage_id: str, body: Note, actor: Operator):
-            return runtime_json(await workflow.record_onsite_check(stage_id, actor, body.note))
+            check = workflow.record_onsite_check(stage_id, actor, body.note)
+            return runtime_json(await kept(check, "on-site check"))
 
         @router.post("/drafts/run-sheet")
         async def draft(body: Draft, actor: Annotated[Actor, Depends(self.anyone)]):
