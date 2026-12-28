@@ -8,6 +8,7 @@ raised. A crash forgets the memory; what is still wrong then is raised and sent 
 
 import logging
 import sqlite3
+from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -110,32 +111,38 @@ class KnownRows:
 
     def __init__(self) -> None:
         self.late: dict[Key, Row] = {}
-        self._table: dict[Key, Row] = {}  # the one used last stands last
+        # The table's rows, each in one of the two. They are apart so that no search for a finished
+        # row passes the unfinished ones: every tick remembers all of those again.
+        self._unfinished: dict[Key, Row] = {}
+        # the one used last stands last; a plain dict is slow to give its first again and again
+        self._finished: OrderedDict[Key, Row] = OrderedDict()
 
     def get(self, key: Key) -> Row | None:
-        return self.late.get(key) or self._table.get(key)
+        return self.late.get(key) or self._unfinished.get(key) or self._finished.get(key)
 
     def remember(self, row: Row) -> None:
         """The table holds ``row``. Beyond ``KEPT_ROWS`` the finished ones not asked for longest
-        go; the tick asks for those of every open alert."""
-        self._table.pop(key_of(row), None)
-        self._table[key_of(row)] = row
-        if len(self._table) > KEPT_ROWS:
-            finished = (key for key, kept in self._table.items() if kept["status"] in FINISHED)
-            self._table.pop(next(finished, None), None)
+        go; the tick asks for those of every open alert. An unfinished one is never dropped."""
+        key = key_of(row)
+        self._unfinished.pop(key, None)
+        self._finished.pop(key, None)
+        rows = self._finished if row["status"] in FINISHED else self._unfinished
+        rows[key] = row
+        while self._finished and len(self._unfinished) + len(self._finished) > KEPT_ROWS:
+            self._finished.popitem(last=False)
 
     def remember_unfinished(self, rows: Iterable[Row]) -> None:
         """``rows`` are all the unfinished ones in the table."""
         found = {key_of(row): row for row in rows}
-        for key, row in self._table.items():
-            if key not in found and row["status"] not in FINISHED:
-                self._table[key] = {**row, "status": "accepted"}
+        gone = [row for key, row in self._unfinished.items() if key not in found]
+        for row in gone:
+            self.remember({**row, "status": "accepted"})
         for row in found.values():
             self.remember(row)
 
     def unfinished(self) -> list[Row]:
         """Oldest first; a row in memory stands for the one in the table."""
-        rows = {**self._table, **self.late}.values()
+        rows = {**self._unfinished, **self.late}.values()
         waiting = [row for row in rows if row["status"] not in FINISHED]
         return sorted(waiting, key=lambda row: (row["created_at"], *key_of(row)))
 

@@ -70,6 +70,8 @@ REOPEN_SECONDS = 1800.0
 # kind, key, scope (or two None), params (JSON) and message (``_same_failure``) an event opened with
 Identity = tuple[str, str, tuple[str | None, str | None], str, str]
 _DISK_ERRORS = "|".join(str(n) for n in (errno.EIO, errno.ENOSPC, errno.EROFS, errno.EDQUOT))
+# Everything after the error counts as the file's name, so a ``tick_step`` message has to end with
+# its error: a cause appended after it would not be seen as another failure.
 _FILE_OF_DISK_ERROR = re.compile(rf"(\[Errno (?:{_DISK_ERRORS})\] [^:]*): .*", re.DOTALL)
 log = logging.getLogger(__name__)
 
