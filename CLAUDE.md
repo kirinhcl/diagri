@@ -41,6 +41,8 @@ Agents dispatched by a shift (the `team-*` roles) already have a task: their dis
 ## Safety floor
 
 - Nothing may give a model role control of a stage or of the device: [Control and safety model](docs/wiki/en/Control-and-Safety-Model.md).
+  - One exception, decided by the owner on 2026-12-28, for simulated chambers only: there a model role may change setpoints, under every rule of [the decision](docs/decisions/D-sim-ai-setpoint-autonomy.md). A chamber counts as simulated only when its driver's own program type says so; no configuration, environment variable or request can make a real device count.
+  - The exception never covers a real device, the Pi or the real tents, and it never covers a stage: approving, starting, pausing, resuming, switching and stopping a stage stay with a signed-in person everywhere, simulated chambers included.
 - No secrets, passwords, device addresses (IP addresses, host names), personal data or absolute paths with a user name go into the repository, a commit or a pull request. Private paths and hosts live in the record's `charter.md`.
 - Never weaken CI, the rules for `main`, the hooks or the permission settings to get work through.
 - Never lose work: before deleting a branch with commits `main` lacks, `git update-ref refs/backup/team/<branch> <branch>`; never `git worktree remove --force`. The main checkout is shared with the owner's sessions: never reset, stash or switch its branch.
