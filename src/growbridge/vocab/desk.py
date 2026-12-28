@@ -8,7 +8,7 @@ confirms cannot both pass. The merged catalog is installed only after that trans
 from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
-from growbridge.vocab.catalog import Catalog, Variable
+from growbridge.vocab.catalog import Catalog, EntryProblem, Variable
 from growbridge.vocab.merge import CatalogConflict, MergeResult, merged_catalog
 from growbridge.vocab.proposal_checks import ENTRY_FIELDS, proposal_problems, proposed_entry
 from growbridge.vocab.proposals import CatalogProposals, ProposalOrigin, ProposalRecord
@@ -29,6 +29,22 @@ def _entry_fields(entry: Variable) -> dict[str, Any]:
     applies = dumped.get("applies") or {}
     flat = {**dumped, **{f"applies_{k}": v for k, v in applies.items()}}
     return {name: flat[name] for name in ENTRY_FIELDS if name in flat}
+
+
+def _unfit(entry: Variable, conflict: CatalogConflict | None) -> ProposalRefused:
+    """The refusal of an entry that passed the field checks but that the merge did not take."""
+    summary = f"{entry.id} does not fit the catalog and was not confirmed"
+    detail = conflict.detail if conflict is not None else ""
+    problem = EntryProblem(
+        field="id",
+        code=conflict.clash if conflict is not None else "invalid",
+        message=detail or summary,
+    )
+    return ProposalRefused(
+        "catalog_proposal_invalid",
+        f"{summary}: {detail}" if detail else summary,
+        {"problems": [problem.model_dump()]},
+    )
 
 
 class CatalogDesk:
@@ -82,11 +98,7 @@ class CatalogDesk:
             reviewed = self.proposals.review(proposal_id, "confirmed", reviewer, note)
             merged = self.merged()
             if merged.catalog.get(entry.id) != entry or entry.id not in merged.catalog.local_ids:
-                raise ProposalRefused(
-                    "catalog_id_taken",
-                    f"{entry.id} does not fit the catalog and was not confirmed",
-                    {"variable_id": entry.id},
-                )
+                raise _unfit(entry, self.conflict_of(reviewed, merged))
         self._install(merged.catalog)
         return reviewed
 

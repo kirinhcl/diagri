@@ -2,6 +2,7 @@ import pytest
 
 from growbridge.vocab import packaged_catalog
 from growbridge.vocab.desk import CatalogDesk, ProposalRefused
+from growbridge.vocab.proposal_checks import proposed_entry
 from growbridge.vocab.proposals import CatalogProposals, ProposalOrigin
 
 OK = {
@@ -89,6 +90,59 @@ def test_the_shown_state_follows_the_merge(db, clock):
     assert d.shown_state(d.proposals.record(pid), d.merged()) == "pending"
     d.confirm(pid, "operator:root")
     assert d.shown_state(d.proposals.record(pid), d.merged()) == "confirmed"
+
+
+def confirmed_in_ledger(d, entry):
+    """A confirmed entry as an earlier release left it: the ledger holds it, unchecked by this
+    release's packaged catalog."""
+    pid = d.proposals.propose(entry, "operator:alice").proposal.id
+    return d.proposals.review(pid, "confirmed", "operator:root")
+
+
+def test_a_confirmed_entry_the_package_now_holds_is_shown_as_released(db, clock):
+    d = desk(db, clock, [])
+    record = confirmed_in_ledger(d, packaged_catalog().get("canopy_area_growth"))
+    assert d.shown_state(record, d.merged()) == "released"
+    assert d.conflict_of(record, d.merged()) is None
+
+
+@pytest.mark.parametrize(
+    ("change", "clash"),
+    [
+        ({"method": "by hand"}, "id"),
+        ({"id": "temp"}, "alias"),
+        ({"id": "leaf_x", "quantity": "colour"}, "invalid"),
+    ],
+)
+def test_a_confirmed_entry_that_clashes_is_shown_as_a_conflict(db, clock, change, clash):
+    d = desk(db, clock, [])
+    entry = packaged_catalog().get("canopy_area_growth").model_copy(update=change)
+    record = confirmed_in_ledger(d, entry)
+    assert d.shown_state(record, d.merged()) == "conflict"
+    assert d.conflict_of(record, d.merged()).clash == clash
+
+
+def test_a_confirm_the_merge_refuses_is_invalid_and_rolls_everything_back(db, clock):
+    installed = []
+    d = desk(db, clock, installed)
+    # The field checks read only the fields a proposal can send, so only the merge sees the alias.
+    entry = proposed_entry(OK).model_copy(update={"aliases": ("spad",)})
+    pid = d.proposals.propose(entry, "operator:alice").proposal.id
+
+    with pytest.raises(ProposalRefused) as refused:
+        d.confirm(pid, "operator:root", "ok")
+
+    detail = "leaf_spad: only sensor entries have aliases"
+    assert refused.value.reason == "catalog_proposal_invalid"
+    assert detail in refused.value.message
+    assert refused.value.params == {
+        "problems": [{"field": "id", "code": "invalid", "message": detail, "expected": None}]
+    }
+    assert installed == []
+    record = d.proposals.record(pid)
+    assert record.state == "pending" and record.review is None
+    assert d.proposals.confirmed_entries() == () and d.merged().catalog is d.base
+    assert d.reject(pid, "operator:root").state == "rejected"  # it can still be settled
 
 
 def test_confirming_a_photoperiod_installs_a_factor_with_applies(db, clock):

@@ -79,6 +79,48 @@ def test_a_unit_alias_names_the_standard_unit_and_no_other_problem_names_one():
     assert unit.expected == packaged_catalog().unit_aliases["C"] == "Cel"
     assert unit.model_dump()["expected"] == "Cel"
     assert [p.expected for p in found if p.code != "unit_alias"] == [None]
+    assert unit.message == "use Cel"
+
+
+@pytest.mark.parametrize("name", ["min", "max"])
+@pytest.mark.parametrize(
+    "value", ["1_0", "1_000.5", "inf", "-inf", "nan", "1e999", float("inf"), float("nan")]
+)
+def test_a_bound_that_is_not_a_plain_finite_number_is_refused(name, value):
+    found = proposal_problems({**OK, name: value}, packaged_catalog())
+    assert [(p.field, p.code, p.message) for p in found] == [
+        (name, "not_a_number", f"{name} must be a number")
+    ]
+
+
+@pytest.mark.parametrize("name", ["min", "max"])
+@pytest.mark.parametrize("value", [None, "", "  "])
+def test_an_empty_bound_is_unset(name, value):
+    fields = {**OK, name: value}
+    assert codes(fields) == set()
+    assert getattr(proposed_entry(fields), name) is None
+
+
+@pytest.mark.parametrize(("value", "number"), [("1e3", 1000.0), (1e20, 1e20), (" 90.5 ", 90.5)])
+def test_scientific_notation_is_a_number(value, number):
+    """A large or small number is written this way when it is turned into text."""
+    fields = {**OK, "max": value}
+    assert codes(fields) == set()
+    assert proposed_entry(fields).max == number
+
+
+def test_a_key_no_proposal_has_is_ignored():
+    fields = {**OK, "aliases": ["temp"], "colour": "green"}
+    assert codes(fields) == set()
+    assert proposed_entry(fields) == proposed_entry(OK)
+
+
+@pytest.mark.parametrize("kind", [None, "", "missing"])
+def test_a_proposal_without_a_kind_is_told_only_that(kind):
+    fields = {k: v for k, v in OK.items() if k != "kind"}
+    if kind != "missing":
+        fields = {**fields, "kind": kind}
+    assert codes(fields) == {("kind", "required")}
 
 
 def test_load_catalog_messages_are_unchanged():
