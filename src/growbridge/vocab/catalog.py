@@ -293,7 +293,7 @@ def _check_variable(variable: Variable, ids: Collection[str]) -> None:
         raise CatalogError(f"{variable.id}: {problems[0].message}")
 
 
-def _check_unit_refs(unit_refs: Any, variables: list[Variable]) -> dict[str, str]:
+def check_unit_refs(unit_refs: Any, variables: Sequence[Variable]) -> dict[str, str]:
     if not isinstance(unit_refs, dict) or not all(
         isinstance(k, str) and isinstance(v, str) for k, v in unit_refs.items()
     ):
@@ -325,7 +325,7 @@ def load_catalog(text: str) -> Catalog:
         raise CatalogError("variable must be an array of tables")
     variables = [_entry(raw, index) for index, raw in enumerate(entries, start=1)]
     check_entries(variables)
-    unit_refs = _check_unit_refs(data.get("unit_refs", {}), variables)
+    unit_refs = check_unit_refs(data.get("unit_refs", {}), variables)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return Catalog(
         version,

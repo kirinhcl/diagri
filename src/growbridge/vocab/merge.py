@@ -7,7 +7,13 @@ from typing import Literal
 
 from growbridge.archive.ids import canonical_json
 from growbridge.archive.models import Model
-from growbridge.vocab.catalog import Catalog, CatalogError, Variable, check_entries
+from growbridge.vocab.catalog import (
+    Catalog,
+    CatalogError,
+    Variable,
+    check_entries,
+    check_unit_refs,
+)
 
 
 class CatalogConflict(Model):
@@ -59,7 +65,9 @@ def merged_catalog(base: Catalog, local: Sequence[Variable]) -> MergeResult:
                     packaged_digest=None,
                 )
         try:
-            check_entries([*trial.values(), *kept, entry])
+            candidate = [*trial.values(), *kept, entry]
+            check_entries(candidate)
+            check_unit_refs(dict(base.unit_refs), candidate)
         except CatalogError as err:
             conflicts.append(
                 CatalogConflict(
