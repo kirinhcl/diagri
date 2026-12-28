@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import LOCKED, Database, cannot_write
+from growbridge.archive.db import DAMAGED, LOCKED, Database, cannot_write
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,7 @@ class WriteGate:
         self.since: float | None = None  # monotonic: something waits to be stored since then
         self._error: sqlite3.Error | None = None  # why it rests
         self._until = 0.0
+        self._unread: set[str] = set()  # the causes the log has named for a failed read
 
     def stuck(self) -> None:
         """Something could not be stored."""
@@ -83,15 +84,20 @@ class WriteGate:
 
     def rows(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row] | None:
         """The rows found; None when they cannot be read, so the caller goes by what it knows. A
-        damaged file is not read again: nothing is written to it, so memory knows it all."""
-        if self.db.damaged is not None:
-            return None
-        try:
-            return self.db.query(sql, params)
-        except sqlite3.Error as error:
-            if cannot_write(error) is None:
-                raise
-            return None
+        damaged file is not read again: nothing is written to it, so memory knows it all. The log
+        names each cause once until a restart, since every tick reads."""
+        cause = None if self.db.damaged is None else DAMAGED
+        if cause is None:
+            try:
+                return self.db.query(sql, params)
+            except sqlite3.Error as error:
+                cause = cannot_write(error)
+                if cause is None:
+                    raise
+        if cause not in self._unread:
+            self._unread.add(cause)
+            log.warning("alerts cannot be read (%s); what was read last is shown", cause)
+        return None
 
 
 def key_of(row: Row) -> Key:

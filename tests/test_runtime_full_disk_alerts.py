@@ -12,7 +12,7 @@ import pytest_asyncio
 sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 
 from e2e_support import RecordingChannel, World, local
-from full_disk_support import FULL, HOW, Faulty, break_db, break_file
+from full_disk_support import FULL, HOW, Faulty, break_db, break_file, sqlite_error
 
 from growbridge.archive.db import Database
 from growbridge.config import Settings
@@ -248,6 +248,30 @@ async def test_a_disk_that_comes_and_goes_sends_each_message_once(world, runtime
     for channel in runtime.channels.values():
         critical = Counter(text for text in channel.sent if text.startswith("[critical] "))
         assert len(critical) >= 2 and set(critical.values()) == {1}
+
+
+async def test_another_failure_of_the_same_step_is_told_after_a_full_disk(world, runtime):
+    def full_disk():
+        raise sqlite_error(FULL, "database or disk is full")
+
+    def broken_rule():
+        raise RuntimeError("the interlock step failed")
+
+    for failure in (full_disk, broken_rule, full_disk, broken_rule):
+        await runtime._guarded("executor", failure)
+        await world.beat(runtime)  # the real step works: the alert closes
+        assert "executor" not in runtime.failing
+        await world.beat(runtime, 300.0)
+
+    steps = [a for a in rows(runtime, "observer_alerts") if a["kind"] == "tick_step"]
+    texts = [
+        "executor: OperationalError: database or disk is full",
+        "executor: RuntimeError: the interlock step failed",
+    ]
+    assert [(a["message"], a["count"]) for a in steps] == [(text, 2) for text in texts]
+    for channel in runtime.channels.values():
+        sent = [text for text in channel.sent if "executor: " in text]
+        assert sent == [f"[critical] {text}" for text in texts]
 
 
 # --- a restart while it lasts ---------------------------------------------------------------------

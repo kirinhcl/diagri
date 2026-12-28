@@ -9,8 +9,9 @@
   instead of after the lock. Milder ones are still sent after it.
 - `alert_write` now counts every reason why alerts cannot be stored, not only a lock.
 - A failing step of the service, or a control ledger that cannot be written, that comes back within
-  30 minutes with the same cause opens the earlier alert again and sends no new message. All other
-  alerts, such as those about the pump, are sent every time, as before.
+  30 minutes with the same cause and error message opens the earlier alert again and sends no new
+  message. Another error in the same step, and all other alerts, such as those about the pump, are
+  sent every time, as before.
 
 ### Fixed
 

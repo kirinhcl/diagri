@@ -240,6 +240,23 @@ async def test_a_damaged_file_is_not_written_again(rig, broken, email):
     assert rig.locked.age() > 0
 
 
+async def test_a_failed_read_is_logged_once_for_each_cause(rig, caplog):
+    rig.raise_()
+    fault = Faulty(rig.db, IOERR, lambda sql, _params: sql.startswith("SELECT"))
+    for _ in range(5):
+        await rig.tick()
+    fault.stop()
+    break_file(rig.db, "damaged")
+    for _ in range(5):
+        await rig.tick()
+
+    lines = [m for m in caplog.messages if m.startswith("alerts cannot be read")]
+    assert [("(io)" in line, "(damaged)" in line) for line in lines] == [
+        (True, False),
+        (False, True),
+    ]
+
+
 # --- retries --------------------------------------------------------------------------------------
 
 
@@ -378,6 +395,22 @@ async def test_an_older_alert_that_is_refused_does_not_take_the_new_one_with_it(
     fault.stop()
     rig.locked.step()
     assert len(rig.rows("observer_alerts")) == 2
+
+
+async def test_a_mistake_while_giving_up_is_raised_after_a_full_disk(db, clock):
+    outbox = Outbox(db, clock, BASE, CAP)
+    channels = {"email": FakeChannel(clock)}
+    outbox.queue_alert("old", "elsewhere", "critical", "m")
+    clock.advance(GIVE_UP_SECONDS)
+    outbox.queue_alert("new", "email", "critical", "m")
+    Faulty(db, FULL, lambda sql, _params: sql.startswith("INSERT INTO observer_deliveries"))
+    Faulty(db, CONSTRAINT, lambda sql, _params: "SET status = 'given_up'" in sql)
+
+    for _ in range(2):  # at the second, the outcome of the first is tried before the giving up
+        with pytest.raises(sqlite3.IntegrityError):
+            await outbox.deliver(channels)
+
+    assert channels["email"].sent == ["[critical] m"]
 
 
 # --- how often a write is tried -------------------------------------------------------------------

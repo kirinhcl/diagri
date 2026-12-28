@@ -5,8 +5,10 @@ reading. When the data is missing, stale or invalid, the rule loses its continui
 is reported as a ``data_gap`` instead; an old reading never keeps an alert running or raises one.
 """
 
+import errno
 import json
 import logging
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
@@ -65,9 +67,18 @@ SEVERITY_ORDER: tuple[Severity, ...] = ("info", "warning", "critical")  # mildes
 # and the run health's, which may be a second outage of the device.
 REOPENED = frozenset({"tick_step", "ledger_unwritable"})
 REOPEN_SECONDS = 1800.0
-# kind, key, scope (or two None) and params (JSON) an event opened with
-Identity = tuple[str, str, tuple[str | None, str | None], str]
+# kind, key, scope (or two None), params (JSON) and message (``_same_failure``) an event opened with
+Identity = tuple[str, str, tuple[str | None, str | None], str, str]
+_DISK_ERRORS = "|".join(str(n) for n in (errno.EIO, errno.ENOSPC, errno.EROFS, errno.EDQUOT))
+_FILE_OF_DISK_ERROR = re.compile(rf"(\[Errno (?:{_DISK_ERRORS})\] [^:]*): .*", re.DOTALL)
 log = logging.getLogger(__name__)
+
+
+def _same_failure(message: str) -> str:
+    """``message`` without what varies while one disk fails: the file at which the system met it
+    (SQLite names none). Any other difference, a number or an id too, is another failure: telling
+    a person once more is better than hiding it."""
+    return _FILE_OF_DISK_ERROR.sub(r"\1", message)
 
 
 class AlertHook(Protocol):
@@ -295,9 +306,10 @@ class AlertBook:
         """Merge into the open event of the same kind, key and scope, or start a new one. Without
         a code the alert is stored under its kind and no params.
 
-        An event of a kind in ``REOPENED`` that opened with the same params and closed at most
-        ``REOPEN_SECONDS`` ago opens again and waits for a reader again; the outbox announces an
-        event once per severity, so a failure that comes and goes does not flood anyone."""
+        An event of a kind in ``REOPENED`` that opened with the same params and message, so with
+        what was announced, and closed at most ``REOPEN_SECONDS`` ago opens again
+        and waits for a reader again; the outbox announces an event once per severity, so a
+        failure that comes and goes does not flood anyone."""
         now = self.clock.now()
         owner = self._scope(kind, scope)
         if code is None:
@@ -335,7 +347,9 @@ class AlertBook:
             return (*old, Alert(**event, count=1, first_at=now, **scoped, **written))
 
         with self.db.lock:
-            identity = (kind, key, owner, params_json) if kind in REOPENED else None
+            identity = None
+            if kind in REOPENED:
+                identity = (kind, key, owner, params_json, _same_failure(message))
             recent = None if identity is None else self._closed_recently(identity)
             alert = self._change(kind, key, change)[-1]
             if identity is not None:
