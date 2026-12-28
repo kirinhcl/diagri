@@ -12,6 +12,7 @@ device never received.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence
 
 from growbridge.archive.models import (
@@ -70,7 +71,7 @@ Problem = dict[str, object]
 
 
 def _problem(
-    kind: str, channel: Channel, level: int | str | None, other: int | None = None
+    kind: str, channel: Channel, level: int | float | str | None, other: int | None = None
 ) -> Problem:
     return {"kind": kind, "channel": channel.value, "level": level, "other": other}
 
@@ -88,26 +89,34 @@ def _hours_problems(sheet: RunSheet, channel: Channel, wanted: float) -> list[Pr
     return [{**problem, "hours": on / 60, "wanted": float(wanted)}]
 
 
-def _problems(sheet: RunSheet, channel: Channel, level: int) -> list[Problem]:
-    plan = sheet.plan(channel)
+def _problems(sheet: RunSheet, need: Requirement) -> list[Problem]:
+    plan = sheet.plan(need.channel)
     if plan is None or plan.ownership is not Ownership.HOST:
-        return [_problem("not_host", channel, None)]
-    written = [t.level for t in sheet.timed_actions if t.channel is channel]
-    if level not in written:
-        return [_problem("no_action", channel, level)]
-    other = sorted({w for w in written if w not in (level, OFF)})
-    return [_problem("other_levels", channel, level, w) for w in other]
+        return [_problem("not_host", need.channel, None)]
+    written = [t.level for t in sheet.timed_actions if t.channel is need.channel]
+    held = _held(need)
+    if held not in written:
+        return [_problem("no_action", need.channel, need.level)]
+    other = sorted({w for w in written if w not in (held, OFF)})
+    return [_problem("other_levels", need.channel, need.level, w) for w in other]
+
+
+def _held(need: Requirement) -> int:
+    """The level a sheet must hold not to be blocked. For 70.5, which only a protocol stored
+    before such levels were refused can ask for, it is 70: sheets at 70 were approved and may be
+    running. It is never shown or taken as 70.5: ``_unsettable`` reports the difference."""
+    return int(need.value)
 
 
 def applies(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None = None) -> list[Problem]:
-    """Why ``sheet`` does not apply the numbers of ``treatment``; empty when it does. A value
-    that is no number is not looked at here (see ``_uncomparable``)."""
+    """Why ``sheet`` must be held up for not applying the numbers of ``treatment``; empty when
+    nothing holds it up. What no sheet could apply exactly is found by ``_unsettable``."""
     found: list[Problem] = []
     for need in requirements(treatment, catalog):
         if not need.comparable:
             continue
         if need.measure == "level":
-            found += _problems(sheet, need.channel, int(need.value))
+            found += _problems(sheet, need)
         else:
             found += _hours_problems(sheet, need.channel, need.value)
     seen: set[str] = set()
@@ -121,15 +130,18 @@ def applies(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None = Non
     return unique
 
 
-def _uncomparable(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None) -> list[Problem]:
-    """The device-applied factors of ``treatment`` whose value is no number (a protocol stored
-    before such values were refused): no sheet can be shown to apply them."""
+def _unsettable(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None) -> list[Problem]:
+    """The device-applied factors of ``treatment`` whose value the device cannot be set to, a text
+    or a fractional level (a protocol stored before such values were refused): no sheet can be
+    shown to apply them. A fractional level ``applies`` already reports is not repeated."""
     found: list[Problem] = []
     for need in requirements(treatment, catalog):
-        if need.comparable:
+        if need.settable:
             continue
         if need.measure == "level":
-            found.append(_problem("no_action", need.channel, need.quoted))
+            blocking = _problems(sheet, need) if need.comparable else []
+            if all(problem["kind"] == "other_levels" for problem in blocking):
+                found.append(_problem("no_action", need.channel, need.level))
             continue
         on = minutes_on([t for t in sheet.timed_actions if t.channel is need.channel])
         problem = _problem("daily_hours", need.channel, None)
@@ -138,6 +150,10 @@ def _uncomparable(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None
 
 
 NOT_A_NUMBER = "which is not a number, so nothing can show whether the sheet applies it"
+NOT_WHOLE = (
+    "which is not a whole number, so the device cannot be set to it (a sheet that sets the whole"
+    " number just below it is let through with this note)"
+)
 
 
 def _problem_texts(problems: list[Problem]) -> list[str]:
@@ -153,7 +169,8 @@ def _problem_texts(problems: list[Problem]) -> list[str]:
         elif problem["kind"] == "not_host":
             texts.append(f"{channel} is not host-controlled")
         elif problem["kind"] == "no_action":
-            texts.append(f"no timed action sets {channel} to {level}")
+            why = f", {NOT_WHOLE}" if isinstance(level, float) else ""
+            texts.append(f"no timed action sets {channel} to {level}{why}")
         elif problem["kind"] == "daily_hours":
             texts.append(
                 f"{channel} is on {problem['hours']:g} h a day, not {problem['wanted']:g} h"
@@ -170,9 +187,9 @@ def _describe(treatment: Treatment, catalog: Catalog | None = None) -> str:
 
 
 def _shown(need: Requirement) -> str:
-    if not need.comparable:
-        return need.quoted
-    return f"{int(need.value)}" if need.measure == "level" else f"{need.value:g} h/d"
+    if need.measure == "level":
+        return str(need.level)
+    return f"{need.value:g} h/d" if need.comparable else need.quoted
 
 
 def check_treatment(
@@ -185,9 +202,10 @@ def check_treatment(
     single allocation, none of the protocol's treatments. Nothing to check (no treatment fixes a
     level, or the round's own treatment fixes none): no finding.
 
-    A value that is no number cannot be compared, so it is always a finding. Alone it only
-    informs: new protocols cannot hold one, and a stage already running under an old protocol
-    must stay renewable, which a blocking finding would prevent."""
+    A value the device cannot be set to (a text, or a level such as 70.5) is always a finding.
+    Alone, with the sheet at the whole level below a fractional one, it only informs: new
+    protocols cannot hold one, and a stage already running under an old protocol must stay
+    renewable, which a blocking finding would prevent."""
     checkable = [t for t in protocol.treatments if requirements(t, catalog)]
     if not checkable:
         return ()
@@ -196,7 +214,7 @@ def check_treatment(
         return ()
     if expected is not None:
         failed = applies(sheet, expected, catalog)
-        problems = failed + _uncomparable(sheet, expected, catalog)
+        problems = failed + _unsettable(sheet, expected, catalog)
         if not problems:
             return ()
         message = (
@@ -212,8 +230,8 @@ def check_treatment(
             problems=problems,
         )
         return (finding if failed else _informing(finding),)
-    met = [t for t in checkable if not applies(sheet, t, catalog)]  # as far as numbers go
-    if any(not _uncomparable(sheet, t, catalog) for t in met):
+    met = [t for t in checkable if not applies(sheet, t, catalog)]  # nothing holds the sheet up
+    if any(not _unsettable(sheet, t, catalog) for t in met):
         return ()
     numbered = [t for t in checkable if any(n.comparable for n in requirements(t, catalog))]
     failed = bool(numbered) and not any(t in met for t in numbered)
@@ -242,12 +260,15 @@ DEVICE_FIELDS = {Channel.LIGHT: "light", Channel.EXHAUST: "blower", Channel.FAN:
 MAX_OTHER_SHARE = 0.1  # readings at another non-zero level, beyond which the treatment slipped
 
 
-def _recorded(data: dict, channel: Channel, light_outlet: int | None = None) -> int | None:
-    """The level a sample recorded; a light whose switched outlet ``light_outlet`` is off is
-    off (0), and one whose outlet the sample does not show is not recorded."""
+def _recorded(data: dict, channel: Channel, light_outlet: int | None = None) -> int | float | None:
+    """The level a sample recorded, never cut to a whole one; a light whose switched outlet
+    ``light_outlet`` is off is off (0), and one whose outlet the sample does not show is not
+    recorded, nor is a level that is not a finite number."""
     block = data.get(DEVICE_FIELDS[channel])
     level = block.get("level") if isinstance(block, dict) else None
     if not isinstance(level, int | float) or isinstance(level, bool):
+        return None
+    if isinstance(level, float) and not math.isfinite(level):
         return None
     if channel is Channel.LIGHT:
         powered = light_powered(data, light_outlet)
@@ -255,19 +276,19 @@ def _recorded(data: dict, channel: Channel, light_outlet: int | None = None) -> 
             return None
         if not powered:
             return OFF
-    return int(level)
+    return int(level) if level == int(level) else level
 
 
 def _level_requirements(
     treatment: Treatment, catalog: Catalog | None
-) -> list[tuple[Channel, int | str, bool]]:
-    """The (channel, level, readable) triples a treatment fixes; a level that is no number is
-    its quoted text, which no reading equals. Without a catalog these are the treatment's
-    channel-named keys that the device reads back; with one, a factor the catalog applies
-    through a channel too, and such a factor on a channel the device cannot read is listed as
-    not readable rather than dropped."""
+) -> list[tuple[Channel, int | float | str, bool]]:
+    """The (channel, level, readable) triples a treatment fixes; a fractional level stays as it
+    is and one that is no number is its quoted text, so no whole reading equals either.
+    Without a catalog these are the treatment's channel-named keys that the device reads back;
+    with one, a factor the catalog applies through a channel too, and such a factor on a channel
+    the device cannot read is listed as not readable rather than dropped."""
     return [
-        (r.channel, int(r.value) if r.comparable else r.quoted, r.channel in DEVICE_FIELDS)
+        (r.channel, r.level, r.channel in DEVICE_FIELDS)
         for r in requirements(treatment, catalog)
         if r.measure == "level" and (r.channel in DEVICE_FIELDS or r.factor not in CHANNELS)
     ]
