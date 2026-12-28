@@ -98,6 +98,12 @@ class RoundSteps:
         rnd = self.store.round(round_id)
         if rnd.state in ROUND_TERMINAL:
             raise denials.round_already_ended(round_id, rnd.state.value)
+        stages = self.store.stages_of_round(round_id)
+        open_ones = [stage.stage_id for stage in stages if stage.state not in STAGE_TERMINAL]
+        with self.orders.given(open_ones, "abort", actor.id):
+            return await self._abort(round_id, actor)
+
+    async def _abort(self, round_id: str, actor: Actor) -> RoundState:
         cared: list[tuple[str, int]] = []  # finished stages whose care was handed back
         handed: set[int] = set()
         aborted = False

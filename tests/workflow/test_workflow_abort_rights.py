@@ -151,8 +151,8 @@ CASES = {
     "start": Case(next_stage_ready, lambda w: w.svc.start_stage("stage-2", w.op)),
     "care restored": Case(next_stage_ready, care_again),
     "resume": Case(paused, lambda w: w.svc.resume_stage("stage-1", w.op)),
-    "automatic resume": Case(
-        paused_by_an_outage, lambda w: w.svc.auto_resume_stage("stage-1", 300.0)
+    "automatic resume": Case(  # refused while an abort waits
+        paused_by_an_outage, lambda w: w.svc.auto_resume_stage("stage-1", 300.0), during=False
     ),
     "renewed resume": Case(
         paused_with_new_capabilities,
