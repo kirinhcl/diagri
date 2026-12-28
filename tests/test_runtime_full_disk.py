@@ -154,17 +154,21 @@ async def test_the_alert_opens_at_the_next_tick_and_closes_once_a_write_worked(w
     assert KIND not in kinds(runtime) and runtime.failing == set()
 
 
-async def test_an_alert_that_could_not_be_stored_is_tried_again(world, runtime):
+async def test_an_alert_that_could_not_be_stored_shows_and_is_stored_later(world, runtime):
+    def stored() -> list[int]:
+        sql = "SELECT count FROM observer_alerts WHERE kind = ?"
+        return [row["count"] for row in runtime.book.db.query(sql, (KIND,))]
+
     faults = [Faulty(runtime.control.db, FULL), Faulty(runtime.book.db, FULL)]
     pump_on(world)
     await world.beat(runtime)
     await world.beat(runtime)
-    assert KIND not in kinds(runtime) and not pump_is_on(world)
+    assert KIND in kinds(runtime) and stored() == [] and not pump_is_on(world)
 
     faults[1].stop()
-    await world.beat(runtime)
+    await world.beat(runtime, 10.0)
 
-    assert KIND in kinds(runtime)
+    assert KIND in kinds(runtime) and stored() == [1]
 
 
 # --- the write rights ----------------------------------------------------------------------------

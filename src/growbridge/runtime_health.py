@@ -8,7 +8,7 @@ from growbridge.archive.store import Archive
 from growbridge.executor.engine import ExecutorEngine
 from growbridge.observer.outbox import Outbox
 from growbridge.runtime_backup import Backups
-from growbridge.runtime_locks import LockedAlerts
+from growbridge.runtime_locks import LockedAlerts, LockedLedger
 from growbridge.service import Bridge
 
 # Run-health limits: age in seconds of the thing each probe watches.
@@ -16,6 +16,7 @@ HEALTH_LIMITS = {
     "growbridge_response": 60.0,
     "executor_evaluation": 30.0,
     "archive_write": 600.0,
+    "control_write": 60.0,
     "alert_write": 600.0,
     "oldest_undelivered_alert": 900.0,
 }
@@ -30,6 +31,7 @@ def _probes(
     backups: Backups,
     channels: Collection[str],
     locked_alerts: LockedAlerts,
+    locked_ledger: LockedLedger,
 ) -> dict[str, Callable[[], float | None]]:
     def response() -> float | None:
         seen = bridge.received_monotonic
@@ -57,6 +59,7 @@ def _probes(
         "executor_evaluation": evaluation,
         "capture": capture,
         "archive_write": archived,
+        "control_write": lambda: locked_ledger.age(clock.monotonic()),
         "alert_write": locked_alerts.age,
         "oldest_undelivered_alert": undelivered,
         "offsite_backup": backups.age,

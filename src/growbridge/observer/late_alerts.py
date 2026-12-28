@@ -1,50 +1,160 @@
-"""The notifications of alerts that could not be queued because the outbox was locked.
+"""What the alert book and the outbox share while their database cannot be written or read: when a
+write is tried, what the outbox's rows are meanwhile, and how much is kept in memory.
 
-The outbox is in the alert database, so while another program holds that file's write lock no
-notification can be queued. They wait here, one per alert and channel, with the worst severity the
-alert reached: that is what the outbox would have ended with, also when the alert has got milder
-or was closed since. A crash forgets them; at the next start the observer queues the alerts that
-are still open.
+A lock, a full disk, a read-only file, an I/O error and a damaged file (``cannot_write``) all keep
+alerts, notifications and outcomes in memory. Every other error is a mistake of the program and is
+raised. A crash forgets the memory; what is still wrong then is raised and sent once more.
 """
 
+import logging
 import sqlite3
+from collections.abc import Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from typing import Any
 
-from growbridge.archive.db import is_busy
-from growbridge.observer.alerts import SEVERITY_ORDER, Severity
-from growbridge.observer.outbox import Outbox
+from growbridge.archive.clock import Clock
+from growbridge.archive.db import LOCKED, Database, cannot_write
+
+log = logging.getLogger(__name__)
+
+REST_SECONDS = 10.0  # after a failure that is no lock, before the next try to write
+KEPT_CLOSED = 1000  # alerts that were never stored and are closed: at most so many are kept
+KEPT_ROWS = 5000  # rows of the outbox remembered for when they cannot be read
+FINISHED = ("accepted", "given_up")  # nothing more is sent for a row with this status
+Row = dict[str, Any]  # a row of the outbox
+Key = tuple[str, str]  # its event id and channel
 
 
-class LateNotices:
-    """Stands before the outbox for whoever queues alerts (``Runtime._announce``, ``Observer``)."""
+def _again(error: sqlite3.Error) -> sqlite3.Error:
+    """``error`` anew: raised again and again, one object would collect every traceback."""
+    made = type(error)(*error.args)
+    made.sqlite_errorcode = getattr(error, "sqlite_errorcode", 0)
+    return made
 
-    def __init__(self, outbox: Outbox):
-        self.outbox = outbox
-        # (event id, channel) -> the worst severity and its message, oldest first
-        self.waiting: dict[tuple[str, str], tuple[Severity, str]] = {}
 
-    def queue_alert(self, event_id: str, channel: str, severity: Severity, message: str) -> bool:
-        """As ``Outbox.queue_alert``; ``False`` too when it has to wait. What waits goes first."""
+class WriteGate:
+    """Every write of alerts and notifications passes here. A lock is tried every time. After any
+    other failure the database rests for ``rest_seconds``, and a damaged one until the restart: a
+    write then raises the same error without touching the file."""
+
+    def __init__(self, db: Database, clock: Clock, rest_seconds: float = 0.0):
+        self.db = db
+        self.clock = clock
+        self.rest_seconds = rest_seconds
+        self.since: float | None = None  # monotonic: something waits to be stored since then
+        self._error: sqlite3.Error | None = None  # why it rests
+        self._until = 0.0
+
+    def stuck(self) -> None:
+        """Something could not be stored."""
+        if self.since is None:
+            self.since = self.clock.monotonic()
+
+    def check(self, now: bool = False) -> None:
+        """Raise the last failure while the database rests; with ``now`` only when it is damaged."""
+        error = self.db.damaged
+        if error is None and not now and self.clock.monotonic() < self._until:
+            error = self._error
+        if error is not None:
+            self.stuck()
+            raise _again(error)
+
+    @contextmanager
+    def transaction(self, wait: bool = True, now: bool = False) -> Iterator[None]:
+        """As ``Database.transaction``, unless the database rests."""
+        self.check(now)
         try:
-            if not self.waiting:
-                return self.outbox.queue_alert(event_id, channel, severity, message)
-            self._keep(event_id, channel, severity, message)
-            with self.outbox.db.transaction(wait=False):
-                self.write_waiting()
-        except sqlite3.OperationalError as error:
-            if not is_busy(error):
+            with self.db.transaction(wait=wait):
+                yield
+        except Exception as error:
+            self._failed(error)
+            raise
+        if self.db.depth == 0:
+            self._error = None
+
+    def _failed(self, error: Exception) -> None:
+        cause = cannot_write(error)
+        if cause is None:
+            return
+        if cause != LOCKED:
+            self._error = _again(error)
+            self._until = self.clock.monotonic() + self.rest_seconds
+        self.stuck()
+
+    def rows(self, sql: str, params: Sequence[Any] = ()) -> list[sqlite3.Row] | None:
+        """The rows found; None when they cannot be read, so the caller goes by what it knows. A
+        damaged file is not read again: nothing is written to it, so memory knows it all."""
+        if self.db.damaged is not None:
+            return None
+        try:
+            return self.db.query(sql, params)
+        except sqlite3.Error as error:
+            if cannot_write(error) is None:
                 raise
-            self._keep(event_id, channel, severity, message)
-            return False
-        self.waiting.clear()
-        return True
+            return None
 
-    def _keep(self, event_id: str, channel: str, severity: Severity, message: str) -> None:
-        kept = self.waiting.get((event_id, channel))
-        if kept is None or SEVERITY_ORDER.index(severity) > SEVERITY_ORDER.index(kept[0]):
-            self.waiting[event_id, channel] = (severity, message)
 
-    def write_waiting(self) -> None:
-        """Queue what waits, inside the caller's transaction. The caller clears ``waiting`` once
-        that is committed; queueing the same again would change nothing."""
-        for (event_id, channel), (severity, message) in self.waiting.items():
-            self.outbox.queue_alert(event_id, channel, severity, message)
+def key_of(row: Row) -> Key:
+    return row["event_id"], row["channel"]
+
+
+class KnownRows:
+    """The outbox's rows as this process knows them: ``late`` holds those the table does not have
+    yet, and what was last read or written of the table is remembered for when it cannot be read."""
+
+    def __init__(self) -> None:
+        self.late: dict[Key, Row] = {}
+        self._table: dict[Key, Row] = {}  # the one used last stands last
+
+    def get(self, key: Key) -> Row | None:
+        return self.late.get(key) or self._table.get(key)
+
+    def remember(self, row: Row) -> None:
+        """The table holds ``row``. Beyond ``KEPT_ROWS`` the finished ones not asked for longest
+        go; the tick asks for those of every open alert."""
+        self._table.pop(key_of(row), None)
+        self._table[key_of(row)] = row
+        if len(self._table) > KEPT_ROWS:
+            finished = (key for key, kept in self._table.items() if kept["status"] in FINISHED)
+            self._table.pop(next(finished, None), None)
+
+    def remember_unfinished(self, rows: Iterable[Row]) -> None:
+        """``rows`` are all the unfinished ones in the table."""
+        found = {key_of(row): row for row in rows}
+        for key, row in self._table.items():
+            if key not in found and row["status"] not in FINISHED:
+                self._table[key] = {**row, "status": "accepted"}
+        for row in found.values():
+            self.remember(row)
+
+    def unfinished(self) -> list[Row]:
+        """Oldest first; a row in memory stands for the one in the table."""
+        rows = {**self._table, **self.late}.values()
+        waiting = [row for row in rows if row["status"] not in FINISHED]
+        return sorted(waiting, key=lambda row: (row["created_at"], *key_of(row)))
+
+    def forget(self, event_id: str) -> tuple[Key, ...]:
+        """Drop the rows in memory of one alert; returns their keys."""
+        gone = tuple(key for key in self.late if key[0] == event_id)
+        for key in gone:
+            del self.late[key]
+        return gone
+
+
+def drop_closed(book: Any, outbox: Any) -> None:
+    """Keep ``KEPT_CLOSED`` closed alerts that were never stored: first those go that are not
+    critical or whose message was accepted, then the oldest. Their notifications go with them. An
+    open alert, and one the database holds, is never dropped."""
+    closed: Collection[Any] = book.closed_unstored()
+    extra = len(closed) - KEPT_CLOSED
+    if extra <= 0:
+        return
+    undelivered = outbox.undelivered_critical()
+
+    def value(alert: Any) -> tuple[bool, float]:
+        return undelivered.get(alert.event_id, alert.severity == "critical"), alert.first_at
+
+    for alert in sorted(closed, key=value)[:extra]:
+        book.forget(alert.event_id)
+        outbox.forget(alert.event_id)
+    log.error("%d closed alerts kept in memory are dropped: there are too many", extra)

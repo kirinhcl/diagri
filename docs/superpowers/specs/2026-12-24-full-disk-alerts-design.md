@@ -4,6 +4,8 @@
 
 这是 `2026-12-23-full-disk-pump-off-design.md`（下称“满盘设计”）第 5 节和测试 13 留下的第 2 部分。
 
+**2026-12-28 更新：** 服务起不来时的通知（第 3.5 节后半、决定 9 和 10、测试 14 到 17）已由 PR #227 先建成，以它的代码和说明为准；没有地方放标记时不发，进程也不留住。其余部分在分支 `fix/full-disk-alerts` 建成。下面按建成的样子更正了几处，第 2 节仍是设计当时的实测。
+
 ## 1. 为什么
 
 磁盘满、变成只读、读写出错或文件损坏时，关泵已经照发，但告警库 `observer.sqlite3` 通常在同一块磁盘上，告警和待发的通知都存不进。工作台上看不到，手机上收不到，水泵和保护出了事没有人知道。
@@ -55,9 +57,11 @@
 
 ### 3.3 时好时坏时不刷屏
 
-`tick_step`、`ledger_unwritable`、`run_health` 这三种，关闭后 30 分钟内以**相同的参数**再次出现，就重新打开原来的事件，不算新事件，所以不再通知，但工作台重新等人读。参数不同（例如另一个步骤、另一项检查）仍是新事件，马上通知。这份记忆在内存里，告警库正常时也适用。
+`tick_step`、`ledger_unwritable` 这两种（原来还有 `run_health`，见本节末尾），关闭后 30 分钟内以**相同的参数**再次出现，就重新打开原来的事件，不算新事件，所以不再通知，但工作台重新等人读。参数不同（例如另一个步骤、另一种原因）仍是新事件，马上通知。比较的是事件**打开时**的参数，也就是通知里说的那件事：打开期间悄悄并进来的另一种原因没有通知过，单独再出现时算新事件。这份记忆在内存里，告警库正常时也适用；重启前打开的事件不在其中。
 
 理由：关闭时从不发“已解除”，收到第一条的人仍以为它开着。其他种类不变，水泵的告警每次都通知。
+
+`run_health` 没有按这条规则建：它也报设备断线，几分钟后的第二次断线就不会再通知，而 `tests/e2e/test_e2e_auto_resume.py` 要求每次断线各有一条。它仍和以前一样，每次都是新事件。磁盘时好时坏时影响很小，因为 `control_write` 要连续写不进 60 秒才失败。
 
 ### 3.4 运行健康
 
@@ -65,6 +69,8 @@
 | --- | --- | --- |
 | `control_write`（新） | `catch_up()` 第一次没有把控制账本写成，原因包括被锁和程序错误；写成且没有剩余时归零 | 60 秒 |
 | `alert_write` | 第一次因**任何** `cannot_write` 原因存不进告警、通知或发送结果，或补写时出程序错误；全部存好才归零 | 600 秒，不变 |
+
+留在内存里等告警库的警告不算进 `oldest_undelivered_alert`：它等的是数据库，不是渠道。告警库损坏时，`offsite_backup` 也马上失败，因为备份时间存在这个文件里。
 
 `alert_write` 不缩短，因为严重告警这时已能看到、能发出。告警库损坏时它一直失败到重启。失败时照旧开严重告警 `run_health`，也从内存发，外部心跳报失败。不为告警库另设告警种类。
 
@@ -99,11 +105,11 @@
 
 ## 5. 和另外两项工作的关系
 
-**`fix/locked-workflow-database`（先合并，本任务的开发在它之后开始）。** 依赖它的只有三处同一文件的改动：
+**`fix/locked-workflow-database`（已合并，PR #223；计算库的锁 `locked_compute` 也已由 PR #229 合并）。** 相关的有三处：
 
-- `runtime_locks.py`：`LockedAlerts` 和 `LockedLedger` 要按它合并后的样子改。它新增的 `database_locked`（键 `workflow`）经过同一个告警钩子，不需要特别处理；告警库同时被锁时，它也会从内存发出。
-- `observer/health.py` 的 `PROBE_NAMES` 和 `runtime.py` 的 `HEALTH_LIMITS`、`_probes`：加上 `control_write`，并补上 `PROBE_NAMES` 漏掉的 `alert_write`。它若也加了一项，两项都留。
-- `runtime.py` 限 800 行，现在 768 行。本任务的逻辑都放在别的文件，这里只接线。
+- `runtime_locks.py`：`LockedAlerts` 和 `LockedLedger` 按它合并后的样子改。`database_locked`（键 `workflow`、`agents`、`compute`）经过同一个告警钩子，不需要特别处理；告警库同时被锁时，它也会从内存发出。
+- `observer/health.py` 的 `PROBE_NAMES`，以及 `HEALTH_LIMITS`、`_probes`：加上 `control_write`。
+- `runtime.py` 限 800 行。`HEALTH_LIMITS` 和 `_probes` 先原样搬到新文件 `runtime_health.py`，仍可从 `runtime.py` 导入；`runtime.py` 里只接线。
 
 `workflow` 写不进而且不是锁时，本任务不改，见第 9 节。
 
@@ -114,15 +120,15 @@
 - 空间不足不进运行健康，真的写不进才由 `control_write` 报。两者都不用改对方的界线。
 - 会碰到同样的行：`runtime.py` 的接线、i18n 的 `codes.*.js`、`known-codes.json`。后合并的一方变基。
 
-## 6. 要改的文件（开发的认领）
+## 6. 改了的文件
 
-- `src/growbridge/observer/alerts.py`、`src/growbridge/observer/late_alerts.py`（改为存放内存里的通知行，`LateNotices` 并入 `Outbox`）、`src/growbridge/observer/outbox.py`、`src/growbridge/observer/health.py`
-- `src/growbridge/runtime_locks.py`、`src/growbridge/runtime.py`（只接线）
-- 启动失败的通知单独一个 PR（分支 `feat/start-failure-notice`，决定 9 和 10，测试 14 到 17）：`src/growbridge/start_notice.py`（新）、`src/growbridge/start_pump_off.py`（公开放标记的位置，关泵结束后调用通知；`serve` 的两条失败路径都经过这里，所以 `cli.py` 不用改）
+- `src/growbridge/observer/alerts.py`、`src/growbridge/observer/late_alerts.py`（什么时候试写、内存里的通知行、上限；`LateNotices` 并入 `Outbox`）、`src/growbridge/observer/outbox.py`、`src/growbridge/observer/health.py`
+- `src/growbridge/runtime_locks.py`、`src/growbridge/runtime_health.py`（新）、`src/growbridge/runtime.py`（只接线）
 - `src/growbridge/web/workbench/i18n/codes.en.js`、`codes.zh.js`，`tests/web/fixtures/known-codes.json`
-- `tests/observer/` 的 `test_observer_late_alerts.py`、`test_outbox_unrecorded.py`、`test_outbox_late_rows.py`（新）、`test_observer_health.py`、`test_alert_reopened.py`（新）
-- `tests/test_runtime_full_disk.py`、`tests/test_runtime_full_disk_alerts.py`（新）、`tests/test_runtime_locked_observer.py`、`tests/test_start_notice.py`（新）、`tests/test_start_pump_off.py`、`tests/test_serve_start_fails.py`、`tests/full_disk_support.py`
-- `docs/wiki/en/` 和 `docs/wiki/zh-CN/` 的 `Notifications-Reports-and-Backup.md`、`Troubleshooting-Runbook.md`、`Control-and-Safety-Model.md`（改掉“告警可能存不下”，加上启动失败的通知）、`CLI-Reference.md`、`Code-Structure-and-Extension-Points.md`、`Status-and-Known-Limitations.md`
+- `tests/observer/` 的 `test_observer_late_alerts.py`、`test_observer_outbox.py`、`test_outbox_late_rows.py`（新）、`test_alert_reopened.py`（新）
+- `tests/test_runtime_full_disk.py`、`tests/test_runtime_full_disk_alerts.py`（新）、`tests/test_runtime_locked_observer.py`、`tests/full_disk_support.py`
+- `docs/wiki/en/` 和 `docs/wiki/zh-CN/` 的 `Notifications-Reports-and-Backup.md`、`Troubleshooting-Runbook.md`、`Control-and-Safety-Model.md`（改掉“告警可能存不下”）、`Code-Structure-and-Extension-Points.md`、`Status-and-Known-Limitations.md`
+- 启动失败的通知（PR #227，不在本 PR）：`src/growbridge/start_notice.py`、`src/growbridge/start_pump_off.py` 和它们的测试
 - `changelog.d/fix-full-disk-alerts.md`（新）
 
 不改 `control/`、`executor/`、`workflow/`、数据库结构、服务单元和边缘程序。
@@ -140,7 +146,7 @@
 7. 补写时在告警、通知行、发送结果、提交四处各失败一次：什么都不丢，不多发。
 8. 程序错误：当场拒绝，不进内存；补写旧告警时出程序错误，新告警仍留下。
 9. 上限：第 1,001 条关闭的告警使规定的那条被丢并写日志；未关闭的和库里已有的不丢。
-10. 非锁故障在 10 秒内只试写一次。锁的已有测试照样通过，只有“放锁后才发”改为“锁期间就发一次”。
+10. 非锁故障在 10 秒内只试写一次。锁的已有测试照样通过，只有“放锁后才发”改为“锁期间就发一次”。另有三个旧测试断言的正是本设计取消的行为，按新规则重写：只有锁才把告警留在内存、待发列表遇到锁就报错、磁盘满时告警不显示。
 11. `control_write`：满 60 秒仍正常，超过就失败，心跳报失败，恢复后正常；锁和写满各一遍。`alert_write`：非锁故障超过 600 秒失败。
 12. 每 3 秒坏一次、好一次，共 10 分钟：同一参数只发一条；参数不同再发；30 分钟后再发；水泵告警每次都发；重新打开后等人读。
 13. 起得来的重启：每条最多多发一次。
@@ -157,7 +163,7 @@
 - 启动失败时关泵在通知之前完成，通知不重复它，也不改变它发什么；通知期间一直持有 `daemon.lock`，有 15 秒的总时限，能被停止信号立即结束，进程从不为了等待而留住。
 - 告警钩子返回“成功”仍不等于已经落盘，没有安全动作拿它当证据。
 - 用最近一次读到的告警代替读不出的内容，会不会使某个调用者误以为问题已解除。
-- 3.3 的三种以外，没有告警因此少发；参数比较不会把两件不同的事当成一件。
+- 3.3 的两种以外，没有告警因此少发；参数比较不会把两件不同的事当成一件。
 - `cannot_write` 之外的错误没有被悄悄吞掉。
 - 标记目录的归属检查；日志、标记和通知里没有秘密。
 - 对照[控制与安全模型](../../wiki/zh-CN/Control-and-Safety-Model.md)：没有新的设备写入路径，tick 的次序不变，模型没有新权限，也不能触发启动失败的通知。
@@ -173,6 +179,7 @@
 - 恢复后不发“已解除”。只有桥的模式没有通知。
 - 服务起不来、又没有地方放标记时（实际上就是磁盘已满的 Mac），没有通知，只有日志。这是已知限制。
 - 标记已读在故障中失败时的说明文字，另开任务。
+- 存档库时好时坏时，警告 `action_archive` 每次都算新事件，仍会反复通知（测试 12 的情景里 10 分钟 100 条）。它不在 3.3 的两种之内。
 
 ## 10. 决定
 
@@ -183,7 +190,7 @@
 5. 恢复时告警、通知行和发送结果在一个事务里写入，已收下的记为已送达。
 6. 因 `cannot_write` 记不下的发送结果不再使 `outbox` 步骤失败，由 `alert_write` 计时。
 7. `alert_write` 计入所有写不进的原因，上限仍是 600 秒；新增 `control_write`，60 秒，包括被锁。
-8. `tick_step`、`ledger_unwritable`、`run_health` 在关闭后 30 分钟内以相同参数再出现，重新打开原事件，不再通知。
+8. `tick_step`、`ledger_unwritable` 在关闭后 30 分钟内以打开时的参数再出现，重新打开原事件，不再通知。
 9. 服务因数据库或磁盘起不来满 60 秒，每个渠道发一条严重通知，次数记在内存盘的标记里；正常启动过，或间隔 10 分钟以上，算新故障。
 10. 放不下标记时不发通知，日志写明；进程从不为了等待而留住。
-11. 与低空间预警互不等待；在 `fix/locked-workflow-database` 之后开发。
+11. 与低空间预警互不等待。

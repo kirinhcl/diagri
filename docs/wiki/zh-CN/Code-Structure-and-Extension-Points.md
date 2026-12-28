@@ -72,7 +72,7 @@
 | [`runtime_health.py`](../../../src/growbridge/runtime_health.py) | 运行健康检查看什么：每一项的上限和已经过去的时间。 |
 | [`runtime_heartbeat.py`](../../../src/growbridge/runtime_heartbeat.py) | 两个外部心跳，要么都有要么都没有，从环境变量构造。 |
 | [`runtime_ingest.py`](../../../src/growbridge/runtime_ingest.py) | `SampleIngest`：tick 的归档步骤。把新样本复制进项目档案，设备和阶段照抄收到时存下的；数据库被锁时下个 tick 再试。 |
-| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：别的程序锁住告警库期间，告警和通知留在内存里；放锁后由它存入，并告诉运行健康检查已经等了多久。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，锁满 60 秒发出 `database_locked`。账本因其他原因写不进时，它立刻发出 `ledger_unwritable`；备用账本读不出时发出 `spare_ledger`。`LockedRecords`：实验流程记录（严重）、AI 助手的记录或远程计算的记录（都是警告）被锁满 60 秒时发出 `database_locked`，放锁后关闭。 |
+| [`runtime_locks.py`](../../../src/growbridge/runtime_locks.py) | `LockedAlerts`：告警库写不进期间，告警、通知和发送结果留在内存里；能写后由它存入，并告诉运行健康检查已经等了多久（什么时候试写由 `observer/late_alerts.py` 决定）。`LockedLedger`：每个 tick 把控制账本被锁期间留下的记录写进账本，告诉运行健康检查账本已经多久写不进，锁满 60 秒发出 `database_locked`。账本因其他原因写不进时，它立刻发出 `ledger_unwritable`；备用账本读不出时发出 `spare_ledger`。`LockedRecords`：实验流程记录（严重）、AI 助手的记录或远程计算的记录（都是警告）被锁满 60 秒时发出 `database_locked`，放锁后关闭。 |
 | [`runtime_mirror.py`](../../../src/growbridge/runtime_mirror.py) | `InterventionMirror`：把工作流的每次干预复制一份到项目档案。`ActionCopies`：tick 的 `actions` 步骤，补写档案缺少的动作记录，并发出告警 `action_archive`。 |
 | [`runtime_refusals.py`](../../../src/growbridge/runtime_refusals.py) | 每拍里的执行步骤，以及一次写入反复被拒时发出的那一条告警。 |
 | [`runtime_report.py`](../../../src/growbridge/runtime_report.py) | `daily_report`：作为 tick 的后台任务生成该补的日报，样本在线程里读取，每份日报和它的通知一起保存。 |

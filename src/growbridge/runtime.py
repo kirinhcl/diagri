@@ -16,6 +16,7 @@ import logging
 import os
 import secrets
 import shutil
+import sqlite3
 import tempfile
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -33,7 +34,7 @@ from growbridge.agents.dispatch import Dispatcher, make_claims_table
 from growbridge.agents.llm import ModelClient
 from growbridge.agents.tools import Tool
 from growbridge.archive.clock import Clock, SystemClock
-from growbridge.archive.db import Database, is_free
+from growbridge.archive.db import Database, cannot_write, is_free
 from growbridge.archive.models import Channel, RuleAction, SamplingPlan
 from growbridge.archive.source import LegacySampleSource, protect_history
 from growbridge.archive.storage import StorageGuard
@@ -50,7 +51,7 @@ from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.channels import EmailChannel, NotifyChannel, TelegramChannel
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.observer.health import ExternalMonitor, Heartbeat, RunHealth, RunHealthCheck
-from growbridge.observer.late_alerts import LateNotices
+from growbridge.observer.late_alerts import REST_SECONDS, WriteGate
 from growbridge.observer.outbox import Outbox
 from growbridge.observer.report import ReportStore
 from growbridge.observer.service import Observer, build_observer
@@ -456,7 +457,7 @@ class Runtime:
         params: Mapping[str, object] | None = None,
     ) -> bool:
         """Raise an alert and queue its notification; never raises. True when it was stored, or is
-        kept in memory until the locked alert database is free."""
+        kept in memory until the alert database can be written: no evidence that it is on disk."""
         try:
             alert = self.book.raise_alert(
                 kind, key, severity, message, scope, code=code, params=params
@@ -517,7 +518,12 @@ class Runtime:
         stage_alerts(self)
 
     async def _deliver(self) -> None:
-        await self.outbox.deliver(self.channels)
+        """Outcomes that cannot be recorded now are kept, and count for ``alert_write``."""
+        try:
+            await self.outbox.deliver(self.channels)
+        except sqlite3.Error as error:
+            if cannot_write(error) is None:
+                raise
 
     def _expire(self) -> None:
         try:
@@ -597,16 +603,16 @@ def build_runtime(
     parts = build_access(settings, dbs["workflow"], clock, flow, control)
     storage = StorageGuard(data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage)
     executor = ExecutorEngine(control, flow, clock, storage.allows, idle=flow.idle_runtime)
-    book = AlertBook(dbs["observer"], clock, settings.device)
-    outbox = Outbox(dbs["observer"], clock, OUTBOX_BASE_SECONDS, OUTBOX_CAP_SECONDS)
+    gate = WriteGate(dbs["observer"], clock, REST_SECONDS)  # what cannot be stored waits in memory
+    book = AlertBook(dbs["observer"], clock, settings.device, gate)
+    outbox = Outbox(dbs["observer"], clock, OUTBOX_BASE_SECONDS, OUTBOX_CAP_SECONDS, gate=gate)
     selected = default_channels() if channels is None else dict(channels)
     # only channels that have a sender: a notification queued for any other name is never sent
     notify = tuple(selected)
     operators = Operators(dbs["workflow"], clock)
     flow.autonomy = build_autonomy(settings, flow, operators.active, bool(notify))
-    notices = LateNotices(outbox)  # alerts are queued through it: a locked outbox loses none
-    observer = build_observer(flow, control, archive, book, notices, clock, notify)
-    locked_alerts = LockedAlerts(book, notices, clock)
+    observer = build_observer(flow, control, archive, book, outbox, clock, notify)
+    locked_alerts, locked_ledger = LockedAlerts(book, outbox, clock), LockedLedger()
     unreadable = [Path.home(), data_dir]  # reads are denied by default; these stay denied
     if settings.backup_dir is not None:  # even where an allowed path would cover them
         unreadable.append(settings.backup_dir)
@@ -656,7 +662,17 @@ def build_runtime(
         ),
         channels=selected,
         health=RunHealthCheck(
-            _probes(clock, bridge, executor, archive, outbox, backups, notify, locked_alerts),
+            _probes(
+                clock,
+                bridge,
+                executor,
+                archive,
+                outbox,
+                backups,
+                notify,
+                locked_alerts,
+                locked_ledger,
+            ),
             limits,
             clock,
         ),
@@ -666,6 +682,7 @@ def build_runtime(
         conversation=ConversationLog(dbs["agents"], clock),
         backups=backups,
         locked_alerts=locked_alerts,
+        locked_ledger=locked_ledger,
         databases=tuple(dbs.values()),
         access_parts=parts,
     )

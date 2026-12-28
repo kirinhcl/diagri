@@ -92,6 +92,11 @@ def damage(db) -> None:
 HOW = ("full", "readonly", "io", "damaged")  # the four ways ``break_db`` knows
 
 
+def break_file(db, how: str) -> Callable[[], None]:
+    """As ``break_db`` for any database: a full disk is simulated, not filled."""
+    return Faulty(db, FULL).stop if how == "full" else break_db(db, how)
+
+
 def break_db(db, how: str) -> Callable[[], None]:
     """The control ledger ``db`` takes no write any more; returns what ends that (a damaged file
     stays damaged)."""
