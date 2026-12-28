@@ -1,5 +1,6 @@
 """The autonomy switch of a project: only its owner, only for some days, and "no" when in doubt."""
 
+import shutil
 import sqlite3
 
 import pytest
@@ -11,7 +12,14 @@ from growbridge.config import Settings
 from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
 from growbridge.sim.clock import FakeClock
-from growbridge.workflow.autonomy import CLOCK_TOLERANCE_SECONDS, DAY, MAX_DAYS, ProjectAutonomy
+from growbridge.workflow.autonomy import (
+    CLOCK_TOLERANCE_SECONDS,
+    DAY,
+    MAX_DAYS,
+    NAMESPACE,
+    STEPS,
+    ProjectAutonomy,
+)
 from growbridge.workflow.states import TaskState
 
 
@@ -32,7 +40,11 @@ def disabled():
 def make(world, people, disabled):
     """A new service over the same database, as a restart builds it."""
     return lambda: ProjectAutonomy(
-        world.db, world.clock, people.access, lambda name: name not in disabled
+        world.db,
+        world.clock,
+        people.access,
+        lambda name: name not in disabled,
+        lambda: world.control.recovery_number(),
     )
 
 
@@ -160,6 +172,20 @@ def test_a_project_handed_away_and_back_between_two_ticks_stays_off(world, peopl
     assert switched.is_on(world.project_id)
 
 
+def test_a_disabled_account_ends_all_its_switches_and_no_other(world, people, switched, disabled):
+    second = world.svc.create_project("second", people.alice)
+    others = world.svc.create_project("not alice's", people.bob)
+    switched.switch(second, people.alice, 14)
+    switched.switch(others, people.bob, 14)
+    disabled.add("alice")
+
+    switched.record_ends()
+
+    ended = {row["project_id"] for row in events(world) if row["reason"] == "account_disabled"}
+    assert ended == {world.project_id, second}
+    assert switched.is_on(others)
+
+
 def test_the_switch_ends_with_the_account_that_switched_it_on(world, switched, disabled):
     disabled.add("alice")
 
@@ -260,6 +286,117 @@ def test_an_unsynchronised_clock_means_no_and_records_no_end(world, switched):
     assert switched.is_on(world.project_id)
 
 
+def test_a_small_step_back_does_not_bring_back_a_switch_seen_past_its_date(world, people, switched):
+    until = switched.status(world.project_id).until
+    world.clock.advance(14 * DAY)
+    assert not switched.is_on(world.project_id)  # read between two ticks: no end is stored yet
+
+    world.clock.jump(-CLOCK_TOLERANCE_SECONDS / 2)
+
+    assert not switched.is_on(world.project_id)
+    switched.record_ends()
+    status = switched.status(world.project_id)
+    assert (status.end_reason, status.ended_at) == ("expired", until)
+    switched.switch(world.project_id, people.alice, 1)  # and it can be switched on at once
+    assert switched.is_on(world.project_id)
+
+
+def test_a_small_step_back_while_an_end_cannot_be_stored_does_not_undo_it(world, switched):
+    world.clock.advance(14 * DAY)
+    held = sqlite3.connect(world.db.path, isolation_level=None)
+    world.db.never_wait()
+    held.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            switched.record_ends()
+    finally:
+        held.close()
+
+    world.clock.jump(-CLOCK_TOLERANCE_SECONDS / 2)
+
+    assert not switched.is_on(world.project_id)
+
+
+# --- the recovery number -------------------------------------------------------------------------
+
+
+def test_a_raised_recovery_number_ends_every_switch_at_once(world, people, switched, make):
+    other = world.svc.create_project("another", people.alice)
+    switched.switch(other, people.alice, 14)
+
+    world.control.bump_recovery("restored from a backup")
+
+    for service in (switched, make()):  # before any tick, also after a restart
+        for project_id in (world.project_id, other):
+            status = service.status(project_id)
+            assert not service.is_on(project_id)
+            assert (status.state, status.end_reason) == ("off", "recovery_changed")
+            assert status.ended_by is None
+    switched.record_ends()
+    switched.record_ends()
+    ends = [(row["project_id"], row["reason"]) for row in events(world) if row["action"] == "end"]
+    assert sorted(ends) == sorted((p, "recovery_changed") for p in (world.project_id, other))
+
+
+def test_after_a_raised_recovery_number_only_the_owner_brings_the_switch_back(
+    world, people, switched
+):
+    world.control.bump_recovery("restored from a backup")
+
+    switched.switch(world.project_id, people.alice, 1)
+
+    assert switched.is_on(world.project_id)
+    assert [row["reason"] for row in events(world)] == ["", "recovery_changed", ""]
+
+
+def test_a_row_stored_before_the_numbers_were_kept_counts_as_off(world, people, make):
+    world.db.migrate(NAMESPACE, STEPS[:2])  # the table of the first version
+    now = world.clock.now()
+    world.db.execute(
+        "INSERT INTO autonomy_switches(project_id, action, actor, at, until)"
+        " VALUES (?, 'on', 'alice', ?, ?)",
+        (world.project_id, now, now + DAY),
+    )
+
+    service = make()
+
+    assert not service.is_on(world.project_id)
+    assert service.status(world.project_id).end_reason == "recovery_changed"
+
+
+def test_an_unreadable_recovery_number_means_no_and_records_no_end(
+    world, people, switched, monkeypatch, caplog
+):
+    def broken():
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(world.control, "recovery_number", broken)
+
+    assert not switched.is_on(world.project_id)
+    assert switched.status(world.project_id).state == "unsure"
+    switched.record_ends()  # the tick's step does not fail
+    switched.record_ends()
+    assert len(events(world)) == 1
+    assert caplog.text.count("recovery number cannot be read") == 1
+    with pytest.raises(sqlite3.DatabaseError):  # nothing is stored without its number
+        switched.switch(world.project_id, people.alice, 1)
+    assert len(events(world)) == 1
+
+    monkeypatch.undo()
+    assert switched.is_on(world.project_id)
+
+
+def test_switching_off_works_without_the_recovery_number(world, people, switched, monkeypatch):
+    def broken():
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(world.control, "recovery_number", broken)
+
+    status = switched.switch(world.project_id, people.alice, None)
+
+    assert (status.state, status.end_reason) == ("off", "switched_off")
+
+
 # --- in doubt ------------------------------------------------------------------------------------
 
 
@@ -304,7 +441,7 @@ def test_an_end_this_version_does_not_know_counts_as_unsure(world, people, switc
 
 
 def test_one_unreadable_row_does_not_keep_the_other_ends_from_being_recorded(
-    world, people, switched
+    world, people, switched, caplog
 ):
     broken = world.project_id
     world.db.execute("UPDATE autonomy_switches SET until = 'soon'")
@@ -312,10 +449,13 @@ def test_one_unreadable_row_does_not_keep_the_other_ends_from_being_recorded(
     switched.switch(other, people.alice, 1)
     world.clock.advance(DAY)
 
-    assert switched.status(broken).state == "unsure" and not switched.is_on(broken)
     switched.record_ends()
+    switched.record_ends()
+    assert switched.status(broken).state == "unsure" and not switched.is_on(broken)
 
     assert (events(world)[-1]["project_id"], events(world)[-1]["action"]) == (other, "end")
+    warned = [r.getMessage() for r in caplog.records if r.name == "growbridge.workflow.autonomy"]
+    assert len(warned) == 1 and broken in warned[0]  # once, not on every tick
 
 
 def test_nothing_is_switched_while_the_database_is_locked(world, people, switched):
@@ -383,6 +523,64 @@ async def test_the_runtime_records_an_end_and_waits_for_a_locked_database(tmp_pa
         assert flow.db.one(count)["n"] == 2
     finally:
         held.close()
+        await runtime.stop()
+
+
+async def test_a_restored_backup_that_lacks_the_end_does_not_switch_on_again(tmp_path):
+    clock = FakeClock()
+    alice = Actor(kind="operator", id="alice", role="user", reauth_at=clock.now())
+    data, backup = tmp_path / "data", tmp_path / "backup"
+
+    def build():
+        return runtime_with(tmp_path, clock, multi_user=True, autonomy_enabled=True)
+
+    runtime = build()
+    runtime.operators.add("alice", "correct horse battery staple", "user")  # obviously fake
+    project_id = runtime.workflow.create_project("light series", alice)
+    runtime.workflow.autonomy.switch(project_id, alice, 14)
+    await runtime.stop()
+    shutil.copytree(data, backup)
+    runtime = build()
+    runtime.workflow.autonomy.switch(project_id, alice, None)
+    await runtime.stop()
+    shutil.rmtree(data)
+    shutil.copytree(backup, data)
+
+    runtime = build()  # as ``growbridge recovery bump`` does
+    await runtime.bump_recovery("restored from a backup")
+    await runtime.stop()
+
+    runtime = build()
+    try:  # no tick has run
+        status = runtime.workflow.autonomy.status(project_id)
+        assert not runtime.workflow.autonomy_on(project_id)
+        assert (status.state, status.end_reason) == ("off", "recovery_changed")
+        runtime.workflow.autonomy.switch(project_id, alice, 1)
+        assert runtime.workflow.autonomy_on(project_id)
+    finally:
+        await runtime.stop()
+
+
+async def test_an_error_in_the_task_deadlines_does_not_hold_up_the_ends(tmp_path, monkeypatch):
+    clock = FakeClock()
+    runtime = runtime_with(tmp_path, clock, multi_user=True, autonomy_enabled=True)
+    flow = runtime.workflow
+    alice = Actor(kind="operator", id="alice", role="user", reauth_at=clock.now())
+    runtime.operators.add("alice", "correct horse battery staple", "user")  # obviously fake
+    project_id = flow.create_project("light series", alice)
+    flow.autonomy.switch(project_id, alice, 1)
+    clock.advance(DAY)
+
+    def broken(_runtime):
+        raise RuntimeError("the task board failed")
+
+    monkeypatch.setattr("growbridge.runtime.expire_tasks", broken)
+    try:
+        with pytest.raises(RuntimeError):  # the tick reports it as a failing step
+            runtime._expire()
+        last = flow.db.one("SELECT * FROM autonomy_switches ORDER BY id DESC LIMIT 1")
+        assert (last["action"], last["reason"]) == ("end", "expired")
+    finally:
         await runtime.stop()
 
 
