@@ -12,9 +12,9 @@ The runtime takes the edge's reports after the recovery check, so a matching dev
 leaves on the read-back alone (``readback_only``); that pause looks at the evidence again each
 time automatic resume is considered (``pump_off_cleared``), and resumes once it holds.
 
-``StageRecovery`` is a mixin of ``WorkflowService``: it uses the service's ``store``, ``control``
-and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant``, ``_require_writable`` and
-``_runtime`` helpers.
+``StageRecovery`` is a mixin of ``WorkflowService``: it uses the service's ``store``, ``control``,
+``orders`` and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant``,
+``_require_writable`` and ``_runtime`` helpers.
 """
 
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -36,6 +36,7 @@ from growbridge.workflow.auto_resume import (
 )
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.permissions import require_operator
+from growbridge.workflow.stage_orders import StageOrders
 from growbridge.workflow.states import STAGE_TERMINAL, StageState
 from growbridge.workflow.store import (
     Grant,
@@ -63,6 +64,7 @@ class StageRecovery:
     store: WorkflowStore
     control: ControlPort
     clock: Clock
+    orders: StageOrders
     access: Access | None
     idle_care: IdleCare | None
     pause_cause_for: Callable[[str], str | None]
@@ -217,9 +219,13 @@ class StageRecovery:
 
     def _exit_plan(self, stage: StageRow, clearance: PumpOffClearance | None) -> Plan | None:
         plan = self._exit_target(stage)
-        if plan is None or clearance is None:
-            return plan
-        return replace(plan, detail={**plan.detail, **_clearance_detail(clearance)})
+        if plan is None:
+            return None
+        found = {} if clearance is None else _clearance_detail(clearance)
+        order = self.orders.unfinished(stage.stage_id, self.store.history(stage.stage_id))
+        if order is not None:  # the person who decides sees what was not carried out
+            found = {**found, "unfinished_order": order}
+        return replace(plan, detail={**plan.detail, **found})
 
     def _exit_target(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}
