@@ -89,7 +89,7 @@ test("while it is on, the page says who switched it on, when and until when", as
 });
 
 test("after its end the page says when and why it ended", async () => {
-  const cases = { expired: null, switched_off: "alice", owner_changed: null, account_disabled: null, clock_changed: null };
+  const cases = { expired: null, switched_off: "alice", owner_changed: null, account_disabled: null, clock_changed: null, recovery_changed: null };
   for (const lang of ["en", "zh"]) {
     for (const [reason, by] of Object.entries(cases)) {
       const ended = { ...ON, state: "off", ended_at: NOW - 60, ended_by: by, end_reason: reason };

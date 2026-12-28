@@ -463,7 +463,7 @@ def test_a_channel_that_does_not_answer_ends_in_time(rig, monkeypatch, how):
 
 
 CHILD = """
-import sys, time
+import signal, sys, threading, time
 from pathlib import Path
 from growbridge import start_notice, start_pump_off
 from growbridge.config import Settings
@@ -473,6 +473,9 @@ from full_disk_support import FULL, sqlite_error
 folder = Path(sys.argv[1])
 def sender(_message):
     print("sending", flush=True)
+    if len(sys.argv) > 3:
+        time.sleep(1)  # until the main thread waits in its event loop
+        signal.pthread_kill(threading.get_ident(), int(sys.argv[3]))
     time.sleep(60)
 start_pump_off._roots = lambda: [folder]
 start_notice.SEND_SECONDS = 60
@@ -484,17 +487,22 @@ for now in (0.0, 61.0):
 """
 
 
+@pytest.mark.parametrize("wakes", [True, False])
 @pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
-def test_a_stop_signal_ends_it_at_once(tmp_path, stop):
+def test_a_stop_signal_ends_it_at_once(tmp_path, stop, wakes):
+    """Also when the signal does not interrupt the main thread's wait: it came just before the
+    wait began, or, as the child forces here, another thread received it."""
+    itself = [] if wakes else [str(int(stop))]
     child = subprocess.Popen(
-        [sys.executable, "-c", CHILD, str(tmp_path), str(Path(__file__).parent)],
+        [sys.executable, "-c", CHILD, str(tmp_path), str(Path(__file__).parent), *itself],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
         assert child.stdout.readline() == "sending\n"
-        child.send_signal(stop)
+        if wakes:
+            child.send_signal(stop)
         began = time.monotonic()
         child.communicate(timeout=20)
         assert time.monotonic() - began < 5

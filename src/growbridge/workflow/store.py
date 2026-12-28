@@ -17,6 +17,7 @@ from growbridge.archive.models import STORED, Approval, ResearchProtocol, RunShe
 from growbridge.ports import Denied
 from growbridge.workflow import stage_places
 from growbridge.workflow.states import ROUND_TERMINAL, STAGE_TERMINAL, RoundState, StageState
+from growbridge.workflow.store_active import LAST_STARTED_FIRST, START_INDEX, UNDER_WAY
 from growbridge.workflow.store_plans import (  # noqa: F401 (re-exported for callers)
     Grant,
     Hook,
@@ -40,12 +41,6 @@ LIVE_STATES = (
     StageState.PAUSED,
     StageState.MANUAL,
     StageState.RECOVERY_CHECK,
-)
-# A stage under way, as SQL over ``wf_stages s``: a restart puts waiting drafts into recovery
-# check too, and those hold no rights; one whose prior state is unknown counts as under way.
-UNDER_WAY = (
-    f"(s.state IN ('{S.RUNNING.value}', '{S.PAUSED.value}', '{S.MANUAL.value}') OR"
-    f" (s.state = '{S.RECOVERY_CHECK.value}' AND s.prior_state IS NOT '{S.PENDING_REVIEW.value}'))"
 )
 
 STEPS = (
@@ -95,6 +90,7 @@ STEPS = (
     # which stage of the protocol each stage stands for; older ones only where it is provable
     stage_places.ADD_COLUMN,
     stage_places.FILL_PROVEN,
+    START_INDEX,
 )
 FINISHED_STATES = (StageState.ENDED, StageState.STOPPED)
 
@@ -470,10 +466,10 @@ class WorkflowStore:
         return None if row is None else self._stage_row(row)
 
     def last_started_on(self, device_id: str) -> StageRow | None:
-        """The device's latest started stage, whatever the state of its round."""
+        """The device's stage under way, else the one started last, whatever its round's state."""
         row = self.db.one(
-            "SELECT * FROM wf_stages WHERE device_id = ? AND started_at IS NOT NULL"
-            " ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            "SELECT s.* FROM wf_stages s WHERE s.device_id = ? AND s.started_at IS NOT NULL"
+            f" ORDER BY {LAST_STARTED_FIRST} LIMIT 1",
             (device_id,),
         )
         return None if row is None else self._stage_row(row)
@@ -499,13 +495,13 @@ class WorkflowStore:
 
     def active(self, include_released: bool = False) -> StageRow | None:
         """The stage under way, whatever became of its round: one that may still write is always
-        governed. Without one, the latest started stage of a round that is not yet delivered or
-        aborted; ``None`` when a greenhouse release ended it, unless ``include_released``
-        (design 2026-11-24, 5.2)."""
+        governed. Without one, the stage started last (``LAST_STARTED_FIRST``: by the history, not
+        a clock) of the rounds not yet delivered or aborted; ``None`` when a greenhouse release
+        ended it, unless ``include_released`` (design 2026-11-24, 5.2)."""
         row = self.db.one(
             "SELECT s.* FROM wf_stages s JOIN wf_rounds r ON r.id = s.round_id"
             f" WHERE s.started_at IS NOT NULL AND ({UNDER_WAY} OR r.state NOT IN (?, ?))"
-            f" ORDER BY {UNDER_WAY} DESC, s.started_at DESC, s.rowid DESC LIMIT 1",
+            f" ORDER BY {LAST_STARTED_FIRST} LIMIT 1",
             (RoundState.DELIVERED.value, RoundState.ABORTED.value),
         )
         stage = None if row is None else self._stage_row(row)

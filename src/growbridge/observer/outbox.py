@@ -22,6 +22,10 @@ it had been: every later delivery tries to record it, and the notification is se
 its backoff says so, never when it was accepted. A restart forgets that memory, so what was sent
 but not recorded before it is sent once more: a duplicate, at the same accepted cost.
 
+An alert that cannot be queued for such a reason waits in memory too, as the row the table would
+have. A critical one is sent from there by all the rules above; a milder one waits for the table.
+When the rows cannot be read, those last read count (``late_alerts.py``).
+
 When some recipients of a channel accepted a message and others did not, a retry goes only to the
 others. Who accepted is kept in memory only, so after a restart one retry goes to all of them.
 """
@@ -29,13 +33,14 @@ others. Who accepted is kept in memory only, so after a restart one retry goes t
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database
+from growbridge.archive.db import Database, cannot_write
 from growbridge.observer.alerts import SEVERITY_ORDER, Severity
 from growbridge.observer.channels import NotifyChannel, Outcome, PartialChannel
+from growbridge.observer.late_alerts import FINISHED, Key, KnownRows, Row, WriteGate, key_of
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +90,15 @@ class _Sent:
     next_at: float
 
 
+def _after(row: Row, sends: Iterable[_Sent]) -> Row:
+    """``row`` with the outcomes of ``sends``, as ``Outbox._write_sends`` leaves it."""
+    for sent in sends:
+        if row["text"] == sent.text and row["status"] != "given_up":
+            result = {"status": sent.outcome, "attempts": sent.attempts, "next_at": sent.next_at}
+            row = {**row, **result}
+    return row
+
+
 @dataclass(frozen=True)
 class _Due:
     """A notification that may be sent now."""
@@ -101,20 +115,23 @@ def _error_kind(error: sqlite3.Error) -> tuple[type[sqlite3.Error], int | None]:
 
 
 def _first_failure(
-    first: sqlite3.Error | None, error: sqlite3.Error | None, event_id: str, channel: str
+    first: sqlite3.Error | None, error: sqlite3.Error | None, what: str
 ) -> sqlite3.Error | None:
-    """The error a delivery raises: its first. A later one of another kind is only logged, by its
-    type, never the text."""
+    """The error a delivery raises: its first, but a mistake of the program before one that only
+    says the database cannot be written, which nobody need be told here. A later one of another
+    kind is only logged, by its type, never the text; ``what`` names what it kept from being
+    recorded."""
     if first is None or error is None:
         return first or error
+    if cannot_write(first) is not None and cannot_write(error) is None:
+        return error
     if _error_kind(error) != _error_kind(first):
-        log.warning(
-            "the delivery of notification %s on channel %s could not be recorded either: %s",
-            event_id,
-            channel,
-            type(error).__name__,
-        )
+        log.warning("%s could not be recorded either: %s", what, type(error).__name__)
     return first
+
+
+def _delivery(event_id: str, channel: str) -> str:
+    return f"the delivery of notification {event_id} on channel {channel}"
 
 
 class Outbox:
@@ -125,9 +142,12 @@ class Outbox:
         base_seconds: float,
         cap_seconds: float,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        gate: WriteGate | None = None,
     ):
         self.db = db
         self.clock = clock
+        self.gate = gate or WriteGate(db, clock)  # the alert book's, when they share a database
+        self._rows = KnownRows()
         self.base_seconds = base_seconds
         self.cap_seconds = cap_seconds
         self.max_attempts = max_attempts  # of one text, before an unknown outcome slows it down
@@ -163,31 +183,129 @@ class Outbox:
 
     def queue_alert(self, event_id: str, channel: str, severity: Severity, message: str) -> bool:
         """Queue an alert, and again each time it is worse than the severity last queued for it;
-        ``False`` when nothing was queued. The worse message takes the place of the earlier one,
-        so an undelivered milder text is never sent after it, and its attempts start afresh. With
-        nothing to queue it only reads: the tick asks again for every open alert, and a locked
-        file must not matter then."""
-        queued = self._row(event_id, channel)
-        if queued is not None and not self._worse(event_id, channel, severity, queued["text"]):
-            return False
-        text = f"[{severity}] {message}"
-        now = self.clock.now()
-        new_age = queued is not None and (
-            self._over(queued) or now - queued["created_at"] > KEEP_AGE_SECONDS
-        )
-        with self.db.transaction():
-            if self.queue_notification(event_id, channel, text):
-                return True
-            self.db.execute(
-                "UPDATE observer_outbox SET text = ?, attempts = 0, next_at = ?, "
-                "created_at = CASE WHEN ? THEN ? ELSE created_at END, "
-                "status = 'pending' WHERE event_id = ? AND channel = ?",
-                (text, now, new_age, now, event_id, channel),
+        ``False`` when nothing was queued, or in memory only because the database cannot be
+        written. The worse message takes the place of the earlier one, so an undelivered milder
+        text is never sent after it, and its attempts start afresh. With nothing to queue it only
+        reads: the tick asks again for every open alert, and a locked file must not matter then."""
+        key = (event_id, channel)
+        with self.db.lock:
+            queued = self._row(key)
+            if queued is not None and not self._worse(event_id, channel, severity, queued["text"]):
+                return False
+            text = f"[{severity}] {message}"
+            text.encode()  # one that can never be stored must not wait with the others
+            now = self.clock.now()
+            new_age = (
+                queued is None
+                or self._over(queued)
+                or now - queued["created_at"] > KEEP_AGE_SECONDS
             )
-        self._reached.pop((event_id, channel), None)  # nobody has the worse message yet
-        if new_age:
-            self._queued[event_id, channel] = self.clock.monotonic()
+            row = {
+                "event_id": event_id,
+                "channel": channel,
+                "text": text,
+                "status": "pending",
+                "attempts": 0,
+                "created_at": now if new_age else queued["created_at"],
+                "next_at": now,
+            }
+            stored = self._store(row)
+            self._reached.pop(key, None)  # nobody has the worse message yet
+            if new_age:
+                self._queued[key] = self.clock.monotonic()
+            return stored
+
+    # --- rows the table does not have yet ------------------------------------------------------
+
+    @property
+    def waiting(self) -> bool:
+        """Whether rows or outcomes wait in memory until the database can be written."""
+        return bool(self._rows.late or self._unrecorded)
+
+    def _store(self, row: Row) -> bool:
+        """Write ``row``, after those that wait; ``False`` when it has to wait with them."""
+        late = self._rows.late
+        others = [other for key, other in late.items() if key != key_of(row)]
+        older = bool(others)  # what is being written: those that waited, or ``row``
+        try:
+            with self.gate.transaction(wait=not late):
+                for other in others:
+                    self._write_row(other)
+                older = False
+                self._write_row(row)
+                final = self.db.depth == 1
+        except Exception as error:
+            if cannot_write(error) is None:
+                if not older:
+                    raise
+                self.gate.stuck()  # ``LockedAlerts`` raises it at every tick
+            late[key_of(row)] = row
+            return False
+        if final:
+            late.clear()
+            for written in (*others, row):
+                self._rows.remember(written)
+        else:  # in an outer transaction that may still be rolled back
+            late[key_of(row)] = row
         return True
+
+    def _write_row(self, row: Row) -> None:
+        self.db.execute(
+            f"INSERT INTO observer_outbox({', '.join(row)}) VALUES ({', '.join('?' * len(row))})"
+            " ON CONFLICT(event_id, channel) DO UPDATE SET text = excluded.text,"
+            " status = excluded.status, attempts = excluded.attempts,"
+            " created_at = excluded.created_at, next_at = excluded.next_at",
+            tuple(row.values()),
+        )
+
+    def write_late(self) -> dict[Key, tuple[_Sent, ...]]:
+        """Write the rows and outcomes that wait, inside the caller's transaction, which hands
+        what this returns to ``stored`` once that is committed; writing the same again would
+        change nothing. An outcome that is refused for good stays, and ``deliver`` raises why."""
+        for row in self._rows.late.values():
+            self._write_row(row)
+        written = {}
+        for key, sends in self._unrecorded.items():
+            try:
+                with self.db.transaction():
+                    self._write_sends(key)
+            except sqlite3.Error as error:
+                if cannot_write(error) is not None:
+                    raise
+            else:
+                written[key] = sends
+        return written
+
+    def stored(self, written: Mapping[Key, tuple[_Sent, ...]]) -> None:
+        """The database holds the rows that waited, and the outcomes ``written``."""
+        rows = dict(self._rows.late)
+        self._rows.late.clear()
+        for key in {**rows, **written}:
+            row = rows.get(key) or self._rows.get(key)
+            if row is not None:
+                self._rows.remember(_after(row, written.get(key, ())))
+        for key in written:
+            del self._unrecorded[key]
+
+    def undelivered_critical(self) -> dict[str, bool]:
+        """Of each alert with a critical message in memory: whether a channel still lacks it."""
+        found: dict[str, bool] = {}
+        for row in self._rows.late.values():
+            if _queued_severity(row["text"]) == "critical":
+                found[row["event_id"]] = found.get(row["event_id"], False) or not self._over(row)
+        return found
+
+    def count_undelivered_late(self) -> int:
+        """How many messages in memory no channel has taken: a stop now loses them."""
+        return sum(not self._over(row) for row in self._rows.late.values())
+
+    def forget(self, event_id: str) -> None:
+        """Drop what waits in memory for one alert."""
+        for key in self._rows.forget(event_id):
+            for kept in (self._unrecorded, self._reached, self._queued):
+                kept.pop(key, None)
+
+    # --- the severity and the rows -------------------------------------------------------------
 
     def _worse(self, event_id: str, channel: str, severity: Severity, queued: str) -> bool:
         """Whether ``severity`` is worse than the one the ``queued`` text opens with."""
@@ -210,20 +328,36 @@ class Outbox:
             channel,
         )
 
-    def _row(self, event_id: str, channel: str) -> sqlite3.Row | None:
-        return self.db.one(
-            "SELECT * FROM observer_outbox WHERE event_id = ? AND channel = ?",
-            (event_id, channel),
+    def _row(self, key: Key) -> Row | None:
+        if key in self._rows.late:
+            return self._rows.late[key]
+        found = self.gate.rows(
+            "SELECT * FROM observer_outbox WHERE event_id = ? AND channel = ?", key
         )
+        if found is None:
+            return self._rows.get(key)
+        if not found:
+            return None
+        self._rows.remember(dict(found[0]))
+        return dict(found[0])
 
-    def _open_rows(self) -> list[sqlite3.Row]:
-        """The rows not stored as finished, oldest first; ``_over`` tells what is not stored yet."""
-        return self.db.query(
-            "SELECT * FROM observer_outbox WHERE status NOT IN ('accepted', 'given_up') "
-            "ORDER BY created_at, event_id, channel"
-        )
+    def _open_rows(self) -> list[Row]:
+        """The rows not stored as finished, oldest first, those in memory included; ``_over``
+        tells what is not stored yet."""
+        with self.db.lock:
+            found = self.gate.rows(
+                f"SELECT * FROM observer_outbox WHERE status NOT IN {FINISHED!r} "
+                "ORDER BY created_at, event_id, channel"
+            )
+            if found is not None:
+                self._rows.remember_unfinished([dict(row) for row in found])
+            return self._rows.unfinished()
 
-    def _expired(self, row: sqlite3.Row) -> bool:
+    def _held_back(self, row: Row) -> bool:
+        """Whether a notification waits for the database: only a critical one goes out without."""
+        return key_of(row) in self._rows.late and _queued_severity(row["text"]) != "critical"
+
+    def _expired(self, row: Row) -> bool:
         """Whether an undelivered notification is too old to be sent. One that this process queued
         must be that old on the monotonic clock too."""
         if self.clock.now() - row["created_at"] < GIVE_UP_SECONDS:
@@ -231,11 +365,11 @@ class Outbox:
         queued = self._queued.get((row["event_id"], row["channel"]))
         return queued is None or self.clock.monotonic() - queued >= GIVE_UP_SECONDS
 
-    def _over(self, row: sqlite3.Row) -> bool:
+    def _over(self, row: Row) -> bool:
         """Whether nothing more is to be sent for this text: it was accepted or is given up, also
         while the database could not be told."""
         return (
-            row["status"] in ("accepted", "given_up")
+            row["status"] in FINISHED
             or self._accepted_unrecorded(row["event_id"], row["channel"], row["text"])
             or self._expired(row)
         )
@@ -243,40 +377,49 @@ class Outbox:
     def _give_up(self) -> sqlite3.Error | None:
         """Mark and log every notification that is too old, on a channel without a sender too;
         returns the error that kept them from being marked. They are not sent either way."""
-        rows = self._open_rows()
-        still_open = {(row["event_id"], row["channel"]) for row in rows}
-        self._queued = {key: at for key, at in self._queued.items() if key in still_open}
-        old = [
-            (row["event_id"], row["channel"])
-            for row in rows
-            if self._expired(row)
-            and not self._accepted_unrecorded(row["event_id"], row["channel"], row["text"])
-        ]
-        self._reached = {
-            key: reached
-            for key, reached in self._reached.items()
-            if key in still_open and key not in old
-        }
-        if not old:
+        with self.db.lock:
+            rows = {key_of(row): row for row in self._open_rows()}
+            self._queued = {key: at for key, at in self._queued.items() if key in rows}
+            old = {
+                key: {**row, "status": "given_up", "next_at": NEVER}
+                for key, row in rows.items()
+                if self._expired(row) and not self._accepted_unrecorded(*key, row["text"])
+            }
+            self._reached = {
+                key: reached
+                for key, reached in self._reached.items()
+                if key in rows and key not in old
+            }
+            late = {key: row for key, row in old.items() if key in self._rows.late}
+            self._rows.late.update(late)
+            self._log_given_up(late)
+            in_table = {key: row for key, row in old.items() if key not in late}
+            if not in_table:
+                return None
+            try:
+                with self.gate.transaction(wait=False):
+                    for key in in_table:
+                        self.db.execute(
+                            "UPDATE observer_outbox SET status = 'given_up', next_at = ? "
+                            "WHERE event_id = ? AND channel = ?",
+                            (NEVER, *key),
+                        )
+            except sqlite3.Error as error:
+                return error
+            for row in in_table.values():
+                self._rows.remember(row)
+            self._log_given_up(in_table)
             return None
-        try:
-            with self.db.transaction(wait=False):
-                for key in old:
-                    self.db.execute(
-                        "UPDATE observer_outbox SET status = 'given_up', next_at = ? "
-                        "WHERE event_id = ? AND channel = ?",
-                        (NEVER, *key),
-                    )
-        except sqlite3.Error as error:
-            return error
-        for event_id, channel in old:
+
+    @staticmethod
+    def _log_given_up(keys: Iterable[Key]) -> None:
+        for event_id, channel in keys:
             log.warning(
                 "notification %s on channel %s is given up: not delivered within %.0f days",
                 event_id,
                 channel,
                 GIVE_UP_SECONDS / 86400,
             )
-        return None
 
     def _delay(self, attempts: int, outcome: str) -> float:
         """How long to wait after attempt number ``attempts`` ended with ``outcome``."""
@@ -308,7 +451,7 @@ class Outbox:
         due = []
         for row in self._open_rows():
             event_id, channel, text = row["event_id"], row["channel"], row["text"]
-            if channel not in channels or self._over(row):
+            if channel not in channels or self._over(row) or self._held_back(row):
                 continue
             attempts, outcome, next_at = row["attempts"], row["status"], row["next_at"]
             last = self._last_unrecorded(event_id, channel, text)
@@ -352,23 +495,35 @@ class Outbox:
         """Write the sends kept for one notification, all or none; returns the error that kept
         them in memory. A worse message queued since a send has taken its place and stays
         pending: that outcome is not its own. A given-up notification stays given up."""
-        try:
-            with self.db.transaction(wait=wait):
-                for sent in self._unrecorded[event_id, channel]:
-                    self.db.execute(
-                        "UPDATE observer_outbox SET status = ?, attempts = ?, next_at = ? "
-                        "WHERE event_id = ? AND channel = ? AND text = ? AND status != 'given_up'",
-                        (sent.outcome, sent.attempts, sent.next_at, event_id, channel, sent.text),
-                    )
-                    self.db.execute(
-                        "INSERT INTO observer_deliveries(event_id, channel, outcome, at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (event_id, channel, sent.outcome, sent.at),
-                    )
-        except sqlite3.Error as error:
-            return error
-        del self._unrecorded[event_id, channel]
-        return None
+        key = (event_id, channel)
+        with self.db.lock:
+            late = self._rows.late.get(key)
+            try:
+                with self.gate.transaction(wait=wait):
+                    if late is not None:  # an outcome without its row would be lost on it
+                        self._write_row(late)
+                    self._write_sends(key)
+            except sqlite3.Error as error:
+                return error
+            sends = self._unrecorded.pop(key)
+            row = self._rows.get(key)
+            self._rows.late.pop(key, None)
+            if row is not None:
+                self._rows.remember(_after(row, sends))
+            return None
+
+    def _write_sends(self, key: Key) -> None:
+        for sent in self._unrecorded[key]:
+            self.db.execute(
+                "UPDATE observer_outbox SET status = ?, attempts = ?, next_at = ? "
+                "WHERE event_id = ? AND channel = ? AND text = ? AND status != 'given_up'",
+                (sent.outcome, sent.attempts, sent.next_at, *key, sent.text),
+            )
+            self.db.execute(
+                "INSERT INTO observer_deliveries(event_id, channel, outcome, at) "
+                "VALUES (?, ?, ?, ?)",
+                (*key, sent.outcome, sent.at),
+            )
 
     async def _send(self, channel: NotifyChannel, item: _Due) -> Outcome:
         """Send to the recipients who have not accepted this notification yet, where the channel
@@ -391,11 +546,10 @@ class Outbox:
         # kept from an earlier delivery waits, and after one write has failed, no later one waits.
         for event_id, name in tuple(self._unrecorded):
             error = self._record(event_id, name, wait=False)
-            failure = _first_failure(failure, error, event_id, name)
+            failure = _first_failure(failure, error, _delivery(event_id, name))
         # even after such a failure: one outcome that is refused for good must not keep the old
         # notifications from being given up
-        error = self._give_up()
-        failure = failure or error
+        failure = _first_failure(failure, self._give_up(), "the end of notifications too old")
         tried: set[tuple[str, str]] = set()
         # chosen anew after every send: what was queued meanwhile does not wait for the rest
         while (item := self._next(channels, tried)) is not None:
@@ -415,7 +569,7 @@ class Outbox:
             self._sends[name] = self._sends.get(name, 0) + 1
             accepted += outcome == "accepted"
             error = self._record(event_id, name, wait=failure is None)
-            failure = _first_failure(failure, error, event_id, name)
+            failure = _first_failure(failure, error, _delivery(event_id, name))
         if failure is not None:
             raise failure
         return accepted
@@ -441,11 +595,14 @@ class Outbox:
         With ``channels``, only notifications on those channels count: one queued for a channel
         that has no sender stays pending, but nothing can deliver it, so it is not overdue. One
         that was accepted does not count either while that outcome waits in memory, nor does one
-        that is given up.
+        that is given up, nor one that waits for the database and not for its channel (the run
+        health counts that as ``alert_write``).
         """
         waiting = (
             row["created_at"]
             for row in self._open_rows()
-            if (channels is None or row["channel"] in channels) and not self._over(row)
+            if (channels is None or row["channel"] in channels)
+            and not self._over(row)
+            and not self._held_back(row)
         )
         return min(waiting, default=None)

@@ -11,13 +11,17 @@ for its end (when, by whom or why). The state is the last row's.
 
 The answer is no when in doubt: the record cannot be read, the project has changed hands since the
 switching on, or the account that switched it on is disabled (it could no longer switch it off,
-and nobody else may). The times are the server's. A clock set back must neither lengthen the
-switch nor bring an ended one back, so the runtime's tick records each end (``record_ends``), and
-a clock that goes back by more than ``CLOCK_TOLERANCE_SECONDS`` ends every switch. Only a change
-made while the server is stopped can pass unseen, as long as the clock does not go back to before
-the switching on. An unsynchronised clock (``Clock.synced`` false) also means no, but nothing sets
-that in a deployment yet: DiAGRI does not check the host's synchronisation, so today only a clock
-set back is noticed.
+and nobody else may). A restored backup can lack the end of a switch, so each switching on keeps
+the control service's recovery number, which is raised after a restore, and holds only while that
+number is the same.
+
+The times are the server's. A clock set back must neither lengthen the switch nor bring an ended
+one back, so the runtime's tick records each end (``record_ends``), and a clock that goes back by
+more than ``CLOCK_TOLERANCE_SECONDS`` ends every switch. After a smaller step back, a date that
+any read or tick has seen pass stays passed. Only a change made while the server is stopped can
+pass unseen, as long as the clock does not go back to before the switching on. An unsynchronised
+clock (``Clock.synced`` false) also means no, but nothing sets that in a deployment yet: DiAGRI
+does not check the host's synchronisation, so today only a clock set back is noticed.
 """
 
 import logging
@@ -44,6 +48,8 @@ STEPS = (
     " owner_event INTEGER NOT NULL DEFAULT 0,"
     " CHECK (action = 'end' OR until IS NOT NULL))",
     "CREATE INDEX autonomy_switches_project ON autonomy_switches(project_id, id)",
+    # the recovery number of a switching on; one without it counts as off
+    "ALTER TABLE autonomy_switches ADD COLUMN recovery_number INTEGER",
 )
 DAY = 86400
 DEFAULT_DAYS = 14
@@ -51,15 +57,23 @@ MAX_DAYS = 30
 CLOCK_TOLERANCE_SECONDS = 300  # a smaller step back is an ordinary correction
 SYSTEM = "system"  # the actor of an end nobody pressed
 
-EndReason = Literal["switched_off", "expired", "owner_changed", "account_disabled", "clock_changed"]
+EndReason = Literal[
+    "switched_off",
+    "expired",
+    "owner_changed",
+    "account_disabled",
+    "clock_changed",
+    "recovery_changed",
+]
 UNREADABLE = (ValueError, TypeError, LookupError)  # what a row of another version raises here
 
 log = logging.getLogger(__name__)
 
 
 class AutonomyStatus(Model):
-    """``unsure`` counts as off: the server cannot trust its clock or read the record now. The
-    ``switched_*`` fields and ``until`` are the last switching on's, also after its end."""
+    """``unsure`` counts as off: the server cannot trust its clock, or cannot read the record or
+    the recovery number, now. The ``switched_*`` fields and ``until`` are the last switching on's,
+    also after its end."""
 
     state: Literal["off", "on", "unsure"]
     switched_by: str | None = None
@@ -77,12 +91,16 @@ class ProjectAutonomy:
         clock: Clock,
         access: Access,
         active: Callable[[str], bool],
+        recovery: Callable[[], int],
         notifies: bool = False,
     ):
         self.db, self.clock, self.access = db, clock, access
         self.active = active  # whether an operator's account is active (``Operators.active``)
+        self.recovery = recovery  # ``ControlPort.recovery_number``
         self.notifies = notifies  # whether any notification channel is set up, for the page
-        self._latest = 0.0  # the latest synchronised time ``record_ends`` saw
+        self._latest = 0.0  # the latest synchronised time seen
+        self._warned: set[str] = set()  # projects whose unreadable row has been logged
+        self._number_failed = False  # whether the unreadable recovery number has been logged
         db.migrate(NAMESPACE, STEPS)
 
     # --- reading -------------------------------------------------------------------------------
@@ -99,8 +117,15 @@ class ProjectAutonomy:
         try:
             return self._status(project_id)
         except UNREADABLE:
-            log.warning("a record of the autonomy switch cannot be read: it counts as off")
+            self._warn_unreadable(project_id)
             return AutonomyStatus(state="unsure")
+
+    def _warn_unreadable(self, project_id: str) -> None:
+        """Once for each project: every tick and every page reads the row again."""
+        if project_id in self._warned:
+            return
+        self._warned.add(project_id)
+        log.warning("the autonomy switch of project %s is unreadable: it counts as off", project_id)
 
     def _status(self, project_id: str) -> AutonomyStatus:
         last = self._last(project_id)
@@ -123,28 +148,47 @@ class ProjectAutonomy:
         )
 
     def _open_status(self, row: Any) -> AutonomyStatus:
-        now = self.clock.now()
-        reason = self._over(row, now)
+        now, number = self.clock.now(), self._number()
+        self._see(now)
+        reason = self._over(row, now, number)
         if reason is not None:  # the next tick records it
             return _ended(row, reason, now, None)
         in_limits = row["at"] < row["until"] <= row["at"] + MAX_DAYS * DAY + 1
-        return AutonomyStatus(
-            state="on" if self.clock.synced and in_limits else "unsure", **_begun(row)
-        )
+        sure = self.clock.synced and number is not None and in_limits
+        return AutonomyStatus(state="on" if sure else "unsure", **_begun(row))
 
-    def _over(self, row: Any, now: float) -> EndReason | None:
-        """Why the switching on in ``row`` no longer holds, if it does not."""
+    def _number(self) -> int | None:
+        """The recovery number now, or None while it cannot be read."""
+        try:
+            number = self.recovery()
+        except (sqlite3.Error, *UNREADABLE):
+            if not self._number_failed:  # once: this runs on every tick
+                log.exception("the recovery number cannot be read: every autonomy switch is off")
+            self._number_failed = True
+            return None
+        self._number_failed = False
+        return number
+
+    def _see(self, now: float) -> None:
+        if self.clock.synced:
+            self._latest = max(now, self._latest)
+
+    def _over(self, row: Any, now: float, number: int | None) -> EndReason | None:
+        """Why the switching on in ``row`` no longer holds, if it does not. ``number`` is the
+        recovery number, None while it is unknown."""
         project_id = row["project_id"]
         changed = self._owner_event(project_id) != row["owner_event"]  # also there and back
         if changed or self.access.store.project_owner(project_id) != row["actor"]:
             return "owner_changed"
         if not self.active(row["actor"]):
             return "account_disabled"
+        if number is not None and row["recovery_number"] != number:
+            return "recovery_changed"
         if not self.clock.synced:
             return None  # nothing can be said about the time
         if now < max(row["at"], self._latest) - CLOCK_TOLERANCE_SECONDS:
             return "clock_changed"
-        return "expired" if now >= row["until"] else None
+        return "expired" if max(now, self._latest) >= row["until"] else None
 
     def _owner_event(self, project_id: str) -> int:
         events = self.access.store.owner_events(project_id)  # newest first
@@ -164,15 +208,18 @@ class ProjectAutonomy:
         now = self.clock.now()
         with self.db.transaction():
             last = self._last(project_id)
-            if days is not None:
-                self._add(project_id, "on", actor.id, now, until=now + days * DAY)
+            if days is not None:  # an unreadable recovery number raises here: nothing is stored
+                until, number = now + days * DAY, self.recovery()
+                self._add(project_id, "on", actor.id, now, until=until, number=number)
             elif last is not None and last["action"] == "on":
                 self._add(project_id, "end", actor.id, now, reason="switched_off")
         return self.status(project_id)
 
     def record_ends(self) -> None:
         """Record the end of each switch that no longer holds, once; run on every tick."""
-        now = self.clock.now()
+        now, number = self.clock.now(), self._number()
+        went_back = now < self._latest - CLOCK_TOLERANCE_SECONDS
+        self._see(now)  # first: a date that has passed stays passed if its end cannot be stored
         rows = self.db.query(
             "SELECT * FROM autonomy_switches WHERE action = 'on' AND id IN"
             " (SELECT MAX(id) FROM autonomy_switches GROUP BY project_id)"
@@ -180,18 +227,18 @@ class ProjectAutonomy:
         over = []
         for row in rows:
             try:
-                reason = self._over(row, now)
-            except UNREADABLE:
-                continue  # counts as off already, and must not hold up the others
+                reason = self._over(row, now, number)
+            except UNREADABLE:  # counts as off already, and must not hold up the others
+                self._warn_unreadable(row["project_id"])
+                continue
             if reason is not None:
                 over.append((row["project_id"], reason))
         if over:
             with self.db.transaction():
                 for project_id, reason in over:
                     self._add(project_id, "end", SYSTEM, now, reason=reason)
-        if self.clock.synced:  # only now: until its ends are stored, a change stays visible
-            went_back = now < self._latest - CLOCK_TOLERANCE_SECONDS
-            self._latest = now if went_back else max(now, self._latest)
+        if self.clock.synced and went_back:
+            self._latest = now  # only now: until its ends are stored, a change stays visible
 
     def _add(
         self,
@@ -201,11 +248,13 @@ class ProjectAutonomy:
         at: float,
         until: float | None = None,
         reason: str = "",
+        number: int | None = None,
     ) -> None:
+        event = self._owner_event(project_id)
         self.db.execute(
             "INSERT INTO autonomy_switches(project_id, action, actor, at, until, reason,"
-            " owner_event) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (project_id, action, actor, at, until, reason, self._owner_event(project_id)),
+            " owner_event, recovery_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (project_id, action, actor, at, until, reason, event, number),
         )
 
 
@@ -227,4 +276,5 @@ def build_autonomy(
     """The switch, or None (and no table) where the deployment or the multi-user rules are off."""
     if flow.access is None or not settings.autonomy_enabled:
         return None
-    return ProjectAutonomy(flow.db, flow.clock, flow.access, active, notifies)
+    number = flow.control.recovery_number
+    return ProjectAutonomy(flow.db, flow.clock, flow.access, active, number, notifies)

@@ -93,6 +93,21 @@ test("server-shaped pause and unknown-result details keep ids out of the body", 
   }
 });
 
+test("an order the last process did not carry out is named in words", () => {
+  const said = {
+    zh: { pause: "没有做完的命令：暂停", stop: "没有做完的命令：停止", takeover: "没有做完的命令：接管", abort: "没有做完的命令：中止轮次" },
+    en: { pause: "Order not carried out: pause", stop: "Order not carried out: stop", takeover: "Order not carried out: take over by hand", abort: "Order not carried out: abort the round" },
+  };
+  for (const [lang, orders] of Object.entries(said)) {
+    const ctx = testCtx({ lang });
+    for (const [order, line] of Object.entries(orders)) {
+      const detail = { unfinished_order: order };
+      assert.deepEqual(detailLines(ctx, { type: "transition", event: "recovery_exit", detail }).lines, [line]);
+      assertNoLeaks(historyView(ctx, { history: [{ at: 10, from: "recovery_check", to: "paused", event: "recovery_exit", detail }] }));
+    }
+  }
+});
+
 test("a level is written against its scale", () => {
   const ctx = testCtx({ lang: "zh" });
   const { lines } = detailLines(ctx, { type: "transition", event: "end_actions", detail: { channel: "light", level: 50 } });
