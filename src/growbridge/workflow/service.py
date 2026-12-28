@@ -7,12 +7,11 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 """
 
 import logging
-import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Any, Literal, NamedTuple  # noqa: F401  # Literal: kept importable from here
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database, is_busy
+from growbridge.archive.db import Database
 from growbridge.archive.ids import new_id  # noqa: F401  # kept importable; users moved out
 from growbridge.archive.models import (
     Approval,
@@ -62,7 +61,7 @@ from growbridge.workflow.auto_resume import (
 )
 from growbridge.workflow.design_checks import DesignCheckRecorder, DesignCheckStore
 from growbridge.workflow.idle import IdleCare
-from growbridge.workflow.late_interventions import Late, LateRecords, said_once
+from growbridge.workflow.late_interventions import Late, LateRecords
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import EdgeStep, StageRecovery, to_its_end
 from growbridge.workflow.service_approval import ApprovalSteps
@@ -71,6 +70,11 @@ from growbridge.workflow.service_design import (  # noqa: F401  # re-exported fr
     DRAFTERS,
     MODEL_DRAFTER,
     DesignSteps,
+)
+from growbridge.workflow.service_events import (  # noqa: F401  # the kinds re-exported from here
+    PAUSE_KINDS,
+    UNCONFIRMED_KINDS,
+    EventSteps,
 )
 from growbridge.workflow.service_rounds import (  # noqa: F401  # Choice re-exported
     Choice,
@@ -86,7 +90,6 @@ from growbridge.workflow.states import (
     StageState,
 )
 from growbridge.workflow.store import (
-    DuplicateEvent,
     Grant,
     Hook,
     Plan,
@@ -94,11 +97,7 @@ from growbridge.workflow.store import (
     StageRow,
     WorkflowStore,
     care_if_missing,
-    end_actions_plan,
-    expiry_plan,
     held,
-    pause_plan,
-    recovery_plan,
     right_scope,
 )
 
@@ -135,18 +134,6 @@ def _chain(*hooks: Hook | None) -> Hook | None:
     return run
 
 
-PAUSE_KINDS = frozenset(
-    {
-        K.DISCONNECT_AFFECTS,
-        K.READINGS_STALE,
-        K.EXTERNAL_CHANGE,
-        K.CLOCK_ANOMALY,
-        K.RESULT_UNKNOWN,
-        K.ALERT_PAUSE,
-        K.RULE_PAUSE,
-    }
-)
-UNCONFIRMED_KINDS = frozenset({K.PUMP_OFF_UNCONFIRMED, K.TRANSPORT_UNCONFIRMED})
 AUTO_RESUME_ID = "auto-resume"  # the `by` of a resume the system made itself
 log = logging.getLogger(__name__)
 
@@ -158,12 +145,14 @@ class WorkflowService(
     DesignSteps,
     ApprovalSteps,
     StartSteps,
+    EventSteps,
     RoundSteps,
 ):
     """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``, what a
     locked database keeps waiting in ``workflow/late_interventions.py``; the design, approval,
-    start and round steps are in ``workflow/service_design.py``, ``workflow/service_approval.py``,
-    ``workflow/service_start.py`` and ``workflow/service_rounds.py``."""
+    start, event and round steps are in ``workflow/service_design.py``,
+    ``workflow/service_approval.py``, ``workflow/service_start.py``,
+    ``workflow/service_events.py`` and ``workflow/service_rounds.py``."""
 
     def __init__(
         self,
@@ -586,7 +575,7 @@ class WorkflowService(
         if conflicts := self.control.safety_conflicts(sheet):
             raise denials.safety_conflict(stage.stage_id, conflicts)
 
-    # --- events from the executor and the observer ---------------------------------------------
+    # --- the stage under way (what events do to it: workflow/service_events.py) ----------------
 
     def active_stage(self, include_released: bool = False) -> StageRuntime | None:
         row = self.store.active(include_released)
@@ -597,58 +586,6 @@ class WorkflowService(
 
     def _idle_right(self) -> int | None:
         return None if self.idle_care is None else self.idle_care.right
-
-    async def report(self, event: StageEvent) -> None:
-        """Raises while another program holds the database, and the reporter says it again; an
-        event nobody would repeat is kept instead (``late_interventions.py``)."""
-        try:
-            await self._take(event)
-        except sqlite3.OperationalError as error:
-            if not (is_busy(error) and said_once(event)):
-                raise
-            self._keep_event(event)
-
-    async def _take(self, event: StageEvent) -> None:
-        stage = self.store.find_stage(event.stage_id)
-        if stage is None or self.store.event_seen(event.event_id):
-            return
-        plan = self._plan_event(stage, event)
-        if plan is None:
-            self._drop(event, stage)
-            return
-        try:
-            await self._apply(stage, plan, event)
-        except DuplicateEvent:
-            return
-        except Denied as error:
-            if error.code != "state":  # "state" means the stage moved on: the event is stale
-                raise
-
-    def _drop(self, event: StageEvent, stage: StageRow) -> None:
-        args = (event.event_id, stage.stage_id, stage.round_id, event.kind.value, event.at)
-        try:
-            self.store.record_event(*args, "dropped", self.clock.now())
-        except DuplicateEvent:
-            return
-
-    def _plan_event(self, stage: StageRow, event: StageEvent) -> Plan | None:
-        claimed = event.detail.get("right_number")
-        if claimed is not None and claimed != stage.right_number:
-            return None  # observed under a write right the stage no longer holds: stale
-        kind, state = event.kind, stage.state
-        if kind in PAUSE_KINDS:
-            return pause_plan(stage, kind.value, self.clock.now()) if state is S.RUNNING else None
-        if kind in UNCONFIRMED_KINDS:
-            live = state in (S.RUNNING, S.PAUSED, S.MANUAL)
-            return recovery_plan(stage, kind.value) if live else None
-        if kind is K.END_CONDITION_MET:
-            running = state is S.RUNNING and not stage.end_pending
-            return Plan(S.RUNNING, kind.value, updates={"end_pending": True}) if running else None
-        if kind is K.END_ACTIONS:
-            return end_actions_plan(stage, event)
-        if kind is K.MAX_WAIT_EXPIRED and state is S.PAUSED:
-            return expiry_plan(S.STOPPED if self._sheet(stage).on_expiry == "stop" else S.PAUSED)
-        return None
 
     # --- queries -------------------------------------------------------------------------------
 
