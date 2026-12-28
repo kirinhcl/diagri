@@ -3,13 +3,14 @@ ledger that cannot be written for another reason.
 
 Writes on the event loop must not wait for such a lock: the protection rules and the pump's
 switch-off run on the same loop. Once the runtime has started, the alert database never waits
-(``Database.never_wait``). Alerts and their notifications stay in memory meanwhile (``AlertBook``,
-``LateNotices``), and ``LockedAlerts`` stores them as soon as the file is free.
+(``Database.never_wait``). While it is locked, or cannot be written for another reason, alerts and
+their notifications stay in memory (``AlertBook``, ``Outbox``), critical ones are sent from there,
+and ``LockedAlerts`` stores everything as soon as the file can be written.
 
 The control ledger does not wait either: a pump-off and a protection write are then recorded in
 the spare ledger (``control/late_ledger.py``) and sent. ``LockedLedger`` writes those records into
 the ledger once it is free and tells of a lock that lasts. With a full disk or a damaged file the
-control ledger works the same way; the alert database has no such help yet.
+control ledger works the same way. How long it has not been written counts for the run health.
 
 The AI roles' records do not wait either: a model run does not start during a lock, and one that
 was paid for already stores its work after it (``when_free``). The same holds for the compute
@@ -25,9 +26,10 @@ import logging
 from typing import Any
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database, is_busy, is_free
+from growbridge.archive.db import LOCKED, Database, cannot_write, is_free
 from growbridge.observer.alerts import AlertBook
-from growbridge.observer.late_alerts import LateNotices
+from growbridge.observer.late_alerts import drop_closed
+from growbridge.observer.outbox import Outbox
 from growbridge.ports import Denied
 
 log = logging.getLogger(__name__)
@@ -110,9 +112,10 @@ class LockedLedger:
     ledger first, so that the interlock can clear in the same tick. It tells of a lock that lasts,
     and at once of a full disk, an I/O error or a damaged file, since those do not pass by
     themselves. The alert database may be on the same disk: an alert that cannot be stored holds
-    nothing up and is tried again."""
+    nothing up; it stays in memory, or is tried again."""
 
     def __init__(self) -> None:
+        self._failing_since: float | None = None  # monotonic: what waits is not all written
         self._locked = _Told(LOCKED_KIND, "database_locked_control", CONTROL_MESSAGE)
         self._unwritable = _Told(UNWRITABLE_KIND, "ledger_unwritable", UNWRITABLE_MESSAGE)
         self._spare = _Told(SPARE_KIND, "spare_ledger_unread", SPARE_MESSAGE, "warning")
@@ -120,7 +123,11 @@ class LockedLedger:
     def step(self, runtime: Any) -> None:
         """Raises when what waits cannot be written because of a mistake of the program."""
         ledger = runtime.control.ledger
+        if self._failing_since is None:
+            self._failing_since = runtime.clock.monotonic()  # also when ``catch_up`` raises
         free = ledger.catch_up()
+        if free:
+            self._failing_since = None
         self._spare.show(runtime, {} if ledger.spare_unread else None)
         cause = None if free else ledger.unwritable
         self._unwritable.show(runtime, None if cause is None else {"cause": cause})
@@ -129,6 +136,11 @@ class LockedLedger:
             self._locked.show(runtime, None)
         elif since is not None and runtime.clock.monotonic() - since >= LOCKED_SECONDS:
             self._locked.show(runtime, {"database": CONTROL})
+
+    def age(self, now: float) -> float:
+        """For how many seconds the ledger could not be written, for whatever reason; 0 when it
+        can. ``now`` is on the monotonic clock."""
+        return 0.0 if self._failing_since is None else now - self._failing_since
 
 
 class LockedRecords:
@@ -164,39 +176,53 @@ class LockedRecords:
 
 
 class LockedAlerts:
-    def __init__(self, book: AlertBook, notices: LateNotices, clock: Clock):
-        self.book = book
-        self.notices = notices
-        self.clock = clock
-        self._failing_since: float | None = None  # monotonic; storing failed, lock or not
+    """``book`` and ``outbox`` share one ``WriteGate``."""
 
-    def step(self) -> None:
-        """Store the alerts and notifications that wait, all or none, and find out whether the
-        lock is over. A lock leaves them waiting; any other error too, but it is raised."""
-        db = self.book.db
+    def __init__(self, book: AlertBook, outbox: Outbox, clock: Clock):
+        self.book = book
+        self.outbox = outbox
+        self.clock = clock
+        self._logged: str | None = None  # the cause the log has named since the last success
+
+    def step(self, now: bool = False) -> None:
+        """Store the alerts, notifications and outcomes that wait, all or none, and find out
+        whether a lock is over. While the file cannot be written they go on waiting; after any
+        other error too, but it is raised. ``now``: try even while the file rests."""
+        book, outbox, gate = self.book, self.outbox, self.book.gate
+        db = book.db
         with db.lock:  # an alert raised from a thread waits: it is not cleared unstored
-            if not (self.book.late or self.notices.waiting or db.locked_since is not None):
-                self._failing_since = None
+            waits = book.late or outbox.waiting or db.locked_since is not None
+            if not waits and db.damaged is None:
+                gate.since = None
                 return
             try:
-                with db.transaction(wait=False):
-                    self.book.write_late()
-                    self.notices.write_waiting()
+                with gate.transaction(wait=False, now=now):
+                    book.write_late()
+                    written = outbox.write_late()
             except Exception as error:
-                if self._failing_since is None:
-                    self._failing_since = self.clock.monotonic()
-                if not is_busy(error):
+                gate.stuck()
+                drop_closed(book, outbox)
+                cause = cannot_write(error)
+                if cause is None:
                     raise
+                if cause not in (LOCKED, self._logged):  # a lock is logged where it is met
+                    log.warning("alerts cannot be stored and are kept in memory (%s)", cause)
+                    self._logged = cause
                 return
-            if self.book.late:
-                log.info("%d alerts kept in memory are stored now", len(self.book.late))
-            self.book.late.clear()
-            self.notices.waiting.clear()
-            self._failing_since = None
+            self._logged = None
+            if book.late:
+                log.info("%d alerts kept in memory are stored now", len(book.late))
+            book.stored()
+            outbox.stored(written)
+            if outbox.waiting:  # an outcome that is refused for good: ``deliver`` raises why
+                gate.stuck()
+            else:
+                gate.since = None
 
     def age(self) -> float:
-        """For how many seconds alerts could not be stored; 0 when they can."""
-        known = (self.book.db.locked_since, self._failing_since)
+        """For how many seconds alerts, notifications or outcomes could not be stored, for
+        whatever reason; 0 when they can."""
+        known = (self.book.db.locked_since, self.book.gate.since)
         since = [moment for moment in known if moment is not None]
         return self.clock.monotonic() - min(since) if since else 0.0
 
@@ -204,11 +230,12 @@ class LockedAlerts:
         """The last try before the process stops: it never waits and never raises. The log names
         the alerts that are lost, without their text."""
         try:
-            self.step()
+            self.step(now=True)
         except Exception:
             log.exception("the alerts kept in memory could not be stored")
         if self.book.late:
             names = ", ".join(f"{alert.kind} {alert.key}" for alert in self.book.late.values())
             log.error("%d alerts were not stored and are lost: %s", len(self.book.late), names)
-        if self.notices.waiting:
-            log.error("%d notifications were not queued and are lost", len(self.notices.waiting))
+        lost = self.outbox.count_undelivered_late()
+        if lost:
+            log.error("%d notifications were not queued and are lost", lost)

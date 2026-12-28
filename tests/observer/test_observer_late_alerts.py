@@ -7,7 +7,7 @@ import pytest
 
 from growbridge.archive.db import is_busy
 from growbridge.observer.alerts import AlertBook, awaits_reading
-from growbridge.observer.late_alerts import LateNotices
+from growbridge.observer.late_alerts import WriteGate
 from growbridge.observer.outbox import Outbox
 from growbridge.ports import Actor
 from growbridge.runtime_locks import LockedAlerts
@@ -21,16 +21,16 @@ class Rig:
 
     def __init__(self, db, clock):
         self.db, self.clock = db, clock
-        self.book = AlertBook(db, clock, device_id="ac5")
-        self.outbox = Outbox(db, clock, base_seconds=30, cap_seconds=60)
-        self.notices = LateNotices(self.outbox)
-        self.locked = LockedAlerts(self.book, self.notices, clock)
+        gate = WriteGate(db, clock)
+        self.book = AlertBook(db, clock, device_id="ac5", gate=gate)
+        self.outbox = Outbox(db, clock, base_seconds=30, cap_seconds=60, gate=gate)
+        self.locked = LockedAlerts(self.book, self.outbox, clock)
         db.never_wait(clock.monotonic)
 
     def raise_(self, key="k", severity="warning", message="m", kind="demo", scope=None, **more):
         self.clock.advance(1)
         alert = self.book.raise_alert(kind, key, severity, message, scope, **more)
-        self.notices.queue_alert(alert.event_id, "email", alert.severity, alert.message)
+        self.outbox.queue_alert(alert.event_id, "email", alert.severity, alert.message)
         return alert
 
     def resolve(self, key="k", kind="demo", scope=None):
@@ -242,15 +242,15 @@ def test_a_failure_halfway_keeps_everything_for_the_next_try(rig, lock, monkeypa
     release = lock()
     first, second = rig.raise_("a"), rig.raise_("b")
     release()
-    queue = rig.outbox.queue_alert
+    write = rig.outbox._write_row
 
-    def fails_on_the_second(event_id, *args):
-        if event_id == second.event_id:
+    def fails_on_the_second(row):
+        if row["event_id"] == second.event_id:
             raise sqlite3.OperationalError("disk I/O error")
-        return queue(event_id, *args)
+        write(row)
 
     with monkeypatch.context() as patch:
-        patch.setattr(rig.outbox, "queue_alert", fails_on_the_second)
+        patch.setattr(rig.outbox, "_write_row", fails_on_the_second)
         with pytest.raises(sqlite3.OperationalError):
             rig.locked.step()
     assert rig.stored() == [] and rig.queued() == []
@@ -281,7 +281,7 @@ def test_a_change_inside_a_transaction_that_is_rolled_back_stays_in_memory(rig, 
 def test_an_alert_stored_before_the_lock_is_still_announced_after_it(rig, lock):
     alert = rig.book.raise_alert("demo", "k", "warning", "m")
     release = lock()
-    assert rig.notices.queue_alert(alert.event_id, "email", "warning", "m") is False
+    assert rig.outbox.queue_alert(alert.event_id, "email", "warning", "m") is False
     assert rig.book.resolve("demo", "k") is True
     release()
     rig.locked.step()
@@ -325,14 +325,19 @@ def test_the_age_counts_whatever_keeps_alerts_from_being_stored(rig, lock, monke
     assert rig.locked.age() == 0.0
 
 
-def test_only_a_lock_keeps_an_alert_in_memory(rig):
+def test_a_really_full_file_keeps_an_alert_in_memory_too(rig):
     limit = rig.db.one("PRAGMA max_page_count")[0]
     rig.db.execute(f"PRAGMA max_page_count = {rig.db.one('PRAGMA page_count')[0]}")
-    with pytest.raises(sqlite3.OperationalError) as caught:
-        rig.book.raise_alert("demo", "k", "warning", "m" * 100_000)
-    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_FULL
-    assert rig.book.open() == ()
+    alert = rig.raise_(message="m" * 100_000)
+    assert rig.book.open() == (alert,) and rig.stored() == []
+    rig.locked.step()  # a full disk is no failed step
+    assert rig.stored() == [] and rig.locked.age() == 0.0  # since just now
     rig.db.execute(f"PRAGMA max_page_count = {limit}")
+
+    rig.locked.step()
+
+    assert [row["event_id"] for row in rig.stored()] == [alert.event_id]
+    assert len(rig.queued()) == 1
 
 
 # --- how long, and the end -----------------------------------------------------------------------
