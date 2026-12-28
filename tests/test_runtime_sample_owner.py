@@ -28,13 +28,28 @@ from growbridge.workflow.states import RoundState
 
 DEVICE, OTHER = "SIMULATED", "SIMULATED-B"
 SHORT_WAIT = 0.1  # for the writes that do wait for a lock
-QUICK_SECONDS = 2.0  # not having waited for a lock, which takes 5 s
+FULL_WAIT = db_module.BUSY_SECONDS  # the least a wait for a lock takes; without one, milliseconds
 TEST_SECONDS = 20.0
 FILES = {
     "archive": "archive.sqlite3",
     "collection": "growbridge.sqlite3",
     "workflow": "workflow.sqlite3",
 }
+
+
+@pytest.fixture
+def waits(monkeypatch) -> list[int]:
+    """How long (ms) each statement that met a lock was allowed to wait for it: 0 for one that
+    gave up at once. Unlike a measured time, it does not depend on the machine's speed."""
+    allowed, met = [], db_module.Database._met
+
+    def noted(db, error):
+        if db_module.is_busy(error):
+            allowed.append(db.connection.execute("PRAGMA busy_timeout").fetchone()[0])
+        met(db, error)
+
+    monkeypatch.setattr(db_module.Database, "_met", noted)
+    return allowed
 
 
 class Notes:
@@ -285,7 +300,7 @@ async def test_readings_after_a_stage_are_its_own_and_never_an_earlier_ones(
 
 
 async def test_a_backup_that_meets_a_lock_on_the_workflow_delays_no_answer(
-    world, runtime, lock, monkeypatch, tmp_path
+    world, runtime, lock, waits, monkeypatch, tmp_path
 ):
     """The thread of a backup and the readings share the connection and its ``lock``. The readings
     begin while the thread holds it and asks for the file's write lock: it is refused at once."""
@@ -308,7 +323,8 @@ async def test_a_backup_that_meets_a_lock_on_the_workflow_delays_no_answer(
 
         await _read(world, runtime, 3)
 
-        assert time.monotonic() - started < QUICK_SECONDS and not saving.done()
+        assert time.monotonic() - started < FULL_WAIT and not saving.done()
+        assert set(waits) == {0}
         release()
         assert await saving == last_backup(db)
 
@@ -326,7 +342,7 @@ async def test_a_reading_writes_nothing_to_the_workflow(world, runtime, notes, l
 
     await _read(world, runtime, 3)
 
-    assert time.monotonic() - started < QUICK_SECONDS and db.locked_since is None
+    assert time.monotonic() - started < FULL_WAIT and db.locked_since is None
     release()
     _assert_archived_as_received(runtime, notes)
     assert [stage for _, stage, _ in notes.received[-3:]] == [STAGE] * 3
