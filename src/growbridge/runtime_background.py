@@ -21,9 +21,9 @@ JOB_LIMITS: dict[str, float] = {
     "report": 300.0,
     "heartbeat": 60.0,
 }
-# At a stop, how long ``close`` waits for the cancelled jobs to end (seconds). The listeners'
-# drains (2 x cli.GRACEFUL_SHUTDOWN_SECONDS) and runtime_auto.SHUTDOWN_HOOK_SECONDS come first;
-# this bound keeps the backup, bridge and database closes inside the service stop timeout (30 s).
+# At a stop, how long ``close`` waits for the cancelled jobs to end (seconds). Part of the stop
+# budget, which is listed at runtime_auto.SHUTDOWN_HOOK_SECONDS and has no room left: this bound
+# keeps the closes that follow inside the service stop timeout (30 s).
 CLOSE_SECONDS = 3.0
 log = logging.getLogger(__name__)
 

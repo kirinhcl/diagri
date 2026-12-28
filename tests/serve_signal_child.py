@@ -59,6 +59,10 @@ class StandInBridge:
     async def start(self) -> None:
         pass
 
+    def close_within(self, seconds: float) -> None:
+        if self.real is not None:
+            self.real.close_within(seconds)
+
     async def stop(self) -> None:  # like the real bridge, stopping it again does nothing
         if not self.stopped:
             self.stopped = True
@@ -87,6 +91,9 @@ class StandInControl:
             raise RuntimeError("stand-in hook failure")
         if self.pump_stays_on:
             await asyncio.Event().wait()
+
+    async def writes_ended(self) -> None:
+        pass
 
 
 class StandInRuntime:

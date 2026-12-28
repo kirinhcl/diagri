@@ -230,6 +230,9 @@ async def test_a_stop_during_the_close_after_the_reader_ended_still_cancels_it(
         await exited.wait()
 
     monkeypatch.setattr(process, "wait", wait)
+    # A SIGTERM ends the server's own ssh. The program at the edge is not cancelled by it: it sees
+    # the end of its input, after what it was already sent.
+    monkeypatch.setattr(process, "terminate", process.stdin.close)
     monkeypatch.setattr(remote_ble, "CLOSE_SECONDS", 60)
     closing = asyncio.create_task(transport.close())
     async with asyncio.timeout(AT_ONCE):

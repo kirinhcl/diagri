@@ -179,6 +179,8 @@ class SSHTransport:
                 return await future
         finally:
             self.pending.pop(ident, None)
+            if future.done() and not future.cancelled():
+                future.exception()  # read here: the write into the pipe may have failed first
 
     async def _read(self, callback):
         try:
@@ -314,6 +316,26 @@ class SSHTransport:
         return False
 
     async def close(self):
+        """Halt the edge and end the session. Cut off (a service stop out of time), it still ends
+        the session, without waiting and without counting the halt as confirmed."""
+        try:
+            await self._close()
+        except BaseException:
+            self._cut_off()
+            raise
+
+    def _cut_off(self):
+        self.halted = True  # nothing waiting for the write lock is sent any more
+        self.connected = False
+        if self.process is not None and self.process.returncode is None:
+            with contextlib.suppress(OSError):
+                self.process.stdin.close()
+            with contextlib.suppress(ProcessLookupError):
+                self.process.terminate()
+        if self.reader_task:
+            self.reader_task.cancel()  # its end fails the calls still waiting for an answer
+
+    async def _close(self):
         if self.heartbeat_task:
             self.heartbeat_task.cancel()
             await asyncio.gather(self.heartbeat_task, return_exceptions=True)

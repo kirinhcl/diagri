@@ -45,8 +45,9 @@ async def test_fake_controls_record_the_stop_and_refuse_a_run_after_it():
     number = control.grant(RightKind.MANUAL, RightScope(device_id="SIMULATED"), operator="a")
     control.close_for_stop()
     await control.irrigation_ended()
+    await control.writes_ended()
 
-    assert ("close_for_stop",) in control.log and ("irrigation_ended",) in control.log
+    assert control.log[-3:] == [("close_for_stop",), ("irrigation_ended",), ("writes_ended",)]
     request = ActionRequest(
         request_id="p", right_number=number, channel=Channel.PUMP, level=1, trigger="t"
     )

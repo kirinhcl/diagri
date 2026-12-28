@@ -69,6 +69,8 @@ You should get the action record. Look at `state`:
 
 Sending the same `request_id` with the same body again returns the first record and writes nothing. `GET /wb/receipts/REQUEST_ID` returns the record at any time. Manual writes work on both entries.
 
+When the server stops while a write is on its way, the stop waits for the write and its read-back, for 12 seconds at most and after any pump-off. A write still without an answer then is recorded as `unknown`, at the latest when the server starts again, and is never sent a second time.
+
 Switching the pump off needs no takeover. The stage page has the button "Switch the pump off" in every state of the stage, also in `recovery_check` and once the stage has ended or was stopped. It asks you to confirm, changes nothing about the stage, and writes what came of it under "Results of your actions". Every press is a new `POST /wb/pump/off`, also after no answer came. While no answer has come the entry says that the pump-off is being sent, and after three seconds you can press again. An automatic irrigation that is due when you press and has not started its pump is not started any more; one due later still runs.
 
 ## 4. Irrigate

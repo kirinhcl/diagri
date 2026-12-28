@@ -12,8 +12,10 @@ on to be saved. What it may still wait for then is the receipt of an action alre
 which holds no such lock and ends with the link.
 
 A write by hand and a device test do not use ``at_edge``: a write, its read-back and the restore
-after a test are never cut short because the request is gone. The stop may then have to wait for
-the edge's answer to such a write (``remote_ble.RPC_SECONDS`` at most).
+after a test are never cut short because the request is gone. The stop waits for a write under way
+within the shutdown hook's time (``runtime_auto.SHUTDOWN_HOOK_SECONDS``). One call to an edge that
+does not answer can take twice ``remote_ble.RPC_SECONDS``, but the stop does not wait that long: it
+cuts the link off (``Bridge.close_within``), and the result of the write stays unknown.
 """
 
 import asyncio
