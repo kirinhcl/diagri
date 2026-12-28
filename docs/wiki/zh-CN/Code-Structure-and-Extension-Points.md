@@ -34,7 +34,7 @@
 | 包 | 负责什么 |
 | --- | --- |
 | [`archive/`](../../../src/growbridge/archive) | 项目档案（`store.py` 里的 `Archive`）：只追加的记录、数据快照、导出、备份、存储空间不足时的降级。`readings.py` 按时间桶读取一个阶段的样本，供控制台画曲线；找数据缺口时只读取样本的时间。所有服务共用的东西也放在这里：`models.py`、`db.py`（`Database`）、`clock.py`（`Clock`）和 `ids.py`。 |
-| [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。`late_interventions.py`：别的程序占用工作流库期间留在内存里的内容，以及 `require_writable`：交回写入权之前先看一次锁。 |
+| [`workflow/`](../../../src/growbridge/workflow) | `WorkflowService`：研究轮次和阶段的状态、审批和历史。`tasks.py` 里的 `TaskBoard`：研究任务。`states.py`：各个状态枚举。`listing.py`：给控制台用的只读查询，比如项目摘要和等待选择的轮次。`design_checks.py`：只追加的记录，记下每个保存的方案、提交的运行单和每次批准是用哪个版本的规则手册检查的。`late_interventions.py`：别的程序占用工作流库期间留在内存里的内容，以及 `require_writable`：交回写入权之前先看一次锁。`stage_orders.py`：暂停、停止、接管或中止在等待之前留下的记录，进程被杀掉也不会忘。 |
 | [`control/`](../../../src/growbridge/control) | `ControlService`：所有 BLE 写入的唯一关口。写入权在 `rights.py`，动作账本和写入主机登记在 `ledger.py`，通道映射和回读在 `device.py`。`late_ledger.py` 在账本被锁、磁盘满或文件损坏期间，把关泵和保护的记录放进备用账本；`late_facts.py` 规定哪些内容可以迟到，`late_space.py` 为它们预留 16 MB。`pump_off.py`：联锁、看门狗和操作员的关泵，不等任何记录。 |
 | [`executor/`](../../../src/growbridge/executor) | `ExecutorEngine`：按已批准的运行单逐拍执行的确定性程序。规则求值在 `rules.py`，时钟是否可信和连接中断的处理在 `outage.py`。 |
 | [`observer/`](../../../src/growbridge/observer) | `Observer`：告警规则和告警簿、通知发件箱和通知渠道、每日指标和日报、运行健康检查与心跳。 |
@@ -235,7 +235,7 @@ grep -rnE '^[[:space:]]*(from|import) +growbridge\.' src/growbridge/executor
 
 - **文件。** [`ports.py`](../../../src/growbridge/ports.py) 的 `StageEventKind`，以及 [`workflow/service.py`](../../../src/growbridge/workflow/service.py) 的 `_plan_event`：事件对阶段做什么。
 - **契约。** 别的程序占用工作流库期间，`report` 会报错。上报方如果会再次看到原因（执行 Agent 每个 tick 都看），不用另外处理：它会再报。上报方只说一次的事件，必须加进 [`workflow/late_interventions.py`](../../../src/growbridge/workflow/late_interventions.py) 的 `said_once`。这样它会留在内存里等待，`report` 照常返回。不加的话，锁来得不巧，这个事件就永远丢了。
-- **交接。** 先交回写入权、再记到工作流库的代码，要在交接的前一刻调用 `require_writable`；交接时等待过、之后还要授权的，授权前再调用一次。
+- **交接。** 先交回写入权、再记到工作流库的代码，要在交接的前一刻调用 `require_writable`；交接时等待过、之后还要授权的，授权前再调用一次。操作员的停写命令，保存之前有等待的，还要用 `StageOrders.given`（[`workflow/stage_orders.py`](../../../src/growbridge/workflow/stage_orders.py)）从检查之后一直包到保存：否则进程在等待中被杀掉，命令就丢了，阶段会自己恢复。
 - **测试。** [`tests/workflow/test_workflow_locked.py`](../../../tests/workflow/test_workflow_locked.py) 覆盖这两类事件和各处交接。
 
 ### 新增控制台页面

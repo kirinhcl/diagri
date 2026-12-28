@@ -136,6 +136,8 @@ POST /wb/stages/STAGE_ID/onsite-check
 
 **你要做的。** 读一下阶段。原来是 `running` 或 `paused` 的阶段退出后是 `paused`；暂停由重启引起时，稳定窗口之后它会自己恢复（告警 `auto_resume_pending`、`auto_resumed`）。想让它保持暂停就接管它，否则也可以自己续跑。原来是 `manual` 的退出后还是 `manual`，带一个新的人工写入权。原来是 `pending_review` 的退出后还是 `pending_review`：照常审批、启动。如果阶段一直停在 `recovery_check`，说明有一个条件不满足：到设备跟前检查，然后发现场核查请求。重启不会让你的会话失效。
 
+**历史里写着“没有做完的命令”。** 暂停、停止、接管或中止正在等设备时，进程结束了（`recovery_exit` 那一行和告警 `stage_waiting` 里的 `unfinished_order`）。阶段不会自己恢复，系统也不替你补做。先看温室的情况，再下一次命令；不想要这个命令了，就恢复阶段。原来是 `manual` 的阶段仍由你控制。
+
 ## 服务启动不了
 
 **你会看到。** 工作台打不开；服务日志里，`serve` 报错退出，又被反复重启。这时 DiAGRI 不产生告警。如果原因是数据库或它所在的磁盘，连续失败约一分钟后，每个配置好的渠道会收到一条“DiAGRI cannot start”。配置了外部心跳时，对方也会因为收不到信号而报警。
