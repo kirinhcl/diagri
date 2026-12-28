@@ -17,13 +17,13 @@ const CASES = [
 ];
 const WORDING = {
   en: {
-    snapshots_other_protocol: [/protocol the report names, or /, /round it is to deliver/],
+    snapshots_other_protocol: [/protocol the report names, or /, /round it is to deliver uses a different protocol/],
     snapshot_round_mismatch: [/experiment in the wrong round, or /, /round it is to deliver/],
     details: /technical details/,
     ranIn: (round) => `ran in round ${round}`,
   },
   zh: {
-    snapshots_other_protocol: [/报告所写的方案，或者/, /要交付的轮次/],
+    snapshots_other_protocol: [/报告所写的方案下采集的，或者/, /要交付的轮次用的是另一个方案/],
     snapshot_round_mismatch: [/实验写错了轮次，或者/, /要交付的轮次/],
     details: /技术详情/,
     ranIn: (round) => `第 ${round} 轮运行`,
