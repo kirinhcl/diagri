@@ -12,18 +12,20 @@ the ledger once it is free and tells of a lock that lasts. With a full disk or a
 control ledger works the same way; the alert database has no such help yet.
 
 The AI roles' records do not wait either: a model run does not start during a lock, and one that
-was paid for already stores its work after it (``when_free``).
+was paid for already stores its work after it (``when_free``). The same holds for the compute
+records: the cluster is not asked during a lock, and what it has answered is stored after it.
 
 The workflow records do not wait either: a stage change or a person's operation is refused before
 it touches a write right, and what nobody would repeat stays in memory
-(``workflow/late_interventions.py``). ``LockedRecords`` tells of a lock that lasts on either.
+(``workflow/late_interventions.py``). ``LockedRecords`` tells of a lock that lasts on any of these
+three.
 """
 
 import logging
 from typing import Any
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import is_busy, is_free
+from growbridge.archive.db import Database, is_busy, is_free
 from growbridge.observer.alerts import AlertBook
 from growbridge.observer.late_alerts import LateNotices
 from growbridge.ports import Denied
@@ -32,7 +34,7 @@ log = logging.getLogger(__name__)
 
 LOCKED_KIND = "database_locked"
 # the alert's key and param: the database's name
-CONTROL, AGENTS, WORKFLOW = "control", "agents", "workflow"
+CONTROL, AGENTS, WORKFLOW, COMPUTE = "control", "agents", "workflow", "compute"
 LOCKED_SECONDS = 60.0  # how long a lock lasts before it is told
 CONTROL_MESSAGE = (
     "Another program has held the control records for over a minute. Pump-offs and protection "
@@ -46,6 +48,16 @@ WORKFLOW_MESSAGE = (
     "Another program has held the workflow records for over a minute. Pump-offs and protection "
     "still work; stage changes and operator actions cannot be saved."
 )
+COMPUTE_MESSAGE = (
+    "Another program has held the compute records for over a minute. Device control still works; "
+    "submitting and fetching compute jobs, and what the AI roles do with their tools, are paused "
+    "and continue by themselves afterwards."
+)
+RECORDS = {  # what ``LockedRecords`` watches: the alert's code, message and severity
+    AGENTS: ("database_locked_agents", AGENTS_MESSAGE, "warning"),
+    COMPUTE: ("database_locked_compute", COMPUTE_MESSAGE, "warning"),
+    WORKFLOW: ("database_locked_workflow", WORKFLOW_MESSAGE, "critical"),
+}
 UNWRITABLE_KIND = "ledger_unwritable"
 UNWRITABLE_MESSAGE = (
     "The control records cannot be written. Pump-offs still work; protection works only while a "
@@ -120,26 +132,30 @@ class LockedLedger:
 
 
 class LockedRecords:
-    """Tells of a lock that lasts on the AI roles' records or on the workflow records.
+    """Tells of a lock that lasts on the AI roles', the compute or the workflow records.
 
-    The AI roles': a warning, since device control needs none of them and the work that waits
-    (``when_free``) goes on by itself; counted from the first write that met the lock. The workflow
-    records: critical, since a stage cannot pause or end meanwhile. A quiet stage writes nothing
-    there, so every step looks for a lock itself: a person hears of it before they need to act."""
+    The AI roles' and the compute records: a warning, since device control needs none of them and
+    the work that waits (``when_free``) goes on by itself; counted from the first write that met
+    the lock. The workflow records: critical, since a stage cannot pause or end meanwhile. A quiet
+    stage writes nothing there, so every step looks for a lock itself: a person hears of it before
+    they need to act."""
 
     def __init__(self, name: str) -> None:
         self.name = name
-        self._told = (
-            _Told(LOCKED_KIND, "database_locked_workflow", WORKFLOW_MESSAGE, key=WORKFLOW)
-            if name == WORKFLOW
-            else _Told(LOCKED_KIND, "database_locked_agents", AGENTS_MESSAGE, "warning", AGENTS)
-        )
+        self._told = _Told(LOCKED_KIND, *RECORDS[name], key=name)
+
+    def _database(self, runtime: Any) -> Database | None:
+        if self.name == WORKFLOW:
+            return runtime.workflow.db
+        if self.name == AGENTS:
+            return runtime.agents_db
+        return None if runtime.compute is None else runtime.compute.db
 
     def step(self, runtime: Any) -> None:
         looks = self.name == WORKFLOW
-        db = runtime.workflow.db if looks else runtime.agents_db
+        db = self._database(runtime)
         # with no work waiting, nothing but this look would find out that the lock is over
-        if (db.locked_since is None and not looks) or is_free(db):
+        if db is None or (db.locked_since is None and not looks) or is_free(db):
             self._told.show(runtime, None)
             return
         since = db.locked_since

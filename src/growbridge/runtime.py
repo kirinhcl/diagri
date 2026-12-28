@@ -77,6 +77,7 @@ from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
 from growbridge.runtime_locks import (
     AGENTS,
+    COMPUTE,
     WORKFLOW,
     LockedAlerts,
     LockedLedger,
@@ -250,6 +251,7 @@ class Runtime:
     locked_ledger: LockedLedger = field(default_factory=LockedLedger)
     locked_agents: LockedRecords = field(default_factory=lambda: LockedRecords(AGENTS))
     locked_workflow: LockedRecords = field(default_factory=lambda: LockedRecords(WORKFLOW))
+    locked_compute: LockedRecords = field(default_factory=lambda: LockedRecords(COMPUTE))
     settle_rights: SettleRights = field(default_factory=SettleRights)
     action_copies: ActionCopies = field(default_factory=ActionCopies)
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
@@ -262,9 +264,10 @@ class Runtime:
     async def start(self) -> None:
         """Bring the services up. Until that is done a write may wait a few seconds for a locked
         database; afterwards the tick runs, and none waits for the alert database, the control
-        ledger (its spare one never does), the workflow records or the AI roles' records."""
+        ledger (its spare one never does), the workflow, the AI roles' or the compute records."""
         await self._start()
-        for db in (self.book.db, self.control.db, self.workflow.db, self.agents_db):
+        compute = () if self.compute is None else (self.compute.db,)
+        for db in (self.book.db, self.control.db, self.workflow.db, self.agents_db, *compute):
             db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
@@ -546,7 +549,7 @@ class Runtime:
             None  # a check that raises leaves nothing to beat with: silence is noticed
         )
         self._safely(self.locked_alerts.step)  # first: the check asks since when alerts wait
-        for records in (self.locked_agents, self.locked_workflow):
+        for records in (self.locked_agents, self.locked_workflow, self.locked_compute):
             self._safely(lambda records=records: records.step(self))
         self.health.limits["capture"] = self._capture_limit()
         health = self.last_health = self.health.check()
