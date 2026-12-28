@@ -1,0 +1,3490 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DiAGRI Workbench — Orca 式多 Bot 自主科研工作台原型</title>
+  <style>
+    /* =========================================================================
+       DiAGRI Multi-Bot Workbench Design Tokens (Extends src/growbridge/web/tokens.css)
+       Restrained scientific instrument precision + Orca 3-pane clarity
+       ========================================================================= */
+    :root {
+      --bg: #f3f5ee;
+      --rail: #eaefe5;
+      --surface: #ffffff;
+      --surface-sub: #f7f9f4;
+      --surface-hover: #eef3ea;
+      --ink: #162a24;
+      --ink-2: #394e47;
+      --muted: #61746c;
+      --line: #dce3d7;
+      --line-strong: #c5d1bf;
+
+      --green: #23684d;
+      --green-dark: #174d38;
+      --green-soft: #e4f1e9;
+      --green-border: #b6d6c5;
+
+      --teal: #0f766e;
+      --teal-soft: #e0f3f1;
+
+      --amber: #9a6316;
+      --amber-soft: #fdf3dc;
+      --amber-border: #ecd296;
+
+      --red: #b23831;
+      --red-soft: #fdeae8;
+      --red-border: #efc1bd;
+
+      --blue: #2557a7;
+      --blue-soft: #e9f0fc;
+      --blue-border: #bfd2f5;
+
+      --violet: #5e449e;
+      --violet-soft: #f0ebfa;
+
+      --shadow-sm: 0 1px 2px rgba(22, 42, 36, 0.05);
+      --shadow-md: 0 6px 18px rgba(22, 42, 36, 0.08);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --radius-xs: 6px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      --topbar-h: 50px;
+      --left-w: 282px;
+      --right-w: 372px;
+      --fast: 140ms ease;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0e1513;
+      --rail: #121c19;
+      --surface: #172320;
+      --surface-sub: #1c2a26;
+      --surface-hover: #21322d;
+      --ink: #e8f0ec;
+      --ink-2: #bfd0c9;
+      --muted: #849c93;
+      --line: #253832;
+      --line-strong: #324b43;
+
+      --green: #3cb385;
+      --green-dark: #54c79a;
+      --green-soft: rgba(60, 179, 133, 0.14);
+      --green-border: rgba(60, 179, 133, 0.35);
+
+      --teal: #2dd4bf;
+      --teal-soft: rgba(45, 212, 191, 0.14);
+
+      --amber: #eab308;
+      --amber-soft: rgba(234, 179, 8, 0.14);
+      --amber-border: rgba(234, 179, 8, 0.35);
+
+      --red: #f06a63;
+      --red-soft: rgba(240, 106, 99, 0.14);
+      --red-border: rgba(240, 106, 99, 0.35);
+
+      --blue: #6ea1ff;
+      --blue-soft: rgba(110, 161, 255, 0.14);
+      --blue-border: rgba(110, 161, 255, 0.35);
+
+      --violet: #a78bfa;
+      --violet-soft: rgba(167, 139, 250, 0.14);
+
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    button, input, select, textarea {
+      font: inherit;
+      color: inherit;
+    }
+
+    .mono, .num {
+      font-variant-numeric: tabular-nums;
+    }
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    /* Scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+
+    /* =========================================================================
+       App Shell Layout
+       ========================================================================= */
+    .app-shell {
+      display: grid;
+      grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+      height: 100vh;
+      width: 100vw;
+    }
+
+    /* Top Bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      z-index: 20;
+    }
+    .topbar-left, .topbar-right, .topbar-center {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.4px;
+      white-space: nowrap;
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--green);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .brand-sub {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.9px;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-left: 2px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--line);
+      background: var(--surface-sub);
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+    .status-chip.live {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+    .status-chip.warn {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+    .status-chip.danger {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+    .dot.pulse {
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(35, 104, 77, 0.48); }
+      70% { box-shadow: 0 0 0 6px rgba(35, 104, 77, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(35, 104, 77, 0); }
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background var(--fast), border-color var(--fast), color var(--fast), transform var(--fast);
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--line-strong);
+    }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.48; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--green);
+      border-color: var(--green);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: var(--green-dark);
+      border-color: var(--green-dark);
+    }
+    .btn-danger {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+    .btn-danger:hover:not(:disabled) {
+      background: var(--red);
+      border-color: var(--red);
+      color: #fff;
+    }
+    .btn-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+    .btn-amber:hover:not(:disabled) {
+      background: var(--amber);
+      border-color: var(--amber);
+      color: #fff;
+    }
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--surface-hover);
+      color: var(--ink);
+    }
+    .btn-xs {
+      padding: 3px 8px;
+      font-size: 11px;
+      border-radius: var(--radius-xs);
+    }
+
+    /* Main 3-Pane Workspace */
+    .workspace {
+      display: grid;
+      grid-template-columns: var(--left-w) minmax(0, 1fr) var(--right-w);
+      min-height: 0;
+      height: 100%;
+    }
+    .workspace.right-collapsed {
+      grid-template-columns: var(--left-w) minmax(0, 1fr) 0px;
+    }
+    .workspace.right-collapsed .right-pane {
+      display: none;
+    }
+
+    /* =========================================================================
+       Left Rail: User/Project Switcher, Orchestrator, 8 Bots, Chambers
+       ========================================================================= */
+    .left-pane {
+      background: var(--rail);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 10px 14px;
+      gap: 10px;
+    }
+
+    .user-switcher {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 8px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .user-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      background: var(--surface-sub);
+      padding: 3px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+    }
+    .user-tab {
+      border: 0;
+      background: transparent;
+      padding: 6px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      text-align: left;
+      transition: background var(--fast), box-shadow var(--fast);
+    }
+    .user-tab.active {
+      background: var(--surface);
+      box-shadow: var(--shadow-sm);
+    }
+    .user-tab-name {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .user-tab-meta {
+      font-size: 10px;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+    .user-tab.active .user-tab-name { color: var(--green); }
+
+    .project-banner {
+      padding: 7px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+    }
+    .project-banner-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--green);
+    }
+    .project-banner-title {
+      font-size: 12px;
+      font-weight: 650;
+      color: var(--ink);
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+    .isolation-note {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 10.5px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .rail-section {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 6px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    /* Orchestrator & Bot Items */
+    .bot-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background var(--fast), border-color var(--fast);
+      position: relative;
+    }
+    .bot-item:hover {
+      background: var(--surface-hover);
+    }
+    .bot-item.active {
+      background: var(--surface);
+      border-color: var(--green-border);
+      box-shadow: var(--shadow-sm);
+    }
+    .bot-item.active::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--green);
+    }
+    .bot-item.orch {
+      background: var(--surface);
+      border-color: var(--line);
+      padding: 10px;
+    }
+    .bot-item.orch.active {
+      border-color: var(--green);
+      background: var(--green-soft);
+    }
+    .bot-avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      color: var(--ink-2);
+      position: relative;
+      margin-top: 1px;
+    }
+    .bot-item.orch .bot-avatar {
+      background: var(--green);
+      border-color: var(--green);
+      color: #fff;
+    }
+    .bot-status-dot {
+      position: absolute;
+      right: -3px;
+      bottom: -3px;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 2px solid var(--rail);
+    }
+    .bot-item.active .bot-status-dot,
+    .bot-item.orch .bot-status-dot {
+      border-color: var(--surface);
+    }
+    .st-running { background: #1d9a6c; }
+    .st-waiting { background: #d98218; }
+    .st-report  { background: #2563eb; }
+    .st-attention { background: #d6423a; }
+    .st-idle    { background: #94a39c; }
+
+    .bot-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .bot-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .bot-name {
+      font-weight: 650;
+      font-size: 12.5px;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bot-desc {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+    }
+    .bot-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 4px;
+    }
+    .mini-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+      color: var(--ink-2);
+    }
+    .mini-badge.green { background: var(--green-soft); border-color: var(--green-border); color: var(--green); }
+    .mini-badge.amber { background: var(--amber-soft); border-color: var(--amber-border); color: var(--amber); }
+    .mini-badge.red   { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+    .mini-badge.blue  { background: var(--blue-soft); border-color: var(--blue-border); color: var(--blue); }
+    .mini-badge.violet { background: var(--violet-soft); border-color: transparent; color: var(--violet); }
+
+    .unread-pill {
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--blue);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .unread-pill.red { background: var(--red); }
+
+    /* Owned Chamber Health Cards */
+    .chamber-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .chamber-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 9px 10px;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: border-color var(--fast), box-shadow var(--fast), background var(--fast);
+    }
+    .chamber-card:hover {
+      border-color: var(--line-strong);
+      box-shadow: var(--shadow-sm);
+    }
+    .chamber-card.active {
+      border-color: var(--green);
+      box-shadow: 0 0 0 2px var(--green-soft);
+    }
+    .chamber-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .chamber-id {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .chamber-treat {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chamber-metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      margin-top: 7px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--line);
+    }
+    .cm-cell {
+      display: flex;
+      flex-direction: column;
+    }
+    .cm-lbl {
+      font-size: 9.5px;
+      color: var(--muted);
+    }
+    .cm-val {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    /* =========================================================================
+       Center Pane: Contextual Main Stage (Orchestrator / Bot / Chamber)
+       ========================================================================= */
+    .center-pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
+    }
+
+    .stage-header {
+      padding: 12px 18px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .stage-title-wrap {
+      min-width: 0;
+    }
+    .stage-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+    }
+    .stage-subtitle {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .stage-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Cards & Panels */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 14px;
+      box-shadow: var(--shadow-sm);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .panel-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Orchestrator Overview Strip */
+    .progress-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+    }
+    .prog-card {
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 11px;
+      cursor: pointer;
+      transition: border-color var(--fast);
+    }
+    .prog-card:hover { border-color: var(--green-border); }
+    .prog-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .prog-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .bar-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--line);
+      overflow: hidden;
+      margin-top: 7px;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--green);
+      transition: width 260ms ease;
+    }
+    .bar-fill.amber { background: var(--amber); }
+    .bar-fill.red { background: var(--red); }
+    .bar-fill.blue { background: var(--blue); }
+
+    .bot-topo {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--line);
+    }
+    .topo-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color var(--fast), background var(--fast);
+    }
+    .topo-pill:hover {
+      border-color: var(--green);
+      background: var(--green-soft);
+    }
+
+    /* Bot Status Card (Zero-Token) */
+    .status-kv-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .kv-box {
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+    }
+    .kv-k {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .kv-v {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-top: 2px;
+    }
+
+    /* Workflow Report Timeline */
+    .report-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .report-item {
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 9px 11px;
+      background: var(--surface-sub);
+    }
+    .report-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      font-weight: 650;
+    }
+    .report-item-body {
+      font-size: 12px;
+      color: var(--ink-2);
+      margin-top: 4px;
+    }
+    details.tool-fold {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    details.tool-fold summary {
+      cursor: pointer;
+      font-weight: 600;
+      user-select: none;
+    }
+    .tool-trace {
+      margin-top: 6px;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-2);
+      white-space: pre-wrap;
+    }
+
+    /* Chat Stream */
+    .chat-stream {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-width: 92%;
+    }
+    .msg.user { align-self: flex-end; align-items: flex-end; }
+    .msg.bot  { align-self: flex-start; align-items: flex-start; }
+    .msg-meta {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .msg-bubble {
+      padding: 10px 13px;
+      border-radius: 12px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      box-shadow: var(--shadow-sm);
+    }
+    .msg.user .msg-bubble {
+      background: var(--green);
+      border-color: var(--green);
+      color: #fff;
+    }
+    .msg-event-card {
+      width: 100%;
+      padding: 9px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--blue-border);
+      background: var(--blue-soft);
+      color: var(--ink);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .msg-event-card.handover {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+    }
+    .msg-event-card.setpoint {
+      border-color: var(--green-border);
+      background: var(--green-soft);
+    }
+    .msg-event-card.blocked {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+    }
+
+    /* Composer */
+    .composer-wrap {
+      padding: 10px 18px 12px;
+      background: var(--surface);
+      border-top: 1px solid var(--line);
+      flex-shrink: 0;
+    }
+    .quick-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .chip-btn {
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--surface-sub);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-2);
+      cursor: pointer;
+      transition: border-color var(--fast), background var(--fast);
+    }
+    .chip-btn:hover {
+      border-color: var(--green);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+    .chip-btn.handover-chip:hover {
+      border-color: var(--amber);
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+    .composer-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .composer-input {
+      flex: 1;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-sub);
+      font-size: 12.5px;
+      outline: none;
+    }
+    .composer-input:focus {
+      border-color: var(--green);
+      background: var(--surface);
+      box-shadow: 0 0 0 3px var(--green-soft);
+    }
+    .composer-hint {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Inline L2 Quick Tuner (inside Climate / Irrigation Bot) */
+    .l2-tuner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-sub);
+      border: 1px solid var(--green-border);
+      margin-bottom: 8px;
+    }
+    .l2-tuner select, .l2-tuner input[type="number"] {
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      font-size: 12px;
+    }
+
+    /* =========================================================================
+       Chamber Detail View: 7-Dim Environmental Curves & Phenotype Timeline
+       ========================================================================= */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .kpi-tile {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 9px;
+      cursor: pointer;
+      transition: border-color var(--fast), box-shadow var(--fast);
+    }
+    .kpi-tile:hover { border-color: var(--line-strong); }
+    .kpi-tile.selected {
+      border-color: var(--green);
+      box-shadow: 0 0 0 2px var(--green-soft);
+    }
+    .kpi-tile.deviated {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+    }
+    .kpi-label { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+    .kpi-val { font-size: 14px; font-weight: 750; color: var(--ink); margin-top: 2px; }
+    .kpi-target { font-size: 10px; color: var(--muted); margin-top: 1px; }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .chart-card {
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 11px;
+    }
+    .chart-card.wide {
+      grid-column: span 2;
+    }
+    .chart-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .chart-name {
+      font-size: 12px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .chart-svg {
+      width: 100%;
+      height: 112px;
+      display: block;
+    }
+    .spectrum-bars {
+      display: flex;
+      height: 12px;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+      border: 1px solid var(--line);
+    }
+
+    /* Phenotype Capture Timeline */
+    .pheno-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 12px;
+      align-items: stretch;
+    }
+    .pheno-viewport {
+      background: #0f1916;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      color: #e4efe9;
+    }
+    .pheno-dual {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .pheno-frame {
+      position: relative;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #0a1210;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    .pheno-frame-tag {
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: rgba(10, 18, 16, 0.78);
+      font-size: 10px;
+      font-weight: 700;
+      color: #e4efe9;
+      border: 1px solid rgba(255,255,255,0.15);
+    }
+    .pheno-colorbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 10px;
+      color: #a9bdb5;
+    }
+    .colorbar-grad {
+      flex: 1;
+      height: 7px;
+      border-radius: 999px;
+    }
+    .pheno-timeline {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    .pheno-node {
+      flex: 1;
+      min-width: 78px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface-sub);
+      cursor: pointer;
+      text-align: left;
+      transition: border-color var(--fast), background var(--fast);
+    }
+    .pheno-node:hover { border-color: var(--green-border); }
+    .pheno-node.active {
+      border-color: var(--green);
+      background: var(--green-soft);
+    }
+    .pheno-metrics-box {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--surface-sub);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .pheno-metric-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    /* =========================================================================
+       Right Pane: Needs You, AI Setpoint Audit & Takeover, Harness A/B
+       ========================================================================= */
+    .right-pane {
+      background: var(--surface);
+      border-left: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .right-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface-sub);
+      flex-shrink: 0;
+    }
+    .rtab {
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 7px;
+      padding: 6px 4px;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--muted);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background var(--fast), color var(--fast), border-color var(--fast);
+    }
+    .rtab:hover { color: var(--ink); background: var(--surface-hover); }
+    .rtab.active {
+      background: var(--surface);
+      color: var(--green);
+      border-color: var(--line);
+      box-shadow: var(--shadow-sm);
+    }
+    .rtab-count {
+      padding: 0 5px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 700;
+      background: var(--red);
+      color: #fff;
+    }
+    .rtab-count.amber { background: var(--amber); }
+
+    .right-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .right-section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 750;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    /* Needs You Card */
+    .decision-card {
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--amber);
+      border-radius: 10px;
+      padding: 10px 11px;
+      background: var(--surface-sub);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .decision-card.critical { border-left-color: var(--red); }
+    .decision-card.resolved {
+      opacity: 0.62;
+      border-left-color: var(--green);
+    }
+    .decision-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.35;
+    }
+    .decision-body {
+      font-size: 11.5px;
+      color: var(--ink-2);
+      line-height: 1.45;
+    }
+    .decision-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    /* Takeover Strip */
+    .takeover-strip {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      background: var(--surface-sub);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .takeover-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    .takeover-row.manual {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+    }
+
+    /* Setpoint Change Card */
+    .sp-card {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 11px;
+      background: var(--surface-sub);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sp-card.reverted {
+      opacity: 0.65;
+      background: var(--surface);
+      border-style: dashed;
+    }
+    .sp-diff {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .sp-old { color: var(--muted); text-decoration: line-through; font-weight: 500; }
+    .sp-new { color: var(--green); }
+    .sp-card.reverted .sp-old { text-decoration: none; color: var(--ink); font-weight: 700; }
+    .sp-card.reverted .sp-new { text-decoration: line-through; color: var(--muted); }
+
+    /* Harness & A/B Evaluation */
+    .harness-box {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 11px;
+      background: var(--surface-sub);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .form-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .form-row label {
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--muted);
+    }
+    .select-ctrl {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      font-size: 12px;
+    }
+    .ab-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .ab-metric {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 9px;
+      background: var(--surface);
+    }
+    .ab-metric-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--ink-2);
+      margin-bottom: 5px;
+    }
+    .ab-bar-row {
+      display: grid;
+      grid-template-columns: 28px 1fr 48px;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      margin-top: 3px;
+    }
+
+    /* Segmented control */
+    .seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface-sub);
+      gap: 2px;
+    }
+    .seg button {
+      border: 0;
+      background: transparent;
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 650;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--surface);
+      color: var(--green);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Toast */
+    .toast-region {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      z-index: 60;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--ink);
+      color: var(--surface);
+      font-size: 12px;
+      font-weight: 600;
+      box-shadow: var(--shadow-md);
+      max-width: 360px;
+      animation: slideUp 180ms ease;
+    }
+    .toast.warn { background: var(--amber); color: #fff; }
+    .toast.danger { background: var(--red); color: #fff; }
+    .toast.success { background: var(--green); color: #fff; }
+    @keyframes slideUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Responsive adjustments */
+    @media (max-width: 1260px) {
+      :root { --left-w: 252px; --right-w: 332px; }
+      .kpi-strip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .status-kv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 1020px) {
+      .charts-grid { grid-template-columns: 1fr; }
+      .chart-card.wide { grid-column: span 1; }
+      .pheno-layout { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 19c0-8 6-14 14-14 0 8-6 14-14 14z"></path>
+              <path d="M5 19l8-8"></path>
+            </svg>
+          </span>
+          <span>DiAGRI</span>
+          <span class="brand-sub">Multi-Bot PWA Prototype</span>
+        </div>
+        <span class="status-chip live" id="sseChip" title="前端与 FastAPI 的实时 SSE 推送通道">
+          <span class="dot pulse"></span>
+          <span>SSE 实时流 · 12ms</span>
+        </span>
+        <span class="status-chip" id="entryChip" title="服务端自动识别 LAN 现场入口与 OVERLAY 远程入口">
+          <span>LAN 现场入口</span>
+        </span>
+      </div>
+
+      <div class="topbar-right">
+        <span class="status-chip" id="activeHarnessChip">Harness v2.5-rc · Gemini 2.5 Pro</span>
+        <button class="btn btn-xs" id="toggleThemeBtn" type="button" title="切换清爽浅色 / 暗室深色实验室主题">暗色实验室</button>
+        <button class="btn btn-xs" id="toggleRightBtn" type="button">收起右栏</button>
+      </div>
+    </header>
+
+    <!-- 3-Pane Orca Workspace -->
+    <div class="workspace" id="workspace">
+      <!-- Left Rail -->
+      <aside class="left-pane" id="leftPane"></aside>
+
+      <!-- Center Main Stage -->
+      <main class="center-pane" id="centerPane"></main>
+
+      <!-- Right Governance Pane -->
+      <aside class="right-pane" id="rightPane"></aside>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+
+  <script>
+    /* =========================================================================
+       DiAGRI Multi-Bot Workbench Interactive Prototype State & Seed Data
+       100% offline, zero external CDN dependencies
+       ========================================================================= */
+
+    const ICONS = {
+      orch: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83"/></svg>`,
+      planner: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>`,
+      climate: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>`,
+      phenotyper: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 8V5a2 2 0 0 1 2-2h3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M21 16v3a2 2 0 0 1-2 2h-3"/><circle cx="12" cy="12" r="3.5"/></svg>`,
+      literature: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+      researcher: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 6-7"/></svg>`,
+      auditor: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="m9 12 2 2 4-4"/></svg>`,
+      irrigation: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>`,
+      diagnostics: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>`
+    };
+
+    const STATUS_META = {
+      running:   { label: "运行中",   cls: "st-running",   badge: "green" },
+      waiting:   { label: "等待中",   cls: "st-waiting",   badge: "amber" },
+      report:    { label: "有新汇报", cls: "st-report",    badge: "blue" },
+      attention: { label: "需关注",   cls: "st-attention", badge: "red" },
+      idle:      { label: "空闲",     cls: "st-idle",      badge: "" }
+    };
+
+    const HARNESS_PROFILES = [
+      { id: "v25_gemini", name: "Harness v2.5-rc · Pheno-ClosedLoop", model: "Gemini 2.5 Pro", tier: "L2 有界闭环",
+        metrics: { compliance: 98.4, rmse: 0.31, guardrail: 100.0, toolErr: 0.8, ndviGain: 14.6, cost: 2.15, latency: 1.8 },
+        chambersPass: "6 / 6" },
+      { id: "v25_claude", name: "Harness v2.5-rc · Pheno-ClosedLoop", model: "Claude Sonnet 4.6", tier: "L2 有界闭环",
+        metrics: { compliance: 99.1, rmse: 0.28, guardrail: 100.0, toolErr: 0.5, ndviGain: 15.2, cost: 2.68, latency: 2.1 },
+        chambersPass: "6 / 6" },
+      { id: "v24_gpt", name: "Harness v2.4 · Safe-Loop", model: "GPT-5.2", tier: "L2 有界闭环",
+        metrics: { compliance: 96.2, rmse: 0.44, guardrail: 99.5, toolErr: 1.6, ndviGain: 11.8, cost: 2.95, latency: 2.4 },
+        chambersPass: "5 / 6" },
+      { id: "v19_qwen", name: "Harness v1.9 · Strict-L1 (本地)", model: "Local Qwen-72B", tier: "L1 仅建议",
+        metrics: { compliance: 92.8, rmse: 0.62, guardrail: 98.8, toolErr: 3.1, ndviGain: 8.4, cost: 0.38, latency: 3.2 },
+        chambersPass: "4 / 6" }
+    ];
+
+    function makeSeries(base, amp, drift, count = 24, noise = 0.2) {
+      const arr = [];
+      for (let i = 0; i < count; i++) {
+        const wave = Math.sin((i / (count - 1)) * Math.PI * 1.8 - 0.6) * amp;
+        const n = Math.sin(i * 3.7 + base) * noise;
+        arr.push(Number((base + wave + drift * (i / count) + n).toFixed(2)));
+      }
+      return arr;
+    }
+
+    function createInitialData() {
+      return {
+        lin: {
+          id: "lin",
+          name: "林博士",
+          short: "用户 A",
+          role: "主研究员 (Operator)",
+          chamberCountLabel: "2 箱隔离视图",
+          entry: "LAN 现场入口",
+          project: {
+            id: "proj_tomato_r3",
+            name: "番茄苗期光温互作与气孔导度调控",
+            round: "Round 3 · Stage 2 营养生长期",
+            autonomy: "L2 有界自主 (剩余 6 天)",
+            budget: { callsUsed: 148, callsMax: 400, costUsed: 18.4, costMax: 60.0 }
+          },
+          chambers: [
+            {
+              id: "CH-01",
+              name: "CH-01 · 番茄对照组",
+              crop: "Solanum lycopersicum cv. Micro-Tom",
+              treatment: "对照：24°C / 420 µmol·m⁻²·s⁻¹ / 14h 光周期",
+              stage: "Stage 2 · Day 11 / 14",
+              progress: 79,
+              health: "healthy",
+              healthText: "运行稳态",
+              mode: "L2",
+              sensors: { ppfd: 422, temp: 24.1, rh: 64.5, vpd: 1.06, co2: 810, irrigation: 120, soilVwc: 34.2, soilTemp: 21.8, soilEc: 1.85 },
+              targets: { ppfd: 420, temp: 24.0, rh: 65.0, vpd: 1.05, co2: 800, irrigation: 120, soilVwc: 34.0 },
+              spectrum: { R: 54, B: 22, FR: 8, G: 16 },
+              pumpState: "联锁待命 · 上次灌溉 08:00 (18s)",
+              curves: {
+                ppfd: makeSeries(420, 12, 2, 24, 3),
+                temp: makeSeries(24.0, 0.4, 0.1, 24, 0.12),
+                rh: makeSeries(64.8, 1.8, -0.3, 24, 0.5),
+                vpd: makeSeries(1.05, 0.06, 0.01, 24, 0.02),
+                co2: makeSeries(805, 18, 5, 24, 6),
+                irrigation: [0,0,0,40,0,0,0,0,40,0,0,0,0,0,40,0,0,0,0,0,0,0,0,0],
+                soilVwc: makeSeries(34.5, 1.2, -0.6, 24, 0.25)
+              },
+              phenotypes: [
+                { day: "Day 1",  at: "12-18 09:00", cover: 14.2, ndvi: 0.64, pri: 0.041, fvfm: 0.81, stress: 1.2, seed: 11, note: "定植缓苗完成，叶色均匀" },
+                { day: "Day 4",  at: "12-21 09:00", cover: 26.8, ndvi: 0.71, pri: 0.048, fvfm: 0.82, stress: 1.0, seed: 22, note: "真叶快速展开，NDVI 稳步抬升" },
+                { day: "Day 7",  at: "12-24 09:00", cover: 44.5, ndvi: 0.77, pri: 0.052, fvfm: 0.83, stress: 0.9, seed: 33, note: "冠层封闭度达 44.5%，无光抑制迹象" },
+                { day: "Day 11", at: "12-28 19:30", cover: 63.4, ndvi: 0.82, pri: 0.056, fvfm: 0.83, stress: 1.1, seed: 44, note: "最新捕获：对照生长健壮，Fv/Fm 稳定在 0.83" }
+              ]
+            },
+            {
+              id: "CH-02",
+              name: "CH-02 · 高温高光胁迫组",
+              crop: "Solanum lycopersicum cv. Micro-Tom",
+              treatment: "处理：29.5°C / 480 µmol·m⁻²·s⁻¹ / 14h 光周期",
+              stage: "Stage 2 · Day 11 / 14",
+              progress: 79,
+              health: "deviation",
+              healthText: "L2 轻度偏离调优",
+              mode: "L2",
+              sensors: { ppfd: 440, temp: 30.2, rh: 54.0, vpd: 1.97, co2: 860, irrigation: 155, soilVwc: 29.4, soilTemp: 25.1, soilEc: 2.02 },
+              targets: { ppfd: 480, temp: 29.5, rh: 58.0, vpd: 1.72, co2: 850, irrigation: 150, soilVwc: 31.0 },
+              spectrum: { R: 58, B: 20, FR: 12, G: 10 },
+              pumpState: "联锁待命 · 22s 脉冲完成 (上限 30s)",
+              curves: {
+                ppfd: [478,480,481,479,482,480,481,480,479,480,481,479,480,481,479,465,442,440,441,439,440,441,440,440],
+                temp: makeSeries(29.7, 0.7, 0.9, 24, 0.16),
+                rh: makeSeries(56.5, 2.2, -3.2, 24, 0.6),
+                vpd: makeSeries(1.78, 0.14, 0.24, 24, 0.04),
+                co2: makeSeries(855, 20, 8, 24, 7),
+                irrigation: [0,0,45,0,0,0,0,50,0,0,0,0,0,60,0,0,0,0,0,0,0,0,0,0],
+                soilVwc: makeSeries(31.8, 1.4, -2.5, 24, 0.3)
+              },
+              phenotypes: [
+                { day: "Day 1",  at: "12-18 09:00", cover: 14.0, ndvi: 0.63, pri: 0.040, fvfm: 0.81, stress: 1.4, seed: 55, note: "胁迫处理前基线与对照一致" },
+                { day: "Day 4",  at: "12-21 09:00", cover: 25.1, ndvi: 0.69, pri: 0.036, fvfm: 0.79, stress: 4.8, seed: 66, note: "叶缘出现轻微热耗散升高 (PRI 下降)" },
+                { day: "Day 7",  at: "12-24 09:00", cover: 40.2, ndvi: 0.73, pri: 0.029, fvfm: 0.76, stress: 9.6, seed: 77, note: "午间 VPD 偏高触发气孔部分关闭" },
+                { day: "Day 11", at: "12-28 19:30", cover: 55.8, ndvi: 0.74, pri: 0.024, fvfm: 0.74, stress: 13.4, seed: 88, note: "最新捕获：顶叶胁迫像素 13.4%，环控 Bot 已 L2 下调 PPFD 缓冲" }
+              ]
+            }
+          ],
+          orchestratorMessages: [
+            { kind: "user", at: "19:10", text: "巡检一下我名下两个番茄培养箱，重点看 CH-02 高温高光组的叶温与表型胁迫趋势。" },
+            { kind: "event", tone: "delegation", at: "19:11", title: "已并行派发 3 个专业 Bot", detail: "多光谱表型 Bot (CH-01/02) · 环控光谱 Bot (CH-02) · 水肥基质 Bot (CH-02)", targetBot: "phenotyper" },
+            { kind: "bot", at: "19:14", text: "巡检汇总完成：\n1. **CH-01（对照）**：各项环控贴合运行单目标（24.1°C / VPD 1.06 kPa），Day 11 NDVI 达 0.82，生长稳健。\n2. **CH-02（高温高光）**：多光谱表型 Bot 检出顶叶 PRI 降至 0.024、胁迫像素升至 13.4%。环控光谱 Bot 已在 **L2 授权包络内**将午间 PPFD 从 480 微调至 440 µmol/m²/s（轻度偏离 -8.3%），以抑制气孔过早关闭。\n3. **需要你拍板**：右侧已生成 2 张 `Needs you` 卡片，包含 CH-02 的 Stage 3 运行单草稿审批及 L2 偏离确认。" }
+          ],
+          bots: [
+            {
+              id: "planner", name: "实验规划 Bot", en: "Planner", status: "report", unread: 1, chambers: ["CH-01", "CH-02"],
+              summary: "Stage 3 运行单草稿已通过规则手册校验",
+              perm: "聊天只读 · 改计划转交编排", canTune: false,
+              stateCard: { task: "起草 Round 3 Stage 3 恢复期运行单", elapsed: "已完成 (3m 18s)", lastStep: "check_experimental_design ✓", queued: 0, attention: 1 },
+              reports: [
+                { at: "19:18", title: "Stage 3 运行单草稿校验通过 (v2)", body: "已纳入 CH-01/02 共同恢复温度 24°C 与 14h 光周期，0 阻断性发现，已提交至右侧待拍板列表。", trace: "tool: save_plan_draft(round='R3', stage='S3', digest='sha256:9f2c...a1')\n-> { saved: true, blocking_findings: 0, hints: ['minor_l2_carryover'] }" }
+              ],
+              chat: [
+                { kind: "bot", at: "19:18", text: "我已完成 Stage 3 恢复期运行单起草，并引用了证据卡 #EV-114（番茄热胁迫后光恢复梯度）。如需调整处理分组或跨箱修改周期，我会为你转交 Orchestrator。" }
+              ]
+            },
+            {
+              id: "climate", name: "环控光谱 Bot", en: "Climate & Spectrum", status: "running", unread: 2, chambers: ["CH-01", "CH-02"],
+              summary: "正在监测 CH-02 VPD 收敛 · L2 已调降 PPFD",
+              perm: "L2 有界调参授权", canTune: true, tuneChannels: ["ppfd", "temp", "co2"],
+              stateCard: { task: "CH-02 午间热负荷 L2 闭环抑制", elapsed: "运行中 · 14m", lastStep: "apply_l2_setpoint(CH-02, ppfd=440)", queued: 1, attention: 0 },
+              reports: [
+                { at: "19:12", title: "CH-02 执行 L2 微调：PPFD 480 → 440 µmol/m²/s", body: "基于冠层叶温超目标 +1.4°C 且 VPD 触及 1.97 kPa，在 L2 包络（±10%）内平滑降光，预计 25 分钟内 VPD 回落至 1.75 kPa。", trace: "tool: set_bounded_setpoint(chamber='CH-02', channel='ppfd', from=480, to=440, tier='L2')\n-> { applied: true, deviation: 'minor (-8.3%)', change_id: 'sp-lin-1' }" },
+                { at: "18:40", title: "CH-01 光谱比例校准核验", body: "R:B:FR:G = 54:22:8:16，与目标误差 < 0.8%，无需调整。", trace: "tool: inspect_spectrum(chamber='CH-01')\n-> { rmse: 0.62, status: 'within_protocol' }" }
+              ],
+              chat: [
+                { kind: "bot", at: "19:13", text: "CH-02 当前已在 L2 授权范围内将 PPFD 回调至 440 µmol/m²/s。你可以直接让我做 L2 边界内微调（右侧随时可一键撤销），或点击人手接管锁定硬件。" }
+              ]
+            },
+            {
+              id: "phenotyper", name: "多光谱表型 Bot", en: "Phenotype Vision", status: "report", unread: 1, chambers: ["CH-01", "CH-02"],
+              summary: "Day 11 多光谱采集完成 · CH-02 胁迫像素 13.4%",
+              perm: "只读成像与表型分析", canTune: false,
+              stateCard: { task: "Day 11 19:30 批次冠层分割与指数提取", elapsed: "刚完成 · 48s", lastStep: "compute_multispectral_indices(CH-02)", queued: 0, attention: 0 },
+              reports: [
+                { at: "19:31", title: "Day 11 表型对比：CH-02 PRI 较对照低 57%", body: "CH-01 NDVI 0.82 / PRI 0.056；CH-02 NDVI 0.74 / PRI 0.024，顶叶叶缘呈明显非光化学淬灭上升。", trace: "tool: segment_canopy(chambers=['CH-01','CH-02'], bands=['RGB','660','730','531','570'])\n-> { ch01_cover: 63.4, ch02_cover: 55.8, ch02_stress_pct: 13.4 }" }
+              ],
+              chat: [
+                { kind: "bot", at: "19:31", text: "Day 11 的 RGB 与多光谱影像已同步到培养箱时间线。CH-02 顶叶胁迫面积较 Day 7 增加了 3.8 个百分点，建议点击左侧 CH-02 查看 NDVI/PRI 伪彩图。" }
+              ]
+            },
+            {
+              id: "literature", name: "文献证据 Bot", en: "Literature & Evidence", status: "idle", unread: 0, chambers: ["CH-01", "CH-02"],
+              summary: "已核验 4 篇番茄热光互作证据卡（网页隔离）",
+              perm: "网页隔离只读 · 仅转交用户原话", canTune: false, isolatedWeb: true,
+              stateCard: { task: "空闲 · 等待检索指令", elapsed: "上次运行 42m 前", lastStep: "verify_quote_against_source(#EV-114)", queued: 0, attention: 0 },
+              reports: [
+                { at: "18:35", title: "证据卡 #EV-114 核验通过", body: "确认番茄苗期 29–30°C 伴高 VPD (>1.8 kPa) 下，短时降光 8–12% 可维持气孔导度且不显著损失干重。", trace: "tool: read_source(card='EV-114', quarantine=true)\n-> { quote_found: true, web_tainted: true, isolated_from_writers: true }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:36", text: "我可以为你检索或核验已存档原文。为遵守安全隔离策略，我的回复不会进入可写 Bot 上下文；若你要求修改实验计划，我会仅把你的原话转交给 Orchestrator。" }
+              ]
+            },
+            {
+              id: "researcher", name: "统计分析 Bot", en: "Research & Analysis", status: "waiting", unread: 0, chambers: ["CH-01", "CH-02"],
+              summary: "等待 Stage 2 满 14 天后冻结验证性快照",
+              perm: "只读分析与沙盒计算", canTune: false,
+              stateCard: { task: "等待 Stage 2 结束触发预注册方差分析", elapsed: "等待依赖 · 3 天", lastStep: "inspect_stage_data(coverage=99.4%)", queued: 1, attention: 0 },
+              reports: [
+                { at: "18:05", title: "探索性中期趋势检查（非验证性）", body: "截至 Day 11，CH-01 与 CH-02 冠层投影面积差异已达 7.6%（探索性 p≈0.032，正式检验待 Day 14 冻结快照）。", trace: "tool: run_sandbox_check(mode='exploratory', stage='R3-S2')\n-> { coverage: 0.994, delta_cover_pct: -7.6, confirmatory: false }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:06", text: "当前 Stage 2 数据覆盖率 99.4%，留出批次严格保密未读取。你可以在这里追问中期探索性曲线的置信区间。" }
+              ]
+            },
+            {
+              id: "auditor", name: "合规监察 Bot", en: "Compliance Auditor", status: "attention", unread: 1, chambers: ["CH-02"],
+              summary: "标记 CH-02 存在 1 项 L2 协议轻度偏离",
+              perm: "严格只读监察 · 系统定时触发", canTune: false,
+              stateCard: { task: "Day 11 每日运行单与设备日志比对", elapsed: "已完成 · 22s", lastStep: "raise_audit_finding(CH-02, minor_deviation)", queued: 0, attention: 1 },
+              reports: [
+                { at: "19:15", title: "审计发现：CH-02 光强低于运行单标称值 8.3%", body: "确认变动源自环控光谱 Bot 的 L2 保护性微调（#sp-lin-1），未越过安全护栏，但按规则需在右侧由研究者确认或撤销。", trace: "tool: get_stage_records(chamber='CH-02')\n-> { planned_ppfd: 480, actual_ppfd: 440, actor: 'model:climate', tier: 'L2' }" }
+              ],
+              chat: [
+                { kind: "bot", at: "19:15", text: "我已将 CH-02 的 8.3% 光强偏离同步到审计日志与右侧待拍板列表。注意：监察任务由系统按阶段自动调度，聊天窗口只能追问审计依据或转交编排。" }
+              ]
+            },
+            {
+              id: "irrigation", name: "水肥基质 Bot", en: "Irrigation & Substrate", status: "running", unread: 0, chambers: ["CH-01", "CH-02"],
+              summary: "CH-02 蒸腾加快，已 L2 补灌 +15 mL",
+              perm: "L2 有界调参授权 · 水泵联锁保护", canTune: true, tuneChannels: ["irrigation"],
+              stateCard: { task: "监测 CH-02 基质含水率回升斜率", elapsed: "运行中 · 8m", lastStep: "check_pump_interlock(max=30s)", queued: 0, attention: 0 },
+              reports: [
+                { at: "18:52", title: "CH-02 午后基质含水率降至 28.6%，L2 增补一次短脉冲", body: "单次灌溉量由 140 mL 微调至 155 mL（水泵 22s < 安全上限 30s），EC 稳定在 2.02 mS/cm。", trace: "tool: adjust_irrigation_l2(chamber='CH-02', from_ml=140, to_ml=155, pump_s=22)\n-> { interlock: 'ok', applied: true, change_id: 'sp-lin-2' }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:54", text: "两台培养箱水泵安全联锁均正常。CH-02 因高温蒸发偏快，我将单次灌溉微调至 155 mL，仍在协议 ±10% 容差内。" }
+              ]
+            },
+            {
+              id: "diagnostics", name: "异常诊断 Bot", en: "Anomaly & Diagnostics", status: "idle", unread: 0, chambers: ["CH-01", "CH-02"],
+              summary: "两箱传感器漂移 < 0.2%，时钟同步正常",
+              perm: "只读诊断 · 硬件巡检", canTune: false,
+              stateCard: { task: "周期硬件心跳与探头漂移巡检", elapsed: "10m 前完成", lastStep: "verify_sensor_freshness(CH-01, CH-02)", queued: 0, attention: 0 },
+              reports: [
+                { at: "19:20", title: "硬件健康巡检通过", body: "CH-01/02 CO₂ NDIR 基线、光照插座回路与土壤探头采样率均为 100%，无掉帧。", trace: "tool: hardware_health_scan(['CH-01','CH-02'])\n-> { drift_ok: true, clock_synced: true, open_hw_alerts: 0 }" }
+              ],
+              chat: [
+                { kind: "bot", at: "19:20", text: "CH-01 与 CH-02 全部传感器与执行器状态健康，无硬件故障或通信延迟。" }
+              ]
+            }
+          ],
+          needsYou: [
+            {
+              id: "ny-lin-1", severity: "warn", chamber: "CH-02", kind: "L2 偏离确认",
+              title: "确认 CH-02 保护性降光微调（480 → 440 µmol/m²/s）",
+              body: "环控光谱 Bot 在 L2 模式下因叶温偏高下调光强 -8.3%。同意则保留并记入探索性注释；驳回将立即回滚至 480。",
+              requiresReauth: false, relatedChangeId: "sp-lin-1", status: "pending", at: "19:15"
+            },
+            {
+              id: "ny-lin-2", severity: "critical", chamber: "CH-01 · CH-02", kind: "运行单批准 (需二次验证)",
+              title: "批准 Round 3 · Stage 3（热恢复期）运行单草稿 v2",
+              body: "实验规划 Bot 已通过规则手册校验（0 阻断发现）。摘要 sha256:9f2c...a1，将于 Day 14 自动衔接启动。",
+              requiresReauth: true, status: "pending", at: "19:18"
+            }
+          ],
+          setpointChanges: [
+            {
+              id: "sp-lin-1", chamber: "CH-02", bot: "环控光谱 Bot", channel: "ppfd", channelLabel: "光照 PPFD",
+              from: 480, to: 440, unit: "µmol/m²/s", tier: "L2 闭环微调",
+              deviation: { cls: "amber", label: "轻度偏离 -8.3%" },
+              rationale: "冠层叶温超目标 +1.4°C 且多光谱 PRI 下降，L2 包络内缓冲降光",
+              at: "19:12", reverted: false
+            },
+            {
+              id: "sp-lin-2", chamber: "CH-02", bot: "水肥基质 Bot", channel: "irrigation", channelLabel: "单次灌溉量",
+              from: 140, to: 155, unit: "mL", tier: "L2 安全包络内",
+              deviation: { cls: "green", label: "协议容差内 (+3.3%)" },
+              rationale: "高温期蒸腾加速，基质 VWC 低于 30%，补充短脉冲灌溉（22s < 30s 联锁）",
+              at: "18:52", reverted: false
+            },
+            {
+              id: "sp-lin-3", chamber: "CH-01", bot: "环控光谱 Bot", channel: "co2", channelLabel: "CO₂ 设定值",
+              from: 800, to: 810, unit: "ppm", tier: "L2 稳态补偿",
+              deviation: { cls: "green", label: "协议内 (+1.2%)" },
+              rationale: "补偿光期高峰光合吸收导致的小幅谷值",
+              at: "16:30", reverted: false
+            }
+          ]
+        },
+
+        chen: {
+          id: "chen",
+          name: "陈博士",
+          short: "用户 B",
+          role: "研究员 (Operator)",
+          chamberCountLabel: "4 箱隔离视图",
+          entry: "OVERLAY 远程加密入口",
+          project: {
+            id: "proj_birch_r2",
+            name: "银桦光周期与多光谱表型动态对照",
+            round: "Round 2 · Stage 3 伸长期",
+            autonomy: "L2 有界自主 (剩余 11 天)",
+            budget: { callsUsed: 214, callsMax: 500, costUsed: 26.9, costMax: 80.0 }
+          },
+          chambers: [
+            {
+              id: "CH-03", name: "CH-03 · 银桦 16h 长日照", crop: "Betula pendula (银桦)",
+              treatment: "16h 长日照 · 320 µmol/m²/s · 20°C", stage: "Stage 3 · Day 14 / 21", progress: 67,
+              health: "healthy", healthText: "运行稳态", mode: "L2",
+              sensors: { ppfd: 320, temp: 20.1, rh: 68.0, vpd: 0.75, co2: 620, irrigation: 95, soilVwc: 36.4, soilTemp: 18.9, soilEc: 1.42 },
+              targets: { ppfd: 320, temp: 20.0, rh: 68.0, vpd: 0.75, co2: 600, irrigation: 95, soilVwc: 36.0 },
+              spectrum: { R: 50, B: 26, FR: 8, G: 16 },
+              pumpState: "联锁待命 · 正常",
+              curves: {
+                ppfd: makeSeries(320, 8, 0, 24, 2), temp: makeSeries(20.0, 0.3, 0.1, 24, 0.08),
+                rh: makeSeries(68.0, 1.4, 0, 24, 0.4), vpd: makeSeries(0.75, 0.04, 0, 24, 0.01),
+                co2: makeSeries(615, 14, 5, 24, 5), irrigation: [0,0,0,0,45,0,0,0,0,0,0,0,50,0,0,0,0,0,0,0,0,0,0,0],
+                soilVwc: makeSeries(36.5, 1.0, -0.3, 24, 0.2)
+              },
+              phenotypes: [
+                { day: "Day 1",  at: "12-15 08:30", cover: 18.5, ndvi: 0.68, pri: 0.045, fvfm: 0.82, stress: 0.8, seed: 101, note: "长日照起始基线" },
+                { day: "Day 7",  at: "12-21 08:30", cover: 42.1, ndvi: 0.76, pri: 0.052, fvfm: 0.83, stress: 0.9, seed: 102, note: "顶芽伸长显著，叶面积增速领跑 4 箱" },
+                { day: "Day 14", at: "12-28 19:00", cover: 71.2, ndvi: 0.84, pri: 0.058, fvfm: 0.84, stress: 0.7, seed: 103, note: "最新捕获：无休眠信号，NDVI 达 0.84" }
+              ]
+            },
+            {
+              id: "CH-04", name: "CH-04 · 银桦 12h 中光周期", crop: "Betula pendula (银桦)",
+              treatment: "12h 中光周期 · 320 µmol/m²/s · 20°C", stage: "Stage 3 · Day 14 / 21", progress: 67,
+              health: "healthy", healthText: "运行稳态", mode: "L2",
+              sensors: { ppfd: 318, temp: 20.0, rh: 67.2, vpd: 0.77, co2: 605, irrigation: 90, soilVwc: 35.8, soilTemp: 18.8, soilEc: 1.40 },
+              targets: { ppfd: 320, temp: 20.0, rh: 68.0, vpd: 0.75, co2: 600, irrigation: 90, soilVwc: 36.0 },
+              spectrum: { R: 50, B: 26, FR: 8, G: 16 },
+              pumpState: "联锁待命 · 正常",
+              curves: {
+                ppfd: makeSeries(319, 6, 0, 24, 2), temp: makeSeries(20.0, 0.25, 0, 24, 0.08),
+                rh: makeSeries(67.4, 1.2, -0.2, 24, 0.4), vpd: makeSeries(0.76, 0.04, 0.01, 24, 0.01),
+                co2: makeSeries(605, 12, 0, 24, 4), irrigation: [0,0,0,0,45,0,0,0,0,0,0,0,45,0,0,0,0,0,0,0,0,0,0,0],
+                soilVwc: makeSeries(35.9, 0.9, -0.2, 24, 0.2)
+              },
+              phenotypes: [
+                { day: "Day 1",  at: "12-15 08:30", cover: 18.2, ndvi: 0.68, pri: 0.044, fvfm: 0.82, stress: 0.9, seed: 111, note: "中日照起始基线" },
+                { day: "Day 7",  at: "12-21 08:30", cover: 36.4, ndvi: 0.74, pri: 0.049, fvfm: 0.82, stress: 1.1, seed: 112, note: "生长速率介于长/短日照之间" },
+                { day: "Day 14", at: "12-28 19:00", cover: 58.6, ndvi: 0.79, pri: 0.051, fvfm: 0.82, stress: 1.3, seed: 113, note: "最新捕获：冠层稳健，尚未出现封顶迹象" }
+              ]
+            },
+            {
+              id: "CH-05", name: "CH-05 · 银桦 8h 短日照", crop: "Betula pendula (银桦)",
+              treatment: "8h 短日照 · 320 µmol/m²/s · 20°C", stage: "Stage 3 · Day 14 / 21", progress: 67,
+              health: "alert", healthText: "加湿滞后预警", mode: "L2",
+              sensors: { ppfd: 315, temp: 21.4, rh: 56.5, vpd: 1.11, co2: 590, irrigation: 75, soilVwc: 33.1, soilTemp: 19.6, soilEc: 1.48 },
+              targets: { ppfd: 320, temp: 20.0, rh: 68.0, vpd: 0.75, co2: 600, irrigation: 80, soilVwc: 35.0 },
+              spectrum: { R: 50, B: 26, FR: 8, G: 16 },
+              pumpState: "联锁待命 · 正常",
+              curves: {
+                ppfd: makeSeries(316, 7, -1, 24, 2), temp: makeSeries(20.2, 0.4, 1.3, 24, 0.14),
+                rh: makeSeries(66.0, 2.0, -9.8, 24, 0.7), vpd: makeSeries(0.79, 0.08, 0.34, 24, 0.03),
+                co2: makeSeries(595, 14, -4, 24, 5), irrigation: [0,0,0,0,40,0,0,0,0,0,0,0,35,0,0,0,0,0,0,0,0,0,0,0],
+                soilVwc: makeSeries(34.6, 1.0, -1.6, 24, 0.25)
+              },
+              phenotypes: [
+                { day: "Day 1",  at: "12-15 08:30", cover: 18.0, ndvi: 0.67, pri: 0.044, fvfm: 0.81, stress: 1.0, seed: 121, note: "短日照起始基线" },
+                { day: "Day 7",  at: "12-21 08:30", cover: 29.8, ndvi: 0.71, pri: 0.041, fvfm: 0.80, stress: 2.9, seed: 122, note: "伸长放缓，符合短日照诱导预期" },
+                { day: "Day 14", at: "12-28 19:00", cover: 38.2, ndvi: 0.70, pri: 0.034, fvfm: 0.78, stress: 6.4, seed: 123, note: "最新捕获：顶芽初现休眠趋势，同时受湿度偏低叠加影响" }
+              ]
+            },
+            {
+              id: "CH-06", name: "CH-06 · 银桦远红光补充", crop: "Betula pendula (银桦)",
+              treatment: "12h + 远红光 (FR 22%) · 320 µmol/m²/s · 20°C", stage: "Stage 3 · Day 14 / 21", progress: 67,
+              health: "healthy", healthText: "运行稳态", mode: "L2",
+              sensors: { ppfd: 324, temp: 20.2, rh: 67.8, vpd: 0.76, co2: 612, irrigation: 95, soilVwc: 36.0, soilTemp: 19.0, soilEc: 1.44 },
+              targets: { ppfd: 320, temp: 20.0, rh: 68.0, vpd: 0.75, co2: 600, irrigation: 95, soilVwc: 36.0 },
+              spectrum: { R: 44, B: 20, FR: 22, G: 14 },
+              pumpState: "联锁待命 · 正常",
+              curves: {
+                ppfd: makeSeries(323, 8, 1, 24, 2), temp: makeSeries(20.1, 0.3, 0.1, 24, 0.09),
+                rh: makeSeries(67.9, 1.3, 0, 24, 0.35), vpd: makeSeries(0.76, 0.04, 0, 24, 0.01),
+                co2: makeSeries(610, 12, 2, 24, 4), irrigation: [0,0,0,0,50,0,0,0,0,0,0,0,45,0,0,0,0,0,0,0,0,0,0,0],
+                soilVwc: makeSeries(36.2, 0.9, -0.2, 24, 0.2)
+              },
+              phenotypes: [
+                { day: "Day 1",  at: "12-15 08:30", cover: 18.4, ndvi: 0.68, pri: 0.045, fvfm: 0.82, stress: 0.9, seed: 131, note: "远红光补充起始基线" },
+                { day: "Day 7",  at: "12-21 08:30", cover: 40.8, ndvi: 0.75, pri: 0.050, fvfm: 0.83, stress: 1.0, seed: 132, note: "节间避荫伸长明显，叶倾角增大" },
+                { day: "Day 14", at: "12-28 19:00", cover: 66.9, ndvi: 0.81, pri: 0.054, fvfm: 0.83, stress: 1.1, seed: 133, note: "最新捕获：远红光成功延迟封顶，冠层逼近 16h 长日照组" }
+              ]
+            }
+          ],
+          orchestratorMessages: [
+            { kind: "user", at: "18:45", text: "给我汇总银桦 4 个光周期培养箱的第 14 天对比态势，重点排查 CH-05 湿度掉线风险。" },
+            { kind: "event", tone: "delegation", at: "18:46", title: "已并行派发 4 个专业 Bot（4 箱隔离域）", detail: "异常诊断 Bot (CH-05) · 多光谱表型 Bot (CH-03~06) · 环控光谱 Bot · 统计分析 Bot", targetBot: "diagnostics" },
+            { kind: "bot", at: "18:50", text: "银桦 4 箱（CH-03 ~ CH-06）Day 14 态势汇总：\n1. **表型分化清晰**：16h 长日照（CH-03，冠层 71.2%）与远红光补充（CH-06，66.9%）显著高于 8h 短日照（CH-05，38.2%）。\n2. **CH-05 异常定位**：异常诊断 Bot 确认 CH-05 加湿器响应滞后导致 RH 从 68% 滑落至 56.5%（VPD 1.11 kPa），环控光谱 Bot 已执行 L2 排风降档缓冲（55% → 40%）。\n3. **待拍板**：请查看右侧卡片，确认是否安排现场人员检查 CH-05 加湿水路，并确认 CH-06 远红光比例微调。" }
+          ],
+          bots: [
+            {
+              id: "planner", name: "实验规划 Bot", en: "Planner", status: "idle", unread: 0, chambers: ["CH-03","CH-04","CH-05","CH-06"],
+              summary: "4 箱光周期因子已对齐 · 待 Day 21 进入休眠观测",
+              perm: "聊天只读 · 改计划转交编排", canTune: false,
+              stateCard: { task: "空闲 · 等待 Stage 4 规划触发", elapsed: "上次运行 2h 前", lastStep: "check_treatment(daily_hours=16/12/8)", queued: 0, attention: 0 },
+              reports: [
+                { at: "16:40", title: "4 箱光周期施加核验全部达标", body: "CH-03(16h)、CH-04(12h)、CH-05(8h)、CH-06(12h+FR22%) 每日亮灯时长误差均 < 2 分钟。", trace: "tool: verify_daily_hours(chambers=['CH-03','CH-04','CH-05','CH-06'])\n-> { all_within_tolerance: true, max_err_min: 1.8 }" }
+              ],
+              chat: [
+                { kind: "bot", at: "16:42", text: "4 个银桦培养箱的光周期处理因子核验完全合规。如需提前进入低温休眠验证阶段，我将把跨箱计划变更转交 Orchestrator。" }
+              ]
+            },
+            {
+              id: "climate", name: "环控光谱 Bot", en: "Climate & Spectrum", status: "running", unread: 1, chambers: ["CH-03","CH-04","CH-05","CH-06"],
+              summary: "已 L2 降低 CH-05 排风并稳定 CH-06 FR 光谱",
+              perm: "L2 有界调参授权", canTune: true, tuneChannels: ["ppfd", "temp", "co2"],
+              stateCard: { task: "CH-05 湿度跌落应急 L2 排风抑制", elapsed: "运行中 · 19m", lastStep: "set_bounded_setpoint(CH-05, temp=20.0)", queued: 0, attention: 0 },
+              reports: [
+                { at: "18:48", title: "CH-05 L2 保护：目标温度回调 0.5°C 抑制 VPD 上升", body: "因加湿滞后，在 L2 包络内微调温湿协同参数，避免短日照组引入额外干旱混杂因子。", trace: "tool: set_bounded_setpoint(chamber='CH-05', channel='temp', from=20.0, to=19.5, tier='L2')\n-> { applied: true, deviation: 'minor (-2.5%)', change_id: 'sp-chen-1' }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:49", text: "CH-05 的加湿响应偏慢，我已在 L2 包络内调低温度设定值辅助保湿。你也可以直接在下方对我下达 4 箱任意一台的 L2 调参指令。" }
+              ]
+            },
+            {
+              id: "phenotyper", name: "多光谱表型 Bot", en: "Phenotype Vision", status: "report", unread: 1, chambers: ["CH-03","CH-04","CH-05","CH-06"],
+              summary: "4 箱 Day 14 全谱采集完成 · FR 组延迟封顶明显",
+              perm: "只读成像与表型分析", canTune: false,
+              stateCard: { task: "4 箱同步多光谱冠层对比分析", elapsed: "刚完成 · 1m 12s", lastStep: "compare_photoperiod_canopy(CH-03..06)", queued: 0, attention: 0 },
+              reports: [
+                { at: "19:02", title: "远红光组 (CH-06) NDVI 接近 16h 长日照组", body: "CH-06 (12h+FR) 冠层覆盖 66.9%，显著高于同日长 CH-04 (58.6%)，验证远红光对银桦芽休眠的延迟效应。", trace: "tool: batch_canopy_summary(day=14)\n-> { CH03: 71.2, CH04: 58.6, CH05: 38.2, CH06: 66.9 }" }
+              ],
+              chat: [
+                { kind: "bot", at: "19:03", text: "Day 14 四箱对比影像已就绪。点选左侧任意银桦培养箱即可切换 RGB / NDVI / PRI / Chl-a 并排观察。" }
+              ]
+            },
+            {
+              id: "literature", name: "文献证据 Bot", en: "Literature & Evidence", status: "idle", unread: 0, chambers: ["CH-06"],
+              summary: "已归档银桦 PhyA/远红光临界日长证据卡",
+              perm: "网页隔离只读 · 仅转交用户原话", canTune: false, isolatedWeb: true,
+              stateCard: { task: "空闲 · 等待检索指令", elapsed: "1h 前完成", lastStep: "verify_quote(#EV-208)", queued: 0, attention: 0 },
+              reports: [
+                { at: "17:40", title: "证据卡 #EV-208：Betula pendula 远红光与临界光周期", body: "北欧高纬生态型银桦在 12h 日长下补充 FR (R:FR ≈ 2.0) 可显著延缓顶芽封顶。", trace: "tool: read_source(card='EV-208', quarantine=true)\n-> { quote_found: true, isolated_from_writers: true }" }
+              ],
+              chat: [
+                { kind: "bot", at: "17:41", text: "证据卡 #EV-208 已入库并通过原文核验。网页文本严格隔离，不会流向可写 Bot。" }
+              ]
+            },
+            {
+              id: "researcher", name: "统计分析 Bot", en: "Research & Analysis", status: "running", unread: 0, chambers: ["CH-03","CH-04","CH-05","CH-06"],
+              summary: "正在评估 CH-05 湿度混杂协变量敏感性",
+              perm: "只读分析与沙盒计算", canTune: false,
+              stateCard: { task: "计算 CH-05 VPD 偏离对协方差模型的敏感性", elapsed: "运行中 · 4m", lastStep: "run_ancova_sensitivity(CH-03..06)", queued: 0, attention: 0 },
+              reports: [
+                { at: "18:55", title: "中期协变量检查", body: "若 CH-05 湿度在 4 小时内恢复，VPD 累计暴露差值 < 1.8%，不破坏 Stage 3 验证性检验有效性。", trace: "tool: sandbox_ancova(exposure_hours=4)\n-> { confounding_risk: 'low', validity: 'preserved' }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:56", text: "我正在评估 CH-05 湿度短时偏离对 4 箱光周期主效应估计的影响，初步判定 4 小时内修复即可保全本轮验证性效力。" }
+              ]
+            },
+            {
+              id: "auditor", name: "合规监察 Bot", en: "Compliance Auditor", status: "attention", unread: 1, chambers: ["CH-05"],
+              summary: "标记 CH-05 湿度偏离协议 -11.5% RH",
+              perm: "严格只读监察 · 系统定时触发", canTune: false,
+              stateCard: { task: "CH-05 湿度偏离事件实时审计", elapsed: "刚完成 · 18s", lastStep: "raise_audit_finding(CH-05, rh_low)", queued: 0, attention: 1 },
+              reports: [
+                { at: "18:51", title: "审计发现：CH-05 RH 连续 35 分钟低于目标带", body: "建议在 4 小时窗口内完成现场水路检查，并在阶段记录中标注设备事件。", trace: "tool: audit_chamber_bounds(chamber='CH-05')\n-> { rh_actual: 56.5, rh_target: 68.0, severity: 'warning' }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:51", text: "CH-05 湿度偏离已记录至阶段审计日志。该偏离属于设备侧执行滞后，而非 AI 越权调参。" }
+              ]
+            },
+            {
+              id: "irrigation", name: "水肥基质 Bot", en: "Irrigation & Substrate", status: "idle", unread: 0, chambers: ["CH-03","CH-04","CH-05","CH-06"],
+              summary: "4 箱基质 VWC 33–36%，水泵联锁正常",
+              perm: "L2 有界调参授权 · 水泵联锁保护", canTune: true, tuneChannels: ["irrigation"],
+              stateCard: { task: "空闲 · 下次例行灌溉明日 07:30", elapsed: "上次运行 3h 前", lastStep: "verify_substrate_ec(CH-03..06)", queued: 0, attention: 0 },
+              reports: [
+                { at: "15:30", title: "4 箱基质水肥巡检正常", body: "CH-03~06 EC 维持在 1.40–1.48 mS/cm，CH-05 因蒸腾略增已计划明早补灌 +5 mL。", trace: "tool: read_substrate_batch(['CH-03','CH-04','CH-05','CH-06'])\n-> { all_ok: true }" }
+              ],
+              chat: [
+                { kind: "bot", at: "15:31", text: "4 箱基质湿度与 EC 均处于目标带内，你可以在下方对我下达任一培养箱的 L2 灌溉微调。" }
+              ]
+            },
+            {
+              id: "diagnostics", name: "异常诊断 Bot", en: "Anomaly & Diagnostics", status: "attention", unread: 2, chambers: ["CH-05"],
+              summary: "定位 CH-05 湿帘电磁阀响应迟缓（需现场排查）",
+              perm: "只读诊断 · 硬件巡检", canTune: false,
+              stateCard: { task: "持续追踪 CH-05 加湿指令与湿度斜率失配", elapsed: "运行中 · 26m", lastStep: "correlate_actuator_vs_rh(CH-05)", queued: 0, attention: 1 },
+              reports: [
+                { at: "18:47", title: "硬件归因：CH-05 湿帘补水阀开度 100% 但 RH 无回升", body: "排除湿度探头漂移（双冗余探头一致下降），高度疑似补水箱液位低或电磁阀轻微卡滞，已推送至右侧待拍板。", trace: "tool: diagnose_channel_mismatch(chamber='CH-05', channel='humidifier')\n-> { dual_probe_agree: true, probable_cause: 'water_supply_or_valve', onsite_check: true }" }
+              ],
+              chat: [
+                { kind: "bot", at: "18:48", text: "双湿度探头曲线高度一致，确认不是传感器漂移，而是 CH-05 湿帘供水/电磁阀滞后。当前你通过 OVERLAY 远程入口接入，现场水路检查需由现场 LAN 人员确认。" }
+              ]
+            }
+          ],
+          needsYou: [
+            {
+              id: "ny-chen-1", severity: "critical", chamber: "CH-05", kind: "现场巡检确认 (需 LAN 现场)",
+              title: "CH-05 加湿供水滞后：派发实验室现场检查任务",
+              body: "异常诊断 Bot 排除探头故障，统计分析 Bot 评估需在 4 小时内修复以保全本轮验证性效力。",
+              requiresReauth: false, status: "pending", at: "18:48"
+            },
+            {
+              id: "ny-chen-2", severity: "warn", chamber: "CH-06", kind: "L2 光谱偏离确认",
+              title: "确认 CH-06 CO₂ 小幅补偿（600 → 612 ppm）与 FR 稳态锁",
+              body: "环控光谱 Bot 在 L2 边界内保持远红光配比 22% 并补偿 CO₂ +2%，未偏离协议。",
+              requiresReauth: false, relatedChangeId: "sp-chen-2", status: "pending", at: "18:20"
+            }
+          ],
+          setpointChanges: [
+            {
+              id: "sp-chen-1", chamber: "CH-05", bot: "环控光谱 Bot", channel: "temp", channelLabel: "目标气温",
+              from: 20.0, to: 19.5, unit: "°C", tier: "L2 应急保湿",
+              deviation: { cls: "amber", label: "轻度偏离 -0.5°C" },
+              rationale: "CH-05 加湿滞后期间小幅降温以压低 VPD 飙升，降低混杂误差",
+              at: "18:48", reverted: false
+            },
+            {
+              id: "sp-chen-2", chamber: "CH-06", bot: "环控光谱 Bot", channel: "co2", channelLabel: "CO₂ 设定值",
+              from: 600, to: 612, unit: "ppm", tier: "L2 稳态微调",
+              deviation: { cls: "green", label: "协议内 (+2.0%)" },
+              rationale: "远红光补充组叶片伸展加速，补偿午间碳同化谷值",
+              at: "18:18", reverted: false
+            }
+          ]
+        }
+      };
+    }
+
+    const state = {
+      users: createInitialData(),
+      userId: "lin",
+      centerMode: "orchestrator", // 'orchestrator' | 'bot' | 'chamber'
+      selectedBotId: "climate",
+      selectedChamberId: "CH-01",
+      timeWindow: "6h",
+      phenoDayIdx: 3,
+      phenoLayer: "dual", // 'rgb' | 'ndvi' | 'pri' | 'chla' | 'dual'
+      rightTab: "overview", // 'overview' | 'needs' | 'setpoints' | 'harness'
+      rightCollapsed: false,
+      theme: "light",
+      activeHarnessId: "v25_gemini",
+      abArmA: "v25_claude",
+      abArmB: "v24_gpt",
+      changeSeq: 100
+    };
+
+    function currentUser() { return state.users[state.userId]; }
+    function currentBot() { return currentUser().bots.find(b => b.id === state.selectedBotId) || currentUser().bots[0]; }
+    function currentChamber() { return currentUser().chambers.find(c => c.id === state.selectedChamberId) || currentUser().chambers[0]; }
+    function activeHarness() { return HARNESS_PROFILES.find(h => h.id === state.activeHarnessId) || HARNESS_PROFILES[0]; }
+
+    function nowHHMM() {
+      const d = new Date();
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function formatRich(text) {
+      return escapeHtml(text)
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, `<code class="mono" style="font-size:11.5px;padding:1px 4px;border-radius:4px;background:var(--surface-sub);border:1px solid var(--line)">$1</code>`)
+        .replace(/\n/g, "<br>");
+    }
+
+    function showToast(message, tone = "info") {
+      const region = document.getElementById("toastRegion");
+      const el = document.createElement("div");
+      el.className = "toast" + (tone !== "info" ? " " + tone : "");
+      el.textContent = message;
+      region.appendChild(el);
+      setTimeout(() => { el.remove(); }, 3600);
+    }
+
+    /* =========================================================================
+       SVG Telemetry Charts & Procedural Multispectral/RGB Phenotype Renderers
+       ========================================================================= */
+    function renderLineSvg(values, target, { unit = "", color = "var(--green)", barMode = false, windowScale = "6h" } = {}) {
+      const w = 320, h = 112, padL = 32, padR = 8, padT = 10, padB = 20;
+      const plotW = w - padL - padR, plotH = h - padT - padB;
+      const mult = windowScale === "1h" ? 0.5 : windowScale === "24h" ? 1.35 : windowScale === "7d" ? 1.8 : 1;
+      const pts = values.map((v, idx) => {
+        if (barMode) return v;
+        const delta = (v - target) * (0.75 + 0.25 * mult);
+        return Number((target + delta).toFixed(2));
+      });
+
+      const all = [...pts, target];
+      let min = Math.min(...all), max = Math.max(...all);
+      if (barMode) { min = 0; max = Math.max(max * 1.25, 60); }
+      else {
+        const span = Math.max(max - min, Math.abs(target) * 0.08 || 1);
+        min = min - span * 0.25;
+        max = max + span * 0.25;
+      }
+
+      const xOf = (i) => padL + (i / (pts.length - 1)) * plotW;
+      const yOf = (v) => padT + (1 - (v - min) / (max - min || 1)) * plotH;
+
+      let grid = "";
+      for (let g = 0; g <= 2; g++) {
+        const val = min + ((2 - g) / 2) * (max - min);
+        const y = padT + (g / 2) * plotH;
+        const lbl = Math.abs(val) >= 100 ? Math.round(val) : val.toFixed(1);
+        grid += `<line x1="${padL}" y1="${y}" x2="${w - padR}" y2="${y}" stroke="var(--line)" stroke-width="1" />`;
+        grid += `<text x="${padL - 4}" y="${y + 3}" text-anchor="end" font-size="9" fill="var(--muted)" class="mono">${lbl}</text>`;
+      }
+
+      const timeLabels = windowScale === "1h" ? ["-60m", "-30m", "现在"]
+        : windowScale === "6h" ? ["-6h", "-3h", "现在"]
+        : windowScale === "24h" ? ["-24h", "-12h", "现在"]
+        : ["-7d", "-3d", "今天"];
+      grid += `<text x="${padL}" y="${h - 4}" font-size="9" fill="var(--muted)" class="mono">${timeLabels[0]}</text>`;
+      grid += `<text x="${padL + plotW / 2}" y="${h - 4}" text-anchor="middle" font-size="9" fill="var(--muted)" class="mono">${timeLabels[1]}</text>`;
+      grid += `<text x="${w - padR}" y="${h - 4}" text-anchor="end" font-size="9" fill="var(--muted)" class="mono">${timeLabels[2]}</text>`;
+
+      if (barMode) {
+        const bw = Math.max(4, plotW / pts.length - 3);
+        const bars = pts.map((v, i) => {
+          const x = xOf(i) - bw / 2;
+          const y = yOf(v);
+          const bh = Math.max(0, padT + plotH - y);
+          return v > 0 ? `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${color}" opacity="0.88" />` : "";
+        }).join("");
+        return `<svg viewBox="0 0 ${w} ${h}" class="chart-svg">${grid}${bars}</svg>`;
+      }
+
+      const ty = yOf(target);
+      const bandTop = Math.max(padT, yOf(target * 1.05));
+      const bandBot = Math.min(padT + plotH, yOf(target * 0.95));
+      const targetBand = `<rect x="${padL}" y="${bandTop.toFixed(1)}" width="${plotW}" height="${Math.max(4, bandBot - bandTop).toFixed(1)}" fill="${color}" opacity="0.08" />`;
+      const targetLine = `<line x1="${padL}" y1="${ty.toFixed(1)}" x2="${w - padR}" y2="${ty.toFixed(1)}" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3" />`;
+
+      const d = pts.map((v, i) => `${i === 0 ? "M" : "L"}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
+      const areaD = `${d} L${xOf(pts.length - 1).toFixed(1)},${padT + plotH} L${padL},${padT + plotH} Z`;
+      const lastX = xOf(pts.length - 1).toFixed(1);
+      const lastY = yOf(pts[pts.length - 1]).toFixed(1);
+
+      return `<svg viewBox="0 0 ${w} ${h}" class="chart-svg">
+        ${grid}${targetBand}${targetLine}
+        <path d="${areaD}" fill="${color}" opacity="0.10" />
+        <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="${lastX}" cy="${lastY}" r="3.4" fill="${color}" stroke="var(--surface)" stroke-width="1.5" />
+      </svg>`;
+    }
+
+    function renderSpectrumSvg(spec) {
+      const w = 320, h = 104, padL = 26, padR = 8, padT = 10, padB = 18;
+      const plotW = w - padL - padR, plotH = h - padT - padB;
+      // Synthetic 400nm - 760nm spectral power distribution from B(450), G(530), R(660), FR(730)
+      const gauss = (x, mu, sig, amp) => amp * Math.exp(-0.5 * Math.pow((x - mu) / sig, 2));
+      const pts = [];
+      let maxVal = 1;
+      for (let wl = 400; wl <= 760; wl += 5) {
+        const v = gauss(wl, 450, 18, spec.B * 1.15)
+          + gauss(wl, 535, 36, spec.G * 0.72)
+          + gauss(wl, 660, 16, spec.R * 1.25)
+          + gauss(wl, 730, 18, spec.FR * 1.15);
+        if (v > maxVal) maxVal = v;
+        pts.push({ wl, v });
+      }
+      const xOf = (wl) => padL + ((wl - 400) / 360) * plotW;
+      const yOf = (v) => padT + (1 - v / (maxVal * 1.12)) * plotH;
+      const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${xOf(p.wl).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(" ");
+      const area = `${d} L${xOf(760).toFixed(1)},${padT + plotH} L${xOf(400).toFixed(1)},${padT + plotH} Z`;
+      const ticks = [400, 450, 530, 660, 730];
+      const axis = ticks.map(wl => `
+        <line x1="${xOf(wl).toFixed(1)}" y1="${padT}" x2="${xOf(wl).toFixed(1)}" y2="${padT + plotH}" stroke="var(--line)" stroke-width="1" stroke-dasharray="2 3" />
+        <text x="${xOf(wl).toFixed(1)}" y="${h - 4}" text-anchor="middle" font-size="9" fill="var(--muted)" class="mono">${wl}nm</text>
+      `).join("");
+
+      return `<svg viewBox="0 0 ${w} ${h}" class="chart-svg" style="height:104px">
+        <defs>
+          <linearGradient id="specGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="#4f46e5"/>
+            <stop offset="16%" stop-color="#2563eb"/>
+            <stop offset="38%" stop-color="#16a34a"/>
+            <stop offset="68%" stop-color="#dc2626"/>
+            <stop offset="92%" stop-color="#7f1d1d"/>
+          </linearGradient>
+        </defs>
+        ${axis}
+        <path d="${area}" fill="url(#specGrad)" opacity="0.28"/>
+        <path d="${d}" fill="none" stroke="url(#specGrad)" stroke-width="2.2" stroke-linejoin="round"/>
+      </svg>`;
+    }
+
+    function renderPhenoCanvasSvg(frame, layer) {
+      // Procedural scientific top-down canopy rendering (RGB / NDVI / PRI / Chl-a)
+      const scale = Math.min(1.18, 0.42 + (frame.cover / 100) * 0.85);
+      const stressRatio = frame.stress / 100;
+      const leaves = [];
+      const count = Math.round(9 + frame.cover * 0.22);
+      for (let i = 0; i < count; i++) {
+        const ang = (i * 137.508 + frame.seed * 7) * (Math.PI / 180);
+        const rad = Math.sqrt(i + 1) * 14 * scale;
+        const cx = 110 + Math.cos(ang) * rad;
+        const cy = 78 + Math.sin(ang) * rad * 0.84;
+        const rx = (11 + (i % 4) * 3.2) * scale;
+        const ry = rx * 0.56;
+        const rot = (ang * 180) / Math.PI;
+        const isStressed = (i % 7 === 0 && stressRatio > 0.04) || (i % 4 === 0 && stressRatio > 0.10);
+
+        let fill = "#2f7d4f", stroke = "#1e5736";
+        if (layer === "rgb") {
+          fill = isStressed ? "#899c41" : (i % 2 === 0 ? "#2e7b4c" : "#3a8f5b");
+          stroke = "#1b4a2e";
+        } else if (layer === "ndvi") {
+          fill = isStressed ? "#eab308" : (frame.ndvi > 0.78 ? "#16a34a" : "#4ade80");
+          stroke = "#064e3b";
+        } else if (layer === "pri") {
+          fill = isStressed ? "#ef4444" : (frame.pri > 0.045 ? "#06b6d4" : "#38bdf8");
+          stroke = "#164e63";
+        } else if (layer === "chla") {
+          fill = isStressed ? "#f59e0b" : "#84cc16";
+          stroke = "#365314";
+        }
+        leaves.push(`<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${rx.toFixed(1)}" ry="${ry.toFixed(1)}" transform="rotate(${rot.toFixed(1)} ${cx.toFixed(1)} ${cy.toFixed(1)})" fill="${fill}" stroke="${stroke}" stroke-width="0.9" opacity="0.92"/>`);
+      }
+
+      const bg = layer === "rgb" ? "#1d1a16" : "#0b141a";
+      const pot = `<circle cx="110" cy="78" r="62" fill="none" stroke="rgba(255,255,255,0.16)" stroke-dasharray="4 3" stroke-width="1"/>`;
+      const crosshair = `<path d="M110 8v10M110 138v10M16 78h10M194 78h10" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>`;
+      const roi = frame.stress > 5
+        ? `<circle cx="136" cy="60" r="16" fill="none" stroke="#f97316" stroke-width="1.3" stroke-dasharray="3 2"/><text x="155" y="56" font-size="8.5" fill="#fdba74" class="mono">ROI 胁迫</text>`
+        : "";
+      return `<svg viewBox="0 0 220 156" style="width:100%;height:156px;display:block;background:${bg}">
+        ${pot}${crosshair}${leaves.join("")}${roi}
+        <text x="10" y="147" font-size="8.5" fill="rgba(255,255,255,0.55)" class="mono">ROI ${frame.cover}% · ${frame.at}</text>
+      </svg>`;
+    }
+
+    /* =========================================================================
+       Render Left Pane
+       ========================================================================= */
+    function renderLeftPane() {
+      const user = currentUser();
+      const orchActive = state.centerMode === "orchestrator";
+      const activeBotCount = user.bots.filter(b => b.status === "running").length;
+      const attnBotCount = user.bots.filter(b => b.status === "attention").length;
+
+      const userTabsHtml = Object.values(state.users).map(u => `
+        <button type="button" class="user-tab ${u.id === state.userId ? "active" : ""}" data-switch-user="${u.id}">
+          <div class="user-tab-name">
+            <span>${u.name}</span>
+            <span class="mini-badge ${u.id === state.userId ? "green" : ""}">${u.chambers.length}箱</span>
+          </div>
+          <div class="user-tab-meta">${u.short} · ${u.id === "lin" ? "番茄项目" : "银桦项目"}</div>
+        </button>
+      `).join("");
+
+      const botsHtml = user.bots.map(bot => {
+        const st = STATUS_META[bot.status];
+        const isActive = state.centerMode === "bot" && state.selectedBotId === bot.id;
+        const chLabel = bot.chambers.length > 2 ? `全部 ${bot.chambers.length} 箱` : bot.chambers.join(" · ");
+        return `
+          <button type="button" class="bot-item ${isActive ? "active" : ""}" data-select-bot="${bot.id}">
+            <span class="bot-avatar">
+              ${ICONS[bot.id]}
+              <span class="bot-status-dot ${st.cls}" title="${st.label}"></span>
+            </span>
+            <span class="bot-main">
+              <span class="bot-row">
+                <span class="bot-name">${bot.name}</span>
+                ${bot.unread > 0 ? `<span class="unread-pill ${bot.status === "attention" ? "red" : ""}">${bot.unread}</span>` : ""}
+              </span>
+              <div class="bot-desc">${bot.summary}</div>
+              <div class="bot-tags">
+                <span class="mini-badge ${st.badge}">${st.label}</span>
+                <span class="mini-badge mono">${chLabel}</span>
+                ${bot.canTune ? `<span class="mini-badge green">L2</span>` : ""}
+                ${bot.isolatedWeb ? `<span class="mini-badge violet">隔离</span>` : ""}
+              </div>
+            </span>
+          </button>
+        `;
+      }).join("");
+
+      const chambersHtml = user.chambers.map(ch => {
+        const isActive = state.centerMode === "chamber" && state.selectedChamberId === ch.id;
+        const hCls = ch.health === "healthy" ? "green" : ch.health === "deviation" ? "amber" : "red";
+        const modeCls = ch.mode === "MANUAL" ? "red" : "green";
+        const modeLbl = ch.mode === "MANUAL" ? "人工接管 L0" : "L2 自动";
+        return `
+          <button type="button" class="chamber-card ${isActive ? "active" : ""}" data-select-chamber="${ch.id}">
+            <div class="chamber-card-top">
+              <span class="chamber-id">
+                <span class="dot" style="color:var(--${hCls})"></span>
+                <span class="mono">${ch.id}</span>
+              </span>
+              <span class="mini-badge ${modeCls}">${modeLbl}</span>
+            </div>
+            <div class="chamber-treat">${ch.name.replace(ch.id + " · ", "")} · ${ch.healthText}</div>
+            <div class="chamber-metrics">
+              <div class="cm-cell"><span class="cm-lbl">气温</span><span class="cm-val num">${ch.sensors.temp.toFixed(1)}°</span></div>
+              <div class="cm-cell"><span class="cm-lbl">VPD</span><span class="cm-val num">${ch.sensors.vpd.toFixed(2)}</span></div>
+              <div class="cm-cell"><span class="cm-lbl">PPFD</span><span class="cm-val num">${Math.round(ch.sensors.ppfd)}</span></div>
+              <div class="cm-cell"><span class="cm-lbl">基质</span><span class="cm-val num">${ch.sensors.soilVwc.toFixed(0)}%</span></div>
+            </div>
+          </button>
+        `;
+      }).join("");
+
+      document.getElementById("leftPane").innerHTML = `
+        <div class="user-switcher">
+          <div class="user-tabs">${userTabsHtml}</div>
+          <div class="project-banner">
+            <div class="project-banner-top">
+              <span>当前实验项目</span>
+              <span class="mono">${user.project.id.replace("proj_", "")}</span>
+            </div>
+            <div class="project-banner-title">${user.project.name}</div>
+            <div class="isolation-note">
+              <span class="dot" style="color:var(--green)"></span>
+              <span>多用户隔离：仅可见名下 ${user.chambers.length} 台培养箱</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="rail-section">
+          <div class="rail-head">
+            <span>总控主入口</span>
+            <span class="mono">${activeBotCount} 运行中</span>
+          </div>
+          <button type="button" class="bot-item orch ${orchActive ? "active" : ""}" data-select-orch="1">
+            <span class="bot-avatar">
+              ${ICONS.orch}
+              <span class="bot-status-dot st-running"></span>
+            </span>
+            <span class="bot-main">
+              <span class="bot-row">
+                <span class="bot-name">Orchestrator · 总控编排</span>
+                ${attnBotCount > 0 ? `<span class="unread-pill red">${attnBotCount}</span>` : ""}
+              </span>
+              <div class="bot-desc">全局进度总览 · 跨箱协同 · 派活与汇总</div>
+              <div class="bot-tags">
+                <span class="mini-badge green">默认主入口</span>
+                <span class="mini-badge mono">${user.chambers.length} 箱全局视野</span>
+              </div>
+            </span>
+          </button>
+        </div>
+
+        <div class="rail-section">
+          <div class="rail-head">
+            <span>专业 Bot 团队 (8)</span>
+            <span>状态 · 绑定箱</span>
+          </div>
+          ${botsHtml}
+        </div>
+
+        <div class="rail-section">
+          <div class="rail-head">
+            <span>名下培养箱 (${user.chambers.length})</span>
+            <span>点击看 7 维曲线</span>
+          </div>
+          <div class="chamber-list">${chambersHtml}</div>
+        </div>
+      `;
+    }
+
+    /* =========================================================================
+       Render Center Pane (3 Contextual Modes)
+       ========================================================================= */
+    function renderCenterPane() {
+      const pane = document.getElementById("centerPane");
+      if (state.centerMode === "orchestrator") {
+        pane.innerHTML = renderOrchestratorView();
+      } else if (state.centerMode === "bot") {
+        pane.innerHTML = renderBotView();
+      } else {
+        pane.innerHTML = renderChamberView();
+      }
+    }
+
+    function renderOrchestratorView() {
+      const user = currentUser();
+      const b = user.project.budget;
+      const manualCount = user.chambers.filter(c => c.mode === "MANUAL").length;
+
+      const progCards = user.chambers.map(ch => {
+        const fillCls = ch.mode === "MANUAL" ? "red" : ch.health === "deviation" ? "amber" : ch.health === "alert" ? "red" : "";
+        return `
+          <div class="prog-card" data-select-chamber="${ch.id}">
+            <div class="prog-top">
+              <span class="mono">${ch.id}</span>
+              <span class="mini-badge ${ch.mode === "MANUAL" ? "red" : ch.health === "healthy" ? "green" : "amber"}">${ch.mode === "MANUAL" ? "人工接管" : ch.healthText}</span>
+            </div>
+            <div class="prog-sub">${ch.stage} · <span class="num">${ch.progress}%</span></div>
+            <div class="bar-track"><div class="bar-fill ${fillCls}" style="width:${ch.progress}%"></div></div>
+          </div>
+        `;
+      }).join("");
+
+      const topoPills = user.bots.map(bot => {
+        const st = STATUS_META[bot.status];
+        return `
+          <button type="button" class="topo-pill" data-select-bot="${bot.id}">
+            <span class="dot ${bot.status === "running" ? "pulse" : ""}" style="color:var(--${st.badge || "muted"})"></span>
+            <span>${bot.name}</span>
+            <span style="color:var(--muted);font-weight:500">${st.label}</span>
+          </button>
+        `;
+      }).join("");
+
+      const msgs = user.orchestratorMessages.map(m => {
+        if (m.kind === "event") {
+          const cls = m.tone === "handover" ? "handover" : m.tone === "setpoint" ? "setpoint" : "";
+          const jump = m.targetBot ? `<button type="button" class="btn btn-xs" data-select-bot="${m.targetBot}">查看 Bot</button>`
+            : m.targetChamber ? `<button type="button" class="btn btn-xs" data-select-chamber="${m.targetChamber}">查看培养箱</button>` : "";
+          return `
+            <div class="msg-event-card ${cls}">
+              <div>
+                <strong>${escapeHtml(m.title)}</strong>
+                <div style="font-size:11.5px;color:var(--ink-2);margin-top:2px">${escapeHtml(m.detail)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+                <span class="mono" style="font-size:10.5px;color:var(--muted)">${m.at}</span>
+                ${jump}
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="msg ${m.kind}">
+            <div class="msg-meta">
+              <span>${m.kind === "user" ? user.name : "Orchestrator · 总控编排"}</span>
+              <span class="mono">${m.at}</span>
+            </div>
+            <div class="msg-bubble">${formatRich(m.text)}</div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="stage-header">
+          <div class="stage-title-wrap">
+            <div class="stage-title">
+              <span>Orchestrator · 总控编排主工作台</span>
+              <span class="mini-badge green">${user.project.autonomy}</span>
+              ${manualCount > 0 ? `<span class="mini-badge red">${manualCount} 箱人工接管中</span>` : ""}
+            </div>
+            <div class="stage-subtitle">${user.project.name} · ${user.project.round} · 模型预算 <span class="mono">${b.callsUsed}/${b.callsMax} 次 ($${b.costUsed.toFixed(1)}/$${b.costMax})</span></div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-xs" data-open-right="harness">查看 Harness A/B</button>
+          </div>
+        </div>
+
+        <div class="stage-scroll" id="chatScroll">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">全局实验进度总览（名下 ${user.chambers.length} 箱）</div>
+              <span class="mono" style="font-size:11px;color:var(--muted)">点击培养箱卡片进入 7 维环控与表型视图</span>
+            </div>
+            <div class="progress-grid">${progCards}</div>
+            <div class="bot-topo">${topoPills}</div>
+          </section>
+
+          <section class="panel" style="flex:1">
+            <div class="panel-head">
+              <div class="panel-title">编排主对话与跨 Bot 协作流</div>
+              <span class="mini-badge blue">仅显示汇总与派活 · 不混入网页原文</span>
+            </div>
+            <div class="chat-stream">${msgs}</div>
+          </section>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="quick-chips">
+            <button type="button" class="chip-btn" data-orch-prompt="汇总当前所有名下培养箱的表型差距与下一阶段建议">汇总多箱表型差距</button>
+            <button type="button" class="chip-btn" data-orch-prompt="派发文献证据 Bot 与实验规划 Bot 评估下一轮光周期梯度">派发文献 + 规划协作</button>
+            <button type="button" class="chip-btn" data-orch-prompt="检查今日全部 L2 设定值改动是否影响验证性统计效力">核查 L2 调参统计效力</button>
+          </div>
+          <form class="composer-row" id="orchForm">
+            <input class="composer-input" id="orchInput" type="text" placeholder="向 Orchestrator 下达全局研究目标、跨箱调度或追问实验进度……" />
+            <button class="btn btn-primary" type="submit">发送给编排</button>
+          </form>
+          <div class="composer-hint">
+            <span>安全约束：聊天内容不构成对运行单的正式批准；批准与硬件接管请在右侧治理面板操作。</span>
+            <span class="mono">POST /wb/projects/${user.project.id}/messages</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBotView() {
+      const user = currentUser();
+      const bot = currentBot();
+      const st = STATUS_META[bot.status];
+      const sc = bot.stateCard;
+
+      const boundChamberBadges = bot.chambers.map(cid => {
+        const ch = user.chambers.find(c => c.id === cid);
+        const manual = ch && ch.mode === "MANUAL";
+        return `<button type="button" class="mini-badge ${manual ? "red" : "green"}" style="cursor:pointer" data-select-chamber="${cid}">${cid}${manual ? " · 接管中" : ""}</button>`;
+      }).join("");
+
+      const reportsHtml = bot.reports.map(r => `
+        <div class="report-item">
+          <div class="report-item-head">
+            <span>${escapeHtml(r.title)}</span>
+            <span class="mono" style="color:var(--muted);font-size:11px">${r.at}</span>
+          </div>
+          <div class="report-item-body">${escapeHtml(r.body)}</div>
+          <details class="tool-fold">
+            <summary>查看工具调用留痕（可回放）</summary>
+            <div class="tool-trace">${escapeHtml(r.trace)}</div>
+          </details>
+        </div>
+      `).join("");
+
+      const chatHtml = bot.chat.map(m => {
+        if (m.kind === "handover") {
+          return `
+            <div class="msg-event-card handover">
+              <div>
+                <strong>已自动转交 Orchestrator（仅附带用户原话）</strong>
+                <div style="font-size:11.5px;margin-top:2px">原因：${escapeHtml(m.reason)} · 触发号 <span class="mono">${m.triggerId}</span></div>
+              </div>
+              <button type="button" class="btn btn-xs btn-amber" data-select-orch="1">前往编排查看</button>
+            </div>
+          `;
+        }
+        if (m.kind === "setpoint") {
+          return `
+            <div class="msg-event-card setpoint">
+              <div>
+                <strong>L2 授权内调参已生效 · ${escapeHtml(m.summary)}</strong>
+                <div style="font-size:11.5px;margin-top:2px">已同步写入右侧「AI 设定值改动记录」，随时可一键撤销。</div>
+              </div>
+              <button type="button" class="btn btn-xs" data-open-right="setpoints">去右侧撤销/核查</button>
+            </div>
+          `;
+        }
+        if (m.kind === "blocked") {
+          return `
+            <div class="msg-event-card blocked">
+              <div>
+                <strong>写入已被拦截：${escapeHtml(m.title)}</strong>
+                <div style="font-size:11.5px;margin-top:2px">${escapeHtml(m.detail)}</div>
+              </div>
+              <button type="button" class="btn btn-xs" data-open-right="setpoints">查看控制权</button>
+            </div>
+          `;
+        }
+        return `
+          <div class="msg ${m.kind}">
+            <div class="msg-meta">
+              <span>${m.kind === "user" ? user.name : bot.name}</span>
+              <span class="mono">${m.at}</span>
+            </div>
+            <div class="msg-bubble">${formatRich(m.text)}</div>
+          </div>
+        `;
+      }).join("");
+
+      // Inline L2 direct tuning bar for authorized control bots (climate / irrigation)
+      let tunerHtml = "";
+      if (bot.canTune) {
+        const chOpts = bot.chambers.map(cid => {
+          const ch = user.chambers.find(c => c.id === cid);
+          return `<option value="${cid}">${cid} (${ch && ch.mode === "MANUAL" ? "人工接管已锁" : "L2 允许微调"})</option>`;
+        }).join("");
+        const chnOpts = bot.id === "climate"
+          ? `<option value="ppfd">光照 PPFD (µmol/m²/s)</option><option value="temp">目标气温 (°C)</option><option value="co2">CO₂ 设定 (ppm)</option>`
+          : `<option value="irrigation">单次灌溉量 (mL)</option>`;
+        const defDelta = bot.id === "climate" ? -15 : 10;
+        tunerHtml = `
+          <div class="l2-tuner">
+            <span class="mini-badge green">L2 授权内直接调参</span>
+            <select id="tuneChamber">${chOpts}</select>
+            <select id="tuneChannel">${chnOpts}</select>
+            <label style="font-size:11.5px;color:var(--muted)">调整量
+              <input id="tuneDelta" type="number" value="${defDelta}" step="5" style="width:68px;margin-left:4px" />
+            </label>
+            <button type="button" class="btn btn-primary btn-xs" id="execL2TuneBtn">执行 L2 微调并入账</button>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="stage-header">
+          <div class="stage-title-wrap">
+            <div class="stage-title">
+              <span>${bot.name}</span>
+              <span class="mono" style="font-size:11.5px;color:var(--muted)">${bot.en}</span>
+              <span class="mini-badge ${st.badge}">${st.label}</span>
+              <span class="mini-badge ${bot.canTune ? "green" : bot.isolatedWeb ? "violet" : ""}">${bot.perm}</span>
+            </div>
+            <div class="stage-subtitle" style="display:flex;align-items:center;gap:6px;margin-top:4px">
+              <span>关联培养箱：</span>${boundChamberBadges}
+            </div>
+          </div>
+          <button type="button" class="btn btn-xs" data-select-orch="1">返回 Orchestrator</button>
+        </div>
+
+        <div class="stage-scroll" id="chatScroll">
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">零 Token 实时状态卡（服务端状态机直出）</div>
+              <span class="mono" style="font-size:11px;color:var(--muted)">不消耗模型预算 · 离线可见</span>
+            </div>
+            <div class="status-kv-grid">
+              <div class="kv-box"><div class="kv-k">当前任务</div><div class="kv-v">${escapeHtml(sc.task)}</div></div>
+              <div class="kv-box"><div class="kv-k">运行时长 / 状态</div><div class="kv-v mono">${escapeHtml(sc.elapsed)}</div></div>
+              <div class="kv-box"><div class="kv-k">最近工具步骤</div><div class="kv-v mono" style="font-size:11.5px">${escapeHtml(sc.lastStep)}</div></div>
+              <div class="kv-box"><div class="kv-k">排队 / 需关注</div><div class="kv-v mono">${sc.queued} 排队 · ${sc.attention} 待处理</div></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">实时工作流汇报</div>
+              <span class="mono" style="font-size:11px;color:var(--muted)">共 ${bot.reports.length} 条记录</span>
+            </div>
+            <div class="report-list">${reportsHtml}</div>
+          </section>
+
+          <section class="panel" style="flex:1">
+            <div class="panel-head">
+              <div class="panel-title">定向对话（不阻塞后台干活队列）</div>
+              <span class="mini-badge ${bot.canTune ? "green" : "amber"}">${bot.canTune ? "支持追问 · 跨箱转交 · L2 包络微调" : "支持追问 · 改计划自动转交编排"}</span>
+            </div>
+            <div class="chat-stream">${chatHtml}</div>
+          </section>
+        </div>
+
+        <div class="composer-wrap">
+          ${tunerHtml}
+          <div class="quick-chips">
+            <button type="button" class="chip-btn" data-bot-action="followup">追问当前数据与判断依据</button>
+            <button type="button" class="chip-btn handover-chip" data-bot-action="handover">跨箱修改实验计划（自动转交 Orchestrator）</button>
+          </div>
+          <form class="composer-row" id="botForm">
+            <input class="composer-input" id="botInput" type="text" placeholder="向 ${bot.name} 追问细节；若涉及修改协议或跨箱计划将自动转交 Orchestrator……" />
+            <button class="btn btn-primary" type="submit">发送</button>
+          </form>
+          <div class="composer-hint">
+            <span>${bot.isolatedWeb ? "网页隔离红线：文献 Bot 的网页内容不会进入 Orchestrator 或可写 Bot 上下文，转交仅带你的原话。" : bot.id === "auditor" ? "监察只读规则：合规监察按阶段自动调度，跨箱变更会转交编排处理。" : "跨箱或协议级变更将自动转交 Orchestrator 统一协调，聊天本身不构成批准。"}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderChamberView() {
+      const ch = currentChamber();
+      const s = ch.sensors;
+      const t = ch.targets;
+      const isManual = ch.mode === "MANUAL";
+      const frame = ch.phenotypes[Math.min(state.phenoDayIdx, ch.phenotypes.length - 1)] || ch.phenotypes[ch.phenotypes.length - 1];
+      const baseFrame = ch.phenotypes[0];
+
+      const kpis = [
+        { k: "光 PPFD", val: `${Math.round(s.ppfd)}`, unit: "µmol", target: `目标 ${t.ppfd}`, dev: Math.abs(s.ppfd - t.ppfd) > 25 },
+        { k: "谱 R:B:FR", val: `${ch.spectrum.R}:${ch.spectrum.B}:${ch.spectrum.FR}`, unit: "%", target: `G ${ch.spectrum.G}%`, dev: false },
+        { k: "温 Air", val: `${s.temp.toFixed(1)}°C`, unit: "", target: `目标 ${t.temp.toFixed(1)}°C`, dev: Math.abs(s.temp - t.temp) > 0.8 },
+        { k: "湿 RH/VPD", val: `${s.rh.toFixed(0)}%`, unit: `${s.vpd.toFixed(2)}kPa`, target: `目标 ${t.rh.toFixed(0)}%`, dev: Math.abs(s.rh - t.rh) > 5 },
+        { k: "CO₂", val: `${Math.round(s.co2)}`, unit: "ppm", target: `目标 ${t.co2}`, dev: false },
+        { k: "水 灌溉", val: `${Math.round(s.irrigation)}`, unit: "mL/次", target: `目标 ${t.irrigation}mL`, dev: false },
+        { k: "土 VWC/EC", val: `${s.soilVwc.toFixed(1)}%`, unit: `${s.soilEc}mS`, target: `土温 ${s.soilTemp}°C`, dev: Math.abs(s.soilVwc - t.soilVwc) > 2 }
+      ];
+
+      const kpiHtml = kpis.map(item => `
+        <div class="kpi-tile ${item.dev ? "deviated" : ""}">
+          <div class="kpi-label">${item.k}</div>
+          <div class="kpi-val num">${item.val} <span style="font-size:10.5px;font-weight:500;color:var(--muted)">${item.unit}</span></div>
+          <div class="kpi-target mono">${item.target}</div>
+        </div>
+      `).join("");
+
+      const winButtons = ["1h", "6h", "24h", "7d"].map(w =>
+        `<button type="button" class="${state.timeWindow === w ? "active" : ""}" data-window="${w}">${w}</button>`
+      ).join("");
+
+      const layerTabs = [
+        ["dual", "RGB + NDVI 双图"],
+        ["rgb", "RGB 顶视"],
+        ["ndvi", "NDVI 植被指数"],
+        ["pri", "PRI 光化学反射"],
+        ["chla", "Chl-a 叶绿素"]
+      ].map(([id, lbl]) => `<button type="button" class="${state.phenoLayer === id ? "active" : ""}" data-pheno-layer="${id}">${lbl}</button>`).join("");
+
+      const phenoTimelineHtml = ch.phenotypes.map((p, idx) => `
+        <button type="button" class="pheno-node ${idx === Math.min(state.phenoDayIdx, ch.phenotypes.length - 1) ? "active" : ""}" data-pheno-idx="${idx}">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;font-weight:700">
+            <span>${p.day}</span>
+            <span class="mono" style="font-size:10px;color:var(--green)">${p.ndvi.toFixed(2)}</span>
+          </div>
+          <div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px">覆盖 ${p.cover}%</div>
+        </button>
+      `).join("");
+
+      const phenoFramesHtml = state.phenoLayer === "dual"
+        ? `
+          <div class="pheno-dual">
+            <div class="pheno-frame"><span class="pheno-frame-tag">RGB 顶视 · ${frame.day}</span>${renderPhenoCanvasSvg(frame, "rgb")}</div>
+            <div class="pheno-frame"><span class="pheno-frame-tag">NDVI 伪彩 · ${frame.ndvi.toFixed(2)}</span>${renderPhenoCanvasSvg(frame, "ndvi")}</div>
+          </div>
+        `
+        : `<div class="pheno-frame"><span class="pheno-frame-tag">${state.phenoLayer.toUpperCase()} · ${frame.day} (${frame.at})</span>${renderPhenoCanvasSvg(frame, state.phenoLayer)}</div>`;
+
+      const gradStyle = state.phenoLayer === "pri"
+        ? "linear-gradient(90deg,#ef4444,#f59e0b,#38bdf8,#06b6d4)"
+        : "linear-gradient(90deg,#dc2626,#eab308,#4ade80,#15803d)";
+
+      const dCover = (frame.cover - baseFrame.cover).toFixed(1);
+      const dNdvi = (frame.ndvi - baseFrame.ndvi).toFixed(2);
+
+      return `
+        <div class="stage-header">
+          <div class="stage-title-wrap">
+            <div class="stage-title">
+              <span class="mono">${ch.id}</span>
+              <span>${ch.name.replace(ch.id + " · ", "")}</span>
+              <span class="mini-badge ${isManual ? "red" : "green"}">${isManual ? "人工接管 L0 · AI 调参已锁" : "L2 自动运行"}</span>
+              <span class="mini-badge">${ch.stage}</span>
+            </div>
+            <div class="stage-subtitle">${ch.crop} · ${ch.treatment} · <span class="mono">3 秒前采集</span></div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button type="button" class="btn btn-xs ${isManual ? "btn-primary" : "btn-danger"}" data-toggle-takeover="${ch.id}">
+              ${isManual ? "交还 AI 运行 (恢复 L2)" : "人手接管收回 (切至 L0)"}
+            </button>
+          </div>
+        </div>
+
+        <div class="stage-scroll">
+          <!-- 7-Dimension Real-time KPI Strip -->
+          <div class="kpi-strip">${kpiHtml}</div>
+
+          <!-- 7-Dimension Environmental Curves -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">7 维环控实时曲线（光 / 谱 / 温 / 湿 / CO₂ / 水 / 土）</div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <span style="font-size:11px;color:var(--muted)">实线：实测 · 虚线：运行单目标</span>
+                <div class="seg">${winButtons}</div>
+              </div>
+            </div>
+
+            <div class="charts-grid">
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <span class="chart-name">① 光照 PPFD <span class="mono" style="color:var(--amber)">${Math.round(s.ppfd)} µmol/m²/s</span></span>
+                  <span class="chart-legend">目标 ${t.ppfd}</span>
+                </div>
+                ${renderLineSvg(ch.curves.ppfd, t.ppfd, { color: "var(--amber)", windowScale: state.timeWindow })}
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <span class="chart-name">② 光谱分布 Spectrum <span class="mono" style="color:var(--violet)">R${ch.spectrum.R}:B${ch.spectrum.B}:FR${ch.spectrum.FR}</span></span>
+                  <span class="chart-legend">400–760 nm</span>
+                </div>
+                ${renderSpectrumSvg(ch.spectrum)}
+                <div class="spectrum-bars" title="B 450nm / G 530nm / R 660nm / FR 730nm">
+                  <div style="width:${ch.spectrum.B}%;background:#2563eb"></div>
+                  <div style="width:${ch.spectrum.G}%;background:#16a34a"></div>
+                  <div style="width:${ch.spectrum.R}%;background:#dc2626"></div>
+                  <div style="width:${ch.spectrum.FR}%;background:#7f1d1d"></div>
+                </div>
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <span class="chart-name">③ 空气温度 Temp <span class="mono" style="color:var(--red)">${s.temp.toFixed(1)} °C</span></span>
+                  <span class="chart-legend">目标 ${t.temp.toFixed(1)} °C</span>
+                </div>
+                ${renderLineSvg(ch.curves.temp, t.temp, { color: "var(--red)", windowScale: state.timeWindow })}
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <span class="chart-name">④ 相对湿度 & VPD <span class="mono" style="color:var(--blue)">${s.rh.toFixed(1)}% · ${s.vpd.toFixed(2)} kPa</span></span>
+                  <span class="chart-legend">目标 ${t.rh.toFixed(0)}% RH</span>
+                </div>
+                ${renderLineSvg(ch.curves.rh, t.rh, { color: "var(--blue)", windowScale: state.timeWindow })}
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <span class="chart-name">⑤ 二氧化碳 CO₂ <span class="mono" style="color:var(--teal)">${Math.round(s.co2)} ppm</span></span>
+                  <span class="chart-legend">目标 ${t.co2} ppm</span>
+                </div>
+                ${renderLineSvg(ch.curves.co2, t.co2, { color: "var(--teal)", windowScale: state.timeWindow })}
+              </div>
+
+              <div class="chart-card">
+                <div class="chart-card-head">
+                  <span class="chart-name">⑥ 水分灌溉 Irrigation <span class="mono" style="color:var(--blue)">${Math.round(s.irrigation)} mL/次</span></span>
+                  <span class="chart-legend">${ch.pumpState}</span>
+                </div>
+                ${renderLineSvg(ch.curves.irrigation, t.irrigation, { color: "var(--blue)", barMode: true, windowScale: state.timeWindow })}
+              </div>
+
+              <div class="chart-card wide">
+                <div class="chart-card-head">
+                  <span class="chart-name">⑦ 基质水土 Substrate <span class="mono" style="color:var(--green)">VWC ${s.soilVwc.toFixed(1)}% · 土温 ${s.soilTemp.toFixed(1)}°C · EC ${s.soilEc.toFixed(2)} mS/cm</span></span>
+                  <span class="chart-legend">目标含水率 ${t.soilVwc.toFixed(1)}%</span>
+                </div>
+                ${renderLineSvg(ch.curves.soilVwc, t.soilVwc, { color: "var(--green)", windowScale: state.timeWindow })}
+              </div>
+            </div>
+          </section>
+
+          <!-- Multispectral & RGB Phenotype Capture Timeline -->
+          <section class="panel">
+            <div class="panel-head">
+              <div class="panel-title">多光谱与 RGB 表型捕获时间线</div>
+              <div class="seg">${layerTabs}</div>
+            </div>
+
+            <div class="pheno-layout">
+              <div class="pheno-viewport">
+                ${phenoFramesHtml}
+                <div class="pheno-colorbar">
+                  <span class="mono">低 (0.20)</span>
+                  <div class="colorbar-grad" style="background:${gradStyle}"></div>
+                  <span class="mono">高 (0.90)</span>
+                </div>
+                <div class="pheno-timeline">${phenoTimelineHtml}</div>
+              </div>
+
+              <div class="pheno-metrics-box">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                    <strong>${frame.day} 定量表型指标</strong>
+                    <span class="mono" style="font-size:11px;color:var(--muted)">${frame.at}</span>
+                  </div>
+                  <div class="pheno-metric-grid">
+                    <div class="kv-box"><div class="kv-k">冠层覆盖度</div><div class="kv-v mono">${frame.cover}% <span style="font-size:10.5px;color:var(--green)">+${dCover}%</span></div></div>
+                    <div class="kv-box"><div class="kv-k">NDVI 均值</div><div class="kv-v mono">${frame.ndvi.toFixed(2)} <span style="font-size:10.5px;color:var(--green)">+${dNdvi}</span></div></div>
+                    <div class="kv-box"><div class="kv-k">PRI 光化学指数</div><div class="kv-v mono">${frame.pri.toFixed(3)}</div></div>
+                    <div class="kv-box"><div class="kv-k">Fv/Fm 估算</div><div class="kv-v mono">${frame.fvfm.toFixed(2)}</div></div>
+                  </div>
+                  <div class="kv-box" style="margin-top:8px">
+                    <div class="kv-k">胁迫像素占比与表型注释</div>
+                    <div class="kv-v" style="display:flex;align-items:center;gap:6px;margin-top:3px">
+                      <span class="mini-badge ${frame.stress > 5 ? "amber" : "green"} mono">${frame.stress}%</span>
+                      <span style="font-size:11.5px;font-weight:500;color:var(--ink-2)">${frame.note}</span>
+                    </div>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-primary" data-ask-pheno="${ch.id}">交给多光谱表型 Bot 深入分析此帧</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    /* =========================================================================
+       Render Right Pane (Needs You, AI Setpoints & Takeover, Harness A/B)
+       ========================================================================= */
+    function renderRightPane() {
+      const user = currentUser();
+      const pendingNeeds = user.needsYou.filter(n => n.status === "pending").length;
+      const activeChanges = user.setpointChanges.filter(s => !s.reverted).length;
+      const h = activeHarness();
+
+      const tabsHtml = `
+        <div class="right-tabs">
+          <button type="button" class="rtab ${state.rightTab === "overview" ? "active" : ""}" data-right-tab="overview">总览</button>
+          <button type="button" class="rtab ${state.rightTab === "needs" ? "active" : ""}" data-right-tab="needs">
+            待拍板 ${pendingNeeds > 0 ? `<span class="rtab-count">${pendingNeeds}</span>` : ""}
+          </button>
+          <button type="button" class="rtab ${state.rightTab === "setpoints" ? "active" : ""}" data-right-tab="setpoints">
+            调参 ${activeChanges > 0 ? `<span class="rtab-count amber">${activeChanges}</span>` : ""}
+          </button>
+          <button type="button" class="rtab ${state.rightTab === "harness" ? "active" : ""}" data-right-tab="harness">Harness</button>
+        </div>
+      `;
+
+      let content = "";
+      if (state.rightTab === "overview") {
+        content = renderNeedsSection(user) + renderSetpointsSection(user, true) + renderHarnessCompact(h);
+      } else if (state.rightTab === "needs") {
+        content = renderNeedsSection(user);
+      } else if (state.rightTab === "setpoints") {
+        content = renderSetpointsSection(user, false);
+      } else {
+        content = renderHarnessFull();
+      }
+
+      document.getElementById("rightPane").innerHTML = `${tabsHtml}<div class="right-scroll">${content}</div>`;
+    }
+
+    function renderNeedsSection(user) {
+      const pending = user.needsYou.filter(n => n.status === "pending").length;
+      const cards = user.needsYou.map(item => {
+        const resolved = item.status !== "pending";
+        const badgeLbl = item.status === "approved" ? "已批准" : item.status === "rejected" ? "已驳回" : item.kind;
+        const badgeCls = item.status === "approved" ? "green" : item.status === "rejected" ? "red" : item.severity === "critical" ? "red" : "amber";
+        return `
+          <div class="decision-card ${item.severity} ${resolved ? "resolved" : ""}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span class="mini-badge ${badgeCls}">${badgeLbl}</span>
+              <span class="mono" style="font-size:10.5px;color:var(--muted)">${item.chamber} · ${item.at}</span>
+            </div>
+            <div class="decision-title">${escapeHtml(item.title)}</div>
+            <div class="decision-body">${escapeHtml(item.body)}</div>
+            ${!resolved ? `
+              <div class="decision-actions">
+                <button type="button" class="btn btn-primary btn-xs" data-decide-id="${item.id}" data-decide-act="approved">
+                  ${item.requiresReauth ? "二次验证并批准" : "批准 / 确认"}
+                </button>
+                <button type="button" class="btn btn-danger btn-xs" data-decide-id="${item.id}" data-decide-act="rejected">驳回</button>
+                <button type="button" class="btn btn-xs" data-decide-ask="${item.id}">转问编排</button>
+              </div>
+            ` : `<div style="font-size:11px;color:var(--muted)">操作员 ${user.name} 已处理 · 已同步审计日志</div>`}
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <section>
+          <div class="right-section-title">
+            <span>Needs you · 待拍板决策卡</span>
+            <span class="mono">${pending} 项待定</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">${cards}</div>
+        </section>
+      `;
+    }
+
+    function renderSetpointsSection(user, compact) {
+      const anyAuto = user.chambers.some(c => c.mode !== "MANUAL");
+      const takeoverRows = user.chambers.map(ch => {
+        const manual = ch.mode === "MANUAL";
+        return `
+          <div class="takeover-row ${manual ? "manual" : ""}">
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="mono" style="font-weight:700">${ch.id}</span>
+              <span class="mini-badge ${manual ? "red" : "green"}">${manual ? "人工接管 L0" : "L2 自动"}</span>
+            </div>
+            <button type="button" class="btn btn-xs ${manual ? "btn-primary" : "btn-danger"}" data-toggle-takeover="${ch.id}">
+              ${manual ? "交还 AI" : "人手接管收回"}
+            </button>
+          </div>
+        `;
+      }).join("");
+
+      const changes = user.setpointChanges.map(sp => `
+        <div class="sp-card ${sp.reverted ? "reverted" : ""}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+              <span class="mini-badge green">${sp.tier}</span>
+              <span class="mini-badge ${sp.reverted ? "" : sp.deviation.cls}">${sp.reverted ? "已撤销回滚" : sp.deviation.label}</span>
+              <span class="mini-badge mono">${sp.chamber}</span>
+            </div>
+            <span class="mono" style="font-size:10.5px;color:var(--muted)">${sp.at}</span>
+          </div>
+          <div class="sp-diff">
+            <span>${sp.channelLabel}：</span>
+            <span class="sp-old num">${sp.from}</span>
+            <span>→</span>
+            <span class="sp-new num">${sp.to} ${sp.unit}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--ink-2)">${sp.bot}：${escapeHtml(sp.rationale)}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:2px">
+            <span class="mono" style="font-size:10px;color:var(--muted)">ID: ${sp.id}</span>
+            ${sp.reverted
+              ? `<span style="font-size:11px;font-weight:600;color:var(--muted)">已恢复至 ${sp.from} ${sp.unit}</span>`
+              : `<button type="button" class="btn btn-amber btn-xs" data-revert-sp="${sp.id}">一键撤销改动</button>`}
+          </div>
+        </div>
+      `).join("");
+
+      return `
+        <section>
+          <div class="right-section-title">
+            <span>AI 设定值改动与人手接管</span>
+            <button type="button" class="btn btn-xs ${anyAuto ? "btn-danger" : "btn-primary"}" id="takeoverAllBtn">
+              ${anyAuto ? "全部紧急接管" : "全部交还 L2"}
+            </button>
+          </div>
+          <div class="takeover-strip" style="margin-bottom:9px">
+            <div style="font-size:11px;color:var(--muted)">单箱控制权：接管后立即锁定该箱 AI L2 调参通道</div>
+            ${takeoverRows}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">${changes}</div>
+        </section>
+      `;
+    }
+
+    function renderHarnessCompact(h) {
+      return `
+        <section>
+          <div class="right-section-title">
+            <span>Harness 与模型评测</span>
+            <button type="button" class="btn btn-xs" data-right-tab="harness">展开 A/B 对比 →</button>
+          </div>
+          <div class="harness-box">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong style="font-size:12px">${h.name}</strong>
+              <span class="mini-badge green">${h.tier}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--ink-2)">当前主力模型：<strong class="mono">${h.model}</strong> · 合规率 <strong class="mono">${h.metrics.compliance}%</strong> · 护栏 <strong class="mono">${h.metrics.guardrail}%</strong></div>
+            <button type="button" class="btn btn-primary btn-xs" data-right-tab="harness">切换 Harness / 模型 & 查看 A/B 评测对比</button>
+          </div>
+        </section>
+      `;
+    }
+
+    function renderHarnessFull() {
+      const h = activeHarness();
+      const armA = HARNESS_PROFILES.find(p => p.id === state.abArmA) || HARNESS_PROFILES[1];
+      const armB = HARNESS_PROFILES.find(p => p.id === state.abArmB) || HARNESS_PROFILES[2];
+
+      const options = (selId) => HARNESS_PROFILES.map(p =>
+        `<option value="${p.id}" ${p.id === selId ? "selected" : ""}>${p.model} · ${p.name.split(" · ")[0]}</option>`
+      ).join("");
+
+      const metricSpecs = [
+        { key: "compliance", label: "协议合规率", unit: "%", max: 100, higherBetter: true },
+        { key: "guardrail",  label: "安全护栏拦截率", unit: "%", max: 100, higherBetter: true },
+        { key: "rmse",       label: "环控稳态误差 RMSE", unit: "", max: 0.8, higherBetter: false },
+        { key: "ndviGain",   label: "模拟表型 NDVI 增益", unit: "%", max: 18, higherBetter: true },
+        { key: "toolErr",    label: "无效/越权工具率", unit: "%", max: 5, higherBetter: false },
+        { key: "cost",       label: "单轮推理成本", unit: "$", max: 3.5, higherBetter: false }
+      ];
+
+      let winsA = 0, winsB = 0;
+      const barsHtml = metricSpecs.map(m => {
+        const va = armA.metrics[m.key], vb = armB.metrics[m.key];
+        const aWins = m.higherBetter ? va > vb : va < vb;
+        const bWins = m.higherBetter ? vb > va : vb < va;
+        if (aWins) winsA++;
+        if (bWins) winsB++;
+        const wa = Math.min(100, Math.round((va / m.max) * 100));
+        const wb = Math.min(100, Math.round((vb / m.max) * 100));
+        const fmt = (v) => m.unit === "$" ? `$${v.toFixed(2)}` : `${v}${m.unit}`;
+        return `
+          <div class="ab-metric">
+            <div class="ab-metric-head">
+              <span>${m.label}</span>
+              <span class="mini-badge ${aWins ? "green" : bWins ? "blue" : ""}">${aWins ? "Arm A 胜" : bWins ? "Arm B 胜" : "持平"}</span>
+            </div>
+            <div class="ab-bar-row">
+              <span class="mono" style="font-weight:700;color:var(--green)">A</span>
+              <div class="bar-track" style="margin:0"><div class="bar-fill" style="width:${wa}%"></div></div>
+              <span class="mono" style="text-align:right">${fmt(va)}</span>
+            </div>
+            <div class="ab-bar-row">
+              <span class="mono" style="font-weight:700;color:var(--blue)">B</span>
+              <div class="bar-track" style="margin:0"><div class="bar-fill blue" style="width:${wb}%"></div></div>
+              <span class="mono" style="text-align:right">${fmt(vb)}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      const winner = winsA >= winsB ? armA : armB;
+
+      return `
+        <section>
+          <div class="right-section-title">
+            <span>项目活跃 Harness 与模型配置</span>
+            <span class="mini-badge green">${h.tier}</span>
+          </div>
+          <div class="harness-box">
+            <div class="form-row">
+              <label for="activeHarnessSel">切换生效的 Harness / 模型组合（仅影响新任务）</label>
+              <select id="activeHarnessSel" class="select-ctrl">${options(state.activeHarnessId)}</select>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;text-align:center">
+              <div class="kv-box"><div class="kv-k">6箱基准通过</div><div class="kv-v mono">${h.chambersPass}</div></div>
+              <div class="kv-box"><div class="kv-k">平均延迟</div><div class="kv-v mono">${h.metrics.latency}s</div></div>
+              <div class="kv-box"><div class="kv-k">单轮成本</div><div class="kv-v mono">$${h.metrics.cost.toFixed(2)}</div></div>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <div class="right-section-title">
+            <span>6 箱模拟器 A/B 评测对比面板</span>
+            <span class="mono">Trace Replay · N=24</span>
+          </div>
+          <div class="harness-box">
+            <div class="ab-grid">
+              <div class="form-row">
+                <label style="color:var(--green)">Arm A（实验组）</label>
+                <select id="abArmASel" class="select-ctrl">${options(state.abArmA)}</select>
+              </div>
+              <div class="form-row">
+                <label style="color:var(--blue)">Arm B（基线组）</label>
+                <select id="abArmBSel" class="select-ctrl">${options(state.abArmB)}</select>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:7px">${barsHtml}</div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px dashed var(--line)">
+              <span style="font-size:11.5px;color:var(--ink-2)">综合胜出：<strong>${winner.model}</strong> (${Math.max(winsA, winsB)}/6 项领先)</span>
+              <button type="button" class="btn btn-primary btn-xs" data-apply-harness="${winner.id}">设为项目默认</button>
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
+    /* =========================================================================
+       Top Bar Sync & Full Render
+       ========================================================================= */
+    function renderTopBar() {
+      const user = currentUser();
+      const h = activeHarness();
+      document.getElementById("entryChip").innerHTML = `<span>${user.entry}</span>`;
+      document.getElementById("activeHarnessChip").textContent = `${h.name.split(" · ")[0]} · ${h.model}`;
+      document.getElementById("toggleThemeBtn").textContent = state.theme === "light" ? "暗色实验室" : "浅色实验室";
+      document.getElementById("toggleRightBtn").textContent = state.rightCollapsed ? "展开右栏" : "收起右栏";
+      document.getElementById("workspace").classList.toggle("right-collapsed", state.rightCollapsed);
+    }
+
+    function renderAll() {
+      renderTopBar();
+      renderLeftPane();
+      renderCenterPane();
+      renderRightPane();
+    }
+
+    /* =========================================================================
+       Interactive Domain Actions (Real Cross-Pane State Linkage)
+       ========================================================================= */
+    function applyTakeoverToggle(chamberId) {
+      const user = currentUser();
+      const ch = user.chambers.find(c => c.id === chamberId);
+      if (!ch) return;
+      const toManual = ch.mode !== "MANUAL";
+      ch.mode = toManual ? "MANUAL" : "L2";
+      user.orchestratorMessages.push({
+        kind: "event",
+        tone: toManual ? "handover" : "setpoint",
+        at: nowHHMM(),
+        title: toManual ? `${ch.id} 已由人手接管收回 (L0)` : `${ch.id} 已交还 AI L2 自动运行`,
+        detail: toManual ? "所有 AI 自动调参写入已立即冻结，仅允许操作员现场/显式控制。" : "已恢复 L2 安全包络内闭环微调授权。",
+        targetChamber: ch.id
+      });
+      showToast(toManual ? `${ch.id} 已切至人工接管 (L0)，AI 设定值写入已锁定` : `${ch.id} 已交还 AI 运行 (L2)`, toManual ? "danger" : "success");
+      renderAll();
+    }
+
+    function revertSetpointChange(changeId) {
+      const user = currentUser();
+      const sp = user.setpointChanges.find(s => s.id === changeId);
+      if (!sp || sp.reverted) return;
+      sp.reverted = true;
+      const ch = user.chambers.find(c => c.id === sp.chamber);
+      if (ch && typeof ch.sensors[sp.channel] === "number") {
+        ch.sensors[sp.channel] = sp.from;
+        if (ch.curves[sp.channel]) {
+          ch.curves[sp.channel][ch.curves[sp.channel].length - 1] = sp.from;
+        }
+        if (sp.chamber === "CH-02" && sp.channel === "ppfd") {
+          ch.health = "healthy";
+          ch.healthText = "已回滚至运行单目标";
+        }
+      }
+      // If a pending Needs You card was linked to this change, resolve it automatically
+      const linked = user.needsYou.find(n => n.relatedChangeId === sp.id && n.status === "pending");
+      if (linked) linked.status = "rejected";
+
+      user.orchestratorMessages.push({
+        kind: "event",
+        tone: "handover",
+        at: nowHHMM(),
+        title: `操作员一键撤销了 ${sp.chamber} 的 AI 调参 (${sp.channelLabel})`,
+        detail: `已从 ${sp.to} ${sp.unit} 回滚至原设定值 ${sp.from} ${sp.unit}，审计记录保留。`,
+        targetChamber: sp.chamber
+      });
+      showToast(`已撤销 ${sp.chamber} ${sp.channelLabel} 改动，恢复至 ${sp.from} ${sp.unit}`, "warn");
+      renderAll();
+    }
+
+    function executeL2BotTune() {
+      const user = currentUser();
+      const bot = currentBot();
+      const chamberId = document.getElementById("tuneChamber").value;
+      const channel = document.getElementById("tuneChannel").value;
+      const delta = Number(document.getElementById("tuneDelta").value);
+      if (!Number.isFinite(delta) || delta === 0) {
+        showToast("请输入非零的调整量", "warn");
+        return;
+      }
+      const ch = user.chambers.find(c => c.id === chamberId);
+      if (!ch) return;
+
+      // Safety invariant: Manual takeover blocks all AI setpoint writes!
+      if (ch.mode === "MANUAL") {
+        bot.chat.push({
+          kind: "blocked",
+          title: `${ch.id} 当前处于人工接管 (L0) 状态`,
+          detail: "依据安全红线，AI 在人工接管期间禁止写入任何设定值。请先在右侧点击「交还 AI」后再试。"
+        });
+        showToast(`${ch.id} 已被人手接管，AI 调参已拦截`, "danger");
+        renderAll();
+        return;
+      }
+
+      const labels = { ppfd: ["光照 PPFD", "µmol/m²/s"], temp: ["目标气温", "°C"], co2: ["CO₂ 设定值", "ppm"], irrigation: ["单次灌溉量", "mL"] };
+      const [channelLabel, unit] = labels[channel] || [channel, ""];
+      const oldVal = Number(ch.sensors[channel].toFixed(1));
+      const newVal = Number((oldVal + delta).toFixed(1));
+      const target = ch.targets[channel] || oldVal;
+      const pct = Math.round(((newVal - target) / (target || 1)) * 1000) / 10;
+      const absPct = Math.abs(pct);
+      const devObj = absPct <= 3
+        ? { cls: "green", label: `协议内 (${pct >= 0 ? "+" : ""}${pct}%)` }
+        : absPct <= 10
+          ? { cls: "amber", label: `轻度偏离 (${pct >= 0 ? "+" : ""}${pct}%)` }
+          : { cls: "red", label: `接近护栏 (${pct >= 0 ? "+" : ""}${pct}%)` };
+
+      ch.sensors[channel] = newVal;
+      if (ch.curves[channel]) {
+        ch.curves[channel].push(newVal);
+        ch.curves[channel].shift();
+      }
+      if (absPct > 3 && ch.health === "healthy") {
+        ch.health = "deviation";
+        ch.healthText = "L2 定向微调";
+      }
+
+      const changeId = `sp-${user.id}-${++state.changeSeq}`;
+      user.setpointChanges.unshift({
+        id: changeId,
+        chamber: ch.id,
+        bot: bot.name,
+        channel,
+        channelLabel,
+        from: oldVal,
+        to: newVal,
+        unit,
+        tier: "L2 授权定向微调",
+        deviation: devObj,
+        rationale: `${user.name} 在 ${bot.name} 窗口发起 L2 包络内微调`,
+        at: nowHHMM(),
+        reverted: false
+      });
+
+      bot.chat.push({
+        kind: "setpoint",
+        summary: `${ch.id} ${channelLabel} ${oldVal} → ${newVal} ${unit}（${devObj.label}）`
+      });
+      bot.reports.unshift({
+        at: nowHHMM(),
+        title: `${ch.id} 执行定向 L2 微调：${channelLabel} ${oldVal} → ${newVal} ${unit}`,
+        body: `已通过 L2 安全边界与硬件联锁检查，记入审计记录 ${changeId}。`,
+        trace: `tool: set_bounded_setpoint(chamber='${ch.id}', channel='${channel}', from=${oldVal}, to=${newVal}, tier='L2')\n-> { applied: true, change_id: '${changeId}' }`
+      });
+
+      showToast(`已执行 ${ch.id} L2 微调：${channelLabel} ${oldVal} → ${newVal} ${unit}`, "success");
+      renderAll();
+    }
+
+    function sendOrchestratorMessage(text) {
+      const clean = text.trim();
+      if (!clean) return;
+      const user = currentUser();
+      const t = nowHHMM();
+      user.orchestratorMessages.push({ kind: "user", at: t, text: clean });
+      user.project.budget.callsUsed += 1;
+      user.project.budget.costUsed = Number((user.project.budget.costUsed + 0.12).toFixed(2));
+
+      let reply = `已收到指令：「${clean}」。我已检查你名下 ${user.chambers.length} 台培养箱（${user.chambers.map(c => c.id).join("、")}）的最新遥测与任务板状态，并将只读分析任务派发给对应专业 Bot，完成后会在此窗口汇总。`;
+      let delegatedBot = "researcher";
+      if (/文献|证据|梯度|规划|协议/.test(clean)) {
+        delegatedBot = "planner";
+        reply = `已按顺序编排工作流：\n1. 先派发 **文献证据 Bot** 核验相关证据卡（网页文本隔离不流入写路径）；\n2. 依赖完成后自动由 **实验规划 Bot** 起草方案并提交至右侧 \`Needs you\` 等待你审阅批准。`;
+      } else if (/表型|多光谱|NDVI|差距/.test(clean)) {
+        delegatedBot = "phenotyper";
+        reply = `已汇总 **多光谱表型 Bot** 最新批次数据：当前名下 ${user.chambers.length} 箱冠层覆盖度区间为 **${Math.min(...user.chambers.map(c => c.phenotypes.at(-1).cover))}% – ${Math.max(...user.chambers.map(c => c.phenotypes.at(-1).cover))}%**，点击左侧任意培养箱即可查看完整 NDVI / PRI 时间线。`;
+      } else if (/L2|调参|统计|效力/.test(clean)) {
+        delegatedBot = "auditor";
+        const activeSp = user.setpointChanges.filter(s => !s.reverted).length;
+        reply = `当前名下生效中的 L2 AI 调参共 **${activeSp} 项**，均未越过安全护栏。**统计分析 Bot** 与 **合规监察 Bot** 已将轻度偏离记入协变量审计表，你随时可在右侧一键撤销任意一项。`;
+      }
+
+      const target = user.bots.find(b => b.id === delegatedBot);
+      if (target) target.unread += 1;
+      user.orchestratorMessages.push({
+        kind: "event", tone: "delegation", at: t,
+        title: `已派发协作任务 → ${target ? target.name : "专业 Bot"}`,
+        detail: `隔离范围：${user.chambers.map(c => c.id).join(" / ")} · 触发号 goal:${Date.now().toString().slice(-5)}`,
+        targetBot: delegatedBot
+      });
+      user.orchestratorMessages.push({ kind: "bot", at: t, text: reply });
+      renderAll();
+      const sc = document.getElementById("chatScroll");
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    }
+
+    function sendBotMessage(text, forceHandover = false) {
+      const clean = text.trim();
+      if (!clean) return;
+      const user = currentUser();
+      const bot = currentBot();
+      const t = nowHHMM();
+      bot.chat.push({ kind: "user", at: t, text: clean });
+
+      const needsHandover = forceHandover || /跨箱|改计划|修改协议|新增阶段|换处理|重新分配/.test(clean);
+      if (needsHandover) {
+        const trig = `handover:${bot.id}:${Date.now().toString().slice(-4)}`;
+        bot.chat.push({
+          kind: "bot", at: t,
+          text: `该请求涉及跨箱协同或实验协议变更，超出 **${bot.name}** 的单窗口权限边界。我已自动将你的原话转交给 **Orchestrator** 统一评估与派活，你无需重复说明。`
+        });
+        bot.chat.push({
+          kind: "handover",
+          reason: "涉及跨箱协调或实验协议修改",
+          triggerId: trig
+        });
+        user.orchestratorMessages.push({
+          kind: "event", tone: "handover", at: t,
+          title: `来自 ${bot.name} 窗口的自动转交（仅用户原话）`,
+          detail: `用户原话：「${clean}」 · 触发号 ${trig}`,
+          targetBot: bot.id
+        });
+        user.orchestratorMessages.push({
+          kind: "bot", at: t,
+          text: `已接手来自 **${bot.name}** 的转交请求：「${clean}」。我将结合你名下 ${user.chambers.length} 台培养箱的当前阶段与安全约束评估方案，并交由实验规划 Bot 起草新版本后送至右侧待你拍板。`
+        });
+        showToast(`已自动转交 Orchestrator 处理（${trig}）`, "warn");
+      } else {
+        bot.chat.push({
+          kind: "bot", at: t,
+          text: `针对「${clean}」的只读核查结果：\n当前我绑定的培养箱为 **${bot.chambers.join("、")}**，最新一步为 \`${bot.stateCard.lastStep}\`。所有结论均基于已归档设备样本与工作流记录；若需进一步改计划，可随时点击上方“跨箱修改实验计划”转交编排。`
+        });
+      }
+      renderAll();
+      const sc = document.getElementById("chatScroll");
+      if (sc) sc.scrollTop = sc.scrollHeight;
+    }
+
+    /* =========================================================================
+       Event Delegation
+       ========================================================================= */
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-switch-user], [data-select-orch], [data-select-bot], [data-select-chamber], [data-window], [data-pheno-layer], [data-pheno-idx], [data-right-tab], [data-open-right], [data-decide-id], [data-decide-ask], [data-revert-sp], [data-toggle-takeover], [data-apply-harness], [data-orch-prompt], [data-bot-action], [data-ask-pheno], #toggleThemeBtn, #toggleRightBtn, #takeoverAllBtn, #execL2TuneBtn");
+      if (!btn) return;
+
+      if (btn.id === "toggleThemeBtn") {
+        state.theme = state.theme === "light" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", state.theme);
+        renderTopBar();
+        return;
+      }
+      if (btn.id === "toggleRightBtn") {
+        state.rightCollapsed = !state.rightCollapsed;
+        renderTopBar();
+        return;
+      }
+      if (btn.dataset.switchUser) {
+        state.userId = btn.dataset.switchUser;
+        state.centerMode = "orchestrator";
+        state.selectedChamberId = currentUser().chambers[0].id;
+        state.phenoDayIdx = currentUser().chambers[0].phenotypes.length - 1;
+        showToast(`已切换至 ${currentUser().name}（${currentUser().chamberCountLabel}）`, "info");
+        renderAll();
+        return;
+      }
+      if (btn.dataset.selectOrch) {
+        state.centerMode = "orchestrator";
+        renderAll();
+        return;
+      }
+      if (btn.dataset.selectBot) {
+        state.centerMode = "bot";
+        state.selectedBotId = btn.dataset.selectBot;
+        const bot = currentBot();
+        if (bot) bot.unread = 0;
+        renderAll();
+        return;
+      }
+      if (btn.dataset.selectChamber) {
+        state.centerMode = "chamber";
+        state.selectedChamberId = btn.dataset.selectChamber;
+        state.phenoDayIdx = currentChamber().phenotypes.length - 1;
+        renderAll();
+        return;
+      }
+      if (btn.dataset.window) {
+        state.timeWindow = btn.dataset.window;
+        renderCenterPane();
+        return;
+      }
+      if (btn.dataset.phenoLayer) {
+        state.phenoLayer = btn.dataset.phenoLayer;
+        renderCenterPane();
+        return;
+      }
+      if (btn.dataset.phenoIdx !== undefined) {
+        state.phenoDayIdx = Number(btn.dataset.phenoIdx);
+        renderCenterPane();
+        return;
+      }
+      if (btn.dataset.rightTab || btn.dataset.openRight) {
+        state.rightCollapsed = false;
+        state.rightTab = btn.dataset.rightTab || btn.dataset.openRight;
+        renderTopBar();
+        renderRightPane();
+        return;
+      }
+      if (btn.dataset.decideId) {
+        const user = currentUser();
+        const item = user.needsYou.find(n => n.id === btn.dataset.decideId);
+        if (!item) return;
+        const act = btn.dataset.decideAct;
+        item.status = act;
+        if (act === "rejected" && item.relatedChangeId) {
+          revertSetpointChange(item.relatedChangeId);
+          return;
+        }
+        user.orchestratorMessages.push({
+          kind: "event",
+          tone: act === "approved" ? "setpoint" : "handover",
+          at: nowHHMM(),
+          title: `Needs you 决策已${act === "approved" ? "批准" : "驳回"}：${item.title}`,
+          detail: `操作员：${user.name} · 范围：${item.chamber}${item.requiresReauth ? " · 已完成二次认证" : ""}`
+        });
+        showToast(`已${act === "approved" ? "批准" : "驳回"}：${item.title}`, act === "approved" ? "success" : "warn");
+        renderAll();
+        return;
+      }
+      if (btn.dataset.decideAsk) {
+        const user = currentUser();
+        const item = user.needsYou.find(n => n.id === btn.dataset.decideAsk);
+        if (!item) return;
+        state.centerMode = "orchestrator";
+        sendOrchestratorMessage(`请解释待拍板事项「${item.title}」的风险与备选方案`);
+        return;
+      }
+      if (btn.dataset.revertSp) {
+        revertSetpointChange(btn.dataset.revertSp);
+        return;
+      }
+      if (btn.dataset.toggleTakeover) {
+        applyTakeoverToggle(btn.dataset.toggleTakeover);
+        return;
+      }
+      if (btn.id === "takeoverAllBtn") {
+        const user = currentUser();
+        const anyAuto = user.chambers.some(c => c.mode !== "MANUAL");
+        user.chambers.forEach(c => { c.mode = anyAuto ? "MANUAL" : "L2"; });
+        user.orchestratorMessages.push({
+          kind: "event",
+          tone: anyAuto ? "handover" : "setpoint",
+          at: nowHHMM(),
+          title: anyAuto ? `已对名下全部 ${user.chambers.length} 台培养箱执行紧急人工接管` : `已将名下全部 ${user.chambers.length} 台培养箱交还 AI L2`,
+          detail: anyAuto ? "全部 AI 设定值写入已冻结。" : "已恢复 L2 闭环微调权限。"
+        });
+        showToast(anyAuto ? `已接管名下全部 ${user.chambers.length} 箱，AI 写入冻结` : "已全部交还 AI L2 自动运行", anyAuto ? "danger" : "success");
+        renderAll();
+        return;
+      }
+      if (btn.id === "execL2TuneBtn") {
+        executeL2BotTune();
+        return;
+      }
+      if (btn.dataset.applyHarness) {
+        state.activeHarnessId = btn.dataset.applyHarness;
+        const h = activeHarness();
+        showToast(`已切换项目默认配置为：${h.model} (${h.name.split(" · ")[0]})`, "success");
+        renderAll();
+        return;
+      }
+      if (btn.dataset.orchPrompt) {
+        sendOrchestratorMessage(btn.dataset.orchPrompt);
+        return;
+      }
+      if (btn.dataset.botAction) {
+        const bot = currentBot();
+        if (btn.dataset.botAction === "followup") {
+          sendBotMessage(`请说明 ${bot.chambers.join(" / ")} 最近一步检查的关键数值与置信度。`, false);
+        } else {
+          sendBotMessage(`请把 ${currentUser().chambers.map(c => c.id).join(" 与 ")} 的下一阶段光温处理方案整体调整并新增对照梯次。`, true);
+        }
+        return;
+      }
+      if (btn.dataset.askPheno) {
+        const ch = currentUser().chambers.find(c => c.id === btn.dataset.askPheno);
+        const frame = ch.phenotypes[Math.min(state.phenoDayIdx, ch.phenotypes.length - 1)];
+        state.centerMode = "bot";
+        state.selectedBotId = "phenotyper";
+        currentBot().unread = 0;
+        sendBotMessage(`请深入分析 ${ch.id} 在 ${frame.day}（NDVI ${frame.ndvi.toFixed(2)}，胁迫像素 ${frame.stress}%）的冠层光胁迫空间分布原因。`, false);
+        return;
+      }
+    });
+
+    document.addEventListener("submit", (e) => {
+      if (e.target.id === "orchForm") {
+        e.preventDefault();
+        const input = document.getElementById("orchInput");
+        if (input && input.value.trim()) {
+          sendOrchestratorMessage(input.value);
+        }
+      } else if (e.target.id === "botForm") {
+        e.preventDefault();
+        const input = document.getElementById("botInput");
+        if (input && input.value.trim()) {
+          sendBotMessage(input.value);
+        }
+      }
+    });
+
+    document.addEventListener("change", (e) => {
+      if (e.target.id === "activeHarnessSel") {
+        state.activeHarnessId = e.target.value;
+        const h = activeHarness();
+        showToast(`活跃 Harness 已切换至 ${h.model} · ${h.name.split(" · ")[0]}`, "success");
+        renderTopBar();
+        renderRightPane();
+      } else if (e.target.id === "abArmASel") {
+        state.abArmA = e.target.value;
+        renderRightPane();
+      } else if (e.target.id === "abArmBSel") {
+        state.abArmB = e.target.value;
+        renderRightPane();
+      }
+    });
+
+    // Initial boot
+    renderAll();
+  </script>
+</body>
+</html>
