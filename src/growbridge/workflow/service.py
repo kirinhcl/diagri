@@ -60,7 +60,7 @@ from growbridge.workflow.design_checks import DesignCheckRecorder, DesignCheckSt
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.late_interventions import Late, LateRecords, said_once
 from growbridge.workflow.permissions import require_kind, require_operator
-from growbridge.workflow.recovery import StageRecovery
+from growbridge.workflow.recovery import EdgeStep, StageRecovery, to_its_end
 from growbridge.workflow.service_approval import ApprovalSteps
 from growbridge.workflow.service_design import (  # noqa: F401  # re-exported from here
     DESIGNERS,
@@ -418,7 +418,9 @@ class WorkflowService(
         await self.restore_care()
         return self._runtime(self.store.stage(row.stage_id))
 
-    async def takeover(self, stage_id: str, actor: Actor) -> StageRuntime:
+    async def takeover(
+        self, stage_id: str, actor: Actor, at_edge: EdgeStep = to_its_end
+    ) -> StageRuntime:
         require_operator(actor, self.clock.now())
         stage = self.store.stage(stage_id)
         guard_stage(self.access, actor, stage)
@@ -426,7 +428,7 @@ class WorkflowService(
             return self._runtime(stage)
         if stage.state not in (S.RUNNING, S.PAUSED):
             raise denials.stage_not_takeoverable(stage)
-        await self.control.reconcile_unsettled()  # settle what can be settled before manual writes
+        await at_edge(self.control.reconcile_unsettled())  # what can be, before manual writes
         plan = Plan(
             S.MANUAL,
             "takeover",

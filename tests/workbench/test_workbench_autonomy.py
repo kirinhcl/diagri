@@ -51,7 +51,8 @@ def rebuilt(bench: Bench, autonomy: ProjectAutonomy | None) -> Bench:
 def with_autonomy(bench: Bench, notifies: bool = False) -> Bench:
     """The bench as ``autonomy_enabled = true`` builds it."""
     args = (bench.db, bench.clock, bench.access, bench.operators.active)
-    return rebuilt(bench, ProjectAutonomy(*args, notifies=notifies))
+    number = bench.control.recovery_number
+    return rebuilt(bench, ProjectAutonomy(*args, number, notifies=notifies))
 
 
 @pytest.fixture

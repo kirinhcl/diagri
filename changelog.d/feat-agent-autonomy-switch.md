@@ -5,4 +5,5 @@
   until later versions add the changes it allows, and the project page says so. It appears only
   with the new setting `autonomy_enabled`, which is off by default and needs `multi_user`. It ends
   by itself on its date, when the project gets another owner, when the account that switched it on
-  is disabled, and when the server's clock is set back.
+  is disabled, when the server's clock is set back, and when the recovery number is raised, as after
+  restoring a backup. It then stays off until the owner switches it on again.

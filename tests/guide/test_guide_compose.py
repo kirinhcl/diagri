@@ -216,8 +216,9 @@ def test_review_names_the_steps_to_change_for_its_problems():
     assert review(chosen_from(broken), **KEYS, **REVIEW).problem_steps == ("analysis",)
 
 
-def test_review_sends_a_carried_text_level_back_to_the_treatments():
-    high = Treatment(id="high", name="h", factors={"light": "high"})
+@pytest.mark.parametrize("level", ["high", 70.5])
+def test_review_sends_a_carried_level_the_device_cannot_hold_back_to_the_treatments(level):
+    high = Treatment(id="high", name="h", factors={"light": level})
     control = Treatment(id="control", name="c", factors={"light": 40})
     carried = carried_answers(make_protocol(treatments=(control, high)))
     r = review(chosen_from(carried), **KEYS, **REVIEW)

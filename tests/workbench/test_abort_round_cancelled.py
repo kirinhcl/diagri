@@ -6,6 +6,8 @@ otherwise the restart finds the round open and lets the stage go on by itself.
 """
 
 import asyncio
+import logging
+import sqlite3
 import sys
 import threading
 from pathlib import Path
@@ -160,6 +162,27 @@ async def test_an_abort_whose_request_is_cancelled_still_ends_the_round(
 
     assert round_state(runtime) is RoundState.ABORTED and stage(runtime).state is S.STOPPED
     assert named(runtime) == valid(runtime) == set()
+
+
+@pytest.mark.parametrize(("path", "state"), [(ABORT, S.RUNNING), (CHOICE, S.STOPPED)])
+async def test_an_abort_that_fails_after_its_request_is_logged_once(
+    world, runtime, caplog, monkeypatch, path, state
+):
+    def locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    await bring_to(world, runtime, state)
+    action = LastActionOnItsWay(runtime)
+    await cancelled_while_waiting(pressed(world, runtime, path), action)
+    monkeypatch.setattr(runtime.workflow.store, "update_round", locked)
+    action.arrives()
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+    (record,) = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert "whose request was cancelled then failed" in record.getMessage()
+    assert isinstance(record.exc_info[1], sqlite3.OperationalError)
+    assert round_state(runtime) is not RoundState.ABORTED
 
 
 async def test_an_abort_the_service_stop_cancels_is_kept_after_the_restart(world, runtime):
