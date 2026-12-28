@@ -224,7 +224,7 @@ class ComputeService(Settlement):
     def _require_writable(self) -> None:
         """Before a remote step: raises the lock's own error (``is_busy``) while another program
         holds the database."""
-        with self.db.transaction():
+        with self.db.transaction(wait=False):
             pass
 
     def _apply_remote(self, attempt_id: str, job: RemoteJob) -> bool:

@@ -122,7 +122,6 @@ async def runtime(world, backend):
 def waits(runtime):
     """How long the statements that met a lock on the compute database were to wait."""
     found = []
-    runtime.compute.db.never_wait(runtime.clock.monotonic)  # as the end of a start does
     runtime.compute.db.connection = Connection(runtime.compute.db.connection, found)
     return found
 

@@ -8,7 +8,7 @@ import sqlite3
 import pytest
 from compute_support import GOOD_PARAMS, INPUTS
 
-from growbridge.archive.db import is_busy
+from growbridge.archive.db import Database, is_busy
 from growbridge.ports import Denied
 
 WAIT = 10.0  # fails instead of hanging
@@ -239,6 +239,26 @@ async def test_a_submit_that_answers_after_its_attempt_ended_is_cleared_up_after
 
 
 # -- query and the recovery tick ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ask", ["get_compute_job", "cancel"])
+async def test_the_look_before_a_remote_step_never_waits_by_itself(env, lock, calls, ask):
+    """Also on a connection that waits for locks, as every one does until the start is over."""
+    attempt = await submitting(env)
+    waiting = Database(env.db.path)
+    assert waiting.one("PRAGMA busy_timeout")[0] > 0
+    waiting.connection = Connection(waiting.connection)
+    env.service.db = waiting
+    lock()
+
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            await getattr(env.service, ask)(attempt.id, "alice")
+    finally:
+        env.service.db = env.db
+        waiting.close()
+
+    assert waiting.connection.waits == [0] and calls == ["submit"]
 
 
 async def test_a_query_does_not_reach_the_backend_during_the_lock(env, lock, calls):
