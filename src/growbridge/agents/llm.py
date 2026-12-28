@@ -1,17 +1,27 @@
-"""Model client port and the Anthropic adapter (architecture doc §11.7).
+"""Model client port, provider adapters, and client factory (architecture doc §11.7).
 
-Credentials are never passed in: ``anthropic.AsyncAnthropic()`` resolves them from the
-environment. The SDK is imported lazily so the package works without the optional dependency.
+Credentials are never passed in configuration files: adapters resolve them from the environment
+unless explicitly injected by callers (for example in tests). Optional SDKs (such as
+``anthropic``) are imported lazily so the package works without them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Protocol
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol
+
+import httpx
 
 from growbridge.archive.models import Model
+from growbridge.ports import Denied
+
+if TYPE_CHECKING:
+    from growbridge.config import RoleModel
 
 DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 CACHE_WRITE_FACTOR = 1.25  # a 5-minute cache write, per unit of input price
 CACHE_READ_FACTOR = 0.1  # the highest documented cache read rate, per unit of input price
 
@@ -149,3 +159,344 @@ class AnthropicClient:
         if tools:
             request["tools"] = list(tools)
         return parse_response(await self.client.messages.create(**request))
+
+
+def _block_attr(block: Any, key: str, default: Any = None) -> Any:
+    if isinstance(block, Mapping):
+        return block.get(key, default)
+    return getattr(block, key, default)
+
+
+def to_openai_messages(system: str, messages: Sequence[dict]) -> list[dict[str, Any]]:
+    """Translate DiAGRI's Anthropic-style turn history into OpenAI chat-completions messages."""
+    out: list[dict[str, Any]] = []
+    if system:
+        out.append({"role": "system", "content": system})
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        if role == "user":
+            if isinstance(content, str):
+                out.append({"role": "user", "content": content})
+            elif isinstance(content, list):
+                text_parts: list[str] = []
+                for block in content:
+                    kind = _block_attr(block, "type")
+                    if kind == "tool_result":
+                        out.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": str(_block_attr(block, "tool_use_id", "")),
+                                "content": str(_block_attr(block, "content", "")),
+                            }
+                        )
+                    elif kind == "text":
+                        text_parts.append(str(_block_attr(block, "text", "")))
+                if text_parts:
+                    out.append({"role": "user", "content": "".join(text_parts)})
+            else:
+                out.append({"role": "user", "content": "" if content is None else str(content)})
+        elif role == "assistant":
+            if isinstance(content, str):
+                out.append({"role": "assistant", "content": content})
+            elif isinstance(content, list):
+                text_parts = []
+                tool_calls: list[dict[str, Any]] = []
+                for block in content:
+                    kind = _block_attr(block, "type")
+                    if kind == "text":
+                        text_parts.append(str(_block_attr(block, "text", "")))
+                    elif kind == "tool_use":
+                        tool_calls.append(
+                            {
+                                "id": str(_block_attr(block, "id", "")),
+                                "type": "function",
+                                "function": {
+                                    "name": str(_block_attr(block, "name", "")),
+                                    "arguments": json.dumps(
+                                        _block_attr(block, "input", {}), ensure_ascii=False
+                                    ),
+                                },
+                            }
+                        )
+                assistant_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": "".join(text_parts) if text_parts else None,
+                }
+                if tool_calls:
+                    assistant_msg["tool_calls"] = tool_calls
+                out.append(assistant_msg)
+            else:
+                out.append({"role": "assistant", "content": content})
+        else:
+            out.append(dict(message))
+    return out
+
+
+def to_openai_tools(tools: Sequence[dict]) -> list[dict[str, Any]]:
+    """Translate DiAGRI tool schemas into OpenAI ``function`` tool definitions."""
+    translated: list[dict[str, Any]] = []
+    for tool in tools:
+        if tool.get("type") == "function" and "function" in tool:
+            translated.append(dict(tool))
+            continue
+        translated.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool.get("description", ""),
+                    "parameters": tool.get("input_schema", {"type": "object", "properties": {}}),
+                },
+            }
+        )
+    return translated
+
+
+def _extract_openai_text(raw_content: Any) -> str:
+    if raw_content is None:
+        return ""
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts = []
+        for part in raw_content:
+            if isinstance(part, Mapping) and part.get("type") == "text":
+                parts.append(str(part.get("text", "")))
+            elif isinstance(part, str):
+                parts.append(part)
+        return "".join(parts)
+    return str(raw_content)
+
+
+def _parse_tool_arguments(name: str, raw: Any) -> dict[str, Any]:
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"invalid JSON tool arguments for {name!r}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"tool arguments for {name!r} must decode to a JSON object")
+        return parsed
+    raise ValueError(f"unsupported tool arguments type for {name!r}: {type(raw).__name__}")
+
+
+def parse_openai_response(payload: Mapping[str, Any]) -> ModelReply:
+    """Turn an OpenAI-compatible ``/chat/completions`` JSON body into a ``ModelReply``."""
+    choices = payload.get("choices") or ()
+    if not choices:
+        raise ValueError("OpenAI-compatible response contained no choices")
+    choice = choices[0]
+    message = choice.get("message") or {}
+    text = _extract_openai_text(message.get("content"))
+    calls_list: list[ToolCall] = []
+    for index, raw_call in enumerate(message.get("tool_calls") or ()):
+        func = raw_call.get("function") or {}
+        name = str(func.get("name", ""))
+        call_id = str(raw_call.get("id") or f"call_{index + 1}")
+        args = _parse_tool_arguments(name, func.get("arguments"))
+        calls_list.append(ToolCall(id=call_id, name=name, input=args))
+    calls = tuple(calls_list)
+
+    finish = choice.get("finish_reason")
+    if finish == "length":
+        stop_reason = "max_tokens"
+    elif finish == "content_filter":
+        stop_reason = "refusal"
+    elif finish in ("tool_calls", "function_call") or (finish == "stop" and calls):
+        stop_reason = "tool_use"
+    elif finish == "stop" or finish is None:
+        stop_reason = "end_turn"
+    else:
+        stop_reason = str(finish)
+
+    blocks: list[dict[str, Any]] = []
+    if text:
+        blocks.append({"type": "text", "text": text})
+    for call in calls:
+        blocks.append({"type": "tool_use", "id": call.id, "name": call.name, "input": call.input})
+
+    usage = payload.get("usage") or {}
+    details = usage.get("prompt_tokens_details") or {}
+    cache_read = int(details.get("cached_tokens") or 0) if isinstance(details, Mapping) else 0
+    cache_write = int(details.get("cache_write_tokens") or 0) if isinstance(details, Mapping) else 0
+    return ModelReply(
+        stop_reason=stop_reason,
+        text=text,
+        tool_calls=calls,
+        content=blocks,
+        input_tokens=int(usage.get("prompt_tokens") or 0),
+        output_tokens=int(usage.get("completion_tokens") or 0),
+        cache_write_tokens=cache_write,
+        cache_read_tokens=cache_read,
+    )
+
+
+class OpenAICompatibleClient:
+    """``ModelClient`` over any OpenAI-compatible ``/chat/completions`` HTTP endpoint.
+
+    Uses ``httpx`` (already a core dependency) with no extra SDK requirement. Resolves
+    ``GROWBRIDGE_OPENAI_BASE_URL`` / ``OPENAI_BASE_URL`` and ``GROWBRIDGE_OPENAI_API_KEY`` /
+    ``OPENAI_API_KEY`` from the environment when not passed explicitly.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        timeout: float = 120.0,
+        http_client: httpx.AsyncClient | None = None,
+        extra_headers: Mapping[str, str] | None = None,
+    ):
+        resolved_url = (
+            base_url
+            or os.environ.get("GROWBRIDGE_OPENAI_BASE_URL")
+            or os.environ.get("OPENAI_BASE_URL")
+            or DEFAULT_OPENAI_BASE_URL
+        )
+        self.base_url = resolved_url.rstrip("/")
+        if api_key is not None:
+            self.api_key = api_key
+        else:
+            self.api_key = (
+                os.environ.get("GROWBRIDGE_OPENAI_API_KEY")
+                or os.environ.get("OPENAI_API_KEY")
+                or ""
+            )
+        self.timeout = timeout
+        self._http_client = http_client
+        self.extra_headers = dict(extra_headers or {})
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json", **self.extra_headers}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    async def create(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[dict],
+        tools: Sequence[dict],
+        max_tokens: int,
+        effort: str,
+    ) -> ModelReply:
+        del effort  # not a universal OpenAI-compatible field; omitted for broad compatibility
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": to_openai_messages(system, messages),
+            "max_tokens": max_tokens,
+        }
+        if tools:
+            body["tools"] = to_openai_tools(tools)
+        url = f"{self.base_url}/chat/completions"
+        if self._http_client is not None:
+            response = await self._http_client.post(url, headers=self._headers(), json=body)
+            response.raise_for_status()
+            return parse_openai_response(response.json())
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(url, headers=self._headers(), json=body)
+            response.raise_for_status()
+            return parse_openai_response(response.json())
+
+
+ClientFactory = Callable[..., ModelClient]
+
+
+def _build_anthropic(**kwargs: Any) -> ModelClient:
+    return AnthropicClient(**kwargs)
+
+
+def _build_openai_compatible(**kwargs: Any) -> ModelClient:
+    return OpenAICompatibleClient(**kwargs)
+
+
+def _build_scripted(**kwargs: Any) -> ModelClient:
+    from growbridge.sim.llm import ScriptedClient
+
+    replies = kwargs.pop("replies", ())
+    if kwargs:
+        unknown = ", ".join(sorted(kwargs))
+        raise TypeError(f"unexpected keyword argument(s) for scripted client: {unknown}")
+    return ScriptedClient(replies)
+
+
+def _build_claude_code(**kwargs: Any) -> ModelClient:
+    del kwargs
+    raise Denied(
+        "unavailable",
+        "provider 'claude_code' requires an external agent harness rather than a standalone "
+        "ModelClient",
+        reason="unavailable",
+        params={},
+    )
+
+
+class ProviderRegistry:
+    """Registry of ``ModelClient`` factories keyed by provider name."""
+
+    def __init__(self, factories: Mapping[str, ClientFactory] | None = None):
+        self._factories: dict[str, ClientFactory] = dict(factories or {})
+
+    def register(self, name: str, factory: ClientFactory, *, replace: bool = False) -> None:
+        if not name or not isinstance(name, str):
+            raise ValueError("provider name must be a non-empty string")
+        if name in self._factories and not replace:
+            raise ValueError(f"provider {name!r} is already registered")
+        self._factories[name] = factory
+
+    def create(self, provider_or_role: str | RoleModel, **kwargs: Any) -> ModelClient:
+        provider = (
+            provider_or_role if isinstance(provider_or_role, str) else provider_or_role.provider
+        )
+        factory = self._factories.get(provider)
+        if factory is None:
+            raise ValueError(f"unknown model provider: {provider!r}")
+        return factory(**kwargs)
+
+    def names(self) -> tuple[str, ...]:
+        return tuple(self._factories)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._factories
+
+    def copy(self) -> ProviderRegistry:
+        return ProviderRegistry(self._factories)
+
+
+def create_default_provider_registry() -> ProviderRegistry:
+    """Create a fresh ``ProviderRegistry`` with DiAGRI's built-in model providers."""
+    return ProviderRegistry(
+        {
+            "anthropic": _build_anthropic,
+            "openai_compatible": _build_openai_compatible,
+            "scripted": _build_scripted,
+            "claude_code": _build_claude_code,
+        }
+    )
+
+
+_DEFAULT_PROVIDER_REGISTRY = create_default_provider_registry()
+
+
+def default_provider_registry() -> ProviderRegistry:
+    """The shared default ``ProviderRegistry``."""
+    return _DEFAULT_PROVIDER_REGISTRY
+
+
+def build_model_client(
+    provider_or_role: str | RoleModel = "anthropic",
+    *,
+    registry: ProviderRegistry | None = None,
+    **kwargs: Any,
+) -> ModelClient:
+    """Construct a ``ModelClient`` for a provider name or ``RoleModel`` configuration."""
+    active = registry if registry is not None else default_provider_registry()
+    return active.create(provider_or_role, **kwargs)

@@ -10,6 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from growbridge.archive.models import Channel, RuleAction, below_minimum, check_level
 
 DEFAULT_MODEL = "claude-opus-5-5"  # the model whose price is built in (agents/llm.py)
+ProviderName = Literal["anthropic", "openai_compatible", "scripted", "claude_code"]
+SUPPORTED_PROVIDERS: tuple[str, ...] = (
+    "anthropic",
+    "openai_compatible",
+    "scripted",
+    "claude_code",
+)
 
 
 def default_config() -> Path:
@@ -23,7 +30,7 @@ class RoleModel(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    provider: Literal["anthropic"] = "anthropic"
+    provider: ProviderName = "anthropic"
     model: str = DEFAULT_MODEL
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     max_tokens: int = Field(default=16000, ge=256, le=64000)
@@ -40,7 +47,11 @@ class RoleModel(BaseModel):
     def _priced(self) -> "RoleModel":
         if (self.input_per_mtok is None) != (self.output_per_mtok is None):
             raise ValueError("input_per_mtok and output_per_mtok must be set together")
-        if self.model != DEFAULT_MODEL and self.input_per_mtok is None:
+        if (
+            self.provider != "scripted"
+            and self.model != DEFAULT_MODEL
+            and self.input_per_mtok is None
+        ):
             raise ValueError(
                 f"model {self.model!r} has no built-in price: set input_per_mtok and "
                 "output_per_mtok (USD per million tokens)"
