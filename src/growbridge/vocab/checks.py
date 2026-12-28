@@ -32,14 +32,20 @@ def check_protocol(
 
 def _value_problems(treatment_id: str, key: str, value: float | str, catalog: Catalog) -> list[str]:
     """A factor the device applies (as ``planning.requirements`` finds them) needs a number:
-    nothing can be compared with a text, so nobody could tell whether the device gave it."""
+    nothing can be compared with a text, so nobody could tell whether the device gave it. A level
+    must be a whole number, the only levels the device takes; hours a day may be a fraction."""
     entry = catalog.get(key)
     applies = entry.applies if entry is not None else None
     if key not in CHANNELS and applies is None:
         return []
-    if not isinstance(value, str) and math.isfinite(value):
-        return []
     measure = "level" if key in CHANNELS or applies is None else applies.measure
+    if not isinstance(value, str) and math.isfinite(value):
+        if measure != "level" or float(value).is_integer():
+            return []
+        return [
+            f"treatment {treatment_id}: factor {key} is a level the device applies, so its value"
+            f" must be a whole number such as {EXAMPLES[measure]}, not {value}"
+        ]
     return [
         f"treatment {treatment_id}: factor {key} is applied by the device, so its value"
         f' must be a plain number such as {EXAMPLES[measure]}, not "{value}"'

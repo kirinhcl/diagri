@@ -17,7 +17,7 @@ and ``clock`` and its ``_apply``, ``_voider``, ``_sheet``, ``_grant``, ``_requir
 ``_runtime`` helpers.
 """
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -49,6 +49,13 @@ from growbridge.workflow.store import (
 
 S = StageState
 RIGHT_LOST = "right_lost"  # the history event of a stage whose write right is no longer valid
+# How an order awaits a step at the edge it can do without: ``workbench/kept.py`` ends the step,
+# and only the step, once the order's request is gone
+EdgeStep = Callable[[Awaitable[Any]], Awaitable[None]]
+
+
+async def to_its_end(step: Awaitable[Any]) -> None:
+    await step
 
 
 class StageRecovery:
@@ -236,7 +243,9 @@ class StageRecovery:
         updates["paused_at"] = self.clock.now()
         return Plan(S.PAUSED, "recovery_exit", updates, grants=care_if_missing(stage))
 
-    async def record_onsite_check(self, stage_id: str, actor: Actor, note: str) -> StageRuntime:
+    async def record_onsite_check(
+        self, stage_id: str, actor: Actor, note: str, at_edge: EdgeStep = to_its_end
+    ) -> StageRuntime:
         require_operator(actor, self.clock.now())
         stage = self.store.stage(stage_id)
         guard_stage(self.access, actor, stage)  # before anything reaches the control service
@@ -248,7 +257,8 @@ class StageRecovery:
                 params={"stage_id": stage_id, "state": stage.state.value},
             )
         self._require_writable()  # the check clears the interlock: only together with its record
-        await self.control.onsite_check(actor.id, note)
+        # it clears the interlock before its first wait, and only then has the edge drop a pump-off
+        await at_edge(self.control.onsite_check(actor.id, note))
         recovering = stage.state is S.RECOVERY_CHECK
         plan = Plan(
             stage.state,

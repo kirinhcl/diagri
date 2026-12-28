@@ -4,16 +4,38 @@ failed write leaves the connection outside a transaction, so the next one can su
 import logging
 import sqlite3
 import time
+from contextlib import contextmanager
 
 import pytest
 
+from growbridge.archive.db import is_busy
 from growbridge.archive.source import LegacySampleSource
 from growbridge.reading_queue import Reading, ReadingQueue
 from growbridge.sim.clock import START
-from growbridge.store import Store
+from growbridge.store import BUSY_SECONDS, Store
 
-QUICK_SECONDS = 2.0  # not having waited for the lock, which takes 5 s
+FULL_WAIT = BUSY_SECONDS  # the least a full wait for the lock takes; without one, milliseconds
 SHORT_WAIT = 0.1  # for the writes that do wait
+
+
+@pytest.fixture
+def waits(monkeypatch) -> list[int]:
+    """How long (ms) each write that met the lock was allowed to wait for it: 0 for one that gave
+    up at once. Unlike a measured time, it does not depend on the machine's speed."""
+    allowed, transaction = [], Store._transaction
+
+    @contextmanager
+    def noted(store):
+        try:
+            with transaction(store):
+                yield
+        except sqlite3.Error as error:
+            if is_busy(error):
+                allowed.append(store.db.execute("PRAGMA busy_timeout").fetchone()[0])
+            raise
+
+    monkeypatch.setattr(Store, "_transaction", noted)
+    return allowed
 
 
 @pytest.fixture
@@ -69,7 +91,9 @@ def lock(blocker) -> None:
 # --- the lock ------------------------------------------------------------------------------------
 
 
-def test_readings_taken_during_a_lock_are_stored_once_in_order_with_their_own_time(store, blocker):
+def test_readings_taken_during_a_lock_are_stored_once_in_order_with_their_own_time(
+    store, blocker, waits
+):
     times = [START, START + 1, START - 3600, START - 3599]  # the clock is set back in between
     store.sample({"n": 0}, START - 1)
     lock(blocker)
@@ -78,7 +102,8 @@ def test_readings_taken_during_a_lock_are_stored_once_in_order_with_their_own_ti
     for n, at in enumerate(times, 1):
         store.sample({"n": n}, at)
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < FULL_WAIT
+    assert set(waits) == {0}
     assert numbers(store.path) == [0]
     blocker.execute("ROLLBACK")
     store.sample({"n": 5}, START + 2)
@@ -155,7 +180,7 @@ def test_the_writes_that_wait_for_a_lock_still_do(store, blocker):
         assert time.monotonic() - started >= SHORT_WAIT * 0.8
 
 
-def test_deleting_old_readings_never_waits_for_a_lock(tmp_path):
+def test_deleting_old_readings_never_waits_for_a_lock(tmp_path, waits):
     patient = Store(tmp_path / "patient.sqlite3")  # its other writes wait the full 5 s
     other = sqlite3.connect(patient.path, isolation_level=None)
     lock(other)
@@ -164,7 +189,8 @@ def test_deleting_old_readings_never_waits_for_a_lock(tmp_path):
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         patient.prune(30)
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < FULL_WAIT
+    assert waits == [0]
     assert patient.db.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
     other.close()
     patient.close()
@@ -354,15 +380,19 @@ def test_closing_stores_everything_that_waits(store, blocker, monkeypatch, caplo
     assert not [record for record in caplog.records if "lost" in record.getMessage()]
 
 
-def test_closing_during_a_lock_is_quick_and_the_log_says_what_is_lost(store, blocker, caplog):
+def test_closing_during_a_lock_is_quick_and_the_log_says_what_is_lost(
+    store, blocker, waits, caplog
+):
     lock(blocker)
     for n in range(3):
         store.sample({"n": n}, n * 60.0)
+    waits.clear()
     started = time.monotonic()
 
     store.close()
 
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < FULL_WAIT
+    assert waits == [0]  # one try that does not wait, not tries for all of CLOSE_SECONDS
     (told,) = [r.getMessage() for r in caplog.records if "lost" in r.getMessage()]
     assert "3 reading(s)" in told
     assert "1970-01-01T00:00:00+00:00" in told and "1970-01-01T00:02:00+00:00" in told
@@ -400,10 +430,11 @@ def test_closing_stops_after_its_time_limit(store, blocker, monkeypatch, caplog)
 
 
 def test_a_store_opens_while_the_file_is_locked(store, blocker):
+    """The lock stays, so an opening that needed it would raise after its wait."""
     lock(blocker)
     started = time.monotonic()
 
     second = Store(store.path)
 
-    assert time.monotonic() - started < QUICK_SECONDS
+    assert time.monotonic() - started < FULL_WAIT
     second.close()
