@@ -21,6 +21,8 @@ Thank you for helping. The full guide is the wiki page [Contributing](docs/wiki/
 
 Two rules are not negotiable: nothing may give a model role control of a stage or of the device ([Control and safety model](docs/wiki/en/Control-and-Safety-Model.md)), and no secret, device address or personal data goes into the repository.
 
+The first rule has one exception, decided by the owner on 2026-12-28, for simulated chambers only: there a model role may change setpoints, under every rule of [the decision](docs/decisions/D-sim-ai-setpoint-autonomy.md). A chamber counts as simulated only when its driver's own program type says so; no configuration, environment variable or request can make a real device count. The exception never covers a real device, the Pi or the real tents, and it never covers a stage: approving, starting, pausing, resuming, switching and stopping a stage stay with a signed-in person everywhere, simulated chambers included.
+
 Found a security problem? Do not open a public issue; follow [SECURITY.md](SECURITY.md).
 
 ---
@@ -47,5 +49,7 @@ Found a security problem? Do not open a public issue; follow [SECURITY.md](SECUR
 7. **发起 Pull Request**，等 CI 的四个任务（Linux 和 macOS，Python 3.11 和 3.13）全部通过。
 
 有两条规则没有商量余地：任何改动都不能让模型角色控制阶段或设备（[控制与安全模型](docs/wiki/zh-CN/Control-and-Safety-Model.md)）；仓库里不能出现密钥、设备地址或个人数据。
+
+第一条有一个例外，由负责人在 2026-12-28 决定，只限模拟箱：在模拟箱上，模型角色可以改设定值，并遵守[这份决定](docs/decisions/D-sim-ai-setpoint-autonomy.md)的全部规则。一个箱是不是模拟的，只由它的驱动的程序类型决定；任何配置、环境变量或请求都不能让真机算作模拟。这个例外永远不涉及真机、树莓派或真实的箱，也永远不涉及阶段：批准、启动、暂停、恢复、切换和停止阶段，在哪里都只归登录的人，模拟箱也一样。
 
 发现了安全问题？不要开公开 issue，请按 [SECURITY.md](SECURITY.md#安全策略) 处理。

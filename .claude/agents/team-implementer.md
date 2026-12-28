@@ -104,7 +104,7 @@ git diff origin/main...HEAD | grep -nE '^\+.*(/[U]sers/|/home/[a-z]|PRIVATE KEY|
 
 Each must print nothing, except loopback (`127.0.0.1`) and documentation example addresses in tests. A hit that must go: do not push; remove it and rewrite the unpushed commit (`git commit --amend` for the last one). If you cannot, stop and report it under `## 没做完或存疑` without pushing.
 
-Nothing may give a model role control of a stage or of the device ([Control and safety model](../../docs/wiki/en/Control-and-Safety-Model.md)).
+Nothing may give a model role control of a stage or of the device ([Control and safety model](../../docs/wiki/en/Control-and-Safety-Model.md)). One exception, decided by the owner on 2026-12-28, for simulated chambers only: there a model role may change setpoints, under every rule of [the decision](../../docs/decisions/D-sim-ai-setpoint-autonomy.md). A chamber counts as simulated only when its driver's own program type says so; no configuration, environment variable or request can make a real device count. The exception never covers a real device, the Pi or the real tents, and it never covers a stage: approving, starting, pausing, resuming, switching and stopping a stage stay with a signed-in person everywhere, simulated chambers included.
 
 ## Final report
 
