@@ -130,6 +130,17 @@ def test_stage_waiting_belongs_to_its_stage(book):
     assert (alert.kind, alert.scope) == ("stage_waiting", ("stage", "grow:1"))
 
 
+def test_a_stage_a_person_keeps_paused_raises_no_alert(book):
+    from growbridge.runtime_alerts import stage_alerts
+
+    item = {"stage_id": "grow:1", "entry": 7, "event": "disconnect", "state": "paused"}
+    stage_alerts(_runtime(book, waiting=[{**item, "detail": {}, "held": False}]))
+    assert [alert.kind for alert in book.open()] == ["stage_waiting"]
+
+    stage_alerts(_runtime(book, waiting=[{**item, "detail": {}, "held": True}]))
+    assert list(book.open()) == []
+
+
 def test_task_deadline_and_agent_task_belong_to_the_project(book):
     from types import SimpleNamespace
 

@@ -270,6 +270,7 @@ The console's **Live environment** page shows the newest reading of every sensor
 | List the manual tasks due, record one as done or skipped | `GET /wb/stages/STAGE_ID/manual-tasks`, `POST /wb/stages/STAGE_ID/manual-tasks`, or the stage page's **Manual tasks** |
 | Run a planned irrigation (on the LAN entry) | `POST /wb/stages/STAGE_ID/manual-tasks/irrigate` |
 | Pause | `POST /wb/stages/STAGE_ID/pause`, optional body `{"reason": "..."}` |
+| Keep a stage paused that would resume by itself | The same route, or **Keep paused** on the stage page |
 | Resume | `POST /wb/stages/STAGE_ID/resume` (re-authentication) |
 | Take over by hand | [Manual takeover, irrigation and handback](Manual-Takeover-and-Irrigation.md) |
 

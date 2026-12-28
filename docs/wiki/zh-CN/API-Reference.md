@@ -171,7 +171,7 @@
 | `GET` | `/wb/me` | 无 | `kind`、`id`、`operator`、`entry`、`reauth_at`、`timezone`（即设置 `report_timezone`，控制台显示时间用的时区） |
 | `POST` | `/wb/stages/{stage_id}/approve` | `expected_digest`（必填，1 到 128 个字符，不接受其他字段）：审阅过的运行单的摘要。当前运行单与它不同时，路由以 `state` 拒绝；缺少请求体或该字段、或带了其他字段时，以 `422` 拒绝 | 这次的 `Approval` |
 | `POST` | `/wb/stages/{stage_id}/start` | 无 | 阶段运行信息 |
-| `POST` | `/wb/stages/{stage_id}/pause` | 可选 `reason`（最长 200，默认 `operator request`） | 阶段运行信息 |
+| `POST` | `/wb/stages/{stage_id}/pause` | 可选 `reason`（最长 200，默认 `operator request`）。对已暂停、会自己恢复的阶段，这会让它一直停到有人恢复；其他已暂停的阶段不变 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/resume` | 可选 `renew_approval`（布尔，默认 `false`）：只有设备能力变了时，按同一份运行单续批；续批记为干预 `approval_renewed` | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/stop` | 无 | 阶段运行信息 |
 | `POST` | `/wb/stages/{stage_id}/takeover` | 无 | 阶段运行信息 |
@@ -185,7 +185,7 @@
 | `POST` | `/wb/pump/off` | `request_id`：每次按键都用新的，同一个编号只会返回原来的记录。阶段处于任何状态都能关闭本机控制的水泵，不需要写入权（见[控制与安全模型](Control-and-Safety-Model.md)的「水泵」） | 对应的 `ActionRecord` 及其回读：`right_number` 为 0，带 `operator`；有进行中的阶段时带它的 `stage_id` |
 | `POST` | `/wb/measurements` | `experiment_id`、`batch`、`plant_id`、`layout_version`、`measured_at`、`position`、`method`、`metric`、`value`、`unit`；可选 `id`、`corrects`；`experiment_id` 必须属于某个已存在的阶段，否则路由以 `scope` 拒绝 | `id` |
 | `POST` | `/wb/safety/approve` | `config`（一个 `SafetyConfig`，含 `frozen` 门槛；不写则用默认值）。`config.version` 必须高于这台设备以前批准过的每一个版本，不论是否仍然生效（即 `GET /wb/safety` 的 `highest_version`；第一次至少为 1），否则路由以 `state` 拒绝（409，原因 `safety_version_not_above`，参数 `version` 和 `current_version`），什么都不保存 | `protection_right` |
-| `GET` | `/wb/stages/{stage_id}` | 无 | 阶段运行信息；操作员另外得到已存阶段的 `round_id`、`project_id` 和 `state_at`（角色令牌得到的运行信息和以前一样，没有 `round_id`）。操作员还得到 `project_name`、`round_number`、`stage_index`、`phase`、`sheet_number` 和 `attempt`，含义同轮次；找不到时各为 `null` |
+| `GET` | `/wb/stages/{stage_id}` | 无 | 阶段运行信息；操作员另外得到已存阶段的 `round_id`、`project_id` 和 `state_at`（角色令牌得到的运行信息和以前一样，没有 `round_id`）。操作员还得到 `resumes_by_itself`：已暂停的阶段，系统可能自己恢复它时为 `true`，等人恢复时为 `false`；其他状态为 `null`。操作员还得到 `project_name`、`round_number`、`stage_index`、`phase`、`sheet_number` 和 `attempt`，含义同轮次；找不到时各为 `null` |
 | `GET` | `/wb/receipts/{request_id:path}` | 无 | 对应的 `ActionRecord`。ID 里可以有 `/`（原样或写成 `%2F` 都行）：执行器写入的请求 ID 里含有它的原因，而养护步骤的原因是 `care:<养护 id>/<步骤 id>`。失败、作废或结果不明的写入在英文 `error` 之外还有 `error_code` 和 `error_params`（`receipt` 族的代码）；提前结束的浇水在 `ended_early` 之外还有 `ended_early_code` 和 `ended_early_params`（`task_end` 族）。有代码之前写下的记录两者都没有。 |
 | `GET` | `/wb/alerts` | 无 | `alerts`：未解决的告警。每条在英文 `message` 之外还有 `code`（`alert` 族的消息码；有代码之前存下的告警为 `null`）和 `params`（对象，代码没有参数时为空）。 |
 | `POST` | `/wb/alerts/{event_id}/read` | 可选 `note`（最多 500 字）：原因或处理。每次已读带的非空原因都保留；模型把它当作背景，附在对应的读数卡住经历上 | `event_id` |

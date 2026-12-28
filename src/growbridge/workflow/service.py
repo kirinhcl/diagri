@@ -52,7 +52,11 @@ from growbridge.workflow.access import (  # noqa: F401  # guard_project/round/sh
 from growbridge.workflow.auto_resume import (
     PUMP_OFF_CLEARED,
     Cleared,
+    any_pause,
     auto_resume_reason,
+    given_again_after,
+    kept_paused,
+    may_end_by_itself,
     pause_cause,
     pause_gap_seconds,
 )
@@ -277,11 +281,15 @@ class WorkflowService(
         noted = self._intervention(stage, "approval_renewed", renewal.by, _renewed(renewal))
         return _chain(record, noted)
 
+    @given_again_after(any_pause)
     async def pause_stage(self, stage_id: str, actor: Actor, reason: str) -> StageRuntime:
         require_kind(actor, ("operator", "observer"))
         stage = self.store.stage(stage_id)
         guard_stage(self.access, actor, stage, emergency=True)
         if stage.state is S.PAUSED:
+            if may_end_by_itself(self.store.history(stage_id)):  # from now on only by a person
+                kept = Plan(S.PAUSED, "pause", reason=reason, detail={"by": actor.id})
+                stage = await self._apply(stage, kept)  # hands nothing over: saved without a wait
             return self._runtime(stage)
         if stage.state is not S.RUNNING:
             raise denials.stage_not_pausable(stage)
@@ -407,6 +415,7 @@ class WorkflowService(
             raise denials.not_auto_resumable(stage_id)
         return self._runtime(await self._apply(stage, plan))
 
+    @given_again_after(may_end_by_itself)
     async def stop_stage(self, stage_id: str, actor: Actor) -> StageRuntime:
         require_operator(actor, self.clock.now())
         stage = self.store.stage(stage_id)
@@ -427,6 +436,7 @@ class WorkflowService(
         await self.restore_care()
         return self._runtime(self.store.stage(row.stage_id))
 
+    @given_again_after(may_end_by_itself)
     async def takeover(
         self, stage_id: str, actor: Actor, at_edge: EdgeStep = to_its_end
     ) -> StageRuntime:
@@ -660,12 +670,13 @@ class WorkflowService(
     def waiting_stages(self) -> tuple[dict, ...]:
         """Every stage that is paused or in recovery check, with the history entry that put it
         there: ``stage_id``, ``state``, and the entry's ``entry`` id, ``at``, ``event`` and
-        ``detail``."""
+        ``detail``; ``held``: a person has asked since then that it stays paused."""
         found = []
         for stage in self.store.stages_in((S.PAUSED, S.RECOVERY_CHECK)):
             entry = self.store.entered(stage.stage_id, stage.state)
             if entry is not None:
-                found.append({"stage_id": stage.stage_id, "state": stage.state.value, **entry})
+                own = {"held": kept_paused(self.store.history(stage.stage_id)), **entry}
+                found.append({"stage_id": stage.stage_id, "state": stage.state.value, **own})
         return tuple(found)
 
     def _sheet(self, stage: StageRow) -> RunSheet:
@@ -753,7 +764,9 @@ class WorkflowService(
                 self.store.record_event(*args, "applied", self.clock.now())
             updated = self.store.update_stage(fresh, **changes)
             if plan.state is S.RUNNING and fresh.state is not S.RUNNING:
-                self.orders.clear(fresh.stage_id)  # a person decided that it goes on
+                # A person decided that it goes on. An automatic resume passes here too: safe only
+                # because nothing is awaited between its last check of the notes and this save.
+                self.orders.clear(fresh.stage_id)
             # What the reporter saw (differences, reasons, request ids) is the only record of
             # why the stage changed. It never replaces what this service decided, except that
             # the reporter's own ``reason`` is more specific than the name of the event.

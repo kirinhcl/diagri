@@ -29,9 +29,10 @@ def stage_alerts(runtime: Any) -> None:
     """One open alert per stage that stopped by itself, for as long as it waits for a person.
 
     The key names the history entry, so a new cause is a new alert and a new notification.
-    A pause that an operator asked for raises none, and neither does a pause the system may
-    still end by itself: ``auto_resume_pending`` says that one resumes on its own. Once that
-    pause reached its longest wait it waits for a person, and this alert comes back. A pause
+    A pause that an operator asked for raises none, nor does one an operator has since asked to
+    keep (``held``, until a restart), and neither does a pause the system may still end by
+    itself: ``auto_resume_pending`` says that one resumes on its own. Once that pause reached
+    its longest wait it waits for a person, and this alert comes back. A pause
     left on the pump-off read-back alone alerts one automatic check after it began, not at
     once: the edge's report taken later in the same tick may still let it resume.
     """
@@ -40,6 +41,7 @@ def stage_alerts(runtime: Any) -> None:
         f"{item['stage_id']}:{item['entry']}": item
         for item in workflow.waiting_stages()
         if item["event"] != OPERATOR_PAUSE
+        and not item.get("held", False)
         and not _resumes_by_itself(workflow, item)
         and not awaiting_pump_off_report(workflow, item, now)
     }

@@ -270,6 +270,7 @@ POST /wb/stages/STAGE_ID/start
 | 查看到期的人工任务，记录完成或跳过 | `GET /wb/stages/STAGE_ID/manual-tasks`、`POST /wb/stages/STAGE_ID/manual-tasks`，或阶段页的**人工任务** |
 | 执行计划内浇水（局域网入口） | `POST /wb/stages/STAGE_ID/manual-tasks/irrigate` |
 | 暂停 | `POST /wb/stages/STAGE_ID/pause`，请求体可选 `{"reason": "..."}` |
+| 让会自己恢复的阶段保持暂停 | 同一个路由，或阶段页的**保持暂停** |
 | 续跑 | `POST /wb/stages/STAGE_ID/resume`（需要重新认证） |
 | 人工接管 | [人工接管、灌溉与交还](Manual-Takeover-and-Irrigation.md) |
 

@@ -280,6 +280,22 @@ async def test_an_operator_pause_that_reached_its_longest_wait_is_still_delibera
     assert rig.missed() == []
 
 
+@pytest.mark.parametrize("expired", [False, True])
+async def test_an_outage_pause_a_person_keeps_is_deliberate(rig, expired):
+    await rig.running(automatic())
+    await system_pause(rig, StageEventKind.DISCONNECT_AFFECTS)
+    await rig.workflow.pause_stage(STAGE, rig.op, "checking the roots")
+    if expired:
+        await system_pause_expiry(rig)
+    await rig.at(DUE)
+
+    await rig.tick(ON_TIME_SECONDS + 60, step=60)
+
+    (record,) = rig.records()
+    assert record.not_run_reason == "stage_not_running"
+    assert rig.missed() == [] and rig.open_missed() == []
+
+
 async def system_pause_expiry(rig) -> None:
     event = StageEvent(
         event_id=new_id("event"),

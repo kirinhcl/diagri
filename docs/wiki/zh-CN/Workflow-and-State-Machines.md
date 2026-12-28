@@ -102,6 +102,7 @@ stateDiagram-v2
 | 保持 `pending_review` | `approve` 记下一条审批；提交更高版本的运行单会让旧审批作废 | `approve`：重新认证过的操作员（登录后 8 小时内都算） |
 | `pending_review` → `running` | `start_stage`：轮次是 `stage_review` 且没有等待选择，审批有效，没有安全配置冲突，关泵联锁未生效，这台设备上没有其他进行中的阶段 | 操作员或工作流身份 |
 | `running` → `paused` | `pause_stage` | 操作员或观察身份 |
+| 仍是 `paused` | 暂停可能自己结束时的 `pause_stage`：从此只有人能恢复这个阶段（见“自动恢复”） | 操作员或观察身份 |
 | `running` → `paused` | `DISCONNECT_AFFECTS`、`READINGS_STALE`、`EXTERNAL_CHANGE`、`CLOCK_ANOMALY`、`RESULT_UNKNOWN`、`RULE_PAUSE`、`ALERT_PAUSE` | 执行 Agent 的事件；`ALERT_PAUSE` 来自观察与通知 Agent |
 | `paused` → `running` | `resume_stage`：审批有效，运行单要写设备时设备控制已开，联锁未生效，没有结果未知的动作；设备与运行单一致，或者这次暂停属于会自动结束的一类，差异被改回并记录（见“自动恢复”）。如果审批只因设备能力变了而失效，操作员确认按同一份运行单续批（`renew_approval`，需要重新认证，登录期间都算）；续批随状态转换一起保存，并记为干预 `approval_renewed`。自动恢复从不续批 | 操作员 |
 | `paused` → `running` | `auto_resume`：暂停由断网、读数过期、重启引起，或来自一次读回和边缘设备都确认已关泵的 `pump_off_unconfirmed` 恢复，条件连续满足一个稳定窗口 | 运行时（`runtime_auto.py`），无操作员 |
@@ -189,7 +190,7 @@ stateDiagram-v2
 
 [`tests/workflow/test_workflow_events.py`](../../../tests/workflow/test_workflow_events.py) 里有个例子：一个 `RULE_PAUSE` 事件让阶段暂停，操作员续跑，同一个事件又来了一次。阶段保持 `running`，历史里只有一条 `rule_pause` 记录。
 
-操作员指令可以放心重复，靠的是更简单的办法：启动一个已经 `running` 的阶段、暂停一个已经 `paused` 的阶段、接管一个已经 `manual` 的阶段，都只是返回当前状态。两者背后还有阶段记录上的修订号：根据旧修订算出来的变更会被 `Denied("state")` 拒绝，慢一步的调用方因此覆盖不了更新的状态。
+操作员指令可以放心重复，靠的是更简单的办法：启动一个已经 `running` 的阶段、暂停一个已经 `paused` 的阶段、接管一个已经 `manual` 的阶段，都只是返回当前状态（暂停可能自己结束的阶段，第一次按暂停会记下来，见“自动恢复”）。两者背后还有阶段记录上的修订号：根据旧修订算出来的变更会被 `Denied("state")` 拒绝，慢一步的调用方因此覆盖不了更新的状态。
 
 ## 过期事件按写入权编号丢弃，不按时间
 
@@ -213,11 +214,15 @@ stateDiagram-v2
 
 **没有做完的命令也会阻止它。** 暂停、停止、接管和中止在存下之前要等设备，所以先记进表 `so_orders`（[`workflow/stage_orders.py`](../../../src/growbridge/workflow/stage_orders.py)）。进程如果在等待中被杀掉，阶段离开恢复待核对后是 `paused`，并一直停在那里：`recovery_exit` 那一行和告警 `stage_waiting` 用 `unfinished_order` 写明是哪个命令。系统不替人补做，由人再下一次命令，或恢复阶段；阶段进入 `running` 时，这些记录一并清除。被拒绝的命令会删掉自己的记录。命令还在等待时，自动恢复同样被拒绝，之后可以再试。记不下（库被锁、磁盘满）时，命令照常进行，只写日志。人的恢复从不看这些记录。
 
+**人按过暂停，就不再自己恢复。** 阶段已暂停、而这次暂停可能自己结束时（`may_end_by_itself`，还在等边缘设备关泵报告的也算），人再按暂停，`pause_stage` 会存一行历史：`paused` → `paused`，事件 `pause`，带操作员和原因。它成了最近一次暂停，所以只有人能恢复这个阶段，重启后也一样。这一行必须存下：数据库被锁时答 503，绝不答“已暂停”。原来就要等人的暂停不加行，再按一次也不加行。最长等待仍从最初的暂停算起。人恢复时，断网造成的差异照样改回；以后新的断网暂停仍可自己结束。重启之前，这样的阶段不产生 `stage_waiting`，与人在运行中按下的暂停一样。
+
+**命令被暂停抢先时。** 命令要等设备，系统可能在这段时间里先存下对运行中阶段的暂停。这时命令会对已暂停的阶段再下一次（[`workflow/auto_resume.py`](../../../src/growbridge/workflow/auto_resume.py) 的 `given_again_after`）：人的暂停总是如此，停止和接管只在那次暂停可能自己结束时才如此。停止或接管被另一个人的暂停抢先时，以 `stage_changed_concurrently` 拒绝；任何命令被其他变化抢先时也一样。
+
 由 `pump_off_unconfirmed` 引起的恢复，只有两样证据都成立时才算，原因记为 `pump_off_cleared`（`ControlPort.pump_off_clearance`，从控制账本读出）：阶段进入恢复之后，联锁路径读回水泵已关，且联锁现在未生效；边缘设备报告它发出了设下这次联锁的那次浇水的关泵命令（`sent` 恰为真、不是 `after_confirmed_off`、服务器收到的时间在这次联锁之后；从不使用边缘设备自己的时钟）。这次联锁是阶段进入恢复之前最近设下的那一次，而且在那之前不能已被解除：它之后第一条能解除联锁的事件必须就是那次读回。`recovery_exit` 记录证据：`clearance`（`edge_confirmed` 或 `readback_only`）以及 `pump_off_request_id`、`pump_off_at`、`run_request_id`、`edge_received_at`、`edge_off_at`。运行时在恢复核对之后才收下边缘设备的报告，所以链路恢复的那个 tick 里，设备一致的阶段通常只凭读回离开（`readback_only`）。这样的暂停每次考虑自动恢复时都重新看一次证据：运行时每 30 秒问一次，直到边缘设备的报告算数（此时算作 `pump_off_cleared`，`auto_resume` 这一行记下恢复时依据的证据）、暂停结束或到了最长等待。报告缺失、读不出、没发出或属于别的浇水，暂停就留给人处理；没有边缘设备关泵守护的部署也是如此。对这样的暂停，在最近一次 `recovery_exit` 之前被丢弃的 `result_unknown` 不阻止自动恢复：执行器报出关泵未确认的同一个 tick，还会按阶段当时的样子报出这次浇水结果未知，而那次退出已经确认没有结果未知的动作。其他被丢弃的暂停信号照旧阻止。
 
 对这样的暂停，运行时（[`runtime_auto.py`](../../../src/growbridge/runtime_auto.py) 的 `auto_step`，每次 tick 在恢复核对之后运行）监视下面这些条件：连接有效、读数新鲜、设备状态读得到、没有结果未知的动作、没有联锁、运行单要写设备时设备控制已开、时钟可信，并且暂停还没超过 `max_wait_seconds`。它们必须不间断地满足一个稳定窗口，长度是运行单的 `sampling.interval_seconds`；任何一条不满足，窗口就重新开始。便宜的条件每次 tick 都看，读设备最多每 30 秒一次（`AUTO_CHECK_SECONDS`）。窗口满了之后，`auto_resume_stage` 把续跑的各项检查再做一遍，把与运行单不一致的通道改回去，记录一条没有操作员的 `outage_realign` 干预，并让阶段回到 `running`，历史事件为 `auto_resume`。这一步被拒绝，就算一次条件失败。告警有 `auto_resume_pending`、`auto_resumed` 和 `auto_resume_expired`，见[拒绝码与事件类型](Denial-Codes-and-Events.md#拒绝与自动恢复产生的告警)。
 
-操作员手动续跑这样的暂停，行为相同（只凭读回离开的暂停，在边缘设备的报告算数之后才算）：差异被改回，并以操作员的名字记为干预 `realigned`。暂停到了 `max_wait_expired` 之后也是这样：到期结束的是自动恢复，不改变暂停的起因是断网（`WorkflowService.pause_cause_for` 跳过到期那一行；重启后的恢复待核对同样这样读取起因，有差异也照样退出）。其他任何暂停遇到差异仍然拒绝续跑。要让阶段不自己恢复，就接管它。
+操作员手动续跑这样的暂停，行为相同（只凭读回离开的暂停，在边缘设备的报告算数之后才算）：差异被改回，并以操作员的名字记为干预 `realigned`。暂停到了 `max_wait_expired` 之后也是这样：到期结束的是自动恢复，不改变暂停的起因是断网（`WorkflowService.pause_cause_for` 跳过到期那一行；重启后的恢复待核对同样这样读取起因，有差异也照样退出）。其他任何暂停遇到差异仍然拒绝续跑。要让阶段不自己恢复，就按暂停：阶段页的**保持暂停**。
 
 ## 恢复待核对：阻止什么，允许什么
 

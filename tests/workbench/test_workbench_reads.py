@@ -250,6 +250,57 @@ def test_the_operator_stage_names_when_it_reached_its_state(bench, operator):
     assert operator.get("/wb/stages/stage-1").json()["state_at"] == 200.0
 
 
+PAUSES = {  # the history rows of a paused stage, and whether it resumes by itself
+    "outage": ([("disconnect_affects", "running", "paused", {})], True),
+    "person": ([("pause", "running", "paused", {})], False),
+    "kept": (
+        [("disconnect_affects", "running", "paused", {}), ("pause", "paused", "paused", {})],
+        False,
+    ),
+    "alert": ([("alert_pause", "running", "paused", {})], False),
+    "awaits the edge": (
+        [
+            ("pump_off_unconfirmed", "running", "recovery_check", {}),
+            ("recovery_exit", "recovery_check", "paused", {"clearance": "readback_only"}),
+        ],
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", PAUSES)
+def test_the_operator_stage_says_whether_its_pause_ends_by_itself(bench, operator, name):
+    bench.pending()
+    assert operator.get("/wb/stages/stage-1").json()["resumes_by_itself"] is None
+    store = bench.workflow.store
+    store.update_stage(store.find_stage("stage-1"), state=StageState.PAUSED, state_at=200.0)
+    rows, expected = PAUSES[name]
+    for at, (event, before, after, detail) in enumerate(rows, start=5):
+        store.add_history("stage-1", float(at), before, after, event, detail)
+
+    assert operator.get("/wb/stages/stage-1").json()["resumes_by_itself"] is expected
+    seen = bench.lan.get("/wb/stages/stage-1", headers=bench.model())
+    assert seen.status_code == 200 and "resumes_by_itself" not in seen.json()
+
+
+def test_pressing_pause_keeps_an_outage_pause_and_a_model_cannot(bench, operator):
+    bench.pending()
+    store = bench.workflow.store
+    store.update_stage(store.find_stage("stage-1"), state=StageState.PAUSED, state_at=200.0)
+    store.add_history("stage-1", 5.0, "running", "paused", "disconnect_affects", {})
+    path = "/wb/stages/stage-1/pause"
+
+    refused = bench.lan.post(path, json={}, headers=bench.model())
+    assert refused.status_code == 403
+    assert operator.get("/wb/stages/stage-1").json()["resumes_by_itself"] is True
+
+    assert bench.post(operator, path, {"reason": "roots"}).status_code == 200
+    assert operator.get("/wb/stages/stage-1").json()["resumes_by_itself"] is False
+    last = operator.get("/wb/stages/stage-1/history").json()["history"][-1]
+    assert (last["event"], last["from"], last["to"]) == ("pause", "paused", "paused")
+    assert last["detail"] == {"by": "alice", "reason": "roots"}
+
+
 def _answers(value):
     async def read():
         return value

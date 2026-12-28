@@ -297,6 +297,59 @@ test("a pump-off that never gets an answer frees the button after a few seconds,
   assert.ok(latest >= 0 && latest < earlier, text);
 });
 
+// --- keeping a stage paused whose pause would end by itself ------------------------------------------
+const KEEP = {
+  en: { label: "Keep paused", reason: "Reason (optional)", note: /This pause ends by itself\. Press this and the stage stays paused until a person resumes it\./, before: /by itself, once the conditions hold/, after: /when a person resumes it/ },
+  zh: { label: "保持暂停", reason: "原因（可选）", note: /这次暂停会自己结束。按下后，阶段一直停到有人恢复它。/, before: /条件满足后自动恢复/, after: /等人恢复/ },
+};
+
+async function pausedPage(lang, resumes) {
+  const stage = { ...FIXTURES["stage.json"], state: "paused", paused_at: 1796594000, resumes_by_itself: resumes };
+  const page = await renderPage("stage", { stageId: stage.stage_id }, { lang, fixtures: { "stage.json": stage } });
+  const { get, post } = page.ctx.api;
+  let kept = false;
+  page.ctx.api.post = async (path, body, ...rest) => {
+    const answer = await post(path, body, ...rest);
+    kept = kept || path.endsWith("/pause");
+    return answer;
+  };
+  page.ctx.api.get = async (path) => {
+    const value = await get(path);
+    return kept && path === `/stages/${encodeURIComponent(stage.stage_id)}` ? { ...value, resumes_by_itself: false } : value;
+  };
+  page.group = () => descendantsOf(page.element).find((node) => node.getAttribute("data-action") === "keep_paused");
+  page.path = `/stages/${encodeURIComponent(stage.stage_id)}/pause`;
+  return page;
+}
+
+for (const lang of ["en", "zh"]) {
+  test(`the stage page keeps a stage paused, and then no longer offers it (${lang})`, async () => {
+    const words = KEEP[lang];
+    const page = await pausedPage(lang, true);
+    const first = descendantsOf(part(page.element, "actions")).find((node) => node.getAttribute("data-action"));
+    assert.ok(first && first === page.group(), "it is the first control");
+    assert.match(visibleText(page.group()), words.note);
+    assert.ok(visibleText(page.group()).includes(words.reason));
+    assert.match(visibleText(part(page.element, "status")), words.before);
+    const inside = descendantsOf(page.group());
+    assert.equal(inside.find((node) => node.localName === "button").textContent, words.label);
+    inside.find((node) => node.localName === "input").value = "roots";
+    inside.find((node) => node.localName === "form").dispatchEvent(new Event("submit", { cancelable: true }));
+    for (let i = 0; i < 10; i += 1) await settled();
+
+    const sent = page.ctx.api.calls.filter((call) => call.method === "POST");
+    assert.deepEqual(sent.map((call) => [call.path, call.body]), [[page.path, { reason: "roots" }]]);
+    assert.equal(page.group(), undefined);
+    assert.match(visibleText(part(page.element, "status")), words.after);
+  });
+}
+
+test("a pause that waits for a person anyway offers no such button", async () => {
+  const page = await pausedPage("en", false);
+  assert.equal(page.group(), undefined);
+  assert.doesNotMatch(visibleText(page.element), /Keep paused/);
+});
+
 test("pressing again after no answer came is a new request", async () => {
   let presses = 0;
   const page = await pumpOffPage("recovery_check", () => {

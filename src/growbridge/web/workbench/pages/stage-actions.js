@@ -279,15 +279,15 @@ function draftGroup(env) {
 }
 
 // --- running and paused ---------------------------------------------------------------------------
-function pauseGroup(env) {
+// Pausing, or keeping a stage paused whose pause would end by itself: the same request.
+function pauseGroup(env, name, submitLabel, lead = null) {
   const { ctx, stage } = env;
-  const submitLabel = ctx.t("stage.pause");
   const onSubmit = async ({ reason }) => {
     await ctx.api.post(stagePath(stage, "pause"), reason ? { reason } : {}, { action: submitLabel });
     await accepted(env, submitLabel);
   };
   const field = { name: "reason", label: ctx.t("stage.pause.reason") };
-  return group("pause", submitLabel, simpleForm({ fields: [field], submitLabel, onSubmit, ctx }));
+  return group(name, submitLabel, lead, simpleForm({ fields: [field], submitLabel, onSubmit, ctx }));
 }
 
 // --- manual control -------------------------------------------------------------------------------
@@ -496,7 +496,8 @@ const BUILDERS = {
   approve: approveGroup,
   start: (env) => plainAction(env, "start"),
   draft: draftGroup,
-  pause: pauseGroup,
+  pause: (env) => pauseGroup(env, "pause", env.ctx.t("stage.pause")),
+  keep_paused: (env) => pauseGroup(env, "keep_paused", env.ctx.t("stage.keepPaused"), note(env.ctx.t("stage.keepPaused.note"))),
   resume: (env) => plainAction(env, "resume"),
   takeover: (env) => plainAction(env, "takeover"),
   stop: (env) => plainAction(env, "stop"),
@@ -511,7 +512,7 @@ const BUILDERS = {
 export function actionsView(env) {
   const { ctx, stage } = env;
   const entry = ctx.me && ctx.me.entry;
-  const actions = availableActions(stage.state, entry);
+  const actions = availableActions(stage.state, entry, stage.resumes_by_itself);
   const held = heldByEntry(stage.state, entry).map(() => irrigationGroup(env, false));
   const none = actions.every((action) => action === "pump_off") && !held.length ? note(ctx.t("stage.noControls")) : null;
   return h("div", { class: "stage-actions" }, none, actions.map((action) => BUILDERS[action](env)), held);

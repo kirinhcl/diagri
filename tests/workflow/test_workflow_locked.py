@@ -88,9 +88,15 @@ async def _recovering(world):
     await world.svc.on_restart()
 
 
+async def _outage(world):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+
+
 REQUESTS = {
     "start": (_approved, lambda w: w.svc.start_stage("stage-1", w.op)),
     "pause": (_running, lambda w: w.svc.pause_stage("stage-1", w.op, "look")),
+    "keep paused": (_outage, lambda w: w.svc.pause_stage("stage-1", w.op, "look")),
     "stop": (_running, lambda w: w.svc.stop_stage("stage-1", w.op)),
     "takeover": (_running, lambda w: w.svc.takeover("stage-1", w.op)),
     "switch": (

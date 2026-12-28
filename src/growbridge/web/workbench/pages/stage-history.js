@@ -91,6 +91,8 @@ function pills(ctx, entry) {
 
 function title(ctx, entry) {
   if (entry.type === "intervention") return labelOr(ctx.t, "history.kind", entry.kind);
+  // a person's pause of a stage the system had paused: it no longer resumes by itself
+  if (entry.event === "pause" && entry.from === "paused") return ctx.t("stage.keptPaused");
   return entry.event ? labelOr(ctx.t, "history.event", entry.event) : ctx.t("history.stateChange");
 }
 

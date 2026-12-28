@@ -79,6 +79,7 @@ from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
 from growbridge.workflow.operator_pump_off import OperatorPumpOff
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
 
 log = logging.getLogger(__name__)
@@ -224,6 +225,15 @@ class GuardedRoute(APIRoute):
 
 def runtime_json(runtime: StageRuntime) -> dict:
     return runtime.model_dump(mode="json", exclude={"run_sheet"})
+
+
+def resumes_by_itself(workflow: WorkflowService, stage: StageRuntime) -> bool | None:
+    """Whether the system may still end the stage's pause; None when it is not paused."""
+    if stage.state is not StageState.PAUSED:
+        return None
+    if workflow.auto_resume_reason_for(stage.stage_id) is not None:
+        return True
+    return workflow.awaits_pump_off_evidence(stage.stage_id)
 
 
 VARIABLE_FIELDS = ("id", "label_en", "label_zh", "unit", "method", "min", "max", "deprecated")
@@ -676,6 +686,7 @@ class Workbench:
                 **body,
                 "round_id": row.round_id if row else None,
                 "state_at": row.state_at if row else None,  # the console proves a finished window
+                "resumes_by_itself": resumes_by_itself(self.workflow, runtime),
                 "project_id": row.project_id if row else runtime.project_id,
                 **(stage_names(store, row) if row else dict.fromkeys(STAGE_NAME_KEYS)),
             }

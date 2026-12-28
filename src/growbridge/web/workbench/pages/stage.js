@@ -146,6 +146,7 @@ function rightsEntries(t, stage) {
 export function statusView(ctx, stage) {
   const projectHref = hrefFor("project", { projectId: stage.project_id });
   const projectName = displayName(ctx, "project", stage);
+  const byItself = stage.resumes_by_itself; // null unless the stage is paused
   const rows = [
     [ctx.t("col.state"), statePill(ctx.t, stage.state)],
     stage.prior_state ? [ctx.t("stage.prior"), statePill(ctx.t, stage.prior_state)] : null,
@@ -153,6 +154,7 @@ export function statusView(ctx, stage) {
     [ctx.t("stage.round"), roundCell(ctx, stage)],
     [ctx.t("stage.started"), timeText(ctx, stage.started_at)],
     stage.paused_at ? [ctx.t("stage.pausedAt"), timeText(ctx, stage.paused_at)] : null,
+    typeof byItself === "boolean" ? [ctx.t("stage.resumes"), ctx.t(byItself ? "stage.resumes.byItself" : "stage.resumes.byPerson")] : null,
   ];
   const banner = stage.end_pending ? h("p", { class: "block-note", text: ctx.t("stage.endPending") }) : null;
   const details = techDetails(ctx.t, rightsEntries(ctx.t, stage));
@@ -202,7 +204,7 @@ function draw(page, data) {
   head.pill.replaceChildren(head.statePill(stage.state));
   head.updated.textContent = ctx.t("stage.updated", { time: timeText(ctx, Date.now() / 1000), seconds: formatDuration(ctx.t, POLL_SECONDS) });
   parts.status.show(JSON.stringify(stage), () => statusView(ctx, stage));
-  const actionKey = JSON.stringify([stage.state, stage.prior_state, review && review.run_sheet_digest, review && review.blocking, !review, review && review.approval]);
+  const actionKey = JSON.stringify([stage.state, stage.resumes_by_itself, stage.prior_state, review && review.run_sheet_digest, review && review.blocking, !review, review && review.approval]);
   parts.actions.show(actionKey, () => actionsView({ ...page.env, stage, review, roundId: stage.round_id }));
   const sampleSeconds = review && review.run_sheet && review.run_sheet.sampling ? review.run_sheet.sampling.interval_seconds : null;
   const chart = (readings) => readingsChart(ctx.t, readings, { timeZone: zoneOf(ctx), lang: ctx.lang, sampleSeconds, now: ctx.now });
