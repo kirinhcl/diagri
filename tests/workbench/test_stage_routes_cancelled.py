@@ -30,7 +30,7 @@ from growbridge.workflow.states import StageState
 
 S = StageState
 LIMIT = 30.0  # real seconds before a test that hangs fails
-SOON = 10.0  # real seconds a stop may take here; nothing in it waits for an order
+SOON = 10.0  # real seconds a stop may take here; behind an SSH edge: test_stage_orders_stop_time
 FAN_CARE = TimedAction(id="care-fan-day", channel=Channel.FAN, at="06:00", level=1)
 CARE = CareRule(id="care-fan", channel=Channel.FAN, schedule=(FAN_CARE,))
 ENDS_IN = {"pause": S.PAUSED, "stop": S.STOPPED, "takeover": S.MANUAL}
