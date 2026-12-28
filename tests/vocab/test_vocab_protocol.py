@@ -145,6 +145,14 @@ def test_a_factor_the_device_does_not_apply_may_be_a_text():
     assert check_protocol(with_factor("nutrient_strength", "half"), catalog, NONE) == []
 
 
-def test_a_number_for_a_factor_the_device_applies_passes():
-    for key, value in (("light", 70), ("photoperiod", 16.5)):
+@pytest.mark.parametrize("value", [70.5, 0.5, 69.99999999])
+def test_a_level_must_be_a_whole_number(value):
+    (problem,) = check_protocol(with_factor("light", value), photoperiod_catalog(), NONE)
+
+    assert problem.startswith("treatment high: factor light ")
+    assert "whole number such as 70" in problem and problem.endswith(f"not {value}")
+
+
+def test_a_number_the_device_can_apply_passes():
+    for key, value in (("light", 70), ("light", 70.0), ("photoperiod", 16.5)):
         assert check_protocol(with_factor(key, value), photoperiod_catalog(), NONE) == []
