@@ -6,7 +6,6 @@ import json
 import sqlite3
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -16,13 +15,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "e2e"))
 
 from e2e_support import STAGE, RecordingChannel, World, local
 
-from growbridge.archive.db import is_busy
 from growbridge.archive.models import ActionState, Channel
 from growbridge.config import Settings
 from growbridge.control.ledger import FLAG_INTERLOCK
 from growbridge.ports import ActionRequest, PumpOffRequest
 from growbridge.sim.clock import FakeClock
-from growbridge.store import BUSY_SECONDS, Store
+from growbridge.store import BUSY_SECONDS
 
 FULL_WAIT = BUSY_SECONDS  # the least a wait for the lock takes; without one, milliseconds
 TEST_SECONDS = 30.0
@@ -93,26 +91,6 @@ def lock(runtime):
         other.close()
 
 
-@pytest.fixture
-def waits(monkeypatch) -> list[int]:
-    """How long (ms) each write that met the lock was allowed to wait for it: 0 for one that gave
-    up at once. Unlike a measured time, it does not depend on the machine's speed."""
-    allowed, transaction = [], Store._transaction
-
-    @contextmanager
-    def noted(store):
-        try:
-            with transaction(store):
-                yield
-        except sqlite3.Error as error:
-            if is_busy(error):
-                allowed.append(store.db.execute("PRAGMA busy_timeout").fetchone()[0])
-            raise
-
-    monkeypatch.setattr(Store, "_transaction", noted)
-    return allowed
-
-
 async def _timed_tick(world, runtime, seconds: float = 1.0) -> float:
     world.clock.advance(seconds)
     started = time.monotonic()
@@ -151,7 +129,7 @@ def _pump_writes(world) -> list[int]:
 
 
 async def test_ticks_go_on_and_every_reading_is_archived_once_in_order(
-    world, runtime, lock, waits, monkeypatch
+    world, runtime, lock, store_waits, monkeypatch
 ):
     times = _note_received(runtime, monkeypatch)
     before = len(_received(runtime))
@@ -163,7 +141,7 @@ async def test_ticks_go_on_and_every_reading_is_archived_once_in_order(
         assert runtime.executor.heartbeat() > beat
         assert runtime.failing == set()
 
-    assert set(waits) == {0}
+    store_waits.assert_none_waited()
     assert runtime.bridge.connected
     assert len(_received(runtime)) == before
     release()  # the other program committed: what this one read before is now old
@@ -173,20 +151,20 @@ async def test_ticks_go_on_and_every_reading_is_archived_once_in_order(
     assert _archived(runtime) == _received(runtime)
 
 
-async def test_the_interlocks_pump_off_is_sent_and_confirmed(world, runtime, lock, waits):
+async def test_the_interlocks_pump_off_is_sent_and_confirmed(world, runtime, lock, store_waits):
     world.sim.external_change("outlet", "O4", mOnOff=1)
     runtime.control.ledger.set_flag(FLAG_INTERLOCK, True)
     lock()
 
     assert await _timed_tick(world, runtime) < FULL_WAIT
 
-    assert set(waits) == {0}
+    store_waits.assert_none_waited()
     assert _pump_writes(world) == [0]
     assert world.sim.config["outlet"]["O4"]["mOnOff"] == 0
     assert not runtime.control.interlocked()
 
 
-async def test_an_operators_pump_off_is_sent_and_confirmed(world, runtime, lock, waits):
+async def test_an_operators_pump_off_is_sent_and_confirmed(world, runtime, lock, store_waits):
     world.sim.external_change("outlet", "O4", mOnOff=1)
     lock()
     started = time.monotonic()
@@ -196,12 +174,12 @@ async def test_an_operators_pump_off_is_sent_and_confirmed(world, runtime, lock,
     )
 
     assert time.monotonic() - started < FULL_WAIT
-    assert set(waits) == {0}
+    store_waits.assert_none_waited()
     assert record.state is ActionState.CONFIRMED
     assert world.sim.config["outlet"]["O4"]["mOnOff"] == 0
 
 
-async def test_a_protection_rule_reaches_the_device(world, runtime, lock, waits):
+async def test_a_protection_rule_reaches_the_device(world, runtime, lock, store_waits):
     assert world.sim.status()["light"] == {"on": 1, "level": 70}
     lock()
     world.sim.set_sensor("temp", 40.0)  # above 35 C for 30 s switches the light off
@@ -209,12 +187,12 @@ async def test_a_protection_rule_reaches_the_device(world, runtime, lock, waits)
     for _ in range(10):
         assert await _timed_tick(world, runtime, 5.0) < FULL_WAIT
 
-    assert set(waits) == {0}
+    store_waits.assert_none_waited()
     light = world.sim.status()["light"]
     assert light["on"] == 0 or light["level"] == 0
 
 
-async def test_the_pump_goes_off_on_time(world, runtime, lock, waits):
+async def test_the_pump_goes_off_on_time(world, runtime, lock, store_waits):
     writes, send = [], world.sim.send
 
     async def noted(command):
@@ -247,7 +225,7 @@ async def test_the_pump_goes_off_on_time(world, runtime, lock, waits):
 
     (on, on_at), (off, off_at) = writes
     assert (on, off) == (1, 0)
-    assert set(waits) == {0}
+    store_waits.assert_none_waited()
     assert PUMP_SECONDS - 0.1 < off_at - on_at < PUMP_SECONDS + LATE_SECONDS
     assert record.state is ActionState.CONFIRMED
     assert not runtime.control.interlocked()
