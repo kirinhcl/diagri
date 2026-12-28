@@ -1,10 +1,13 @@
 """The outbox's rows in memory: what is dropped beyond the limit, and that finding it stays cheap.
 The work is counted, never timed."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from growbridge.observer import late_alerts
-from growbridge.observer.late_alerts import KnownRows, key_of
+from growbridge.observer.late_alerts import KnownRows, drop_closed, key_of
+from growbridge.observer.outbox import Outbox
 
 LIMIT = 200
 WAITING = 5 * LIMIT  # unfinished rows, all of which are kept
@@ -112,5 +115,66 @@ def test_a_row_in_memory_stands_for_the_one_in_the_table(known):
     for late in (row(0, "given_up"), row(2)):
         known.late[key_of(late)] = late
     assert numbers(known.unfinished()) == [1, 2]
-    assert known.forget("e00000") == (("e00000", "email"),)
+    assert known.forget({"e00000"}) == (("e00000", "email"),)
     assert numbers(known.unfinished()) == [0, 1, 2]
+
+
+# --- closed alerts that are dropped ---------------------------------------------------------------
+
+
+class CountedRows(dict):
+    """Rows by key that count how often all of them are gone through."""
+
+    passes = 0
+
+    def __iter__(self):
+        self.passes += 1
+        return super().__iter__()
+
+    def items(self):
+        self.passes += 1
+        return super().items()
+
+    def values(self):
+        self.passes += 1
+        return super().values()
+
+
+class Book:
+    """The closed alerts of an alert book that were never stored."""
+
+    def __init__(self, count):
+        self.closed = {
+            f"e{number:05}": SimpleNamespace(
+                event_id=f"e{number:05}", severity="critical", first_at=float(number)
+            )
+            for number in range(count)
+        }
+
+    def closed_unstored(self):
+        return tuple(self.closed.values())
+
+    def forget(self, event_id):
+        del self.closed[event_id]
+
+
+def test_dropping_many_alerts_goes_through_the_rows_in_memory_a_few_times(db, clock, monkeypatch):
+    monkeypatch.setattr(late_alerts, "KEPT_CLOSED", LIMIT)
+    book, outbox = Book(WAITING), Outbox(db, clock, base_seconds=30.0, cap_seconds=1800.0)
+    late = CountedRows()
+    for event_id in book.closed:
+        late[event_id, "email"] = {
+            "event_id": event_id,
+            "channel": "email",
+            "text": "[critical] m",
+            "status": "pending",
+            "created_at": clock.now(),
+        }
+    outbox._rows.late = late
+
+    drop_closed(book, outbox)
+
+    kept_ids = [f"e{number:05}" for number in range(WAITING - LIMIT, WAITING)]
+    assert late.passes <= 3
+    assert list(book.closed) == kept_ids
+    assert [event_id for event_id, _ in late] == kept_ids
