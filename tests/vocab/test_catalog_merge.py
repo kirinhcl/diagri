@@ -81,3 +81,46 @@ def test_a_repeated_new_id_ends_as_an_invalid_conflict():
     result = merged_catalog(packaged_catalog(), (SPAD, second))
     assert result.catalog.get("leaf_spad") == SPAD
     assert [(c.variable_id, c.clash) for c in result.conflicts] == [("leaf_spad", "invalid")]
+
+
+def test_an_entry_that_differs_only_in_its_labels_is_released_with_the_packaged_labels():
+    base = packaged_catalog()
+    packaged = base.get("canopy_area_growth")
+    relabelled = packaged.model_copy(update={"label_en": "Canopy growth", "label_zh": "冠层"})
+    result = merged_catalog(base, (relabelled,))
+    assert result.released == {"canopy_area_growth"} and result.conflicts == ()
+    assert result.catalog is base and result.catalog.get("canopy_area_growth") == packaged
+
+
+def test_an_entry_equal_to_the_packaged_one_after_a_kept_clash_is_invalid_not_released():
+    base = packaged_catalog()
+    packaged = base.get("canopy_area_growth")
+    other = packaged.model_copy(update={"method": "by hand"})
+    result = merged_catalog(base, (other, packaged))
+    assert result.catalog.get("canopy_area_growth") == other
+    assert result.released == frozenset()
+    assert [(c.clash, c.local_digest) for c in result.conflicts] == [
+        ("id", other.defining_digest()),
+        ("invalid", packaged.defining_digest()),
+    ]
+    assert result.conflicts[1].detail == "canopy_area_growth: duplicate id"
+
+
+def test_an_entry_that_leaves_a_unit_term_without_a_user_is_left_out():
+    base = packaged_catalog()
+    packaged = base.get("co2_concentration")  # the only entry in [ppm], which has a unit term
+    other = packaged.model_copy(update={"unit": "umol/mol"})
+    result = merged_catalog(base, (other, SPAD))
+    assert result.catalog.get("co2_concentration") == packaged
+    assert result.catalog.get("leaf_spad") == SPAD
+    assert [(c.variable_id, c.clash, c.detail) for c in result.conflicts] == [
+        ("co2_concentration", "invalid", "unit_refs: [ppm] is not a unit any entry uses")
+    ]
+
+
+def test_an_entry_may_change_a_unit_that_another_entry_still_uses():
+    base = packaged_catalog()
+    other = base.get("soil_temperature").model_copy(update={"unit": "K"})
+    result = merged_catalog(base, (other,))
+    assert result.catalog.get("soil_temperature").unit == "K"
+    assert [c.clash for c in result.conflicts] == ["id"]

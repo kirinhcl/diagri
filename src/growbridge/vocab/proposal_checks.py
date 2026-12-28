@@ -55,6 +55,8 @@ def _number(fields: Mapping[str, Any], name: str) -> tuple[float | None, bool]:
     raw = _text(fields, name)
     if not raw:
         return None, False
+    if "_" in raw:  # float() reads "1_0" as 10, which is Python's notation and likely a typo
+        return None, True
     try:
         number = float(raw)
     except ValueError:
