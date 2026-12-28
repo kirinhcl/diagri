@@ -21,7 +21,6 @@ from pydantic import ValidationError
 from growbridge.agents.dispatch import Dispatcher
 from growbridge.agents.llm import ModelClient, ModelReply, ToolCall
 from growbridge.agents.loop import TIME_LIMIT
-from growbridge.agents.roles import ROLES, system_for
 from growbridge.agents.run_end import RunEnd, RunInterrupted
 from growbridge.agents.tools import ToolOutcome, Toolset, is_gate_refusal
 from growbridge.agents.trace import Trace, sha256_json
@@ -442,7 +441,11 @@ def _warnings(
     out = _newer_state(dispatcher, task, run)
     role = run["role"]
     # the prompt this dispatcher sends: the orchestrator's depends on literature search
-    system = system_for(role, literature=dispatcher.literature_available) if role in ROLES else None
+    system = (
+        dispatcher.role_registry.system_for(role, literature=dispatcher.literature_available)
+        if role in dispatcher.role_registry
+        else None
+    )
     if system is None or sha256_json(system) != run.get("system_sha256"):
         out.append("the system prompt differs from the recorded one")
     schemas = dispatcher.schemas_for(role)

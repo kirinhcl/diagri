@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from growbridge.agents.loop import TIME_LIMIT
+from growbridge.agents.role_registry import RoleRegistry
 from growbridge.agents.run_end import DELIVERABLES
 from growbridge.agents.tools import ToolOutcome, Toolset
 
@@ -45,13 +46,17 @@ def time_limit_refusal(name: str, seconds: float) -> ToolOutcome:
     )
 
 
-def deliverable_exemptions(role: str, toolset: Toolset) -> frozenset[str]:
+def deliverable_exemptions(
+    role: str,
+    toolset: Toolset,
+    *,
+    registry: RoleRegistry | None = None,
+) -> frozenset[str]:
     """The role's deliverable tools that stay on the machine: quick writes, still run after the
     cap. A deliverable that reaches outside (a compute job) is refused like any other call."""
+    wanted = registry.deliverables_for(role) if registry is not None else DELIVERABLES.get(role, {})
     return frozenset(
-        name
-        for name in DELIVERABLES.get(role, {})
-        if name in toolset.names and not toolset.external(name)
+        name for name in wanted if name in toolset.names and not toolset.external(name)
     )
 
 
