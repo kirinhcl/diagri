@@ -74,6 +74,7 @@ from growbridge.workflow.service_rounds import (  # noqa: F401  # Choice re-expo
     withdraw,
 )
 from growbridge.workflow.service_start import StartSteps
+from growbridge.workflow.stage_orders import StageOrders
 from growbridge.workflow.states import (
     ROUND_TERMINAL,
     STAGE_TERMINAL,
@@ -180,6 +181,7 @@ class WorkflowService(
         self.check_treatments = check_treatments
         self.on_intervention = on_intervention  # hands each recorded intervention on, once saved
         self.store = WorkflowStore(db)
+        self.orders = StageOrders(db, clock)  # orders to stop writing, noted before they wait
         self.checks = DesignCheckStore(db)  # which rulebook checked each design (append-only)
         self.base_catalog = catalog or packaged_catalog()
         self.catalog_proposals = CatalogProposals(db, clock)
@@ -291,7 +293,8 @@ class WorkflowService(
             reason=reason,
             detail={"by": actor.id},
         )
-        return self._runtime(await self._apply(stage, plan))
+        with self.orders.given([stage_id], "pause", actor.id):
+            return self._runtime(await self._apply(stage, plan))
 
     async def resume_stage(
         self, stage_id: str, actor: Actor, renew_approval: bool = False
@@ -306,10 +309,12 @@ class WorkflowService(
     def auto_resume_reason_for(self, stage_id: str) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
         since the stage stopped running (it arrived while the stage could not act on it) or still
-        waits in memory for a locked database, and None in a finished round, where only a person
-        resumes."""
+        waits in memory for a locked database, None after an order to stop writing that was not
+        carried out, and None in a finished round, where only a person resumes."""
         rnd = self.store.round(self.store.stage(stage_id).round_id)
         if rnd.state in ROUND_TERMINAL or self._waits_in_memory(stage_id):
+            return None
+        if self.orders.left_open(stage_id):
             return None
         return self._outage_reason(stage_id, auto_resume_reason)
 
@@ -393,10 +398,13 @@ class WorkflowService(
                 self._renewing(stage, renewal),
             ),
         )
-        # an alert may have come in while the device was read; nothing is awaited from here to the
-        # save, since a resume hands no right back
-        if by is None and self.auto_resume_reason_for(stage.stage_id) is None:
-            raise denials.not_auto_resumable(stage.stage_id)
+        # an alert or an operator's order may have come in while the device was read; nothing is
+        # awaited from here to the save, since a resume hands no right back
+        stage_id = stage.stage_id
+        if by is None and (
+            self.orders.under_way(stage_id) or self.auto_resume_reason_for(stage_id) is None
+        ):
+            raise denials.not_auto_resumable(stage_id)
         return self._runtime(await self._apply(stage, plan))
 
     async def stop_stage(self, stage_id: str, actor: Actor) -> StageRuntime:
@@ -414,7 +422,8 @@ class WorkflowService(
             detail={"by": actor.id},
             round_effect="stopped",
         )
-        row = await self._apply(stage, plan)
+        with self.orders.given([stage_id], "stop", actor.id):
+            row = await self._apply(stage, plan)
         await self.restore_care()
         return self._runtime(self.store.stage(row.stage_id))
 
@@ -428,7 +437,6 @@ class WorkflowService(
             return self._runtime(stage)
         if stage.state not in (S.RUNNING, S.PAUSED):
             raise denials.stage_not_takeoverable(stage)
-        await at_edge(self.control.reconcile_unsettled())  # what can be, before manual writes
         plan = Plan(
             S.MANUAL,
             "takeover",
@@ -439,7 +447,9 @@ class WorkflowService(
             detail={"by": actor.id},
             extra=self._intervention(stage, "takeover", actor, {}),
         )
-        return self._runtime(await self._apply(stage, plan))
+        with self.orders.given([stage_id], "takeover", actor.id):
+            await at_edge(self.control.reconcile_unsettled())  # what can be, before manual writes
+            return self._runtime(await self._apply(stage, plan))
 
     async def handback(
         self,
@@ -742,6 +752,8 @@ class WorkflowService(
                 args = (event.event_id, fresh.stage_id, fresh.round_id, event.kind.value, event.at)
                 self.store.record_event(*args, "applied", self.clock.now())
             updated = self.store.update_stage(fresh, **changes)
+            if plan.state is S.RUNNING and fresh.state is not S.RUNNING:
+                self.orders.clear(fresh.stage_id)  # a person decided that it goes on
             # What the reporter saw (differences, reasons, request ids) is the only record of
             # why the stage changed. It never replaces what this service decided, except that
             # the reporter's own ``reason`` is more specific than the name of the event.

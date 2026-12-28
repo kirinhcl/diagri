@@ -40,7 +40,7 @@ export function timeline(history, interventions) {
 const isKnown = hasLabel;
 
 // Value-writers by key; each returns text, or null when the value can only go to the details.
-const CODE_FIELDS = { on_expiry: "history.onExpiry", channel: "channel" };
+const CODE_FIELDS = { on_expiry: "history.onExpiry", channel: "channel", unfinished_order: "history.order" };
 const FROZEN_RULE = /^frozen:(.+)$/;
 
 function valueLine(ctx, key, value, detail) {
