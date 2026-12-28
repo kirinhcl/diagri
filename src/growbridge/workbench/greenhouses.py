@@ -5,7 +5,6 @@ locks a selection all at once (recent re-authentication), and releases their own
 the greenhouse's care back first; see ``workflow/locks.py``.
 """
 
-import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -16,6 +15,7 @@ from growbridge.archive.models import Channel
 from growbridge.ports import Actor
 from growbridge.workbench.common import Body
 from growbridge.workbench.devices import DeviceParts, add_device_routes
+from growbridge.workbench.kept import kept
 from growbridge.workbench.rounds import PathId
 from growbridge.workflow import device_test_denials
 from growbridge.workflow.access import Access
@@ -127,12 +127,13 @@ def add_device_test_routes(
 
     @router.post("/greenhouses/{greenhouse_id}/test/{channel}")
     async def test_device(greenhouse_id: PathId, channel: Channel, actor: Operator):
-        # shielded: a browser that goes away mid-test does not stop the restore
-        return await asyncio.shield(tests.run(greenhouse_id, channel, actor))
+        # kept: a request cancelled mid-test does not stop the restore
+        return await kept(lambda _: tests.run(greenhouse_id, channel, actor), "device test")
 
     @router.post("/greenhouses/{greenhouse_id}/tests/{test_id}/retry")
     async def retry_test(greenhouse_id: PathId, test_id: PathId, actor: Operator):
-        return await asyncio.shield(tests.retry(greenhouse_id, test_id, actor))
+        restore = tests.retry(greenhouse_id, test_id, actor)
+        return await kept(lambda _: restore, "device test restore")
 
     @router.post("/greenhouses/{greenhouse_id}/tests/{test_id}/settle")
     async def settle_test(greenhouse_id: PathId, test_id: PathId, body: SettleIn, actor: Operator):

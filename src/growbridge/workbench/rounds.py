@@ -36,6 +36,7 @@ from growbridge.ports import Actor, Denied, Finding, StageRuntime
 from growbridge.research.notes import TEXT_LANGUAGE
 from growbridge.research.round_cards import round_card_sources, round_card_state
 from growbridge.workbench.common import REQUEST_ID, Body, rejected
+from growbridge.workbench.kept import kept
 from growbridge.workbench.scope import project_read, project_write, stage_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
@@ -422,14 +423,14 @@ def _steering_routes(
     @router.post("/rounds/{round_id}/choice")
     async def choose_after_stop(round_id: PathId, body: ChoiceIn, actor: Operator):
         choice = workflow.choose_after_stop(round_id, body.choice, actor, body.stage_id)
-        state = await asyncio.shield(choice)  # it may be an abort
+        state = await kept(lambda _: choice, "choice after the stop")  # it may be an abort
         return {"round_id": round_id, "state": state.value}
 
     @router.post("/rounds/{round_id}/abort")
     async def abort_round(round_id: PathId, actor: Operator):
-        # shielded: a service stop that cancels the request while a hand-over waits for the device
+        # kept: a service stop that cancels the request while a hand-over waits for the device
         # does not lose the abort, or the stage would go on after the restart
-        state = await asyncio.shield(workflow.abort_round(round_id, actor))
+        state = await kept(lambda _: workflow.abort_round(round_id, actor), "round abort")
         return {"round_id": round_id, "state": state.value}
 
 

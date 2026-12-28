@@ -63,6 +63,7 @@ from growbridge.workbench.export import add_export_routes
 from growbridge.workbench.greenhouses import add_greenhouse_routes
 from growbridge.workbench.guide import add_guide_routes
 from growbridge.workbench.holdouts import add_holdout_routes
+from growbridge.workbench.kept import kept
 from growbridge.workbench.manual_tasks import add_manual_task_routes
 from growbridge.workbench.model_tasks import add_model_task_routes
 from growbridge.workbench.reads import add_read_routes
@@ -529,7 +530,8 @@ class Workbench:
         @router.post("/stages/{stage_id}/pause")
         async def pause(stage_id: str, actor: Operator, body: Pause | None = None):
             reason = body.reason if body else Pause().reason
-            return runtime_json(await workflow.pause_stage(stage_id, actor, reason))
+            order = kept(lambda _: workflow.pause_stage(stage_id, actor, reason), "pause")
+            return runtime_json(await order)
 
         @router.post("/stages/{stage_id}/resume")
         async def resume(stage_id: str, actor: Fresh, body: Resume | None = None):
@@ -538,7 +540,8 @@ class Workbench:
 
         @router.post("/stages/{stage_id}/stop")
         async def stop(stage_id: str, actor: Operator):
-            return runtime_json(await workflow.stop_stage(stage_id, actor))
+            order = kept(lambda _: workflow.stop_stage(stage_id, actor), "stop")
+            return runtime_json(await order)
 
     def _intervention_routes(self) -> None:
         router, workflow = self.router, self.workflow
@@ -547,7 +550,8 @@ class Workbench:
 
         @router.post("/stages/{stage_id}/takeover")
         async def takeover(stage_id: str, actor: Fresh):
-            return runtime_json(await workflow.takeover(stage_id, actor))
+            order = kept(lambda edge: workflow.takeover(stage_id, actor, edge), "takeover")
+            return runtime_json(await order)
 
         @router.post("/stages/{stage_id}/handback")
         async def handback(stage_id: str, actor: Operator, body: Handback | None = None):
@@ -561,7 +565,9 @@ class Workbench:
 
         @router.post("/stages/{stage_id}/onsite-check")
         async def onsite_check(stage_id: str, body: Note, actor: Operator):
-            return runtime_json(await workflow.record_onsite_check(stage_id, actor, body.note))
+            args = (stage_id, actor, body.note)
+            check = kept(lambda edge: workflow.record_onsite_check(*args, edge), "on-site check")
+            return runtime_json(await check)
 
         @router.post("/drafts/run-sheet")
         async def draft(body: Draft, actor: Annotated[Actor, Depends(self.anyone)]):

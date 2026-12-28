@@ -5,8 +5,7 @@ Every write goes through ``HandControl``: under the caller's hand session, or th
 caller took over. Only the pump-off needs neither (``OperatorPumpOff``).
 ``operator`` refuses model tokens, so a model never reaches these routes."""
 
-import asyncio
-from collections.abc import Awaitable
+from collections.abc import Coroutine
 from enum import StrEnum
 from typing import Annotated, Any, NamedTuple
 
@@ -19,6 +18,7 @@ from growbridge.control.outlet_roles import outlet_roles
 from growbridge.jsonsafe import json_safe
 from growbridge.ports import Actor, ControlPort, Denied, DeviceState
 from growbridge.workbench.common import REQUEST_ID, Body, rejected
+from growbridge.workbench.kept import kept
 from growbridge.workbench.rounds import PathId
 from growbridge.workflow import device_test_denials
 from growbridge.workflow.access import Access
@@ -173,10 +173,12 @@ async def devices_view(
     }
 
 
-async def written(write: Awaitable[ActionRecord]) -> dict[str, Any]:
-    # shielded: a browser that goes away mid-write does not cut the write short of its read-back,
-    # its link to the session, or (for the pump) its pump-off
-    return (await asyncio.shield(write)).model_dump(mode="json")
+async def written(
+    write: Coroutine[Any, Any, ActionRecord], name: str = "device write"
+) -> dict[str, Any]:
+    # kept: a request cancelled mid-write does not cut the write short of its read-back, its link
+    # to the session, or (for the pump) its pump-off
+    return (await kept(lambda _: write, name)).model_dump(mode="json")
 
 
 def add_device_routes(
@@ -198,12 +200,12 @@ def add_device_routes(
 
     @router.post("/greenhouses/{greenhouse_id}/hand")
     async def take(greenhouse_id: PathId, actor: Fresh):
-        session = await asyncio.shield(hand.take(greenhouse_id, actor))
+        session = await kept(lambda _: hand.take(greenhouse_id, actor), "take of hand control")
         return {"session": session.model_dump(mode="json")}
 
     @router.post("/greenhouses/{greenhouse_id}/hand/back")
     async def back(greenhouse_id: PathId, actor: Operator):
-        session = await asyncio.shield(hand.back(greenhouse_id, actor))
+        session = await kept(lambda _: hand.back(greenhouse_id, actor), "return of hand control")
         return {"session": session.model_dump(mode="json")}
 
     @router.post("/greenhouses/{greenhouse_id}/devices/level/{channel}")
@@ -211,18 +213,19 @@ def add_device_routes(
         target = Channel(channel)
         checked_level(target, body.level)
         args = (body.level, body.request_id, body.note, actor)
-        return await written(hand.set_level(greenhouse_id, target, *args))
+        return await written(hand.set_level(greenhouse_id, target, *args), "level write")
 
     @router.post("/greenhouses/{greenhouse_id}/devices/outlet/{number}")
     async def outlet(greenhouse_id: PathId, number: int, body: OutletIn, actor: Operator):
         args = (body.on, body.request_id, body.note, actor)
-        return await written(hand.switch_outlet(greenhouse_id, number, *args))
+        return await written(hand.switch_outlet(greenhouse_id, number, *args), "outlet switch")
 
     @router.post("/greenhouses/{greenhouse_id}/devices/pump/off")
     async def pump_off(greenhouse_id: PathId, body: PumpOffIn, actor: Operator):
-        return await written(parts.pump_off.press_in(greenhouse_id, body.request_id, actor))
+        press = parts.pump_off.press_in(greenhouse_id, body.request_id, actor)
+        return await written(press, "pump-off")
 
     @router.post("/greenhouses/{greenhouse_id}/devices/pump")
     async def run(greenhouse_id: PathId, body: PumpIn, actor: OnSite):
         args = (body.seconds, body.request_id, body.note, actor)
-        return await written(hand.run_pump(greenhouse_id, *args))
+        return await written(hand.run_pump(greenhouse_id, *args), "pump run")

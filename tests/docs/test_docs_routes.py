@@ -7,11 +7,15 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi import APIRouter
 from starlette.routing import Mount
 from wiki_pages import LANGUAGES, code_spans, stated_numbers, table_rows, wiki_section
 
 from growbridge.api import create_app
 from growbridge.config import Settings
+from growbridge.workbench.api import create_workbench
+from growbridge.workbench.autonomy import autonomy_view
+from growbridge.workflow.autonomy import ProjectAutonomy, build_autonomy
 
 # The workbench test bench builds every optional service the runtime passes.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "workbench"))
@@ -60,14 +64,32 @@ def differences(on_page: set[Route], actual: set[Route]) -> dict[str, list[Route
 
 @pytest.fixture(scope="module")
 def workbench_routes(tmp_path_factory) -> dict[str, set[Route]]:
-    """The routes with every optional service mounted, without and with ``multi_user``."""
+    """The routes with every optional service mounted, without and with ``multi_user``, and those
+    that ``autonomy_enabled`` adds."""
     single = Bench(tmp_path_factory.mktemp("single"), compute_factory=default_compute)
     multi = Bench.full(tmp_path_factory.mktemp("multi"))
     try:
-        return {"single": single.wb_routes(), "multi": multi.wb_routes()}
+        routes = {"single": single.wb_routes(), "multi": multi.wb_routes()}
+        without = served(plain_workbench(multi).routes)
+        multi.workflow.autonomy = switch_of(multi)
+        return routes | {"autonomy": served(plain_workbench(multi).routes) - without}
     finally:
         single.db.close()
         multi.db.close()
+
+
+def switch_of(bench: Bench) -> ProjectAutonomy:
+    """The autonomy switch as the runtime builds it with ``autonomy_enabled``."""
+    settings = bench.settings.model_copy(update={"autonomy_enabled": True})
+    switch = build_autonomy(settings, bench.workflow, bench.operators.active, False)
+    assert switch is not None
+    return switch
+
+
+def plain_workbench(bench: Bench) -> APIRouter:
+    """A workbench over the bench's workflow, without the optional services."""
+    services = (bench.workflow, bench.control, bench.archive, bench.operators, bench.settings)
+    return create_workbench(*services, {}, access=bench.access, locks=bench.locks)
 
 
 def bridge_routes() -> set[Route]:
@@ -103,18 +125,51 @@ def test_the_workbench_route_tables_list_every_workbench_route(language, workben
     single, multi = workbench_routes["single"], workbench_routes["multi"]
 
     assert differences(documented(body), single) == {}
-    assert differences(documented(multi_user), multi - single) == {}
+    autonomy = workbench_routes["autonomy"]
+    assert autonomy == {("POST", "/wb/projects/{project_id}/autonomy")}
+    assert differences(documented(multi_user), (multi - single) | autonomy) == {}
 
 
 @pytest.mark.parametrize(
-    ("language", "pattern"),
+    ("language", "pattern", "with_autonomy"),
     [
-        ("en", r"There are (\d+) routes, and (\d+) more with `multi_user`"),
-        ("zh-CN", r"共 (\d+) 个路由；打开 `multi_user` 时再多 (\d+) 个"),
+        (
+            "en",
+            r"There are (\d+) routes, and (\d+) more with `multi_user`",
+            r"(\d+) more with `autonomy_enabled`",
+        ),
+        (
+            "zh-CN",
+            r"共 (\d+) 个路由；打开 `multi_user` 时再多 (\d+) 个",
+            r"再打开 `autonomy_enabled` 时又多 (\d+) 个",
+        ),
     ],
 )
-def test_the_workbench_route_counts_are_stated_correctly(language, pattern, workbench_routes):
+def test_the_workbench_route_counts_are_stated_correctly(
+    language, pattern, with_autonomy, workbench_routes
+):
     body = wiki_section("API-Reference.md", "Workbench routes")[language]
     single, multi = workbench_routes["single"], workbench_routes["multi"]
 
     assert stated_numbers(body, pattern) == (len(single), len(multi - single))
+    assert stated_numbers(body, with_autonomy) == (len(workbench_routes["autonomy"]),)
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_autonomy_field_of_a_project_read_is_documented(language, tmp_path):
+    bench = Bench(tmp_path, multi_user=True)
+    try:
+        bench.user("alice")
+        alice = bench.actor("alice")
+        project_id = bench.workflow.create_project("light series", alice)
+        fields = set(autonomy_view(switch_of(bench), project_id, alice))
+    finally:
+        bench.db.close()
+    rows = table_rows(wiki_section("API-Reference.md", "Workbench routes")[language])
+    project = [row for row in rows if row[:2] == ["`GET`", "`/wb/projects/{project_id}`"]]
+    switches = table_rows(wiki_section("API-Reference.md", "Multi-user routes")[language])
+    route = [row for row in switches if "/wb/projects/{project_id}/autonomy" in row[0]]
+
+    assert any("autonomy" in code_spans(row[-1]) for row in project)
+    assert len(route) == 1
+    assert fields <= set(code_spans(route[0][3]))
