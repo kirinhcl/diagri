@@ -42,6 +42,8 @@ An example. The stage starts under stage right 7. The operator pauses it, and 7 
 
 Why the same lock: when `handover` returns, no write under the old number is queued and none is in flight. A hand-over and a write cannot interleave, so the workflow service can grant the next right safely.
 
+**An order to stop writing survives a kill during that wait.** A pause, stop, takeover or abort is noted in the workflow database before its first wait. If the process is killed before the order is saved, the stage does not resume by itself after the restart: it waits for a person (see "Automatic resume" in [Workflow and state machines](Workflow-and-State-Machines.md)). A note can only keep the automatic resume out. It grants no right, takes none back and triggers no write, no model role can write or delete one, and an order is never refused or delayed because it could not be noted. Two gaps remain: a kill before the note is stored, and an order that could not be noted because of a lock or a full disk.
+
 ## What is checked, twice
 
 Each request passes `_authorize` when it is queued and again inside the gate. In order:

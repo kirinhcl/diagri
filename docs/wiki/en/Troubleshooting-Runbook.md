@@ -136,6 +136,8 @@ The request is accepted in `paused`, `manual` and `recovery_check`. It stores yo
 
 **You do.** Read the stage. A stage that was `running` or `paused` comes out as `paused`, and when the restart caused the pause it resumes by itself after the stable window (alerts `auto_resume_pending`, `auto_resumed`). If you want it to stay paused, take it over; otherwise you can resume it yourself. One that was `manual` comes out as `manual` with a new manual right. One that was `pending_review` comes out as `pending_review`: approve and start it as usual. If the stage stays in `recovery_check`, one condition fails: go to the device, check it, and send the on-site check. Your session survives a restart.
 
+**The history says "Order not carried out".** The process ended while a pause, stop, takeover or abort was waiting for the device (`unfinished_order` in the `recovery_exit` row and in the alert `stage_waiting`). The stage does not resume by itself, and the system does not carry the order out for you. Look at the greenhouse, then give the order again, or resume the stage if you no longer want it. A stage that was `manual` is still yours.
+
 ## The service does not start
 
 **You see.** The workbench does not open, and the service log shows `serve` ending with an error and being restarted again and again. DiAGRI raises no alert then. If a database or its disk is the cause, each configured channel gets one message, "DiAGRI cannot start", after a minute of failed starts. The external heartbeat, if configured, reports the silence.
