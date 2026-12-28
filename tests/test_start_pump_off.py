@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from full_disk_support import FULL, IOERR, PAGE, sqlite_error
 
-from growbridge import start_pump_off
+from growbridge import start_notice, start_pump_off
 from growbridge.archive.clock import SystemClock
 from growbridge.archive.db import Database
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
@@ -42,6 +42,7 @@ class Rig:
         self.settings = self.with_settings()
         monkeypatch.setattr(start_pump_off, "make_transport", self._connect)
         monkeypatch.setattr(start_pump_off, "_roots", lambda: [self.memory])
+        monkeypatch.setattr(start_notice, "default_channels", dict)  # never a real message
         real = Bridge.__init__
 
         def quick(bridge, *args, **kwargs):

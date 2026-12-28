@@ -33,21 +33,11 @@ from growbridge.planning.daily_hours import (
 )
 from growbridge.planning.findings import block as _block
 from growbridge.planning.findings import treatment_name
-from growbridge.planning.requirements import requirements
+from growbridge.planning.requirements import CHANNELS, Requirement, requirements
 from growbridge.ports import Finding
 from growbridge.vocab import Catalog
 
 OFF = 0
-CHANNELS = frozenset(c.value for c in Channel)
-
-
-def levels(treatment: Treatment) -> dict[Channel, int]:
-    """The channel levels a treatment fixes; other factors cannot be checked on a sheet."""
-    return {
-        Channel(key): int(value)
-        for key, value in treatment.factors.items()
-        if key in CHANNELS and isinstance(value, int | float) and not isinstance(value, bool)
-    }
 
 
 def allocated(protocol: ResearchProtocol, round_number: int | None) -> Treatment | None:
@@ -79,7 +69,9 @@ def unit_of(
 Problem = dict[str, object]
 
 
-def _problem(kind: str, channel: Channel, level: int | None, other: int | None = None) -> Problem:
+def _problem(
+    kind: str, channel: Channel, level: int | str | None, other: int | None = None
+) -> Problem:
     return {"kind": kind, "channel": channel.value, "level": level, "other": other}
 
 
@@ -108,9 +100,12 @@ def _problems(sheet: RunSheet, channel: Channel, level: int) -> list[Problem]:
 
 
 def applies(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None = None) -> list[Problem]:
-    """Why ``sheet`` does not apply ``treatment``; empty when it does."""
+    """Why ``sheet`` does not apply the numbers of ``treatment``; empty when it does. A value
+    that is no number is not looked at here (see ``_uncomparable``)."""
     found: list[Problem] = []
     for need in requirements(treatment, catalog):
+        if not need.comparable:
+            continue
         if need.measure == "level":
             found += _problems(sheet, need.channel, int(need.value))
         else:
@@ -126,13 +121,36 @@ def applies(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None = Non
     return unique
 
 
+def _uncomparable(sheet: RunSheet, treatment: Treatment, catalog: Catalog | None) -> list[Problem]:
+    """The device-applied factors of ``treatment`` whose value is no number (a protocol stored
+    before such values were refused): no sheet can be shown to apply them."""
+    found: list[Problem] = []
+    for need in requirements(treatment, catalog):
+        if need.comparable:
+            continue
+        if need.measure == "level":
+            found.append(_problem("no_action", need.channel, need.quoted))
+            continue
+        on = minutes_on([t for t in sheet.timed_actions if t.channel is need.channel])
+        problem = _problem("daily_hours", need.channel, None)
+        found.append({**problem, "hours": on / 60, "wanted": need.quoted})
+    return found
+
+
+NOT_A_NUMBER = "which is not a number, so nothing can show whether the sheet applies it"
+
+
 def _problem_texts(problems: list[Problem]) -> list[str]:
     """The English wording; other levels of one channel read as one list, as before."""
     texts: list[str] = []
     others: dict[object, list[object]] = {}
     for problem in problems:
         channel, level = problem["channel"], problem["level"]
-        if problem["kind"] == "not_host":
+        if isinstance(level, str):
+            texts.append(f"{channel} should be at {level}, {NOT_A_NUMBER}")
+        elif isinstance(problem.get("wanted"), str):
+            texts.append(f"{channel} should be on {problem['wanted']} h a day, {NOT_A_NUMBER}")
+        elif problem["kind"] == "not_host":
             texts.append(f"{channel} is not host-controlled")
         elif problem["kind"] == "no_action":
             texts.append(f"no timed action sets {channel} to {level}")
@@ -147,11 +165,14 @@ def _problem_texts(problems: list[Problem]) -> list[str]:
 
 
 def _describe(treatment: Treatment, catalog: Catalog | None = None) -> str:
-    fixed = ", ".join(
-        f"{n.factor} {int(n.value)}" if n.measure == "level" else f"{n.factor} {n.value:g} h/d"
-        for n in requirements(treatment, catalog)
-    )
+    fixed = ", ".join(f"{n.factor} {_shown(n)}" for n in requirements(treatment, catalog))
     return f"{treatment.id} ({fixed})"
+
+
+def _shown(need: Requirement) -> str:
+    if not need.comparable:
+        return need.quoted
+    return f"{int(need.value)}" if need.measure == "level" else f"{need.value:g} h/d"
 
 
 def check_treatment(
@@ -162,15 +183,20 @@ def check_treatment(
 ) -> tuple[Finding, ...]:
     """Blocking when the sheet does not apply the round's treatment, or, when the round has no
     single allocation, none of the protocol's treatments. Nothing to check (no treatment fixes a
-    level, or the round's own treatment fixes none): no finding."""
-    checkable: Iterable[Treatment] = [t for t in protocol.treatments if requirements(t, catalog)]
+    level, or the round's own treatment fixes none): no finding.
+
+    A value that is no number cannot be compared, so it is always a finding. Alone it only
+    informs: new protocols cannot hold one, and a stage already running under an old protocol
+    must stay renewable, which a blocking finding would prevent."""
+    checkable = [t for t in protocol.treatments if requirements(t, catalog)]
     if not checkable:
         return ()
     expected = allocated(protocol, round_number)
     if expected is not None and not requirements(expected, catalog):
         return ()
     if expected is not None:
-        problems = applies(sheet, expected, catalog)
+        failed = applies(sheet, expected, catalog)
+        problems = failed + _uncomparable(sheet, expected, catalog)
         if not problems:
             return ()
         message = (
@@ -185,9 +211,12 @@ def check_treatment(
             treatment_id=expected.id,
             problems=problems,
         )
-        return (finding,)
-    if any(not applies(sheet, t, catalog) for t in checkable):
+        return (finding if failed else _informing(finding),)
+    met = [t for t in checkable if not applies(sheet, t, catalog)]  # as far as numbers go
+    if any(not _uncomparable(sheet, t, catalog) for t in met):
         return ()
+    numbered = [t for t in checkable if any(n.comparable for n in requirements(t, catalog))]
+    failed = bool(numbered) and not any(t in met for t in numbered)
     names = ", ".join(_describe(t, catalog) for t in checkable)
     message = f"the sheet applies none of the protocol's treatments: {names}"
     none = _block(
@@ -198,7 +227,11 @@ def check_treatment(
         treatments=[treatment_name(t) for t in checkable],
         treatment_ids=[t.id for t in checkable],
     )
-    return (none,)
+    return (none if failed else _informing(none),)
+
+
+def _informing(finding: Finding) -> Finding:
+    return finding.model_copy(update={"blocking": False})
 
 
 # --- what the device recorded ------------------------------------------------------------------
@@ -227,15 +260,14 @@ def _recorded(data: dict, channel: Channel, light_outlet: int | None = None) -> 
 
 def _level_requirements(
     treatment: Treatment, catalog: Catalog | None
-) -> list[tuple[Channel, int, bool]]:
-    """The (channel, level, readable) pairs a treatment fixes. Without a catalog these are the
-    treatment's channel-named keys that the device reads back; with one, a factor the catalog
-    applies through a channel too, and such a factor on a channel the device cannot read is
-    listed as not readable rather than dropped."""
-    if catalog is None:
-        return [(c, v, True) for c, v in levels(treatment).items() if c in DEVICE_FIELDS]
+) -> list[tuple[Channel, int | str, bool]]:
+    """The (channel, level, readable) triples a treatment fixes; a level that is no number is
+    its quoted text, which no reading equals. Without a catalog these are the treatment's
+    channel-named keys that the device reads back; with one, a factor the catalog applies
+    through a channel too, and such a factor on a channel the device cannot read is listed as
+    not readable rather than dropped."""
     return [
-        (r.channel, int(r.value), r.channel in DEVICE_FIELDS)
+        (r.channel, int(r.value) if r.comparable else r.quoted, r.channel in DEVICE_FIELDS)
         for r in requirements(treatment, catalog)
         if r.measure == "level" and (r.channel in DEVICE_FIELDS or r.factor not in CHANNELS)
     ]
@@ -335,7 +367,7 @@ def delivered_hours(
     "daily_hours", hours, days: [{date, hours[, clock_change]}]}``: the complete local days that
     differ from the wanted ``hours`` by more than ``DELIVERED_TOLERANCE_MINUTES`` (``clock_change``
     marks a day that is not 24 h long, whose real hours count); empty when they agree or no day
-    is complete (see ``unread_hours``)."""
+    is complete (see ``unread_hours``). No day shows hours that are no number."""
     problems: list[dict] = []
     for req in _hour_requirements(treatment, catalog):
         if req.channel not in DEVICE_FIELDS:
@@ -348,14 +380,14 @@ def delivered_hours(
                 **({"clock_change": True} if is_clock_change_day(day, timezone) else {}),
             }
             for day, hours in recorded.items()
-            if abs(hours - req.value) * 60 > DELIVERED_TOLERANCE_MINUTES
+            if not req.comparable or abs(hours - req.value) * 60 > DELIVERED_TOLERANCE_MINUTES
         ]
         if off:
             problems.append(
                 {
                     "channel": req.channel.value,
                     "kind": "daily_hours",
-                    "hours": req.value,
+                    "hours": req.value if req.comparable else req.quoted,
                     "days": off,
                 }
             )

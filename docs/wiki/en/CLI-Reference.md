@@ -127,6 +127,7 @@ On success it exits 0 and prints the JSON summary. Any failure that is not one o
 | The workflow database cannot be read, a catalog file cannot be read or written, or the folded result breaks a catalog or lock rule | `catalog fold` | `catalog fold refused: <reason>` (`catalog.toml` and `catalog.lock.json` both stay as they were, unless putting a replaced `catalog.toml` back fails too: the reason then says which file was replaced and that the two are out of step) | 1 |
 | At least one entry was skipped | `catalog fold` | the `skipped:` lines; the other entries are folded | 1 |
 | Another daemon holds the lock on `data_dir` | `serve` | `A daemon already owns this data directory` | 2 |
+| A database or its disk cannot be used at the start | `serve` in DiAGRI mode | the pump is switched off first if it may be on, then people are [told](Notifications-Reports-and-Backup.md#when-the-service-cannot-start) if a notice is due; then the traceback of the original error | 1 |
 | A model-role token is shorter than 32 characters | `serve` in DiAGRI mode | `growbridge: the token of role '<role>' is shorter than 32 characters` | 1 |
 | The daemon does not answer, or answers with an error | `status`, `dashboard` | traceback; for an error reply, `RuntimeError` with the daemon's `detail` | 1 |
 | The secret is shorter than 12 characters | `operator add` | `the secret needs at least 12 characters` | 2 |

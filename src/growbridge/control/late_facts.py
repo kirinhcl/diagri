@@ -35,6 +35,7 @@ class Happened(NamedTuple):
     at: float
     kind: str
     detail: dict[str, Any]
+    number: int | None = None  # its place among the events that wait; 1 is the first
 
     def text(self) -> str:
         return f"{self.kind} at {self.at}: {_json(self.detail)}"
@@ -56,15 +57,25 @@ class Waiting:
     actions: dict[str, Action] = field(default_factory=dict)  # by request id, oldest first
     events: list[Happened] = field(default_factory=list)
     interlock: bool = False
+    last: int = 0  # the highest number of an event so far
 
     def __bool__(self) -> bool:
         return bool(self.actions or self.events or self.interlock)
+
+    def size(self) -> int:
+        return len(self.actions) + len(self.events) + self.interlock
+
+    def numbered(self, fact: Fact) -> Fact:
+        """An event with its place behind those that wait already. Not its time: a clock may be
+        set back, and a pump-off confirmed before an interlock must never seem to follow it."""
+        return fact._replace(number=self.last + 1) if isinstance(fact, Happened) else fact
 
     def add(self, fact: Fact) -> None:
         if isinstance(fact, Action):
             self.actions[fact.record.request_id] = fact
         elif isinstance(fact, Happened):
             self.events.append(fact)
+            self.last = max(self.last, fact.number or 0)
         else:
             self.interlock = True
 
@@ -85,10 +96,11 @@ class Waiting:
         ]
 
 
-def write(ledger: Ledger, facts: Iterable[Fact]) -> None:
+def write(ledger: Ledger, facts: Iterable[Fact], numbers: bool = False) -> None:
     """Inside a transaction of ``ledger``. An action replaces what the ledger knows of it, and an
     event it already holds is not written again: a commit that reported an I/O error may have
-    reached the file all the same."""
+    reached the file all the same. ``numbers`` (the spare ledger): an event's number is its row's
+    id, so that ``read`` finds the order again whatever was written first."""
     items = list(facts)
     held = _events_since(ledger, [item.at for item in items if isinstance(item, Happened)])
     for fact in items:
@@ -98,7 +110,10 @@ def write(ledger: Ledger, facts: Iterable[Fact]) -> None:
             ledger.set_meta(FLAG_INTERLOCK, "1")
         elif (key := (fact.at, fact.kind, _json(fact.detail))) not in held:
             held.add(key)
-            Ledger.event(ledger, fact.kind, fact.detail, fact.at)
+            ledger.db.execute(  # without a number the ledger gives the next id
+                "INSERT INTO control_events(id, at, kind, detail) VALUES (?, ?, ?, ?)",
+                (fact.number if numbers else None, *key),
+            )
 
 
 def _events_since(ledger: Ledger, times: list[float]) -> set[tuple[float, str, str]]:
@@ -113,13 +128,14 @@ def _events_since(ledger: Ledger, times: list[float]) -> set[tuple[float, str, s
 def read(ledger: Ledger, batch: str) -> Waiting:
     """Everything a spare ledger holds. Raises when anything in it cannot be read."""
     actions = ledger.db.query("SELECT record, fingerprint FROM control_actions ORDER BY rowid")
-    events = ledger.db.query("SELECT at, kind, detail FROM control_events ORDER BY id")
+    events = ledger.db.query("SELECT id, at, kind, detail FROM control_events ORDER BY id")
     waiting = Waiting(batch=batch, interlock=ledger.flag(FLAG_INTERLOCK))
     for row in actions:
         record = ActionRecord.model_validate_json(row["record"])
         waiting.add(Action(record, str(row["fingerprint"])))
     for row in events:
-        waiting.add(Happened(float(row["at"]), str(row["kind"]), json.loads(row["detail"])))
+        detail = json.loads(row["detail"])
+        waiting.add(Happened(float(row["at"]), str(row["kind"]), detail, int(row["id"])))
     return waiting
 
 

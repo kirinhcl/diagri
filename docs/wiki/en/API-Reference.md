@@ -267,7 +267,7 @@ Names that people gave are shown and ids stay in the technical details. The trea
 | 403 | every denial code not named in this table | same shape |
 | 409 | denial code `state`; with `multi_user` also `lock_taken` and `greenhouse_busy` | same shape |
 | 429 | denial code `locked` | same shape |
-| 503 | denial code `unavailable`: a workbench built without the device-note store (the runtime always passes it) | same shape |
+| 503 | denial code `unavailable`: another program holds a database the request has to write to (reason `database_locked`), or a workbench built without the device-note store (the runtime always passes it) | same shape |
 | 404 | `GET /wb/receipts/{request_id:path}` with an unknown id | `{"detail": {"code": "state", "message": "Unknown request id", "reason": "unknown_request", "params": {"request_id": "<id>"}}}` |
 | 422 | `level` outside the range of the channel, a measurement that was not accepted, or a protocol with an id or a version out of range or a number that is not finite | `{"detail": {"code": "param", "message": "<text>"}}` |
 | 422 | a body that does not pass validation, a run sheet with a number that is not finite among them, and a safety configuration or run sheet with a repeated id or a value outside its range (see the models paragraph above) | the validation errors; a NaN or an infinity the request carried is echoed as text. The routes that take a secret (`/wb/login`, `/wb/reauth`, `/wb/admin/operators`, `/wb/admin/operators/secret`) do not repeat what was sent: their errors have no `input` |
@@ -339,7 +339,7 @@ Sources: `ROLE_TOOLS` in [`agents/tools.py`](../../../src/growbridge/agents/tool
 | planner | `check_experimental_design` | read | `project_id`, `protocol_id` | Checks the design of a saved research protocol. |
 | planner | `estimate_sample_size` | read | `effect`, `sd` | Estimates the number of blocks (rounds, side by side) needed. |
 | planner | `validate_run_sheet` | read | `run_sheet` | Validates a run sheet without saving it. With `round_id` it also checks that the sheet applies the round's allocated treatment, as `save_plan_draft` does. |
-| planner | `save_plan_draft` | write | `round_id`, `run_sheet` | Files a run sheet draft for operator review. It does not approve. A sheet that does not apply the round's allocated treatment (`treatment_not_applied`) is not saved. |
+| planner | `save_plan_draft` | write | `round_id`, `run_sheet` | Files a run sheet draft for operator review. It does not approve. A sheet that does not apply the round's allocated treatment (`treatment_not_applied`) is not saved, unless the only problem is a treatment value that is not a number (possible under an older protocol): that finding does not block, and the draft is saved. |
 | planner | `query_evidence` | read | none | Searches the evidence cards the task's project may see, by `ids`, `text` or `variable`; each card says whether an operator verified it and what its status is. A card that is superseded, retracted or dependency-invalid is left out of a search and counted in `hidden_inactive`; asked for by id it comes back with its status and its replacement only. |
 | planner | `list_project_rounds` | read | none | As for the orchestrator. |
 | planner | `read_round_history` | read | `round_id` | As for the orchestrator. |

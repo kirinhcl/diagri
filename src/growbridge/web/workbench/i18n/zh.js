@@ -1,4 +1,5 @@
 import admin from "./admin.zh.js";
+import autonomy from "./autonomy.zh.js";
 import codes from "./codes.zh.js";
 import denials from "./denials.zh.js";
 import design from "./design.zh.js";
@@ -22,6 +23,7 @@ export default {
   ...design,
   ...stages,
   ...admin,
+  ...autonomy,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",

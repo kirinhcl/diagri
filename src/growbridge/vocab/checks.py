@@ -1,7 +1,12 @@
 """Checks of a protocol and of a manual measurement against the variable catalog (spec §6)."""
 
-from growbridge.archive.models import ManualMeasurement, ResearchProtocol
+import math
+
+from growbridge.archive.models import Channel, ManualMeasurement, ResearchProtocol
 from growbridge.vocab.catalog import Catalog, Variable
+
+CHANNELS = frozenset(c.value for c in Channel)
+EXAMPLES = {"level": "70", "daily_hours": "16"}  # a value of each measure, for the refusal's text
 
 
 def check_protocol(
@@ -19,9 +24,27 @@ def check_protocol(
         problems.extend(_variable_problems(name, catalog, declared_before))
     problems.extend(_endpoint_problems(protocol.analysis.primary_endpoint, seen, catalog))
     for treatment in protocol.treatments:
-        for key in treatment.factors:
+        for key, value in treatment.factors.items():
             problems.extend(_factor_problems(treatment.id, key, catalog))
+            problems.extend(_value_problems(treatment.id, key, value, catalog))
     return problems
+
+
+def _value_problems(treatment_id: str, key: str, value: float | str, catalog: Catalog) -> list[str]:
+    """A factor the device applies (as ``planning.requirements`` finds them) needs a number:
+    nothing can be compared with a text, so nobody could tell whether the device gave it."""
+    entry = catalog.get(key)
+    applies = entry.applies if entry is not None else None
+    if key not in CHANNELS and applies is None:
+        return []
+    if not isinstance(value, str) and math.isfinite(value):
+        return []
+    measure = "level" if key in CHANNELS or applies is None else applies.measure
+    return [
+        f"treatment {treatment_id}: factor {key} is applied by the device, so its value"
+        f' must be a plain number such as {EXAMPLES[measure]}, not "{value}"'
+        " (a number typed with extra zeros, such as 70.0, counts as text)"
+    ]
 
 
 def _variable_problems(name: str, catalog: Catalog, declared_before: frozenset[str]) -> list[str]:

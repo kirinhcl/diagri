@@ -3088,6 +3088,21 @@
       "action": true,
       "of": "state"
     },
+    "autonomy_off": {
+      "params": [
+        "project_id"
+      ],
+      "action": true,
+      "of": "state"
+    },
+    "autonomy_days": {
+      "params": [
+        "min_days",
+        "max_days"
+      ],
+      "action": true,
+      "of": "param"
+    },
     "operator_name_length": {
       "params": [
         "max_length"

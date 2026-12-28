@@ -21,7 +21,9 @@ memory too: they permit no command, and the ledger must learn them.
 
 What waits is read together with the ledger and covers it. Until it is written into the ledger,
 every later fact waits behind it, so their order stays. The merge is one transaction that also
-stores the batch's id: a spare ledger that a crash left full after the merge is only emptied.
+stores the batch's id: a spare ledger that a crash left full after the merge is only emptied. Every
+write tries it first; with more than ``FEW`` facts one that failed is tried again only at the start
+of the next tick.
 
 Unreadable is never safe: an interlock that cannot be read is set, and the old write path has then
 not stopped. A ledger that was once found damaged is not written again by this process. Nothing in
@@ -68,6 +70,8 @@ UNCLEAN_START = "unclean_start"  # the event of a start that did not find that
 STARTUP = "startup"  # the event of every start
 PROBE_SECONDS = 10.0  # between two such writes while nothing waits
 MEMORY_ACTIONS = 5000  # actions kept in memory alone, at most
+FEW = 500  # facts that every write may try to write at once: it takes about 2 ms
+TURN_SECONDS = 0.9  # after a failed try to write more; shorter than the pause between two ticks
 LATE_EVENTS = frozenset({INTERLOCK, PUMP_OFF, PUMP_OFF_COMMAND, LEFT_ARMED})
 UNREADABLE = {FLAG_INTERLOCK: True, FLAG_TRANSPORT_STOPPED: False}  # what a flag then counts as
 
@@ -102,6 +106,10 @@ class LateLedger(Ledger):
         self._spare_batch = ""  # the id of what the spare ledger's file holds
         self._spare_old = False  # all that it holds is merged: it must be emptied first
         self._begun = False  # ``begin_run`` was stored: ``close`` says how the run ended
+        self._failed: sqlite3.Error | None = None  # why many facts could not be merged this tick
+        self._failed_at = 0.0  # monotonic
+        self._spare_failed = False  # the spare ledger did not take many facts this tick
+        self._spare_failed_at = 0.0
         self._lost = False  # facts were given up, so the run does not end cleanly
         self.spare_unread = False  # the spare ledger was there, but could not be read
         self.spare = self._open_spare(db.path)
@@ -120,7 +128,16 @@ class LateLedger(Ledger):
         """Write what waits into the ledger and find out whether it can be written again; it never
         waits. True when it takes writes and nothing waits. Only a real write counts after a full
         disk or the like, at most every ``PROBE_SECONDS``: an empty transaction works on a full
-        disk too. Raises an error that says nothing about the file."""
+        disk too. Raises an error that says nothing about the file.
+
+        Every tick begins with it, so here many facts get their next try, in the ledger and in the
+        spare one; asked once more in the same tick, it gives none. If the spare ledger recovers
+        in the middle of a tick, many facts held only in memory reach it with a later tick."""
+        now = self._monotonic()
+        if now - self._failed_at >= TURN_SECONDS:
+            self._failed = None
+        if now - self._spare_failed_at >= TURN_SECONDS:
+            self._spare_failed = False
         if self.db.damaged is not None:
             self._note(self.db.damaged)
             return False
@@ -129,6 +146,13 @@ class LateLedger(Ledger):
             return True
         probe = self.unwritable is not None and not self._waiting
         if probe and self._monotonic() < self._probe_at:
+            return False
+        try:
+            self._wait_for_turn()
+        except sqlite3.Error as error:
+            self._note(error)
+            if cannot_write(error) is None:
+                raise
             return False
         try:
             with self.db.transaction(wait=False):
@@ -242,6 +266,7 @@ class LateLedger(Ledger):
     def close(self) -> None:
         """The last try to write what waits before the process stops; it never raises."""
         self._probe_at = 0.0
+        self._next_turn()
         try:
             if self.catch_up() and self._begun and not (self._lost or self._doubt):
                 self.set_meta(META_CLEAN_STOP, "1")
@@ -315,6 +340,7 @@ class LateLedger(Ledger):
             self._keep(fact(), reach, error)
 
     def _keep(self, fact: Fact, reach: Reach, cause: sqlite3.Error) -> None:
+        fact = self._waiting.numbered(fact)
         if self._store_in_spare(fact):
             self._waiting.add(fact)
         elif reach is Reach.MEMORY:
@@ -383,11 +409,10 @@ class LateLedger(Ledger):
             self._waiting = waiting
 
     def _store_in_spare(self, fact: Fact) -> bool:
-        """False when it took nothing, whatever the database's error."""
+        """False when it took nothing, whatever the database's error. While it still holds a merged
+        batch, all that waits is missing from it, and what is written takes the batch's place."""
         if self.spare is None:
             return False
-        if self._spare_old:
-            return self._write_spare([*self._waiting.facts(), fact])
         if self._write_spare([*self._missing.facts(), fact]):
             return True
         if not self._missing:
@@ -402,15 +427,21 @@ class LateLedger(Ledger):
         return True
 
     def _write_spare(self, facts: list[Fact]) -> bool:
-        spare = self.spare
+        """All of ``facts`` or none; False when none. Many are tried once in a tick, and then a
+        fact alone, as whenever they do not fit."""
+        spare, many = self.spare, len(facts) > FEW
         assert spare is not None
+        if many and self._spare_failed:
+            return False
         try:
             with spare.db.transaction():
                 if self._spare_old:
                     late_facts.empty(spare)
-                late_facts.write(spare, facts)
+                late_facts.write(spare, facts, numbers=True)
                 spare.set_meta(META_BATCH, self._waiting.batch)
         except sqlite3.Error as error:
+            if many and cannot_write(error) != LOCKED:
+                self._spare_failed, self._spare_failed_at = True, self._monotonic()
             log.warning("the spare control ledger cannot be written: %s", error)
             return False
         self._spare_batch, self._spare_old = self._waiting.batch, False
@@ -421,6 +452,7 @@ class LateLedger(Ledger):
         if not self._waiting:
             return
         self._require_sound()
+        self._wait_for_turn()
         try:
             with self.db.transaction():
                 self._write_waiting()
@@ -433,8 +465,25 @@ class LateLedger(Ledger):
         """A commit that reported an I/O error may be in the file after a power cut, this batch's
         id with it. What is added from now on must not pass as merged then: a new id."""
         self._note(error)
-        if self._waiting and cannot_write(error) != LOCKED:
-            self._waiting.batch = new_id("late")
+        if not self._waiting or cannot_write(error) == LOCKED:
+            return
+        self._waiting.batch = new_id("late")
+        if self._waiting.size() > FEW:
+            self._failed, self._failed_at = error, self._monotonic()
+
+    def _wait_for_turn(self) -> None:
+        """Raise the error again with which writing many facts failed in this tick. They are not
+        tried before the next tick's ``catch_up``, or a single pump-off would hold the event loop
+        with five more tries. Nothing is written to find out more: the file may be damaged."""
+        if self._failed is None:
+            return
+        again = type(self._failed)(*self._failed.args)
+        again.sqlite_errorcode = getattr(self._failed, "sqlite_errorcode", 0)
+        raise again
+
+    def _next_turn(self) -> None:
+        """All that waits may be tried again, in the ledger and in the spare one."""
+        self._failed, self._spare_failed = None, False
 
     def _write_waiting(self) -> None:
         """Inside a transaction of the ledger. The ids kept are those the spare ledger's file may
@@ -455,6 +504,7 @@ class LateLedger(Ledger):
             log.info("the control ledger holds the records that waited now")
             self._waiting, self._missing = Waiting(), Waiting()
             self._spare_old = True
+            self._next_turn()
         self._empty_spare()
 
     def _empty_spare(self) -> None:

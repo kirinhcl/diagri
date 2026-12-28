@@ -153,6 +153,9 @@ class Settings(BaseModel):
     compute_member: str | None = Field(default=None, min_length=1)  # CSC account jobs run as
     # Multi-user workbench (off by default): accounts with roles, greenhouse locks, owners.
     multi_user: bool = False
+    # Lets a project's owner switch on, for some days, that model roles fill gaps in the research
+    # design themselves (workflow/autonomy.py). Needs multi_user: a project must have an owner.
+    autonomy_enabled: bool = False
     greenhouses: list[Greenhouse] = Field(default_factory=list)  # empty: the local device only
     idle: IdleLevels | None = None  # idle levels of the implicit greenhouse (no registry)
 
@@ -183,6 +186,12 @@ class Settings(BaseModel):
             raise ValueError(f"the local device {self.device!r} is not a registered greenhouse")
         if houses and self.idle is not None:
             raise ValueError("with registered greenhouses, set idle on each greenhouse")
+        return self
+
+    @model_validator(mode="after")
+    def _autonomy_has_owners(self) -> "Settings":
+        if self.autonomy_enabled and not self.multi_user:
+            raise ValueError("autonomy_enabled needs multi_user = true: only owners switch it on")
         return self
 
     @model_validator(mode="after")

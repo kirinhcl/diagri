@@ -267,7 +267,7 @@
 | 403 | 本表没有单独列出的其他所有拒绝码 | 同样的结构 |
 | 409 | 拒绝码 `state`；打开 `multi_user` 时还有 `lock_taken` 和 `greenhouse_busy` | 同样的结构 |
 | 429 | 拒绝码 `locked` | 同样的结构 |
-| 503 | 拒绝码 `unavailable`：构建工作台时没有传入设备日志存储（运行时总会传入） | 同样的结构 |
+| 503 | 拒绝码 `unavailable`：别的程序占用了请求要写的数据库（原因 `database_locked`），或工作台没有带设备备注存储（运行时总会带上） | 同样的结构 |
 | 404 | `GET /wb/receipts/{request_id:path}` 的 ID 不存在 | `{"detail": {"code": "state", "message": "Unknown request id", "reason": "unknown_request", "params": {"request_id": "<id>"}}}` |
 | 422 | `level` 超出该通道的范围，测量记录没有被接受，或者协议的 ID 或版本超出范围、含有非有限的数 | `{"detail": {"code": "param", "message": "<text>"}}` |
 | 422 | 请求体没有通过校验，包括运行单里有非有限的数，以及安全配置或运行单里有重复的 id 或超出范围的值（见上面关于模型的一段） | 校验错误列表；请求里的 NaN 或无穷大以文本形式回显。接收密钥的路由（`/wb/login`、`/wb/reauth`、`/wb/admin/operators`、`/wb/admin/operators/secret`）不会重复所发送的内容：它们的错误里没有 `input` |
@@ -340,7 +340,7 @@
 | planner | `estimate_sample_size` | read | `effect`、`sd` | 估算需要多少个区组（并行时是轮数）。 |
 | planner | `validate_run_sheet` | read | `run_sheet` | 校验运行单，但不保存。带 `round_id` 时，还会像 `save_plan_draft` 一样检查运行单是否执行了本轮分配的处理。 |
 | planner | `query_evidence` | read | 无 | 按 `ids`、`text` 或 `variable` 搜索任务所在项目看得到的证据卡；每张卡标明操作员是否已核实以及它的状态。已被取代、已撤回或依赖失效的卡不出现在搜索结果里，只计入 `hidden_inactive`；按 ID 点名要时，只返回它的状态和替代它的卡。 |
-| planner | `save_plan_draft` | write | `round_id`、`run_sheet` | 提交运行单草稿，等操作员审阅。它不做审批。没有执行本轮分配处理的运行单（`treatment_not_applied`）不会保存。 |
+| planner | `save_plan_draft` | write | `round_id`、`run_sheet` | 提交运行单草稿，等操作员审阅。它不做审批。没有执行本轮分配处理的运行单（`treatment_not_applied`）不会保存；唯一的例外是问题只在于处理的值不是数字（旧协议里可能有），这时该发现不阻断，草稿会保存。 |
 | planner | `list_project_rounds` | read | 无 | 与编排 Agent 相同。 |
 | planner | `read_round_history` | read | `round_id` | 与编排 Agent 相同。 |
 | researcher | `inspect_stage_data` | read | `task_id`、`stage_id` | 按冻结会用的时间窗汇总一个已启动阶段的数据（覆盖率、缺口、样本数、各通道取值范围、各指标的人工测量、人工任务是否按时完成、已有快照），不写入任何东西。留出批次的测量只给条数。 |

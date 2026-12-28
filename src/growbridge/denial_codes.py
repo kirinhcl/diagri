@@ -479,7 +479,9 @@ _register(
     ("hand_taken", ("greenhouse_id",)),
     ("devices_protected", ("greenhouse_id", "channel")),
     ("hand_open", ("greenhouse_id",)),
+    ("autonomy_off", ("project_id",)),
 )
+_register("param", ("autonomy_days", ("min_days", "max_days")))
 _register(
     "param",
     ("operator_name_length", ("max_length",)),

@@ -4,12 +4,15 @@ written into it exactly once, whatever ends the process or breaks the spare ledg
 import sqlite3
 
 import pytest
-from locked_ledger_support import Holder, events_in, spare_path, stored
+from full_disk_support import FULL, IOERR, Faulty, sqlite_error
+from locked_ledger_support import Holder, events_in, protection_right, spare_path, stored
+from test_control_pump_off_voids_waiting import pump_writes
 
 from growbridge.archive.db import Database
 from growbridge.archive.models import ActionRecord, ActionState, Channel, RightKind
 from growbridge.control.late_ledger import LateLedger, NotRecorded
 from growbridge.control.ledger import FLAG_INTERLOCK, FLAG_TRANSPORT_STOPPED
+from growbridge.executor.interlock import InterlockPumpOff
 from growbridge.ports import Denied
 
 PENDING, SENT = ActionState.PENDING, ActionState.MAYBE_SENT
@@ -23,28 +26,32 @@ class Files:
         self.path = folder / "control.sqlite3"
         self.spare = folder / "control_late.sqlite3"
         self.opened, self.holders = [], []
+        self.now = 7.0  # monotonic; it stands still unless a test moves it
 
     def open(self) -> LateLedger:
         db = Database(self.path)
-        db.never_wait(lambda: 7.0)
-        self.opened.append(LateLedger(db))
+        db.never_wait(lambda: self.now)
+        self.opened.append(LateLedger(db, lambda: self.now))
         return self.opened[-1]
 
     def hold(self, path=None) -> Holder:
         self.holders.append(Holder(path or self.path))
         return self.holders[-1]
 
+    def close(self) -> None:
+        for holder in self.holders:
+            holder.free()
+        for ledger in self.opened:
+            if ledger.spare is not None:
+                ledger.spare.db.close()
+            ledger.db.close()
+
 
 @pytest.fixture
 def files(tmp_path):
     made = Files(tmp_path)
     yield made
-    for holder in made.holders:
-        holder.free()
-    for ledger in made.opened:
-        if ledger.spare is not None:
-            ledger.spare.db.close()
-        ledger.db.close()
+    made.close()
 
 
 def record(request_id="off", state=PENDING, channel=Channel.PUMP, level=0, **extra):
@@ -242,3 +249,299 @@ def test_close_writes_what_waits_or_says_what_is_lost(files, caplog):
     later.insert_action(record("lost"), "print")
     later.close()
     assert "are lost" in caplog.text
+
+
+# --- many facts wait: writing them all is tried once in a tick -----------------------------------
+
+
+class NoCommit(Faulty):
+    """Takes every row and refuses the commit, which is when a large try costs most. ``tries``
+    counts how often the rows of ``first`` were written: once by each try to write all."""
+
+    def __init__(self, db, first: str):
+        super().__init__(db, IOERR)
+        self.first, self.tries = first, 0
+
+    def execute(self, sql, params=()):
+        if "INTO control_actions" in sql and params[0] == self.first:
+            self.tries += 1
+        if sql == "COMMIT":
+            raise sqlite_error(IOERR)
+        return self.real.execute(sql, params)
+
+
+def refuses(db, request_id: str) -> Faulty:
+    """The disk has a little room: only the row of this action does not fit any more, so ``failed``
+    has one entry for each try to write all."""
+    return Faulty(db, FULL, lambda sql, params: "INSERT" in sql and params[:1] == (request_id,))
+
+
+@pytest.fixture
+def few(monkeypatch):
+    monkeypatch.setattr("growbridge.control.late_ledger.FEW", 3)
+
+
+async def backlog(rig, *databases) -> str:
+    """More than a few facts wait: two pump-offs that were not confirmed, with ``databases``
+    refusing every write. Returns the id of the first."""
+    rig.db.never_wait(rig.clock.monotonic)
+    faults = [Faulty(db, FULL) for db in databases]
+    rig.sim.fail_off = True
+    assert await rig.service.pump_off() is False
+    first = rig.service.last_pump_off_id()
+    assert await rig.service.pump_off() is False
+    for fault in faults:
+        fault.stop()
+    return first
+
+
+async def test_many_waiting_facts_are_tried_once_in_a_tick(rig, few):
+    fault = NoCommit(rig.db, await backlog(rig, rig.db))
+    ledger, before = rig.service.ledger, len(pump_writes(rig))
+
+    rig.clock.advance(1)
+    assert not ledger.catch_up()  # the tick's own step
+    assert fault.tries == 1
+    assert await rig.service.pump_off() is False
+    assert rig.service.ledger_locked()  # asked by the executor in the same tick
+
+    assert fault.tries == 1
+    assert len(pump_writes(rig)) > before and rig.service.interlocked()
+    assert len(stored(spare_path(rig.db))) == 3
+    rig.clock.advance(1)
+    assert not ledger.catch_up()
+    assert fault.tries == 2
+
+
+async def test_a_pump_off_alone_tries_many_facts_once(rig, few):
+    """No tick met the error before: its first write does, and the others do not repeat it."""
+    holder = Holder(rig.db.path)
+    fault = NoCommit(rig.db, await backlog(rig))
+    holder.free()
+
+    assert await rig.service.pump_off() is False
+
+    assert fault.tries == 1 and len(stored(spare_path(rig.db))) == 3
+
+
+@pytest.mark.parametrize("how", [NoCommit, refuses])
+async def test_many_facts_are_merged_in_the_first_tick_that_can(rig, few, how):
+    """Until then a write is refused or goes to the spare ledger, also when there is room again."""
+    fault = how(rig.db, await backlog(rig, rig.db))
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+    assert await rig.service.pump_off() is False
+    with pytest.raises(Denied) as refused:
+        rig.stage_right()
+    assert refused.value.reason == "ledger_unwritable"
+    fault.stop()
+    rig.sim.fail_off = False
+
+    assert await rig.service.pump_off() is True
+    assert rig.service.interlocked()
+
+    rig.clock.advance(1)
+    assert rig.service.ledger.catch_up()
+    assert await rig.service.pump_off() is True
+    assert not rig.service.interlocked() and stored(spare_path(rig.db)) == []
+    assert len(stored(rig.db.path)) == 5
+
+
+async def test_the_executor_sends_the_pump_off_again_in_the_tick_of_the_merge(rig, few):
+    """Not only 30 seconds after the confirmed one: it is the one that clears the interlock."""
+    fault = NoCommit(rig.db, await backlog(rig, rig.db))
+    executor, ledger = InterlockPumpOff(rig.service, rig.clock), rig.service.ledger
+    rig.sim.fail_off = False
+    rig.clock.advance(1)
+    assert not ledger.catch_up() and executor.due()
+    assert await executor.send() is True
+    sent = len(pump_writes(rig))
+    fault.stop()
+    assert not executor.due()  # the same tick: confirmed, and not merged yet
+
+    rig.clock.advance(1)
+    await rig.refresh()
+    assert ledger.catch_up() and executor.due()
+    assert await executor.send() is True
+
+    assert pump_writes(rig)[sent:] == [0] and not rig.service.interlocked()
+
+
+class Damaged(Faulty):
+    """The row of ``first`` meets a damaged page. ``after`` is all that was asked from then on."""
+
+    def __init__(self, db, first: str):
+        super().__init__(db, sqlite3.SQLITE_CORRUPT, lambda _sql, params: first in params)
+        self.after = []
+
+    def execute(self, sql, params=()):
+        if self.failed:
+            self.after.append(sql)
+        return super().execute(sql, params)
+
+
+async def test_a_ledger_found_damaged_by_the_merge_is_not_written_again(rig, few):
+    fault = Damaged(rig.db, await backlog(rig, rig.db))
+    rig.clock.advance(1)
+
+    assert not rig.service.ledger.catch_up()
+
+    assert fault.after == ["ROLLBACK"] and rig.service.ledger.damaged()
+    before = len(pump_writes(rig))
+    assert await rig.service.pump_off() is False
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+    assert len(pump_writes(rig)) > before
+    assert [sql for sql in fault.after[1:] if not sql.startswith("SELECT")] == []
+
+
+def test_a_lock_uses_no_try_up(files, few):
+    """It stops the merge before the first row, so it costs nothing and is met anew each time."""
+    ledger = files.open()
+    holder = files.hold()
+    for n in range(5):
+        ledger.event("pump_off", {"n": n}, float(n))
+    assert not ledger.catch_up()
+    holder.free()
+
+    ledger.event("pump_off", {"n": 5}, 5.0)
+
+    assert [event["n"] for event in events_in(files.path, "pump_off")] == [0, 1, 2, 3, 4, 5]
+
+
+def test_a_mistake_of_the_program_is_told_by_every_write(files, few):
+    ledger = files.open()
+    holder = files.hold()
+    for n in range(5):
+        ledger.insert_action(record(f"off-{n}"), "print")
+    holder.free()
+    ledger.db.execute(
+        "CREATE TRIGGER broken BEFORE INSERT ON control_actions"
+        " BEGIN SELECT RAISE(FAIL, 'simulated mistake'); END"
+    )
+
+    for _ in range(2):
+        with pytest.raises(sqlite3.IntegrityError, match="simulated"):
+            ledger.catch_up()
+        with pytest.raises(sqlite3.IntegrityError, match="simulated"), ledger.transaction():
+            pass
+    ledger.insert_action(record("off-5"), "print")
+
+    assert len(stored(files.spare)) == 6 and stored(files.path) == []
+
+
+def test_a_stop_tries_whatever_was_tried_before(files, few):
+    ledger = files.open()
+    holder = files.hold()
+    for n in range(5):
+        ledger.insert_action(record(f"off-{n}"), "print")
+    holder.free()
+    fault = refuses(ledger.db, "off-0")
+    assert not ledger.catch_up()
+    fault.stop()
+
+    ledger.close()
+
+    assert len(stored(files.path)) == 5
+
+
+async def test_what_only_memory_holds_is_tried_once_in_a_tick_too(rig, few):
+    spare = rig.service.ledger.spare.db
+    number = protection_right(rig)
+    first = await backlog(rig, rig.db, spare)
+    main, fault = Faulty(rig.db, FULL), NoCommit(spare, first)
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+
+    assert await rig.service.pump_off() is False
+
+    assert fault.tries == 1 and stored(spare_path(rig.db)) == []
+    fault.stop()
+    request = rig.request(number, Channel.LIGHT, 0, "protect")  # its own record is enough for it
+    assert (await rig.service.submit(request)).state is CONFIRMED
+    assert [item["request_id"] for item in stored(spare_path(rig.db))] == ["protect"]
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+    assert await rig.service.pump_off() is False
+    assert len(stored(spare_path(rig.db))) == 5
+    main.stop()
+
+
+async def test_asking_about_a_locked_ledger_gives_the_spare_one_no_new_try(rig, few):
+    spare = rig.service.ledger.spare.db
+    first = await backlog(rig, rig.db, spare)
+    holder, fault = Holder(rig.db.path), NoCommit(spare, first)
+    rig.clock.advance(1)
+    for _ in range(2):  # one tick, in which the executor asks before each pump-off
+        assert rig.service.ledger_locked()
+        assert await rig.service.pump_off() is False
+    assert fault.tries == 1
+
+    rig.clock.advance(1)
+    assert rig.service.ledger_locked()
+    assert await rig.service.pump_off() is False
+
+    assert fault.tries == 2
+    holder.free()
+
+
+async def merged_but_not_emptied(rig) -> str:
+    """A merged batch is still in the spare file, and more than a few newer facts are only in
+    memory. Returns the first of these."""
+    rig.db.never_wait(rig.clock.monotonic)
+    rig.sim.fail_off = True
+    lock = Holder(rig.db.path)
+    assert await rig.service.pump_off() is False
+    lock.free()
+    lock = Holder(spare_path(rig.db))
+    rig.clock.advance(1)
+    assert rig.service.ledger.catch_up()
+    lock.free()
+    assert len(stored(spare_path(rig.db))) == 1
+    return await backlog(rig, rig.db, rig.service.ledger.spare.db)
+
+
+async def test_a_protection_write_replaces_a_merged_batch_by_its_own_record(rig, few, restart):
+    """The newer facts do not fit in its place, and that was found out in this tick already."""
+    number = protection_right(rig)
+    newer = await merged_but_not_emptied(rig)
+    main, little = Faulty(rig.db, FULL), refuses(rig.service.ledger.spare.db, newer)
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+    before = len(pump_writes(rig))
+    assert await rig.service.pump_off() is False
+    assert len(pump_writes(rig)) > before and len(little.failed) == 1
+
+    request = rig.request(number, Channel.LIGHT, 0, "protect")
+    assert (await rig.service.submit(request)).state is CONFIRMED
+
+    assert rig.sim.config["device"]["light"]["mOnOff"] == 0 and len(little.failed) == 1
+    assert stored(spare_path(rig.db))[-1]["request_id"] == "protect"
+    main.stop(), little.stop()
+    again = restart()  # the first process ended here
+    assert again.ledger.catch_up() and again.receipt("protect").state is CONFIRMED
+    kept = [item["request_id"] for item in stored(rig.db.path)]
+    assert len(kept) == len(set(kept))
+
+
+async def test_a_protection_write_no_ledger_takes_waits_though_a_pump_off_goes(rig, few):
+    number = protection_right(rig)
+    await merged_but_not_emptied(rig)
+    main, fault = Faulty(rig.db, FULL), Faulty(rig.service.ledger.spare.db, FULL)
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+    before = len(pump_writes(rig))
+    assert await rig.service.pump_off() is False
+    assert len(pump_writes(rig)) > before
+    sent, request = len(rig.writes()), rig.request(number, Channel.LIGHT, 0, "protect")
+
+    with pytest.raises(NotRecorded):
+        await rig.service.submit(request)
+
+    assert len(rig.writes()) == sent and rig.service.receipt("protect") is None
+    fault.stop()
+    rig.clock.advance(1)
+    assert not rig.service.ledger.catch_up()
+    assert (await rig.service.submit(request)).state is CONFIRMED
+    assert len(rig.writes()) == sent + 1
+    main.stop()

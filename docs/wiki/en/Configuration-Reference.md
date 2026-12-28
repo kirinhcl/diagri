@@ -18,7 +18,7 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 43 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 44 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
@@ -47,6 +47,7 @@ There are 43 fields. "Required" means the field has no default. The last column 
 | `ble_ssh_known_hosts` | path or unset | unset | any path; `~` is expanded | Known-hosts file that pins the edge device's host key. The connection always uses strict host-key checking. | no |
 | `auto_research` | boolean | `false` | `true`, `false` | Switches the daemon to DiAGRI mode: the runtime and the workbench routes start, the three bridge write routes answer 403, and the MCP server offers its read tools only. | it is the switch |
 | `multi_user` | boolean | `false` | `true`, `false` | With `auto_research`, turns on accounts with roles, greenhouse locks, project owners and per-operator visibility in the workbench (see [Multi-user](#multi-user)). Off, the workbench behaves as before. | yes |
+| `autonomy_enabled` | boolean | `false` | `true`, `false`; `true` needs `multi_user = true` | Shows the owner of each project a switch that is meant to let model roles fill gaps in its research design by themselves, for 1 to 30 days. **The switch has no effect yet: no model tool uses it.** Off, there is no switch and no route for it. Recommended: leave it off until a version adds the changes it allows. Turning it off and on again brings back the switches whose date has not passed. Before going back to an older version, take this key out of the file: that version refuses unknown keys and does not start. See [the autonomy switch of a project](The-Five-Agents.md#the-autonomy-switch-of-a-project). | yes |
 | `greenhouses` | list of tables | `[]` | each `{id, name, device_id}`, optionally `idle`; `id` is `[a-z0-9][a-z0-9-]{0,31}`; ids and devices unique; `device` must be one of them | The greenhouses operators can lock. Empty means one greenhouse, `gh-01`, for `device`. | yes |
 | `idle` | table | none | `light` 0–100, `exhaust` 0 or `exhaust_min_level` to 100, `fan` 0–10; never `pump` | Idle levels of the one implicit greenhouse when `greenhouses` is empty (with registered greenhouses, set `idle` on each). See [Multi-user](#multi-user). | yes |
 | `lan_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the LAN entry. They join the trusted hosts and the allowed browser origins. | yes |
@@ -166,7 +167,7 @@ What only the cluster knows is not checked, so set `max_cpu_hours` with room for
 | 1 | The file exists at the given or default path (`~` expanded). | `FileNotFoundError` |
 | 2 | The file is valid TOML. | `tomllib.TOMLDecodeError` |
 | 3 | `data_dir` is present. | `KeyError` |
-| 4 | Every field has the type, range and pattern in the tables above, and there is no unknown key. `report_timezone` is a known zone. A role on a model other than the default states both prices. The local device's idle `exhaust` is 0 or at least `exhaust_min_level`. | `pydantic.ValidationError` |
+| 4 | Every field has the type, range and pattern in the tables above, and there is no unknown key. `report_timezone` is a known zone. A role on a model other than the default states both prices. The local device's idle `exhaust` is 0 or at least `exhaust_min_level`. `autonomy_enabled` is on only together with `multi_user`. | `pydantic.ValidationError` |
 | 5 | `pump_outlet`, `light_outlet`, `exhaust_outlet` and `fan_outlet` are four different numbers. | `ValueError: Each device must have a separate outlet` |
 
 Template files are not read by `load`; `serve` checks them at start. `load` does not check these: that `data_dir`, `backup_dir` or `compute_templates_dir` exist, that `lan_bind` and `lan_port` are set together, the role names in `roles`, and the tool names in `tools`.

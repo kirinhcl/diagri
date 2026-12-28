@@ -34,6 +34,16 @@ def unknown(kind: str, record_id: str) -> Denied:
     return record_not_found(kind, record_id, f"unknown {kind} {record_id}")
 
 
+def autonomy_off(project_id: str) -> Denied:
+    """What a model gets whose change needs a project with autonomy on (workflow/autonomy.py)."""
+    return Denied(
+        "state",
+        f"autonomy is off for project {project_id}: only a person may change this now",
+        reason="autonomy_off",
+        params={"project_id": project_id},
+    )
+
+
 def stage_id_in_use(stage_id: str) -> Denied:
     """A replacement run sheet names a stage of another round: nothing about that stage is said."""
     return Denied(

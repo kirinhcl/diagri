@@ -61,6 +61,7 @@ These top-level modules hold the services together, or sit next to them:
 | [`jsonsafe.py`](../../../src/growbridge/jsonsafe.py) | `json_safe`: the one way to make an answer's values safe to write as JSON. |
 | [`runtime.py`](../../../src/growbridge/runtime.py) | `build_runtime` creates one SQLite file per owner and wires the services. `Runtime.tick` is the once-a-second loop. `simulate_stage` is the simulated run. |
 | [`start_pump_off.py`](../../../src/growbridge/start_pump_off.py) | The one pump-off `serve` sends when it cannot start because a database cannot be used: it reads the control ledger without changing it and builds no control service. |
+| [`start_notice.py`](../../../src/growbridge/start_notice.py) | The one notice per channel when `serve` cannot start because a database or its disk cannot be used. It runs after the pump-off and notes each attempt in a small file, because the outbox's database may be the broken one. |
 | [`runtime_agents.py`](../../../src/growbridge/runtime_agents.py) | Builds the role tools and the `Dispatcher` on the runtime's services. Nothing here is reachable from `Runtime.tick`. |
 | [`runtime_access.py`](../../../src/growbridge/runtime_access.py) | The multi-user rules: greenhouse locks and access checks, built only when `multi_user` is on. |
 | [`runtime_alerts.py`](../../../src/growbridge/runtime_alerts.py), [`runtime_waiting.py`](../../../src/growbridge/runtime_waiting.py) | The alerts the runtime raises about stages and research tasks: a stage waiting for a person, a task past its deadline. |

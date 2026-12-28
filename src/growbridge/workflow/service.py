@@ -210,8 +210,21 @@ class WorkflowService(
         self.idle_care: IdleCare | None = None  # idle levels with no current stage; at assembly
         self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built
         self.hand_control: Any = None  # HandControl (multi-user), set at assembly when built
+        self.autonomy: Any = None  # ProjectAutonomy, set at assembly with autonomy_enabled
         self._unsent: list[dict] = []  # saved in a transaction, not yet handed on
         self.late = Late()  # what waits for a program that holds the database
+
+    # --- autonomy (workflow/autonomy.py) -------------------------------------------------------
+
+    def autonomy_on(self, project_id: str) -> bool:
+        """Whether models may fill gaps of this project's design now; no when in doubt."""
+        return self.autonomy is not None and self.autonomy.is_on(project_id)
+
+    def require_autonomy(self, project_id: str) -> None:
+        """For a model's change, inside the transaction that stores the change, with no await
+        between: a tool in a run's list is no permission, the switch may have ended meanwhile."""
+        if not self.autonomy_on(project_id):
+            raise denials.autonomy_off(project_id)
 
     # --- stage control -------------------------------------------------------------------------
 

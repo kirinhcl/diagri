@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 from growbridge.archive.models import Channel, Model, Treatment
@@ -14,24 +15,33 @@ class Requirement(Model):
     factor: str
     channel: Channel
     measure: Literal["level", "daily_hours"]
-    value: float
+    value: float | str  # a text: the treatment gives no number, so nothing can be shown to meet it
+
+    @property
+    def comparable(self) -> bool:
+        return not isinstance(self.value, str)
+
+    @property
+    def quoted(self) -> str:
+        """The value as a finding or a note shows it when it is no number."""
+        return f'"{self.value}"'
 
 
 def _number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def requirements(treatment: Treatment, catalog: Catalog | None) -> tuple[Requirement, ...]:
-    """The factors of ``treatment`` a run sheet can be checked against, in factor order.
+    """The factors of ``treatment`` the device applies, in factor order.
 
-    A key that names a channel and holds a number is a level, whatever the catalog says. Any
-    other key counts only when the catalog says which channel applies it and how; without a
-    catalog, or for a key it does not know, nothing is asked.
+    A key that names a channel is a level, whatever the catalog says. Any other key counts only
+    when the catalog says which channel applies it and how; without a catalog, or for a key it
+    does not know, nothing is asked. A value that is not a finite number is kept as text and is
+    not ``comparable``: a new protocol may not hold one, one stored earlier may.
     """
     found: list[Requirement] = []
-    for key, value in treatment.factors.items():
-        if not _number(value):
-            continue
+    for key, raw in treatment.factors.items():
+        value = raw if _number(raw) else str(raw)
         if key in CHANNELS:
             found.append(
                 Requirement(factor=key, channel=Channel(key), measure="level", value=value)

@@ -99,7 +99,8 @@ A research protocol must declare its `variables`, a list of catalog IDs. Saving 
 - the list is empty or names an ID twice;
 - an ID is not in the catalog, is an alias, or is deprecated and was not declared by an earlier version of this protocol;
 - the primary endpoint is not among the declared variables, or is not a manual variable (it is analysed from manual measurements only);
-- a treatment's factor key is not a catalog factor ID.
+- a treatment's factor key is not a catalog factor ID;
+- a factor the device applies (its key is a channel, or its entry has `applies`) has a value that is not a number, such as `high`, an empty value or `70.0`, which counts as text. Nothing could compare it with the run sheet or with what the device recorded.
 
 So a new experiment's variables must be in the catalog before its protocol is saved. If a manual measurement is missing, propose an entry for it from the guide's measures gap or from the **Catalog** page; once an administrator confirms it, it is in this deployment's catalog at once (see [Guided setup](Guided-Setup.md)). To give every deployment the entry, it goes into the packaged catalog (append-only, new version, lock updated), for example with `growbridge catalog fold`.
 

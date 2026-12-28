@@ -91,6 +91,8 @@
   "heartbeat": ["host", "run"],
   "findingSource": ["timed_action", "feedback_rule", "feedback_release", "care_step", "end_action", "protection_rule"],
   "findingProblem": ["not_host", "no_action", "other_levels", "daily_hours"],
+  "project.autonomy.state": ["off", "on", "unsure"],
+  "project.autonomy.ended": ["switched_off", "expired", "owner_changed", "account_disabled", "clock_changed"],
   "_sources": {
     "_how": "Codes the console can receive from the server, gathered from src/growbridge on 2026-11-16 (branch feat/console-usability). tests/web/catalog.test.mjs checks that each one has text in en.js and zh.js; tests/workbench/test_console_known_codes.py checks that the enumerable ones are all listed here. Paths below are relative to src/growbridge.",
     "state": "workflow/states.py: every StageState, RoundState and TaskState value. compute/phases.py: the Phase literal (prepared, queued, running, reconcile, fetching, needs_review, failed, done, cancelled). Conversation status entries: agents/dispatch.py _end records state.value (a TaskState) and 'follow_up' (grep -n '_record(task, \"status\"' agents/dispatch.py). Not listed: 'awaiting_choice', which the console makes up itself (it has text and a colour group).",
@@ -124,6 +126,8 @@
     "writeRefused.reason": "runtime_refusals.py PERSISTENT_CODES plus UNSETTLED: the refusal param of a write_refused alert (the lasting reason a write is refused, or 'unsettled' for a care or idle channel held until an earlier write on it with an unknown result is settled; tests/test_runtime_refusals.py checks the list).",
     "findingSource": "planning/findings.py SOURCE_ENGLISH: the source kinds of a run sheet finding (validate.py _actions and _evidence_refs yield them); the finding's source param is the entry's own name, shown quoted.",
     "findingProblem": "planning/treatment.py _problem(kind, ...): why a sheet does not apply a treatment (not_host, no_action, other_levels, daily_hours); the console words each item of a treatment_not_applied finding's problems param with findingProblem.<kind>.",
+    "project.autonomy.state": "workflow/autonomy.py AutonomyStatus.state literal (autonomy.state of GET /projects/{id}); tests/workbench/test_workbench_autonomy.py checks both lists.",
+    "project.autonomy.ended": "workflow/autonomy.py EndReason literal (autonomy.end_reason of GET /projects/{id}).",
     "inbox.kind": "workbench/reads.py: STAGE_KINDS values, and _item(\"alert\" / \"compute_stuck\" / \"round_choice\" / \"task\" / \"catalog_proposal\", ...) (grep -n '_item(' workbench/reads.py)."
   }
 }
