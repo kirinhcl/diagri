@@ -15,14 +15,17 @@ secret and no text, and the log names errors by their type only: their text may 
 """
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
 import os
+import signal
+import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -153,12 +156,38 @@ class _DaemonThreads(ThreadPoolExecutor):
         return future
 
 
+@contextlib.contextmanager
+def _signals_wake(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
+    """Every signal wakes the loop. Python handles Ctrl-C in the main thread, and not while that
+    waits: one that came just before the wait, or to another thread, would be left until a channel
+    answers or its time is up. Who handles the signal, and how, stays the same."""
+    woken, wakes = socket.socketpair()
+    with woken, wakes:
+        woken.setblocking(False)
+        wakes.setblocking(False)
+        loop.add_reader(woken, woken.recv, 4096)
+        before = signal.set_wakeup_fd(wakes.fileno())
+        try:
+            yield
+        finally:
+            signal.set_wakeup_fd(before)
+            loop.remove_reader(woken)
+
+
 async def _send(
+    settings: Settings, told: Told, channels: Mapping[str, NotifyChannel], why: str
+) -> None:
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(_DaemonThreads())
+    with _signals_wake(loop):
+        await _send_all(settings, told, channels, why)
+
+
+async def _send_all(
     settings: Settings, told: Told, channels: Mapping[str, NotifyChannel], why: str
 ) -> None:
     """All channels at the same time, so that a silent one takes none of the others' time. Each
     outcome is noted at once: the process may be ended before the others answer."""
-    asyncio.get_running_loop().set_default_executor(_DaemonThreads())
     text = TEXT.format(why=why)
     sends = [_send_one(name, channels[name], text, told.channels[name]) for name in channels]
     for finished in asyncio.as_completed(sends):
