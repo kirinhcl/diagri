@@ -5,8 +5,8 @@ read-back confirmation of both instant level and ``modeType=0``, whole-block sna
 switched light outlet ordering, exhaust minimum running level, and safe pump-off) while
 exposing the PR #246 ``ChamberDriver`` / ``VariableSpec`` contract.
 
-Class-level ``is_simulated`` is permanently ``False`` and sealed against subclass or runtime
-tampering.
+Class-level ``is_simulated`` is permanently ``False`` and automatically sealed against
+subclassing or runtime tampering.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from growbridge.archive.models import (
     Quality,
     below_minimum,
 )
-from growbridge.control.device import SENSORS, DeviceIO, Outcome
+from growbridge.control.device import SENSORS, DeviceIO, Outcome, changed_nothing
 from growbridge.control.driver import (
     ApplyReceipt,
     BaseChamberDriver,
@@ -128,7 +128,6 @@ class AC5ChamberDriver(BaseChamberDriver):
     """Real AC5 hardware driver backed by ``DeviceIO`` (never simulated)."""
 
     is_simulated: ClassVar[bool] = False
-    _seal_non_simulated: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -147,13 +146,24 @@ class AC5ChamberDriver(BaseChamberDriver):
 
         settings_device = getattr(getattr(self.bridge, "settings", None), "device", None)
         self._driver_id = driver_id or (str(settings_device) if settings_device else "ac5")
-        self._clock: Clock = clock if clock is not None else SystemClock()
+        bridge_clock = getattr(self.bridge, "clock", None)
+        self._clock: Clock = (
+            clock
+            if clock is not None
+            else (bridge_clock if bridge_clock is not None else SystemClock())
+        )
         self._rate_limits: dict[str, float] = {}
         if rate_limits:
+            pump_var = AC5_CHANNEL_TO_VARIABLE[Channel.PUMP]
             for key, limit in rate_limits.items():
                 if key not in AC5_VARIABLE_TO_CHANNEL:
                     raise ValueError(f"unknown AC5 actuator variable in rate_limits: {key!r}")
-                if not is_finite_number(limit) or limit <= 0.0:
+                if key == pump_var:
+                    raise ValueError(
+                        "rate_limits cannot restrict actuator.pump; "
+                        "pump-off must never be throttled"
+                    )
+                if not is_finite_number(limit) or float(limit) <= 0.0:
                     raise ValueError(f"rate limit for {key!r} must be positive finite: {limit!r}")
                 self._rate_limits[key] = float(limit)
         self._rate_tracker = RollingRateTracker()
@@ -201,7 +211,7 @@ class AC5ChamberDriver(BaseChamberDriver):
         return DriverCapabilities(
             driver_id=self._driver_id,
             profile_id=AC5_PROFILE_ID,
-            is_simulated=is_driver_simulated(type(self)),
+            is_simulated=is_driver_simulated(self),
             variables=tuple(variables),
             version=legacy.version,
             legacy_capabilities=legacy,
@@ -293,6 +303,10 @@ class AC5ChamberDriver(BaseChamberDriver):
         )
 
     def _cached_level(self, channel: Channel) -> float | None:
+        """Return the channel's cached level only when ``bridge.data`` is backed by a fresh
+        post-connect reading (``received_monotonic > 0``)."""
+        if not getattr(self.bridge, "received_monotonic", 0.0):
+            return None
         data = self.bridge.data if isinstance(self.bridge.data, dict) else None
         if not data:
             return None
@@ -310,6 +324,7 @@ class AC5ChamberDriver(BaseChamberDriver):
         channel = variable_to_channel(spec.key) if spec.writable else None
         current = self._cached_level(channel) if channel is not None else None
         rolling = self._rate_tracker.rolling_delta(spec.key, now_mono)
+        # Fails closed with unknown_current_state if rate/step limits are set and current is None
         numeric = validate_target(
             spec,
             target,
@@ -346,12 +361,21 @@ class AC5ChamberDriver(BaseChamberDriver):
 
         outcome = await self.device_io.write(channel, level)
         now = self._clock.now()
+        confirmed_mono = self._clock.monotonic()
         if outcome.state is ActionState.CONFIRMED:
             if previous is not None:
-                self._rate_tracker.record(target.variable, abs(float(level) - previous), now_mono)
+                self._rate_tracker.record(
+                    target.variable,
+                    abs(float(level) - previous),
+                    confirmed_mono,
+                )
             applied: float | None = float(level)
+        elif outcome.state is ActionState.UNKNOWN:
+            applied = None
+        elif changed_nothing(outcome.state, outcome.error, outcome.error_code):
+            applied = previous
         else:
-            applied = self._cached_level(channel)
+            applied = None
 
         return ApplyReceipt(
             variable=target.variable,

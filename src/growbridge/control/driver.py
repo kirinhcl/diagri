@@ -6,8 +6,9 @@ Aligned with the PR #246 autonomous research harness design (§5.4 & §7):
 - ``ChamberDriver`` / ``BaseChamberDriver`` provide a uniform read/apply interface below
   ``ControlPort`` without bypassing control ledger, write-right, or protection checks.
 - ``is_simulated`` is an immutable class-level boolean (default ``False``). Neither instance
-  attributes, configuration values, environment variables, nor runtime calls can flip a
-  non-simulated driver to ``True``; ``is_driver_simulated`` inspects class declarations only.
+  attributes, ``__class__`` reassignment, configuration values, environment variables,
+  unregistered duck-typed classes, nor runtime mutations can promote a non-simulated driver to
+  ``True``; ``is_driver_simulated`` inspects birth-time class and instance registrations only.
 """
 
 from __future__ import annotations
@@ -25,15 +26,25 @@ from growbridge.ports import Capabilities
 
 VariableKind = Literal["sensor", "setpoint", "actuator"]
 
-# Authoritative birth-time registry of ``is_simulated`` for every ``BaseChamberDriver`` subclass.
-# Prevents even low-level ``type.__setattr__`` tampering from promoting a non-simulated class.
+# Authoritative birth-time registries for every ``BaseChamberDriver`` subclass and instance.
+# Prevents unregistered duck types, ``__class__`` reassignment, and ``type.__setattr__`` tampering.
 _DECLARED_SIMULATED: weakref.WeakKeyDictionary[type[Any], bool] = weakref.WeakKeyDictionary()
+_INSTANCE_SIMULATED: weakref.WeakKeyDictionary[Any, tuple[type[Any], bool]] = (
+    weakref.WeakKeyDictionary()
+)
+_BASE_DRIVER_CLS: type[Any] | None = None
 _EMPTY_MAPPING: Mapping[str, Any] = MappingProxyType({})
 
 
 def is_finite_number(value: object) -> bool:
-    """Return True iff ``value`` is a finite real number (excluding bool, NaN, and Inf)."""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    """Return True iff ``value`` is a finite real number (excluding bool, NaN, Inf, and
+    oversized integers that overflow float conversion)."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 class DriverValidationError(ValueError):
@@ -86,6 +97,10 @@ class VariableSpec:
 
         kind = self.kind
         supports = self.supports_setpoint
+        if supports is not None and type(supports) is not bool:
+            raise ValueError(
+                f"{self.key}: supports_setpoint must be bool or None, got {type(supports).__name__}"
+            )
         if kind is None and supports is None:
             kind = "sensor"
             supports = False
@@ -273,6 +288,13 @@ class DriverReadback:
     offline_variables: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not is_finite_number(self.at):
+            raise ValueError(f"readback timestamp at must be finite, got {self.at!r}")
+        if not is_finite_number(self.mono):
+            raise ValueError(f"readback monotonic timestamp mono must be finite, got {self.mono!r}")
+        object.__setattr__(self, "at", float(self.at))
+        object.__setattr__(self, "mono", float(self.mono))
+
         clean_values: dict[str, float | None] = {}
         for k, v in self.values.items():
             if v is None:
@@ -309,6 +331,26 @@ class ApplyReceipt:
     warnings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not is_finite_number(self.requested_value):
+            raise ValueError(
+                f"receipt requested_value must be finite, got {self.requested_value!r}"
+            )
+        if not is_finite_number(self.at):
+            raise ValueError(f"receipt timestamp at must be finite, got {self.at!r}")
+        if self.applied_value is not None and not is_finite_number(self.applied_value):
+            raise ValueError(
+                f"receipt applied_value must be finite or None, got {self.applied_value!r}"
+            )
+        if self.previous_value is not None and not is_finite_number(self.previous_value):
+            raise ValueError(
+                f"receipt previous_value must be finite or None, got {self.previous_value!r}"
+            )
+        object.__setattr__(self, "requested_value", float(self.requested_value))
+        object.__setattr__(self, "at", float(self.at))
+        if self.applied_value is not None:
+            object.__setattr__(self, "applied_value", float(self.applied_value))
+        if self.previous_value is not None:
+            object.__setattr__(self, "previous_value", float(self.previous_value))
         object.__setattr__(self, "error_params", _freeze_mapping(self.error_params))
         object.__setattr__(self, "warnings", tuple(self.warnings))
 
@@ -322,7 +364,9 @@ def validate_target(
 ) -> float:
     """Validate ``target`` against ``spec``'s writability, finite, hard, step, and rate bounds.
 
-    Returns the validated ``float`` target value or raises ``DriverValidationError``.
+    Fails closed when ``rolling_hour_delta`` is non-finite/negative, when ``current_value`` is
+    non-finite, or when ``current_value`` is missing (``None``) while ``max_step`` or
+    ``max_change_per_hour`` is enforced.
     """
     value: object = target.value if isinstance(target, SetpointTarget) else target
     if not spec.writable:
@@ -340,6 +384,23 @@ def validate_target(
             requested=value,
         )
     numeric = float(value)
+
+    if not is_finite_number(rolling_hour_delta):
+        raise DriverValidationError(
+            "non_finite_value",
+            spec.key,
+            f"{spec.key}: rolling_hour_delta must be finite, got {rolling_hour_delta!r}",
+            requested=rolling_hour_delta,
+        )
+    rolling_f = float(rolling_hour_delta)
+    if rolling_f < 0.0:
+        raise DriverValidationError(
+            "invalid_rolling_delta",
+            spec.key,
+            f"{spec.key}: rolling_hour_delta must be >= 0, got {rolling_f!r}",
+            requested=rolling_f,
+            limit=0.0,
+        )
 
     if spec.hard_min is not None and numeric < spec.hard_min:
         raise DriverValidationError(
@@ -361,7 +422,9 @@ def validate_target(
     if spec.step is not None:
         origin = spec.hard_min if spec.hard_min is not None else 0.0
         steps = (numeric - origin) / spec.step
-        if abs(steps - round(steps)) > 1e-9:
+        if not math.isfinite(steps) or not math.isclose(
+            steps, round(steps), rel_tol=1e-9, abs_tol=1e-9
+        ):
             raise DriverValidationError(
                 "step_mismatch",
                 spec.key,
@@ -370,8 +433,22 @@ def validate_target(
                 limit=spec.step,
             )
 
-    if current_value is not None and is_finite_number(current_value):
+    if current_value is not None:
+        if not is_finite_number(current_value):
+            raise DriverValidationError(
+                "non_finite_value",
+                spec.key,
+                f"{spec.key}: current_value must be finite or None, got {current_value!r}",
+                requested=current_value,
+            )
         delta = abs(numeric - float(current_value))
+        if not math.isfinite(delta):
+            raise DriverValidationError(
+                "non_finite_value",
+                spec.key,
+                f"{spec.key}: setpoint delta overflowed finite float range",
+                requested=numeric,
+            )
         if spec.max_step is not None and delta > spec.max_step + 1e-9:
             raise DriverValidationError(
                 "max_step_exceeded",
@@ -382,15 +459,10 @@ def validate_target(
                 limit=spec.max_step,
             )
         if spec.max_change_per_hour is not None:
-            if not is_finite_number(rolling_hour_delta) or rolling_hour_delta < 0.0:
-                raise DriverValidationError(
-                    "non_finite_value",
-                    spec.key,
-                    f"{spec.key}: rolling_hour_delta must be finite and >= 0",
-                    requested=rolling_hour_delta,
-                )
-            total = rolling_hour_delta + delta
-            if delta > 0.0 and total > spec.max_change_per_hour + 1e-9:
+            total = rolling_f + delta
+            if delta > 0.0 and (
+                not math.isfinite(total) or total > spec.max_change_per_hour + 1e-9
+            ):
                 raise DriverValidationError(
                     "rate_limit_exceeded",
                     spec.key,
@@ -399,6 +471,16 @@ def validate_target(
                     requested=total,
                     limit=spec.max_change_per_hour,
                 )
+    elif spec.max_step is not None or spec.max_change_per_hour is not None:
+        raise DriverValidationError(
+            "unknown_current_state",
+            spec.key,
+            f"{spec.key}: current value is required to enforce step/rate limits",
+            requested=numeric,
+            limit=spec.max_change_per_hour
+            if spec.max_change_per_hour is not None
+            else spec.max_step,
+        )
 
     return numeric
 
@@ -411,7 +493,7 @@ class RollingRateTracker:
     """
 
     def __init__(self, window_seconds: float = 3600.0) -> None:
-        if not is_finite_number(window_seconds) or window_seconds <= 0.0:
+        if not is_finite_number(window_seconds) or float(window_seconds) <= 0.0:
             raise ValueError(f"window_seconds must be positive finite, got {window_seconds!r}")
         self.window_seconds = float(window_seconds)
         self._entries: dict[str, list[tuple[float, float]]] = {}
@@ -456,25 +538,41 @@ def _class_declared_simulated(cls: type[Any]) -> tuple[bool, bool]:
 def is_driver_simulated(driver_or_cls: object) -> bool:
     """Authoritative check of whether a chamber driver is simulated.
 
-    Inspects ONLY the driver class hierarchy—never the instance ``__dict__``, never properties
-    or descriptors, and never environment/config flags. Fails closed to ``False`` on any
-    missing, non-boolean, or tampered declaration.
+    Trusts ONLY ``BaseChamberDriver`` subclasses registered at class-creation time in
+    ``_DECLARED_SIMULATED`` (and for instances, cross-checks birth-time class and simulation
+    flag recorded in ``_INSTANCE_SIMULATED``). Unregistered duck-typed classes, ``__class__``
+    reassignments, ``object.__new__`` bypasses, instance ``__dict__`` injections, properties,
+    and ``type.__setattr__`` tampering all fail closed to ``False``.
     """
-    cls = driver_or_cls if isinstance(driver_or_cls, type) else type(driver_or_cls)
-    found, raw_value = _class_declared_simulated(cls)
-    if not found:
-        return False
-    if cls in _DECLARED_SIMULATED:
+    if isinstance(driver_or_cls, type):
+        cls = driver_or_cls
+        if cls not in _DECLARED_SIMULATED:
+            return False
         declared = _DECLARED_SIMULATED[cls]
-        # Fail closed if someone bypassed metaclass __setattr__ via type.__setattr__
-        if raw_value is not declared:
+        found, raw_value = _class_declared_simulated(cls)
+        if not found or raw_value is not declared:
             return False
         return declared
-    return raw_value
+
+    cls = type(driver_or_cls)
+    if cls not in _DECLARED_SIMULATED:
+        return False
+    instance_record = _INSTANCE_SIMULATED.get(driver_or_cls)
+    if instance_record is None:
+        return False
+    birth_cls, birth_declared = instance_record
+    cls_declared = _DECLARED_SIMULATED[cls]
+    if cls is not birth_cls or cls_declared is not birth_declared:
+        return False
+    found, raw_value = _class_declared_simulated(cls)
+    if not found or raw_value is not cls_declared:
+        return False
+    return birth_declared
 
 
 class _ChamberDriverMeta(type):
-    """Metaclass enforcing that ``is_simulated`` is a literal, immutable class-level ``bool``."""
+    """Metaclass enforcing immutable literal ``is_simulated`` and default sealing of every
+    non-simulated subclass."""
 
     def __new__(
         mcs,
@@ -492,39 +590,46 @@ class _ChamberDriverMeta(type):
                 )
         cls = super().__new__(mcs, name, bases, namespace, **kwargs)
 
-        # Prevent subclassing a concrete real driver (e.g. AC5ChamberDriver) to flip True.
-        declared_value = False
         if "is_simulated" in cls.__dict__:
-            declared_value = cls.__dict__["is_simulated"]
+            declared_value: bool = cls.__dict__["is_simulated"]
         else:
-            _, declared_value = _class_declared_simulated(cls)
+            declared_value = False
+            for ancestor in cls.__mro__[1:]:
+                if ancestor in _DECLARED_SIMULATED:
+                    declared_value = _DECLARED_SIMULATED[ancestor]
+                    break
 
+        # Every non-simulated subclass of BaseChamberDriver is automatically sealed: no
+        # descendant may flip is_simulated from False to True.
         if declared_value is True:
             for ancestor in cls.__mro__[1:]:
-                if (
-                    isinstance(ancestor, _ChamberDriverMeta)
-                    and ancestor.__dict__.get("_seal_non_simulated") is True
-                    and not _DECLARED_SIMULATED.get(ancestor, False)
-                ):
+                if ancestor is _BASE_DRIVER_CLS:
+                    continue
+                if ancestor in _DECLARED_SIMULATED and _DECLARED_SIMULATED[ancestor] is False:
                     raise TypeError(
-                        f"{name} cannot set is_simulated=True because {ancestor.__name__} "
-                        f"is sealed as a non-simulated hardware driver"
+                        f"{name} cannot set is_simulated=True because non-simulated ancestor "
+                        f"{ancestor.__name__} is sealed"
                     )
 
         _DECLARED_SIMULATED[cls] = declared_value
         return cls
 
+    def __getattribute__(cls, name: str) -> Any:
+        if name == "is_simulated":
+            return is_driver_simulated(cls)
+        return super().__getattribute__(name)
+
     def __setattr__(cls, name: str, value: Any) -> None:
-        if name in ("is_simulated", "_seal_non_simulated"):
+        if name == "is_simulated":
             raise AttributeError(
-                f"{cls.__name__}.{name} is immutable and cannot be modified at runtime"
+                f"{cls.__name__}.is_simulated is immutable and cannot be modified at runtime"
             )
         super().__setattr__(name, value)
 
     def __delattr__(cls, name: str) -> None:
-        if name in ("is_simulated", "_seal_non_simulated"):
+        if name == "is_simulated":
             raise AttributeError(
-                f"{cls.__name__}.{name} is immutable and cannot be deleted at runtime"
+                f"{cls.__name__}.is_simulated is immutable and cannot be deleted at runtime"
             )
         super().__delattr__(name)
 
@@ -555,24 +660,29 @@ class BaseChamberDriver(metaclass=_ChamberDriverMeta):
     """Base class for chamber drivers with immutable class-level ``is_simulated`` guard."""
 
     is_simulated: ClassVar[bool] = False
-    _seal_non_simulated: ClassVar[bool] = False
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> BaseChamberDriver:
+        instance = super().__new__(cls)
+        declared = _DECLARED_SIMULATED.get(cls, False)
+        _INSTANCE_SIMULATED[instance] = (cls, declared)
+        return instance
 
     def __getattribute__(self, name: str) -> Any:
         if name == "is_simulated":
-            return is_driver_simulated(type(self))
+            return is_driver_simulated(self)
         return super().__getattribute__(name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in ("is_simulated", "_seal_non_simulated"):
+        if name in ("is_simulated", "__class__"):
             raise AttributeError(
-                f"{type(self).__name__}.{name} is a read-only class-level attribute"
+                f"{type(self).__name__}.{name} is immutable and cannot be modified on instances"
             )
         super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name in ("is_simulated", "_seal_non_simulated"):
+        if name in ("is_simulated", "__class__"):
             raise AttributeError(
-                f"{type(self).__name__}.{name} is a read-only class-level attribute"
+                f"{type(self).__name__}.{name} is immutable and cannot be deleted on instances"
             )
         super().__delattr__(name)
 
@@ -593,9 +703,11 @@ class BaseChamberDriver(metaclass=_ChamberDriverMeta):
         raise NotImplementedError
 
     async def apply_setpoints(self, targets: Sequence[SetpointTarget]) -> tuple[ApplyReceipt, ...]:
-        """Validate every target upfront, then apply sequentially."""
+        """Validate every target upfront (including step/rate state when required), then apply."""
         caps = self.capabilities()
         seen: set[str] = set()
+        specs: list[VariableSpec] = []
+        needs_state = False
         for target in targets:
             if target.variable in seen:
                 raise DriverValidationError(
@@ -606,9 +718,20 @@ class BaseChamberDriver(metaclass=_ChamberDriverMeta):
                 )
             seen.add(target.variable)
             spec = caps.require_variable(target.variable)
-            validate_target(spec, target)
+            specs.append(spec)
+            if spec.max_step is not None or spec.max_change_per_hour is not None:
+                needs_state = True
+
+        current_setpoints: Mapping[str, float] = (
+            (await self.read()).setpoints if needs_state else _EMPTY_MAPPING
+        )
+        for target, spec in zip(targets, specs, strict=True):
+            validate_target(spec, target, current_value=current_setpoints.get(target.variable))
 
         receipts: list[ApplyReceipt] = []
         for target in targets:
             receipts.append(await self.apply_setpoint(target))
         return tuple(receipts)
+
+
+_BASE_DRIVER_CLS = BaseChamberDriver

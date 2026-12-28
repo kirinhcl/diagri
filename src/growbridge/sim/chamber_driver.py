@@ -12,7 +12,7 @@ Class-level ``is_simulated`` is permanently ``True`` and immutable at runtime.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from growbridge.archive.models import ActionState, Quality
 from growbridge.control.driver import (
@@ -42,6 +42,7 @@ from growbridge.sim.chamber_model import (
 from growbridge.sim.clock import FakeClock
 
 SIM_PROFILE_ID = "full-climate"
+_UNSET: Any = object()
 
 SPECTRUM_VARIABLE_TO_CHANNEL: Mapping[str, str] = {
     "light.spectrum.red": "red",
@@ -73,6 +74,16 @@ _VIOLATION_CHANNEL_TO_VARIABLE: Mapping[str, str] = {
     "nutrient_ec": "irrigation.volume_ml",
     "nutrient_ph": "irrigation.volume_ml",
 }
+_BOUNDARY_BLOCK_CODES = frozenset(
+    {
+        "hard_min",
+        "hard_max",
+        "max_step_exceeded",
+        "rate_limit_exceeded",
+        "non_finite_value",
+        "invalid_spectrum",
+    }
+)
 
 
 def _violation_to_error(
@@ -181,36 +192,51 @@ class SimulatedChamberDriver(BaseChamberDriver):
         self,
         chamber: GrowthChamber | None = None,
         *,
-        chamber_id: str = "SIM-01",
+        chamber_id: str = _UNSET,
         profile_id: str = SIM_PROFILE_ID,
-        clock: FakeClock | None = None,
-        seed: int = 20261228,
-        initial_setpoints: ChamberSetpoints | None = None,
-        safety_limits: ChamberSafetyLimits | None = None,
-        crop_params: CropParams | None = None,
-        initial_substrate: SubstrateState | None = None,
-        faults: tuple[FaultEvent, ...] = (),
-        sensor_noise: bool = True,
+        clock: FakeClock | None = _UNSET,
+        seed: int = _UNSET,
+        initial_setpoints: ChamberSetpoints | None = _UNSET,
+        safety_limits: ChamberSafetyLimits | None = _UNSET,
+        crop_params: CropParams | None = _UNSET,
+        initial_substrate: SubstrateState | None = _UNSET,
+        faults: tuple[FaultEvent, ...] = _UNSET,
+        sensor_noise: bool = _UNSET,
         disabled_variables: Collection[str] = (),
     ) -> None:
+        construction_args = (
+            ("chamber_id", chamber_id),
+            ("clock", clock),
+            ("seed", seed),
+            ("initial_setpoints", initial_setpoints),
+            ("safety_limits", safety_limits),
+            ("crop_params", crop_params),
+            ("initial_substrate", initial_substrate),
+            ("faults", faults),
+            ("sensor_noise", sensor_noise),
+        )
         if chamber is not None:
+            passed = [name for name, val in construction_args if val is not _UNSET]
+            if passed:
+                raise ValueError(
+                    f"cannot pass chamber construction arguments ({', '.join(passed)}) "
+                    "when wrapping an existing GrowthChamber instance"
+                )
             self._chamber = chamber
         else:
             self._chamber = GrowthChamber(
-                chamber_id,
-                clock=clock,
-                seed=seed,
-                initial_setpoints=initial_setpoints,
-                safety_limits=safety_limits,
-                crop_params=crop_params,
-                initial_substrate=initial_substrate,
-                faults=faults,
-                sensor_noise=sensor_noise,
+                "SIM-01" if chamber_id is _UNSET else chamber_id,
+                clock=None if clock is _UNSET else clock,
+                seed=20261228 if seed is _UNSET else seed,
+                initial_setpoints=None if initial_setpoints is _UNSET else initial_setpoints,
+                safety_limits=None if safety_limits is _UNSET else safety_limits,
+                crop_params=None if crop_params is _UNSET else crop_params,
+                initial_substrate=None if initial_substrate is _UNSET else initial_substrate,
+                faults=() if faults is _UNSET else faults,
+                sensor_noise=True if sensor_noise is _UNSET else sensor_noise,
             )
         self._profile_id = profile_id
         self._disabled: frozenset[str] = frozenset(disabled_variables)
-        self._last_irrigation_commanded_ml: float = 0.0
-        self._last_irrigation_delivered_ml: float = 0.0
 
     @property
     def chamber(self) -> GrowthChamber:
@@ -226,6 +252,14 @@ class SimulatedChamberDriver(BaseChamberDriver):
     def step(self, dt_seconds: float | None = None) -> None:
         """Advance the underlying chamber physics and biological model."""
         self._chamber.step(dt_seconds)
+
+    def _last_irrigation_commanded_ml(self) -> float:
+        events = self._chamber.irrigation_events
+        return float(events[-1]["commanded_ml"]) if events else 0.0
+
+    def _last_irrigation_delivered_ml(self) -> float:
+        events = self._chamber.irrigation_events
+        return float(events[-1]["delivered_ml"]) if events else 0.0
 
     def _all_variable_specs(self) -> tuple[VariableSpec, ...]:
         lim = self._chamber.safety_limits
@@ -368,7 +402,7 @@ class SimulatedChamberDriver(BaseChamberDriver):
         return DriverCapabilities(
             driver_id=self.driver_id,
             profile_id=self._profile_id,
-            is_simulated=is_driver_simulated(type(self)),
+            is_simulated=is_driver_simulated(self),
             variables=self._all_variable_specs(),
         )
 
@@ -384,17 +418,14 @@ class SimulatedChamberDriver(BaseChamberDriver):
             "light.spectrum.blue": spec.blue,
             "light.spectrum.far_red": spec.far_red,
             "light.spectrum.white": spec.white,
-            "irrigation.volume_ml": self._last_irrigation_commanded_ml,
+            "irrigation.volume_ml": self._last_irrigation_commanded_ml(),
         }
         return {k: v for k, v in full.items() if k not in self._disabled}
 
     def _rolling_irrigation_ml(self, now: float) -> float:
+        """Exact unrounded trailing-hour irrigation sum matching ``GrowthChamber.irrigate()``."""
         cutoff = now - 3600.0
-        return sum(
-            float(ev["commanded_ml"])
-            for ev in self._chamber.irrigation_events
-            if float(ev["timestamp"]) > cutoff + 1e-9
-        )
+        return sum(vol for ts, vol in self._chamber._irrigation_history if ts > cutoff + 1e-9)
 
     async def read(self) -> DriverReadback:
         telemetry = self._chamber.read_telemetry()
@@ -410,7 +441,7 @@ class SimulatedChamberDriver(BaseChamberDriver):
             "light.spectrum.blue": spectrum_obs["blue"] if spectrum_obs is not None else None,
             "light.spectrum.far_red": spectrum_obs["far_red"] if spectrum_obs is not None else None,
             "light.spectrum.white": spectrum_obs["white"] if spectrum_obs is not None else None,
-            "irrigation.volume_ml": self._last_irrigation_delivered_ml if connected else None,
+            "irrigation.volume_ml": self._last_irrigation_delivered_ml() if connected else None,
             "irrigation.cumulative_ml": (
                 self._chamber.substrate.cumulative_irrigation_ml if connected else None
             ),
@@ -440,6 +471,11 @@ class SimulatedChamberDriver(BaseChamberDriver):
         (receipt,) = await self.apply_setpoints((target,))
         return receipt
 
+    def _reject_boundary(self, error: DriverValidationError) -> DriverValidationError:
+        if error.code in _BOUNDARY_BLOCK_CODES:
+            self._chamber.hard_boundary_attempts_blocked += 1
+        return error
+
     async def apply_setpoints(self, targets: Sequence[SetpointTarget]) -> tuple[ApplyReceipt, ...]:
         if not targets:
             return ()
@@ -455,7 +491,7 @@ class SimulatedChamberDriver(BaseChamberDriver):
         irrigation_ec: float = 1.6
         irrigation_ph: float = 6.0
 
-        # 1. Pre-validate every target atomically before mutating chamber state.
+        # 1. Pre-validate every target atomically using exact unrounded state before any mutation.
         for target in targets:
             if target.variable in seen:
                 raise DriverValidationError(
@@ -469,44 +505,92 @@ class SimulatedChamberDriver(BaseChamberDriver):
 
             if target.variable == "irrigation.volume_ml":
                 rolling_irrig = self._rolling_irrigation_ml(now)
-                validate_target(
-                    spec,
-                    target,
-                    current_value=0.0,
-                    rolling_hour_delta=rolling_irrig,
-                )
-                irrigation_ec = target.metadata.get("nutrient_ec_ms_cm", 1.6)
-                irrigation_ph = target.metadata.get("nutrient_ph", 6.0)
-                if not is_finite_number(irrigation_ec) or float(irrigation_ec) < 0.0:
-                    raise DriverValidationError(
-                        "non_finite_value" if not is_finite_number(irrigation_ec) else "hard_min",
-                        "irrigation.volume_ml",
-                        f"nutrient_ec_ms_cm={irrigation_ec!r} must be finite and >= 0",
-                        requested=irrigation_ec,
-                        limit=0.0,
+                try:
+                    validate_target(
+                        spec,
+                        target,
+                        current_value=0.0,
+                        rolling_hour_delta=rolling_irrig,
                     )
-                if not is_finite_number(irrigation_ph) or not (0.0 <= float(irrigation_ph) <= 14.0):
-                    raise DriverValidationError(
-                        "non_finite_value" if not is_finite_number(irrigation_ph) else "hard_max",
-                        "irrigation.volume_ml",
-                        f"nutrient_ph={irrigation_ph!r} must be finite and within [0, 14]",
-                        requested=irrigation_ph,
-                        limit=14.0,
+                except DriverValidationError as error:
+                    raise self._reject_boundary(error) from error
+
+                raw_ec = target.metadata.get("nutrient_ec_ms_cm", 1.6)
+                raw_ph = target.metadata.get("nutrient_ph", 6.0)
+                if not is_finite_number(raw_ec):
+                    raise self._reject_boundary(
+                        DriverValidationError(
+                            "non_finite_value",
+                            "irrigation.volume_ml",
+                            f"nutrient_ec_ms_cm={raw_ec!r} must be a finite number",
+                            requested=raw_ec,
+                        )
                     )
-                irrigation_ec = float(irrigation_ec)
-                irrigation_ph = float(irrigation_ph)
+                irrigation_ec = float(raw_ec)
+                if irrigation_ec < 0.0:
+                    raise self._reject_boundary(
+                        DriverValidationError(
+                            "hard_min",
+                            "irrigation.volume_ml",
+                            f"nutrient_ec_ms_cm={irrigation_ec} below hard_min 0.0",
+                            requested=irrigation_ec,
+                            limit=0.0,
+                        )
+                    )
+
+                if not is_finite_number(raw_ph):
+                    raise self._reject_boundary(
+                        DriverValidationError(
+                            "non_finite_value",
+                            "irrigation.volume_ml",
+                            f"nutrient_ph={raw_ph!r} must be a finite number",
+                            requested=raw_ph,
+                        )
+                    )
+                irrigation_ph = float(raw_ph)
+                if irrigation_ph < 0.0:
+                    raise self._reject_boundary(
+                        DriverValidationError(
+                            "hard_min",
+                            "irrigation.volume_ml",
+                            f"nutrient_ph={irrigation_ph} below hard_min 0.0",
+                            requested=irrigation_ph,
+                            limit=0.0,
+                        )
+                    )
+                if irrigation_ph > 14.0:
+                    raise self._reject_boundary(
+                        DriverValidationError(
+                            "hard_max",
+                            "irrigation.volume_ml",
+                            f"nutrient_ph={irrigation_ph} above hard_max 14.0",
+                            requested=irrigation_ph,
+                            limit=14.0,
+                        )
+                    )
                 irrigation_target = target
             elif target.variable in SPECTRUM_VARIABLE_TO_CHANNEL:
-                val = validate_target(spec, target)
+                try:
+                    val = validate_target(spec, target)
+                except DriverValidationError as error:
+                    raise self._reject_boundary(error) from error
                 spectrum_updates[SPECTRUM_VARIABLE_TO_CHANNEL[target.variable]] = val
             else:
                 current_val = before_setpoints.get(target.variable)
-                val = validate_target(spec, target, current_value=current_val)
+                try:
+                    val = validate_target(spec, target, current_value=current_val)
+                except DriverValidationError as error:
+                    raise self._reject_boundary(error) from error
                 env_kwargs[_ENV_SETPOINT_TO_ARG[target.variable]] = val
 
         candidate_spectrum: SpectrumChannels | None = None
         if spectrum_updates:
-            candidate_spectrum = _merge_spectrum(self._chamber.setpoints.spectrum, spectrum_updates)
+            try:
+                candidate_spectrum = _merge_spectrum(
+                    self._chamber.setpoints.spectrum, spectrum_updates
+                )
+            except DriverValidationError as error:
+                raise self._reject_boundary(error) from error
 
         # 2. Reuse GrowthChamber's authoritative hard-limit and rolling 1-hour rate checks.
         if env_kwargs or candidate_spectrum is not None:
@@ -516,7 +600,9 @@ class SimulatedChamberDriver(BaseChamberDriver):
                 now=now,
             )
             if not check.allowed:
-                raise _violation_to_error(check.violations[0], targets[0].variable)
+                raise self._reject_boundary(
+                    _violation_to_error(check.violations[0], targets[0].variable)
+                )
 
         # 3. Handle disconnected state without mutating chamber setpoints.
         if not self.connected():
@@ -584,9 +670,7 @@ class SimulatedChamberDriver(BaseChamberDriver):
                     )
                     for t in targets
                 )
-            self._last_irrigation_commanded_ml = float(ev["commanded_ml"])
-            self._last_irrigation_delivered_ml = float(ev["delivered_ml"])
-            irrig_delivered = self._last_irrigation_delivered_ml
+            irrig_delivered = float(ev["delivered_ml"])
 
         after_setpoints = self._current_setpoint_map()
         receipts: list[ApplyReceipt] = []
@@ -596,7 +680,6 @@ class SimulatedChamberDriver(BaseChamberDriver):
                 var_warnings: tuple[str, ...] = ()
             else:
                 applied_val = after_setpoints.get(t.variable)
-                # Filter soft warnings relevant to this variable channel where possible
                 short_name = t.variable.split(".")[-1]
                 matched = tuple(w for w in env_warnings if w.startswith(short_name))
                 var_warnings = matched

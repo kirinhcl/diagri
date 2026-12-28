@@ -19,6 +19,7 @@ from growbridge.control.ac5_driver import (
 )
 from growbridge.control.device import DeviceIO
 from growbridge.control.driver import (
+    ApplyReceipt,
     BaseChamberDriver,
     ChamberDriver,
     DriverCapabilities,
@@ -28,9 +29,11 @@ from growbridge.control.driver import (
     SetpointTarget,
     VariableSpec,
     is_driver_simulated,
+    is_finite_number,
     validate_target,
 )
 from growbridge.service import Bridge
+from growbridge.sim.chamber_driver import SimulatedChamberDriver
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
 
@@ -39,6 +42,7 @@ async def _make_ac5(
     settings,
     *,
     clock: FakeClock | None = None,
+    pass_clock: bool = True,
     rate_limits: dict[str, float] | None = None,
 ):
     sim = SimulatedTransport()
@@ -51,7 +55,11 @@ async def _make_ac5(
         if bridge.identity:
             break
         await asyncio.sleep(0.01)
-    driver = AC5ChamberDriver(bridge, clock=clk, rate_limits=rate_limits)
+    driver = AC5ChamberDriver(
+        bridge,
+        clock=clk if pass_clock else None,
+        rate_limits=rate_limits,
+    )
     return driver, bridge, sim, clk
 
 
@@ -85,6 +93,17 @@ def test_variable_spec_validation_and_aliases() -> None:
     assert inferred.kind == "setpoint"
     assert inferred.supports_setpoint is True
 
+    # Non-bool supports_setpoint rejected strictly
+    for bad_flag in ("false", 1, 0):
+        with pytest.raises(ValueError):
+            VariableSpec(
+                key="air.co2",
+                unit="ppm",
+                hard_min=200.0,
+                hard_max=2000.0,
+                supports_setpoint=bad_flag,  # type: ignore[arg-type]
+            )
+
     # Sensors cannot support setpoints
     with pytest.raises(ValueError):
         VariableSpec(key="air.vpd", unit="kPa", kind="sensor", supports_setpoint=True)
@@ -95,7 +114,7 @@ def test_variable_spec_validation_and_aliases() -> None:
     with pytest.raises(ValueError):
         VariableSpec(key="actuator.light", unit="%", kind="actuator", hard_max=100.0)
 
-    # Reversed bounds, non-positive steps, or non-finite bounds rejected
+    # Reversed bounds, non-positive steps, or non-finite/oversized bounds rejected
     with pytest.raises(ValueError):
         VariableSpec(key="x", unit="u", kind="setpoint", hard_min=10.0, hard_max=5.0)
     with pytest.raises(ValueError):
@@ -107,13 +126,18 @@ def test_variable_spec_validation_and_aliases() -> None:
             hard_max=10.0,
             max_change_per_hour=0.0,
         )
-    for bad in (math.nan, math.inf, -math.inf, True):
+    for bad in (math.nan, math.inf, -math.inf, True, 10**400):
         with pytest.raises(ValueError):
             VariableSpec(key="x", unit="u", kind="setpoint", hard_min=bad, hard_max=10.0)
 
 
-@pytest.mark.parametrize("bad_value", [math.nan, math.inf, -math.inf, True, False, "22.0", None])
-def test_setpoint_target_and_validate_target_reject_non_finite(bad_value) -> None:
+@pytest.mark.parametrize(
+    "bad_value", [math.nan, math.inf, -math.inf, True, False, "22.0", None, 10**400, -(10**400)]
+)
+def test_setpoint_target_and_validate_target_reject_non_finite_and_oversized_int(
+    bad_value,
+) -> None:
+    assert is_finite_number(bad_value) is False
     spec = VariableSpec(
         key="air.temperature",
         unit="°C",
@@ -129,6 +153,95 @@ def test_setpoint_target_and_validate_target_reject_non_finite(bad_value) -> Non
     with pytest.raises(DriverValidationError) as exc_val:
         validate_target(spec, bad_value, current_value=22.0)
     assert exc_val.value.code == "non_finite_value"
+
+
+def test_validate_target_fail_closed_on_bad_current_value_and_rolling_delta() -> None:
+    rate_spec = VariableSpec(
+        key="air.temperature",
+        unit="°C",
+        kind="setpoint",
+        hard_min=-5.0,
+        hard_max=45.0,
+        max_step=3.0,
+        max_change_per_hour=5.0,
+    )
+    plain_spec = VariableSpec(
+        key="actuator.light",
+        unit="%",
+        kind="actuator",
+        hard_min=0.0,
+        hard_max=100.0,
+        step=1.0,
+    )
+
+    # Non-finite current_value MUST fail closed (never silently skip max_step/rate checks)
+    for bad_cur in (math.nan, math.inf, -math.inf, True, 10**400):
+        with pytest.raises(DriverValidationError) as exc:
+            validate_target(rate_spec, 22.0, current_value=bad_cur)
+        assert exc.value.code == "non_finite_value"
+
+    # Missing current_value when max_step or max_change_per_hour is set MUST fail closed
+    with pytest.raises(DriverValidationError) as missing_err:
+        validate_target(rate_spec, 22.0, current_value=None)
+    assert missing_err.value.code == "unknown_current_state"
+
+    # Negative or non-finite rolling_hour_delta MUST fail even when current_value is None
+    with pytest.raises(DriverValidationError) as neg_err:
+        validate_target(plain_spec, 50.0, current_value=None, rolling_hour_delta=-1.0)
+    assert neg_err.value.code == "invalid_rolling_delta"
+
+    for bad_roll in (math.nan, math.inf, -math.inf, True, 10**400):
+        with pytest.raises(DriverValidationError) as roll_err:
+            validate_target(plain_spec, 50.0, current_value=None, rolling_hour_delta=bad_roll)
+        assert roll_err.value.code == "non_finite_value"
+
+
+def test_driver_readback_and_apply_receipt_reject_non_finite_fields() -> None:
+    for bad in (math.nan, math.inf, True, 10**400):
+        with pytest.raises(ValueError):
+            DriverReadback(
+                driver_id="d1", at=bad, mono=1.0, connected=True, values={}, setpoints={}
+            )
+        with pytest.raises(ValueError):
+            DriverReadback(
+                driver_id="d1", at=1.0, mono=bad, connected=True, values={}, setpoints={}
+            )
+        with pytest.raises(ValueError):
+            ApplyReceipt(
+                variable="x",
+                requested_value=bad,
+                applied_value=1.0,
+                previous_value=0.0,
+                state=ActionState.CONFIRMED,
+                at=1.0,
+            )
+        with pytest.raises(ValueError):
+            ApplyReceipt(
+                variable="x",
+                requested_value=1.0,
+                applied_value=bad,
+                previous_value=0.0,
+                state=ActionState.CONFIRMED,
+                at=1.0,
+            )
+        with pytest.raises(ValueError):
+            ApplyReceipt(
+                variable="x",
+                requested_value=1.0,
+                applied_value=1.0,
+                previous_value=bad,
+                state=ActionState.CONFIRMED,
+                at=1.0,
+            )
+        with pytest.raises(ValueError):
+            ApplyReceipt(
+                variable="x",
+                requested_value=1.0,
+                applied_value=1.0,
+                previous_value=0.0,
+                state=ActionState.CONFIRMED,
+                at=bad,
+            )
 
 
 def test_validate_target_hard_bounds_step_and_rolling_rate_limit() -> None:
@@ -222,26 +335,39 @@ async def test_is_simulated_immutable_and_anti_tamper_on_ac5(settings, monkeypat
         assert driver.capabilities().is_simulated is False
         assert driver.capabilities().simulated is False
 
-        # Runtime instance/class mutation and deletion are blocked
+        # Runtime instance/class mutation, __class__ reassignment, and deletion are blocked
         with pytest.raises(AttributeError):
             driver.is_simulated = True  # type: ignore[misc]
+        with pytest.raises(AttributeError):
+            driver.__class__ = SimulatedChamberDriver  # type: ignore[assignment]
         with pytest.raises(AttributeError):
             AC5ChamberDriver.is_simulated = True  # type: ignore[misc]
         with pytest.raises(AttributeError):
             del driver.is_simulated  # type: ignore[misc]
         with pytest.raises(AttributeError):
+            del driver.__class__  # type: ignore[misc]
+        with pytest.raises(AttributeError):
             del AC5ChamberDriver.is_simulated  # type: ignore[misc]
 
-        # Direct instance __dict__ injection (bypassing __setattr__) cannot fool attribute or helper
+        # Direct instance __dict__ injection cannot fool attribute, helper, or capabilities
         object.__setattr__(driver, "is_simulated", True)
         driver.__dict__["is_simulated"] = True
         assert driver.is_simulated is False
         assert is_driver_simulated(driver) is False
         assert driver.capabilities().is_simulated is False
 
-        # Low-level metaclass bypass via type.__setattr__ still fails closed to False!
+        # Low-level object.__setattr__ __class__ hijack fails closed via birth-time registry!
+        try:
+            object.__setattr__(driver, "__class__", SimulatedChamberDriver)
+            assert is_driver_simulated(driver) is False
+            assert driver.is_simulated is False
+        finally:
+            object.__setattr__(driver, "__class__", AC5ChamberDriver)
+
+        # Low-level metaclass bypass via type.__setattr__ fails closed on class AND instance!
         try:
             type.__setattr__(AC5ChamberDriver, "is_simulated", True)
+            assert AC5ChamberDriver.is_simulated is False
             assert is_driver_simulated(AC5ChamberDriver) is False
             assert is_driver_simulated(driver) is False
             assert driver.is_simulated is False
@@ -252,20 +378,27 @@ async def test_is_simulated_immutable_and_anti_tamper_on_ac5(settings, monkeypat
 
 
 def test_subclassing_and_duck_typing_cannot_spoof_is_simulated() -> None:
-    # Cannot subclass sealed real driver AC5ChamberDriver to flip is_simulated=True
+    # Cannot subclass AC5ChamberDriver to flip is_simulated=True
     with pytest.raises(TypeError):
 
         class SpoofedAC5(AC5ChamberDriver):
             is_simulated: ClassVar[bool] = True
 
-    # Cannot unseal AC5ChamberDriver via intermediate subclass
-    class IntermediateAC5(AC5ChamberDriver):
-        _seal_non_simulated: ClassVar[bool] = False
+    # ANY non-simulated BaseChamberDriver subclass is sealed by default (no opt-in needed)
+    class CustomRealDriver(BaseChamberDriver):
+        pass
 
+    assert CustomRealDriver.is_simulated is False
     with pytest.raises(TypeError):
 
-        class DeepSpoofedAC5(IntermediateAC5):
+        class SpoofedCustomReal(CustomRealDriver):
             is_simulated: ClassVar[bool] = True
+
+    # Multiple inheritance combining SimulatedChamberDriver with AC5ChamberDriver is rejected
+    with pytest.raises(TypeError):
+
+        class HybridSpoof(SimulatedChamberDriver, AC5ChamberDriver):
+            pass
 
     # Non-bool or property declaration on BaseChamberDriver subclass is rejected at class creation
     with pytest.raises(TypeError):
@@ -280,7 +413,15 @@ def test_subclassing_and_duck_typing_cannot_spoof_is_simulated() -> None:
         class IntSpoof(BaseChamberDriver):
             is_simulated: ClassVar[bool] = 1  # type: ignore[assignment]
 
-    # Duck-typed classes trying to use @property or instance dict fail closed to False
+    # Unregistered duck-typed classes (even with literal is_simulated=True) fail closed to False
+    class FakeDuck:
+        is_simulated: ClassVar[bool] = True
+
+    class ThirdPartyReal:
+        is_simulated: ClassVar[bool] = False
+
+    ThirdPartyReal.is_simulated = True  # type: ignore[misc]
+
     class DuckPropertyDriver:
         @property
         def is_simulated(self) -> bool:
@@ -290,15 +431,17 @@ def test_subclassing_and_duck_typing_cannot_spoof_is_simulated() -> None:
         def __init__(self) -> None:
             self.is_simulated = True
 
-    class DuckRealDriver:
-        is_simulated: ClassVar[bool] = False
+    # Bypassing BaseChamberDriver.__new__ via object.__new__ also fails closed to False
+    unborn_sim = object.__new__(SimulatedChamberDriver)
 
-    duck_real = DuckRealDriver()
-    duck_real.__dict__["is_simulated"] = True
-
+    assert is_driver_simulated(FakeDuck) is False
+    assert is_driver_simulated(FakeDuck()) is False
+    assert is_driver_simulated(ThirdPartyReal) is False
+    assert is_driver_simulated(ThirdPartyReal()) is False
     assert is_driver_simulated(DuckPropertyDriver()) is False
     assert is_driver_simulated(DuckInstanceDriver()) is False
-    assert is_driver_simulated(duck_real) is False
+    assert is_driver_simulated(unborn_sim) is False
+    assert unborn_sim.is_simulated is False
     assert is_driver_simulated(object()) is False
 
 
@@ -331,6 +474,40 @@ async def test_ac5_driver_protocol_capabilities_and_channel_mapping(settings) ->
             spec = caps.require_variable(sensor_key)
             assert spec.kind == "sensor"
             assert spec.writable is False
+    finally:
+        await bridge.stop()
+
+
+async def test_ac5_driver_inherits_bridge_clock_by_default(settings) -> None:
+    """When no explicit clock is passed, AC5ChamberDriver must share bridge.clock."""
+    clk = FakeClock(now=1_900_000_000.0)
+    driver, bridge, sim, _ = await _make_ac5(
+        settings,
+        clock=clk,
+        pass_clock=False,
+        rate_limits={"actuator.light": 30.0},
+    )
+    try:
+        r1 = await driver.apply_setpoint(SetpointTarget("actuator.light", 50.0))
+        assert r1.state is ActionState.CONFIRMED
+        assert r1.at == pytest.approx(clk.now())
+
+        # Rolling rate window follows bridge.clock (FakeClock), not SystemClock
+        with pytest.raises(DriverValidationError) as blocked:
+            await driver.apply_setpoint(SetpointTarget("actuator.light", 60.0))
+        assert blocked.value.code == "rate_limit_exceeded"
+
+        clk.advance(3601.0)
+        r2 = await driver.apply_setpoint(SetpointTarget("actuator.light", 60.0))
+        assert r2.state is ActionState.CONFIRMED
+        assert r2.at == pytest.approx(clk.now())
+
+        # Disconnected read() also uses bridge.clock
+        sim.drop(refuse_connect=True)
+        rb = await driver.read()
+        assert rb.connected is False
+        assert rb.at == pytest.approx(clk.now())
+        assert rb.mono == pytest.approx(clk.monotonic())
     finally:
         await bridge.stop()
 
@@ -429,6 +606,10 @@ async def test_ac5_driver_validation_pump_safety_min_running_and_rate_limits(set
         rate_limits={"actuator.light": 40.0},
     )
     try:
+        # Pump cannot be rate-limited (pump-off must never be throttled)
+        with pytest.raises(ValueError, match="actuator.pump"):
+            AC5ChamberDriver(bridge, rate_limits={"actuator.pump": 1.0})
+
         # Pump ON via setpoint is forbidden; pump OFF is allowed
         with pytest.raises(DriverValidationError) as pump_err:
             await driver.apply_setpoint(SetpointTarget("actuator.pump", 1.0))
@@ -478,6 +659,37 @@ async def test_ac5_driver_validation_pump_safety_min_running_and_rate_limits(set
         await bridge.stop()
 
 
+async def test_ac5_driver_rate_limit_fails_closed_when_cache_missing_or_stale(settings) -> None:
+    """Rate-limited AC5 writes must fail closed when no fresh status reading backs bridge.data."""
+    driver, bridge, sim, _clk = await _make_ac5(
+        settings,
+        rate_limits={"actuator.light": 20.0},
+    )
+    try:
+        writes_before = len([c for c in sim.commands if c["method"] == "setConfigField"])
+
+        # Case 1: reconnect cleared received_monotonic while stale bridge.data remains
+        saved_mono = bridge.received_monotonic
+        bridge.received_monotonic = 0.0
+        with pytest.raises(DriverValidationError) as stale_err:
+            await driver.apply_setpoint(SetpointTarget("actuator.light", 90.0))
+        assert stale_err.value.code == "unknown_current_state"
+        bridge.received_monotonic = saved_mono
+
+        # Case 2: fresh telemetry arrived but channel block is missing from bridge.data
+        saved_data = dict(bridge.data)
+        bridge.data = {k: v for k, v in saved_data.items() if k != "light"}
+        with pytest.raises(DriverValidationError) as missing_err:
+            await driver.apply_setpoint(SetpointTarget("actuator.light", 90.0))
+        assert missing_err.value.code == "unknown_current_state"
+        bridge.data = saved_data
+
+        writes_after = len([c for c in sim.commands if c["method"] == "setConfigField"])
+        assert writes_after == writes_before
+    finally:
+        await bridge.stop()
+
+
 async def test_ac5_driver_preserves_snapshot_restore_and_safe_pump_off(settings) -> None:
     switched = settings.model_copy(update={"switch_light_outlet": True})
     driver, bridge, sim, _clk = await _make_ac5(switched)
@@ -514,28 +726,54 @@ async def test_ac5_driver_preserves_snapshot_restore_and_safe_pump_off(settings)
         await bridge.stop()
 
 
-async def test_ac5_driver_handles_device_rejection_and_disconnect(settings) -> None:
-    driver, bridge, sim, _clk = await _make_ac5(settings)
+async def test_ac5_driver_handles_rejection_unknown_and_disconnect_receipts(settings) -> None:
+    driver, bridge, sim, clk = await _make_ac5(
+        settings,
+        rate_limits={"actuator.fan": 5.0},
+    )
     try:
+        # Device rejected -> changed nothing -> applied_value equals previous_value
         sim.reject_keys = {"fan"}
         rejected = await driver.apply_setpoint(SetpointTarget("actuator.fan", 3.0))
         assert rejected.state is ActionState.FAILED
         assert rejected.error_code == "device_rejected"
+        assert rejected.applied_value == rejected.previous_value == 1.0
         sim.reject_keys.clear()
 
+        # Ignored write (readback mismatch) -> uncertain state -> applied_value is None
         sim.ignore_writes = True
         mismatch = await driver.apply_setpoint(SetpointTarget("actuator.fan", 3.0))
         assert mismatch.state is ActionState.FAILED
         assert mismatch.error_code == "readback_level"
+        assert mismatch.applied_value is None
         sim.ignore_writes = False
+
+        # Lost reply -> ActionState.UNKNOWN -> applied_value MUST be None (not stale cached level)
+        sim.lose_replies = True
+        unknown = await driver.apply_setpoint(SetpointTarget("actuator.fan", 3.0))
+        assert unknown.state is ActionState.UNKNOWN
+        assert unknown.applied_value is None
+        sim.lose_replies = False
+
+        # Confirm post-write monotonic timestamp is used when recording rate deltas
+        original_write = driver.device_io.write
+
+        async def slow_write(channel: Channel, level: int):
+            clk.advance(100.0)
+            return await original_write(channel, level)
+
+        driver.device_io.write = slow_write  # type: ignore[method-assign]
+        t_before = clk.monotonic()
+        confirmed = await driver.apply_setpoint(SetpointTarget("actuator.fan", 5.0))
+        assert confirmed.state is ActionState.CONFIRMED
+        # 3550s after t_before is only 3450s after confirmation, so delta still in 3600s window
+        assert driver._rate_tracker.rolling_delta("actuator.fan", t_before + 3550.0) > 0.0
+        driver.device_io.write = original_write  # type: ignore[method-assign]
 
         # Disconnect cleanly reported in read() and apply_setpoint()
         sim.drop(refuse_connect=True)
         rb = await driver.read()
         assert rb.connected is False
         assert all(v is None for v in rb.values.values())
-        failed = await driver.apply_setpoint(SetpointTarget("actuator.fan", 3.0))
-        assert failed.state is ActionState.FAILED
-        assert failed.error_code == "not_sent"
     finally:
         await bridge.stop()

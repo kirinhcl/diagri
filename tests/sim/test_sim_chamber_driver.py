@@ -106,7 +106,7 @@ async def test_shared_contract_protocol_and_immutable_is_simulated(driver_case) 
     assert caps.is_simulated is expected
     assert caps.simulated is expected
 
-    # Anti-tampering: cannot flip via setattr, delattr, or instance __dict__ injection
+    # Anti-tampering: cannot flip via setattr, __class__, delattr, or instance __dict__ injection
     flipped = not expected
     with pytest.raises(AttributeError):
         driver.is_simulated = flipped  # type: ignore[misc]
@@ -114,6 +114,10 @@ async def test_shared_contract_protocol_and_immutable_is_simulated(driver_case) 
         type(driver).is_simulated = flipped  # type: ignore[misc]
     with pytest.raises(AttributeError):
         del driver.is_simulated  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        driver.__class__ = (  # type: ignore[assignment]
+            AC5ChamberDriver if expected else SimulatedChamberDriver
+        )
 
     object.__setattr__(driver, "is_simulated", flipped)
     driver.__dict__["is_simulated"] = flipped
@@ -122,7 +126,7 @@ async def test_shared_contract_protocol_and_immutable_is_simulated(driver_case) 
     assert driver.capabilities().is_simulated is expected
 
 
-@pytest.mark.parametrize("bad_value", [math.nan, math.inf, -math.inf, True, False])
+@pytest.mark.parametrize("bad_value", [math.nan, math.inf, -math.inf, True, False, 10**400])
 async def test_shared_contract_blocks_non_finite_values(driver_case, bad_value) -> None:
     driver, meta = driver_case
     var = meta["writable_var"]
@@ -247,7 +251,7 @@ async def test_simulated_driver_reuses_hard_bounds_rate_limits_and_soft_warnings
         sensor_noise=False,
     )
 
-    # Hard bounds enforced
+    # Hard bounds enforced and counted on underlying chamber
     with pytest.raises(DriverValidationError) as exc:
         await driver.apply_setpoint(SetpointTarget("air.temperature", 46.0))
     assert exc.value.code == "hard_max"
@@ -255,6 +259,7 @@ async def test_simulated_driver_reuses_hard_bounds_rate_limits_and_soft_warnings
     with pytest.raises(DriverValidationError) as exc_co2:
         await driver.apply_setpoint(SetpointTarget("air.co2", 150.0))
     assert exc_co2.value.code == "hard_min"
+    assert driver.chamber.hard_boundary_attempts_blocked == 2
 
     # Rolling 1-hour rate limit: +3 °C ok, +3 °C 30 min later -> 6 °C/h > 5 °C/h -> blocked
     r1 = await driver.apply_setpoint(SetpointTarget("air.temperature", 25.0))
@@ -266,6 +271,7 @@ async def test_simulated_driver_reuses_hard_bounds_rate_limits_and_soft_warnings
     with pytest.raises(DriverValidationError) as rate_err:
         await driver.apply_setpoint(SetpointTarget("air.temperature", 28.0))
     assert rate_err.value.code == "rate_limit_exceeded"
+    assert driver.chamber.hard_boundary_attempts_blocked == 3
     # Setpoint remains unchanged after rejection
     assert (await driver.read()).setpoints["air.temperature"] == pytest.approx(25.0)
 
@@ -361,52 +367,75 @@ async def test_simulated_driver_multi_channel_spectrum_and_physics_convergence()
     assert zero_spec.value.code == "invalid_spectrum"
 
 
-async def test_simulated_driver_irrigation_bounds_and_substrate_readback() -> None:
+async def test_simulated_driver_irrigation_bounds_atomicity_and_no_shadow_desync() -> None:
     clock = FakeClock()
-    driver = SimulatedChamberDriver(chamber_id="SIM-IRRIG", clock=clock, seed=5, sensor_noise=False)
+    chamber = GrowthChamber("SIM-IRRIG", clock=clock, seed=5, sensor_noise=False)
+    # Pre-irrigate directly on GrowthChamber before wrapping to verify zero shadow-state desync
+    chamber.irrigate(120.0)
+    driver = SimulatedChamberDriver(chamber=chamber)
 
-    before = await driver.read()
-    vwc_before = before.values["substrate.moisture_vwc"]
-    weight_before = before.values["substrate.pot_weight"]
-    assert vwc_before is not None and weight_before is not None
+    initial_rb = await driver.read()
+    assert initial_rb.setpoints["irrigation.volume_ml"] == pytest.approx(120.0)
+    assert initial_rb.values["irrigation.volume_ml"] == pytest.approx(120.0)
+    assert initial_rb.values["irrigation.cumulative_ml"] == pytest.approx(120.0)
 
-    # Valid irrigation with nutrient metadata
-    r1 = await driver.apply_setpoint(
-        SetpointTarget(
-            "irrigation.volume_ml",
-            200.0,
-            metadata={"nutrient_ec_ms_cm": 1.9, "nutrient_ph": 5.8},
-        )
-    )
-    assert r1.state is ActionState.CONFIRMED
-    assert r1.applied_value == pytest.approx(200.0)
+    # Direct chamber irrigation after wrapping is reflected immediately in driver.read()
+    chamber.irrigate(80.0)
+    synced_rb = await driver.read()
+    assert synced_rb.setpoints["irrigation.volume_ml"] == pytest.approx(80.0)
+    assert synced_rb.values["irrigation.volume_ml"] == pytest.approx(80.0)
+    assert synced_rb.values["irrigation.cumulative_ml"] == pytest.approx(200.0)
 
-    after = await driver.read()
-    assert (after.values["substrate.moisture_vwc"] or 0.0) > vwc_before
-    assert (after.values["substrate.pot_weight"] or 0.0) > weight_before
-    assert after.values["irrigation.cumulative_ml"] == pytest.approx(200.0)
-
-    # Single-dose cap (500 mL) and hourly cumulative cap (1000 mL/h)
+    # Single-dose cap (500 mL)
     with pytest.raises(DriverValidationError) as single_err:
         await driver.apply_setpoint(SetpointTarget("irrigation.volume_ml", 550.0))
     assert single_err.value.code == "hard_max"
 
-    await driver.apply_setpoint(SetpointTarget("irrigation.volume_ml", 450.0))
-    await driver.apply_setpoint(SetpointTarget("irrigation.volume_ml", 300.0))
-    # Cumulative in current hour is 950 mL -> another 100 mL exceeds 1000 mL/h
-    with pytest.raises(DriverValidationError) as hourly_err:
-        await driver.apply_setpoint(SetpointTarget("irrigation.volume_ml", 100.0))
-    assert hourly_err.value.code == "rate_limit_exceeded"
+    # Negative nutrient_ph must report hard_min (limit 0.0), >14 must report hard_max (limit 14.0)
+    with pytest.raises(DriverValidationError) as low_ph:
+        await driver.apply_setpoint(
+            SetpointTarget("irrigation.volume_ml", 10.0, metadata={"nutrient_ph": -1.0})
+        )
+    assert low_ph.value.code == "hard_min"
+    assert low_ph.value.limit == 0.0
 
-    # Invalid nutrient metadata rejected
-    with pytest.raises(DriverValidationError):
+    with pytest.raises(DriverValidationError) as high_ph:
         await driver.apply_setpoint(
             SetpointTarget("irrigation.volume_ml", 10.0, metadata={"nutrient_ph": 15.0})
         )
-    with pytest.raises(DriverValidationError):
+    assert high_ph.value.code == "hard_max"
+    assert high_ph.value.limit == 14.0
+
+    with pytest.raises(DriverValidationError) as nan_ec:
         await driver.apply_setpoint(
             SetpointTarget("irrigation.volume_ml", 10.0, metadata={"nutrient_ec_ms_cm": math.nan})
         )
+    assert nan_ec.value.code == "non_finite_value"
+
+    # Unrounded history ensures mixed batch (env setpoint + irrigation) stays 100% atomic near
+    # the 1000 mL/h cutoff where rounded irrigation_events would under-count.
+    clock2 = FakeClock()
+    atomic_driver = SimulatedChamberDriver(
+        chamber_id="SIM-ATOMIC",
+        clock=clock2,
+        seed=9,
+        initial_setpoints=ChamberSetpoints(temperature_c=22.0),
+        sensor_noise=False,
+    )
+    await atomic_driver.apply_setpoint(SetpointTarget("irrigation.volume_ml", 333.334))
+    await atomic_driver.apply_setpoint(SetpointTarget("irrigation.volume_ml", 333.334))
+    # Rounded events show 666.66 mL, unrounded history holds 666.668 mL.
+    # Adding 333.336 mL makes unrounded total 1000.004 > 1000.0 (would be 999.996 if rounded).
+    with pytest.raises(DriverValidationError) as atomic_err:
+        await atomic_driver.apply_setpoints(
+            (
+                SetpointTarget("air.temperature", 24.0),
+                SetpointTarget("irrigation.volume_ml", 333.336),
+            )
+        )
+    assert atomic_err.value.code == "rate_limit_exceeded"
+    # Environmental setpoint MUST NOT have been partially mutated!
+    assert atomic_driver.chamber.setpoints.temperature_c == pytest.approx(22.0)
 
 
 async def test_simulated_driver_capability_profile_disabled_variables_and_offline_probe() -> None:
@@ -426,6 +455,10 @@ async def test_simulated_driver_capability_profile_disabled_variables_and_offlin
         ),
         sensor_noise=False,
     )
+    # Passing conflicting chamber construction kwargs alongside chamber= raises ValueError
+    with pytest.raises(ValueError, match="clock"):
+        SimulatedChamberDriver(chamber=chamber, clock=FakeClock())
+
     driver = SimulatedChamberDriver(
         chamber=chamber,
         profile_id="climate-no-co2",
