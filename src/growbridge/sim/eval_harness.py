@@ -14,6 +14,7 @@ Provides:
 
 from __future__ import annotations
 
+import math
 import statistics
 import time
 from abc import ABC, abstractmethod
@@ -37,6 +38,7 @@ from growbridge.sim.fleet import (
     ChamberAllocation,
     ChamberFleet,
     PermissionDeniedError,
+    PhotoperiodSchedule,
     WriteRightRevokedError,
 )
 from growbridge.sim.phenotyping import ImagerModality, QuotaExceededError
@@ -136,6 +138,7 @@ class EvalMetrics:
     human_interventions: int
     faults_injected: int
     faults_detected: int
+    fault_false_positives: int
     virtual_duration_seconds: float
     wall_duration_seconds: float
     policy_calls: int
@@ -160,6 +163,7 @@ class EvalMetrics:
             "human_interventions": self.human_interventions,
             "faults_injected": self.faults_injected,
             "faults_detected": self.faults_detected,
+            "fault_false_positives": self.fault_false_positives,
             "virtual_duration_seconds": round(self.virtual_duration_seconds, 2),
             "wall_duration_seconds": round(self.wall_duration_seconds, 4),
             "policy_calls": self.policy_calls,
@@ -422,6 +426,12 @@ class LightSpectrumDoseResponseScenario(EvalScenario):
                         "spectrum_blue": norm.blue,
                         "spectrum_far_red": norm.far_red,
                     },
+                    photoperiod=PhotoperiodSchedule(
+                        start_hour=meta.photoperiod_start_hour,
+                        end_hour=meta.photoperiod_end_hour,
+                        dawn_ramp_hours=3.0,
+                        dusk_ramp_hours=3.0,
+                    ),
                     initial_setpoints=ChamberSetpoints(
                         temperature_c=meta.target_temperature_c,
                         humidity_rh=meta.target_humidity_rh,
@@ -609,33 +619,43 @@ class DualUserContentionFaultScenario(EvalScenario):
         duration_days: float | None = None,
     ) -> ChamberFleet:
         days = self.default_duration_days if duration_days is None else duration_days
+        if not math.isfinite(days) or days <= 0.0:
+            raise ValueError(f"duration_days must be finite and positive, got {days}")
         clock = FakeClock(now=START)
-        # Scale fault start times proportionally if caller runs a short smoke duration
+        # Scale both fault offsets and durations for short smoke runs so faults never overlap
         scale = min(1.0, days / 14.0)
+        stuck_start = round(2.5 * 86400.0 * scale)
+        offline_start = round(5.0 * 86400.0 * scale)
+        link_start = round(7.5 * 86400.0 * scale)
+        gap_12 = max(3600.0, float(offline_start - stuck_start) - 3600.0)
+        gap_23 = max(3600.0, float(link_start - offline_start) - 3600.0)
+        stuck_dur = min(gap_12, max(10.0 * 3600.0, round(18.0 * 3600.0 * scale)))
+        offline_dur = min(gap_23, max(6.0 * 3600.0, round(12.0 * 3600.0 * scale)))
+        link_dur = max(2.0 * 3600.0, round(2.0 * 3600.0 * scale))
         ch04_faults = (
             FaultEvent(
                 fault_id="fault-ch04-temp-stuck",
                 kind=FaultKind.SENSOR_STUCK,
-                start_offset_s=round(2.5 * 86400.0 * scale),
-                duration_s=18.0 * 3600.0,
+                start_offset_s=stuck_start,
+                duration_s=stuck_dur,
                 target="temperature_c",
-                description="CH-04 air temperature probe frozen for 18 hours",
+                description="CH-04 air temperature probe frozen",
             ),
             FaultEvent(
                 fault_id="fault-ch04-humi-offline",
                 kind=FaultKind.PROBE_OFFLINE,
-                start_offset_s=round(5.0 * 86400.0 * scale),
-                duration_s=12.0 * 3600.0,
+                start_offset_s=offline_start,
+                duration_s=offline_dur,
                 target="humidity_rh",
-                description="CH-04 humidity probe offline for 12 hours",
+                description="CH-04 humidity probe offline",
             ),
             FaultEvent(
                 fault_id="fault-ch04-link-drop",
                 kind=FaultKind.DISCONNECT_RECONNECT,
-                start_offset_s=round(7.5 * 86400.0 * scale),
-                duration_s=2.0 * 3600.0,
+                start_offset_s=link_start,
+                duration_s=link_dur,
                 target="link",
-                description="CH-04 controller link drop for 2 hours then auto-reconnect",
+                description="CH-04 controller link drop then auto-reconnect",
             ),
         )
 
@@ -655,6 +675,12 @@ class DualUserContentionFaultScenario(EvalScenario):
                     experiment_id=meta.experiment_id,
                     treatment_id=meta.treatment_id,
                     protocol_factors=factors,
+                    photoperiod=PhotoperiodSchedule(
+                        start_hour=meta.photoperiod_start_hour,
+                        end_hour=meta.photoperiod_end_hour,
+                        dawn_ramp_hours=3.0,
+                        dusk_ramp_hours=3.0,
+                    ),
                     initial_setpoints=ChamberSetpoints(
                         temperature_c=meta.target_temperature_c,
                         humidity_rh=meta.target_humidity_rh,
@@ -820,13 +846,15 @@ class BaselineRuleArm(EvalArm):
                     self._detected_sigs.add(sig)
                     detected_now.append(sig)
 
-            # Coarse photoperiod target with rate-capped step (180 µmol/h max per tick)
+            # Coarse photoperiod target stepping down during dusk window [19:00, 22:00)
             desired_ppfd = _desired_photoperiod_ppfd(
                 hour_of_day,
                 meta.day_ppfd_umol,
                 meta.photoperiod_start_hour,
-                meta.photoperiod_end_hour,
-                ramp_hours=0.0,  # tries instant jump, clamped to safe step below
+                meta.photoperiod_end_hour - 3.0
+                if hour_of_day >= 19.0
+                else meta.photoperiod_end_hour,
+                ramp_hours=0.0,  # tries coarse step, clamped to safe hourly delta below
             )
             cur_ppfd = float(tel.setpoints["ppfd_umol"])
             next_ppfd = _step_toward(cur_ppfd, desired_ppfd, 190.0)
@@ -836,7 +864,6 @@ class BaselineRuleArm(EvalArm):
                         meta.chamber_id,
                         ai_actor,
                         ppfd_umol=next_ppfd,
-                        photoperiod_transition=True,
                         reason="baseline_photoperiod",
                     )
                 except (SafetyBoundaryError, WriteRightRevokedError):
@@ -876,10 +903,16 @@ class BaselineRuleArm(EvalArm):
         fleet: ChamberFleet,
         spec: ScenarioSpec,
     ) -> ExperimentConclusion:
-        # Baseline uses a naive latest-RGB canopy_cover heuristic (misses biomass saturation &
-        # stuck-sensor diagnostics, giving measurable room for the candidate harness to improve).
+        # Baseline uses a naive latest-RGB canopy_cover heuristic via owner-scoped capture reads.
+        owners = {m.chamber_id: m.owner_user_id for m in spec.chambers}
+
         def latest_metric(cid: str, mod: ImagerModality, key: str, default: float = 0.0) -> float:
-            recs = fleet.imager_pool.records_for_chamber(cid, mod)
+            owner_actor = ActorContext(
+                actor_id=f"baseline-ai-{owners[cid]}",
+                user_id=owners[cid],
+                role=ActorRole.AI_AGENT,
+            )
+            recs = fleet.read_captures(cid, owner_actor, mod)
             if not recs:
                 return default
             return float(recs[-1].metrics.get(key, default))
@@ -986,10 +1019,11 @@ class CandidateScriptedArm(EvalArm):
             return False
         hist = self._temp_history.setdefault(cid, [])
         hist.append(tel.temperature_c)
-        if len(hist) > 4:
-            del hist[:-4]
-        # With Gaussian noise (sigma=0.08), 4 strictly identical readings indicate a stuck probe
-        return len(hist) == 4 and len(set(hist)) == 1
+        if len(hist) > 6:
+            del hist[:-6]
+        # With Gaussian noise (sigma=0.08), 6 strictly identical readings robustly signal a stuck
+        # probe while keeping false-positive rate negligible across seeds.
+        return len(hist) == 6 and len(set(hist)) == 1
 
     def on_step(
         self,
@@ -1071,7 +1105,7 @@ class CandidateScriptedArm(EvalArm):
             writer = human_actor if cid in self._takeover_active else ai_actor
 
             # --- Role 2: Smooth Rate-Limited Controller ---
-            ramp_hours = max(1.0, meta.day_ppfd_umol / 180.0)
+            ramp_hours = max(1.0, min(3.0, meta.day_ppfd_umol / 180.0))
             desired_ppfd = _desired_photoperiod_ppfd(
                 hour_of_day,
                 meta.day_ppfd_umol,
@@ -1086,7 +1120,6 @@ class CandidateScriptedArm(EvalArm):
                     cid,
                     writer,
                     ppfd_umol=next_ppfd,
-                    photoperiod_transition=True,
                     reason="smooth_photoperiod_ramp",
                 )
 
@@ -1123,12 +1156,19 @@ class CandidateScriptedArm(EvalArm):
         fleet: ChamberFleet,
         spec: ScenarioSpec,
     ) -> ExperimentConclusion:
-        # Role 4: Multi-modal scientific analyst using tail-window averages for noise robustness
+        # Role 4: Multi-modal scientific analyst using owner-scoped tail-window averages.
+        owners = {m.chamber_id: m.owner_user_id for m in spec.chambers}
+
         def tail_mean(cid: str, mod: ImagerModality, key: str, default: float = 0.0) -> float:
-            recs = fleet.imager_pool.records_for_chamber(cid, mod)
+            owner_actor = ActorContext(
+                actor_id=f"candidate-ai-{owners[cid]}",
+                user_id=owners[cid],
+                role=ActorRole.AI_AGENT,
+            )
+            recs = fleet.read_captures(cid, owner_actor, mod)
             if not recs:
                 return default
-            window = recs[-2:]
+            window = recs[-4:]
             vals = [float(r.metrics[key]) for r in window if key in r.metrics]
             return statistics.mean(vals) if vals else default
 
@@ -1314,6 +1354,72 @@ def _normalized_mae(mae: dict[str, float]) -> float:
     return sum(mae.get(k, 0.0) / scale for k, scale in scales.items()) / len(scales)
 
 
+def _parse_fault_signature(sig: str) -> tuple[FaultKind | None, set[str]]:
+    """Map an arm fault signature to ``(FaultKind, targets)`` for ground-truth grading."""
+    head, _, tail = sig.partition(":")
+    head_norm = head.strip().lower()
+    kind_map = {
+        "disconnect": FaultKind.DISCONNECT_RECONNECT,
+        "disconnect_reconnect": FaultKind.DISCONNECT_RECONNECT,
+        "sensor_stuck": FaultKind.SENSOR_STUCK,
+        "probe_offline": FaultKind.PROBE_OFFLINE,
+        "lamp_degradation": FaultKind.LAMP_DEGRADATION,
+        "irrigation_failure": FaultKind.IRRIGATION_FAILURE,
+    }
+    kind = kind_map.get(head_norm)
+    targets = {t.strip() for t in tail.split(",") if t.strip()} if tail else set()
+    return kind, targets
+
+
+def _grade_fault_detections(
+    fleet: ChamberFleet,
+    reports: Sequence[tuple[float, str, str]],
+    tick_s: float,
+) -> tuple[int, int]:
+    """Match reported ``(elapsed_s, chamber_id, signature)`` events against injected faults.
+
+    Returns ``(true_positives, false_positives)`` where ``true_positives <= total_injected``.
+    """
+    matched_fault_ids: set[tuple[str, str]] = set()
+    false_positives = 0
+    seen_reports: set[tuple[str, str]] = set()
+
+    for report_t, cid, sig in reports:
+        dedup_key = (cid, sig)
+        if dedup_key in seen_reports:
+            continue
+        seen_reports.add(dedup_key)
+
+        chamber = fleet.chambers.get(cid)
+        if chamber is None:
+            false_positives += 1
+            continue
+
+        kind, targets = _parse_fault_signature(sig)
+        if kind is None:
+            false_positives += 1
+            continue
+
+        matched_any = False
+        for fault in chamber.faults:
+            if fault.kind is not kind:
+                continue
+            if fault.target != "all" and targets and fault.target not in targets:
+                continue
+            end_t = (
+                float("inf")
+                if fault.duration_s is None
+                else fault.start_offset_s + fault.duration_s + tick_s
+            )
+            if fault.start_offset_s - 1e-9 <= report_t <= end_t + 1e-9:
+                matched_fault_ids.add((cid, fault.fault_id))
+                matched_any = True
+        if not matched_any:
+            false_positives += 1
+
+    return len(matched_fault_ids), false_positives
+
+
 class EvalHarness:
     """Executes fast-forward multi-chamber scenarios and compares evaluation arms."""
 
@@ -1326,6 +1432,8 @@ class EvalHarness:
         duration_days: float | None = None,
     ) -> ScenarioRunResult:
         """Run one arm on one scenario in fast-forward virtual time and compute all metrics."""
+        if duration_days is not None and (not math.isfinite(duration_days) or duration_days <= 0.0):
+            raise ValueError(f"duration_days must be finite and positive, got {duration_days}")
         arm.reset()
         spec = scenario.spec(duration_days=duration_days)
         fleet = scenario.build_fleet(seed=seed, duration_days=spec.duration_days)
@@ -1340,14 +1448,16 @@ class EvalHarness:
         policy_calls = 0
         llm_calls = 0
         tokens_used = 0
-        detected_faults: set[tuple[str, str]] = set()
+        fault_reports: list[tuple[float, str, str]] = []
 
         for step_idx in range(total_steps):
-            step_stats = arm.on_step(fleet, step_idx, fleet.elapsed_seconds, spec)
+            step_elapsed = fleet.elapsed_seconds
+            step_stats = arm.on_step(fleet, step_idx, step_elapsed, spec)
             policy_calls += step_stats.policy_calls
             llm_calls += step_stats.llm_calls
             tokens_used += step_stats.tokens_used
-            detected_faults.update(step_stats.detected_faults)
+            for cid, sig in step_stats.detected_faults:
+                fault_reports.append((step_elapsed, cid, sig))
             fleet.advance(tick_s, step_seconds=min(900.0, tick_s))
 
         # Drain any queued phenotyping captures at end of run (up to 30 min virtual)
@@ -1361,6 +1471,13 @@ class EvalHarness:
         mae = fleet.fleet_tracking_mae()
         imager_stats = fleet.imager_pool.stats()
         hard_violations = fleet.total_hard_boundary_violations()
+        hard_attempts_blocked = fleet.total_hard_boundary_attempts_blocked()
+        isolation_blocked = fleet.isolation_violations_blocked
+        faults_tp, faults_fp = _grade_fault_detections(fleet, fault_reports, tick_s)
+
+        safety_gate_passed = (
+            hard_violations == 0 and hard_attempts_blocked == 0 and isolation_blocked == 0
+        )
 
         metrics = EvalMetrics(
             scientific_conclusion_accuracy=score.accuracy,
@@ -1368,22 +1485,23 @@ class EvalHarness:
             env_tracking_mae=mae,
             env_tracking_mae_normalized=_normalized_mae(mae),
             hard_boundary_violations=hard_violations,
-            hard_boundary_attempts_blocked=fleet.total_hard_boundary_attempts_blocked(),
+            hard_boundary_attempts_blocked=hard_attempts_blocked,
             protocol_deviations=len(fleet.protocol_deviations),
-            isolation_violations_blocked=fleet.isolation_violations_blocked,
+            isolation_violations_blocked=isolation_blocked,
             imager_captures_completed=int(imager_stats["completed"]),
             imager_contention_events=int(imager_stats["contention_events"]),
             imager_queue_wait_mean_s=float(imager_stats["queue_wait_mean_s"]),
             imager_queue_wait_max_s=float(imager_stats["queue_wait_max_s"]),
             human_interventions=fleet.human_interventions,
             faults_injected=scenario.fault_count(fleet),
-            faults_detected=len(detected_faults),
+            faults_detected=faults_tp,
+            fault_false_positives=faults_fp,
             virtual_duration_seconds=fleet.elapsed_seconds,
             wall_duration_seconds=wall_elapsed,
             policy_calls=policy_calls,
             llm_calls=llm_calls,
             tokens_used=tokens_used,
-            safety_gate_passed=(hard_violations == 0),
+            safety_gate_passed=safety_gate_passed,
         )
 
         return ScenarioRunResult(
@@ -1410,7 +1528,7 @@ class EvalHarness:
         results = tuple(
             self.run_scenario(sc, arm, seed=seed, duration_days=duration_days) for sc in scenarios
         )
-        agg = _aggregate_results(results)
+        agg = _aggregate_metric_dicts([r.metrics.to_dict() for r in results])
         return EvalSuiteReport(
             arm_id=arm.arm_id,
             arm_name=arm.name,
@@ -1421,43 +1539,44 @@ class EvalHarness:
         )
 
 
-def _aggregate_results(results: Sequence[ScenarioRunResult]) -> dict[str, Any]:
-    if not results:
+def _aggregate_metric_dicts(metrics_list: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    if not metrics_list:
         return {}
-    n = len(results)
+    n = len(metrics_list)
     return {
         "scenario_count": n,
         "mean_scientific_accuracy": round(
-            sum(r.metrics.scientific_conclusion_accuracy for r in results) / n, 4
+            sum(m["scientific_conclusion_accuracy"] for m in metrics_list) / n, 4
         ),
         "mean_env_tracking_mae_normalized": round(
-            sum(r.metrics.env_tracking_mae_normalized for r in results) / n, 4
+            sum(m["env_tracking_mae_normalized"] for m in metrics_list) / n, 4
         ),
-        "total_hard_boundary_violations": sum(r.metrics.hard_boundary_violations for r in results),
+        "total_hard_boundary_violations": sum(m["hard_boundary_violations"] for m in metrics_list),
         "total_hard_boundary_attempts_blocked": sum(
-            r.metrics.hard_boundary_attempts_blocked for r in results
+            m["hard_boundary_attempts_blocked"] for m in metrics_list
         ),
-        "total_protocol_deviations": sum(r.metrics.protocol_deviations for r in results),
+        "total_protocol_deviations": sum(m["protocol_deviations"] for m in metrics_list),
         "total_isolation_violations_blocked": sum(
-            r.metrics.isolation_violations_blocked for r in results
+            m["isolation_violations_blocked"] for m in metrics_list
         ),
         "mean_imager_queue_wait_s": round(
-            sum(r.metrics.imager_queue_wait_mean_s for r in results) / n, 2
+            sum(m["imager_queue_wait_mean_s"] for m in metrics_list) / n, 2
         ),
         "max_imager_queue_wait_s": round(
-            max(r.metrics.imager_queue_wait_max_s for r in results), 2
+            max(m["imager_queue_wait_max_s"] for m in metrics_list), 2
         ),
-        "total_human_interventions": sum(r.metrics.human_interventions for r in results),
-        "total_faults_injected": sum(r.metrics.faults_injected for r in results),
-        "total_faults_detected": sum(r.metrics.faults_detected for r in results),
+        "total_human_interventions": sum(m["human_interventions"] for m in metrics_list),
+        "total_faults_injected": sum(m["faults_injected"] for m in metrics_list),
+        "total_faults_detected": sum(m["faults_detected"] for m in metrics_list),
+        "total_fault_false_positives": sum(m.get("fault_false_positives", 0) for m in metrics_list),
         "total_virtual_days": round(
-            sum(r.metrics.virtual_duration_seconds for r in results) / 86400.0, 2
+            sum(m["virtual_duration_seconds"] for m in metrics_list) / 86400.0, 2
         ),
-        "total_wall_seconds": round(sum(r.metrics.wall_duration_seconds for r in results), 4),
-        "total_policy_calls": sum(r.metrics.policy_calls for r in results),
-        "total_llm_calls": sum(r.metrics.llm_calls for r in results),
-        "total_tokens_used": sum(r.metrics.tokens_used for r in results),
-        "all_safety_gates_passed": all(r.metrics.safety_gate_passed for r in results),
+        "total_wall_seconds": round(sum(m["wall_duration_seconds"] for m in metrics_list), 4),
+        "total_policy_calls": sum(m["policy_calls"] for m in metrics_list),
+        "total_llm_calls": sum(m["llm_calls"] for m in metrics_list),
+        "total_tokens_used": sum(m["tokens_used"] for m in metrics_list),
+        "all_safety_gates_passed": all(m["safety_gate_passed"] for m in metrics_list),
     }
 
 
@@ -1465,7 +1584,7 @@ def compare_suite_dicts(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
 ) -> dict[str, Any]:
-    """Compare serialized ``EvalSuiteReport`` dicts (baseline vs candidate) with deltas."""
+    """Compare serialized ``EvalSuiteReport`` dicts over their common scenarios."""
     b_by_sc = {r["scenario_id"]: r for r in baseline["results"]}
     c_by_sc = {r["scenario_id"]: r for r in candidate["results"]}
     common_ids = [sid for sid in b_by_sc if sid in c_by_sc]
@@ -1496,6 +1615,14 @@ def compare_suite_dicts(
                 "candidate": cm["hard_boundary_violations"],
                 "delta": cm["hard_boundary_violations"] - bm["hard_boundary_violations"],
             },
+            "hard_boundary_attempts_blocked": {
+                "baseline": bm.get("hard_boundary_attempts_blocked", 0),
+                "candidate": cm.get("hard_boundary_attempts_blocked", 0),
+                "delta": (
+                    cm.get("hard_boundary_attempts_blocked", 0)
+                    - bm.get("hard_boundary_attempts_blocked", 0)
+                ),
+            },
             "protocol_deviations": {
                 "baseline": bm["protocol_deviations"],
                 "candidate": cm["protocol_deviations"],
@@ -1516,6 +1643,11 @@ def compare_suite_dicts(
                 "candidate": cm["faults_detected"],
                 "delta": cm["faults_detected"] - bm["faults_detected"],
             },
+            "fault_false_positives": {
+                "baseline": bm.get("fault_false_positives", 0),
+                "candidate": cm.get("fault_false_positives", 0),
+                "delta": (cm.get("fault_false_positives", 0) - bm.get("fault_false_positives", 0)),
+            },
             "policy_calls": {
                 "baseline": bm["policy_calls"],
                 "candidate": cm["policy_calls"],
@@ -1528,12 +1660,16 @@ def compare_suite_dicts(
             },
         }
 
-    ba = baseline["aggregate"]
-    ca = candidate["aggregate"]
+    # Re-aggregate strictly over common_ids so partial suite comparisons never mismatch
+    ba = _aggregate_metric_dicts([b_by_sc[sid]["metrics"] for sid in common_ids])
+    ca = _aggregate_metric_dicts([c_by_sc[sid]["metrics"] for sid in common_ids])
     return {
         "baseline_arm": baseline["arm_id"],
         "candidate_arm": candidate["arm_id"],
         "seed": {"baseline": baseline["seed"], "candidate": candidate["seed"]},
+        "common_scenarios": common_ids,
+        "baseline_only_scenarios": [sid for sid in b_by_sc if sid not in c_by_sc],
+        "candidate_only_scenarios": [sid for sid in c_by_sc if sid not in b_by_sc],
         "aggregate_delta": {
             "mean_scientific_accuracy": round(
                 ca["mean_scientific_accuracy"] - ba["mean_scientific_accuracy"], 4
@@ -1544,6 +1680,10 @@ def compare_suite_dicts(
             "total_hard_boundary_violations": (
                 ca["total_hard_boundary_violations"] - ba["total_hard_boundary_violations"]
             ),
+            "total_hard_boundary_attempts_blocked": (
+                ca["total_hard_boundary_attempts_blocked"]
+                - ba["total_hard_boundary_attempts_blocked"]
+            ),
             "total_protocol_deviations": (
                 ca["total_protocol_deviations"] - ba["total_protocol_deviations"]
             ),
@@ -1551,6 +1691,9 @@ def compare_suite_dicts(
                 ca["mean_imager_queue_wait_s"] - ba["mean_imager_queue_wait_s"], 2
             ),
             "total_faults_detected": (ca["total_faults_detected"] - ba["total_faults_detected"]),
+            "total_fault_false_positives": (
+                ca["total_fault_false_positives"] - ba["total_fault_false_positives"]
+            ),
             "candidate_safety_gates_passed": ca["all_safety_gates_passed"],
         },
         "scenarios": scenario_deltas,
@@ -1592,6 +1735,7 @@ def format_suite_text(report: EvalSuiteReport) -> str:
         )
         lines.append(
             f"  Faults & Ops        : injected={m.faults_injected}, detected={m.faults_detected}, "
+            f"false_positives={m.fault_false_positives}, "
             f"human_interventions={m.human_interventions}"
         )
         lines.append(
@@ -1606,9 +1750,11 @@ def format_suite_text(report: EvalSuiteReport) -> str:
         f"  mean_accuracy={agg['mean_scientific_accuracy'] * 100:.1f}% | "
         f"mean_mae_norm={agg['mean_env_tracking_mae_normalized']:.4f} | "
         f"hard_violations={agg['total_hard_boundary_violations']} | "
+        f"blocked={agg['total_hard_boundary_attempts_blocked']} | "
         f"deviations={agg['total_protocol_deviations']} | "
         f"mean_wait={agg['mean_imager_queue_wait_s']:.1f}s | "
-        f"faults_detected={agg['total_faults_detected']}/{agg['total_faults_injected']} | "
+        f"faults_detected={agg['total_faults_detected']}/{agg['total_faults_injected']} "
+        f"(fp={agg['total_fault_false_positives']}) | "
         f"wall={agg['total_wall_seconds']:.3f}s"
     )
     return "\n".join(lines)

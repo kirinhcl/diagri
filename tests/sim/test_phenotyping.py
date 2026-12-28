@@ -172,3 +172,43 @@ def test_per_user_quota_enforcement_and_disconnected_chamber_failure() -> None:
     clock.advance(3600.0)
     req_after = pool.submit_request("CH-01", "alice", ImagerModality.RGB)
     assert req_after.status is CaptureStatus.QUEUED
+
+
+def test_duplicate_imager_modality_rejected() -> None:
+    clock = FakeClock()
+    s1 = ImagerSpec("rgb-1", ImagerModality.RGB, ("CH-01",))
+    s2 = ImagerSpec("rgb-2", ImagerModality.RGB, ("CH-02",))
+    with pytest.raises(ValueError, match="duplicate imager modality"):
+        SharedImagerPool(clock, imagers=(s1, s2))
+
+
+def test_wfq_virtual_time_prevents_late_joiner_monopoly() -> None:
+    clock = FakeClock()
+    chambers = _make_chambers(clock, 4)
+    spec = ImagerSpec(
+        imager_id="rgb-wfq",
+        modality=ImagerModality.RGB,
+        supported_chambers=tuple(chambers.keys()),
+        warmup_seconds=0.0,
+        capture_seconds=60.0,
+        idle_cooldown_seconds=3600.0,
+    )
+    pool = SharedImagerPool(clock, imagers=(spec,), seed=91)
+
+    # Alice runs 5 captures alone earlier in the day
+    for _ in range(5):
+        pool.submit_request("CH-01", "alice", ImagerModality.RGB)
+    clock.advance(600.0)
+    pool.step(lambda cid: chambers[cid])
+
+    # Later, Alice submits 3 requests and Bob (new user) submits 3 requests at the same time.
+    # Bob must NOT monopolize all 3 slots using stale 0-service credit; they must interleave.
+    for _ in range(3):
+        pool.submit_request("CH-01", "alice", ImagerModality.RGB)
+    for _ in range(3):
+        pool.submit_request("CH-03", "bob", ImagerModality.RGB)
+
+    clock.advance(600.0)
+    done = pool.step(lambda cid: chambers[cid])
+    users = [r.user_id for r in done]
+    assert users == ["alice", "bob", "alice", "bob", "alice", "bob"]

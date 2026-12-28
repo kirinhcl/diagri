@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -158,7 +159,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(comparison, indent=2, ensure_ascii=False))
         else:
             print(format_comparison_text(comparison))
-        return 0
+        return 0 if comparison["aggregate_delta"]["candidate_safety_gates_passed"] else 1
+
+    if args.days is not None and (not math.isfinite(args.days) or args.days <= 0.0):
+        print(f"error: --days must be a finite positive number, got {args.days}", file=sys.stderr)
+        return 2
 
     if bool(args.baseline) != bool(args.candidate):
         print("error: --baseline and --candidate must be provided together", file=sys.stderr)

@@ -3,7 +3,11 @@
 Simulates RGB, multispectral (with chlorophyll / NDVI / FvFm indices), thermal, and 3D structural
 phenotyping captures with deterministic SHA-256 digests, synthetic metrics, lightweight preview
 metadata (pure stdlib, no heavy imaging dependencies), warmup/capture durations, per-user quotas,
-and fair per-user queueing across shared facility imagers.
+and virtual-time fair queueing across shared facility imagers.
+
+Architecture note (PR #246 alignment):
+This module provides a standalone Track 1 phenotyping simulator; future Track B2 integration
+will adapt these shared imager specs to the PR #246 ``imager.<modality>`` naming convention.
 """
 
 from __future__ import annotations
@@ -43,7 +47,7 @@ class CaptureStatus(StrEnum):
 
 @dataclass(frozen=True)
 class ImagerSpec:
-    """Configuration of a shared facility imaging device (aligned with DiAGRI imagers.yaml)."""
+    """Configuration of a shared facility imaging device."""
 
     imager_id: str
     modality: ImagerModality
@@ -58,7 +62,7 @@ class ImagerSpec:
 def default_shared_imagers(
     chambers: tuple[str, ...] = ("CH-01", "CH-02", "CH-03", "CH-04", "CH-05", "CH-06"),
 ) -> tuple[ImagerSpec, ...]:
-    """Default 6-chamber shared imager fleet inspired by DiAGRI `imagers.yaml`."""
+    """Default 6-chamber shared imager fleet using DiAGRI reference warmup/capture timings."""
     return (
         ImagerSpec(
             imager_id="imager-rgb-01",
@@ -74,7 +78,7 @@ def default_shared_imagers(
             imager_id="psi-multispectral-01",
             modality=ImagerModality.MULTISPECTRAL,
             supported_chambers=chambers,
-            warmup_seconds=600.0,  # 10 min warmup as in imagers.yaml
+            warmup_seconds=600.0,  # 10 min reference warmup
             capture_seconds=180.0,
             idle_cooldown_seconds=2400.0,
             per_user_quota_per_window=16,
@@ -84,7 +88,7 @@ def default_shared_imagers(
             imager_id="flir-thermal-01",
             modality=ImagerModality.THERMAL,
             supported_chambers=chambers,
-            warmup_seconds=120.0,  # 2 min warmup as in imagers.yaml
+            warmup_seconds=120.0,  # 2 min reference warmup
             capture_seconds=45.0,
             idle_cooldown_seconds=1800.0,
             per_user_quota_per_window=32,
@@ -94,7 +98,7 @@ def default_shared_imagers(
             imager_id="phenospec-3d-01",
             modality=ImagerModality.STRUCTURAL_3D,
             supported_chambers=chambers,
-            warmup_seconds=300.0,  # 5 min warmup as in imagers.yaml
+            warmup_seconds=300.0,  # 5 min reference warmup
             capture_seconds=240.0,
             idle_cooldown_seconds=2400.0,
             per_user_quota_per_window=12,
@@ -360,14 +364,15 @@ def _synthesize_capture(
 
 @dataclass
 class _ImagerRuntime:
-    """Mutable scheduling and fairness state for one shared imager device."""
+    """Mutable scheduling and virtual-time fairness state for one shared imager device."""
 
     spec: ImagerSpec
     pending: list[CaptureRequest] = field(default_factory=list)
     active: CaptureRequest | None = None
     active_end_at: float | None = None
     last_active_at: float | None = None
-    # Per-user cumulative service time (seconds) for fair-share deficit scheduling
+    # Start-Time Fair Queueing (WFQ) virtual time and per-user virtual finish clocks
+    virtual_time: float = 0.0
     user_service_seconds: dict[str, float] = field(default_factory=dict)
     # Per-user rolling timestamps for quota enforcement
     user_quota_timestamps: dict[str, deque[float]] = field(default_factory=dict)
@@ -388,9 +393,13 @@ class SharedImagerPool:
         self.clock = clock
         self._rng = random.Random(seed)
         specs = imagers if imagers is not None else default_shared_imagers()
-        self._runtimes: dict[ImagerModality, _ImagerRuntime] = {
-            spec.modality: _ImagerRuntime(spec=spec) for spec in specs
-        }
+        self._runtimes: dict[ImagerModality, _ImagerRuntime] = {}
+        for spec in specs:
+            if spec.modality in self._runtimes:
+                raise ValueError(
+                    f"duplicate imager modality '{spec.modality.value}' in SharedImagerPool"
+                )
+            self._runtimes[spec.modality] = _ImagerRuntime(spec=spec)
         self._req_seq = 0
         self._cap_seq = 0
         self.requests: list[CaptureRequest] = []
@@ -445,6 +454,15 @@ class SharedImagerPool:
             raise QuotaExceededError(user_id, rt.spec.imager_id, rt.spec.per_user_quota_per_window)
 
         ts_queue.append(now)
+        # Re-anchor newly active or returning users to current virtual time so historical idle
+        # periods cannot accumulate unbounded credit and starve steady users.
+        user_has_inflight = (rt.active is not None and rt.active.user_id == user_id) or any(
+            p.user_id == user_id for p in rt.pending
+        )
+        if not user_has_inflight:
+            rt.user_service_seconds[user_id] = max(
+                rt.user_service_seconds.get(user_id, 0.0), rt.virtual_time
+            )
         req = CaptureRequest(
             request_id=req_id,
             chamber_id=chamber_id,
@@ -461,20 +479,23 @@ class SharedImagerPool:
         return req
 
     def _select_next_fair(self, rt: _ImagerRuntime) -> CaptureRequest:
-        """Select next queued request prioritizing the user with lowest cumulative service time.
+        """Select next queued request by lowest WFQ virtual finish clock.
 
-        Prevents a heavy user (e.g., 4 chambers) from starving a smaller user (e.g., 2 chambers).
-        Ties break deterministically by earliest ``requested_at``, then ``request_id``.
+        Prevents a heavy user (e.g., 4 chambers) from starving a smaller user (e.g., 2 chambers)
+        while preventing returning idle users from monopolizing the imager with stale credit.
         """
         best_idx = 0
         best_key: tuple[float, float, str] | None = None
         for idx, req in enumerate(rt.pending):
-            service_used = rt.user_service_seconds.get(req.user_id, 0.0)
+            service_used = rt.user_service_seconds.get(req.user_id, rt.virtual_time)
             key = (service_used, req.requested_at, req.request_id)
             if best_key is None or key < best_key:
                 best_key = key
                 best_idx = idx
-        return rt.pending.pop(best_idx)
+        selected = rt.pending.pop(best_idx)
+        sel_service = rt.user_service_seconds.get(selected.user_id, rt.virtual_time)
+        rt.virtual_time = max(rt.virtual_time, sel_service)
+        return selected
 
     def _needs_warmup(self, rt: _ImagerRuntime, start_at: float) -> bool:
         if rt.last_active_at is None:
@@ -526,6 +547,10 @@ class SharedImagerPool:
                         newly_completed.append(record)
 
                     rt.last_active_at = done_at
+                    if not rt.pending:
+                        rt.virtual_time = max(
+                            rt.virtual_time, rt.user_service_seconds.get(done_req.user_id, 0.0)
+                        )
                     rt.active = None
                     rt.active_end_at = None
 
@@ -554,11 +579,12 @@ class SharedImagerPool:
                     CaptureStatus.WARMING_UP if warmup > 0.0 else CaptureStatus.CAPTURING
                 )
 
-                # Charge user fair-share service time (capture + warmup)
+                # Charge user fair-share virtual service time (capture + warmup)
+                base_service = max(
+                    rt.user_service_seconds.get(next_req.user_id, 0.0), rt.virtual_time
+                )
                 rt.user_service_seconds[next_req.user_id] = (
-                    rt.user_service_seconds.get(next_req.user_id, 0.0)
-                    + warmup
-                    + rt.spec.capture_seconds
+                    base_service + warmup + rt.spec.capture_seconds
                 )
                 rt.active = next_req
                 rt.active_end_at = end_at

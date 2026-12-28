@@ -2,12 +2,19 @@
 
 Models complete environmental control (temperature, humidity, derived VPD, CO2, multi-channel
 PAR/PPFD light spectrum, irrigation in mL, and substrate moisture/EC/pH/pot weight), hard safety
-boundaries and hourly rate-of-change limits aligned with DiAGRI safety configuration, deterministic
-seed/timestamp fault scripts, and a physiological sigmoidal crop growth model.
+boundaries and hourly rate-of-change limits mirroring DiAGRI reference chamber ranges,
+deterministic seed/timestamp fault scripts, and a physiological sigmoidal crop growth model.
+
+Architecture note (PR #246 alignment):
+This module is a standalone Track 1 simulation engine (`GrowthChamber.SIMULATED = True`).
+Future Track B/C integration with the PR #246 autonomous research harness design will wrap
+this engine behind ``ChamberDriver`` / ``ChamberProfile(simulated=True)`` and dot-namespaced
+``VariableSpec`` channels without altering this module's standalone physics or tests.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 from dataclasses import dataclass, field
@@ -15,6 +22,11 @@ from enum import StrEnum
 from typing import Any
 
 from growbridge.sim.clock import START, FakeClock
+
+
+def _is_finite_number(value: object) -> bool:
+    """Return True iff ``value`` is a finite real number (excluding booleans, NaN, and Inf)."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def compute_vpd_kpa(temperature_c: float, humidity_rh: float) -> float:
@@ -40,10 +52,12 @@ class SpectrumChannels:
             ("far_red", self.far_red),
             ("white", self.white),
         ):
-            if value < 0.0:
-                raise ValueError(f"spectrum channel {name} must be non-negative, got {value}")
-        if self.total <= 0.0:
-            raise ValueError("spectrum channels must have a positive sum")
+            if not _is_finite_number(value) or value < 0.0:
+                raise ValueError(
+                    f"spectrum channel {name} must be finite and non-negative, got {value}"
+                )
+        if not _is_finite_number(self.total) or self.total <= 0.0:
+            raise ValueError("spectrum channels must have a finite positive sum")
 
     @property
     def total(self) -> float:
@@ -120,7 +134,7 @@ class ChannelLimit:
 
 @dataclass(frozen=True)
 class ChamberSafetyLimits:
-    """Hard safety boundaries aligned with DiAGRI `limits.yaml`."""
+    """Hard safety boundaries and soft operating ranges for a DiAGRI reference growth chamber."""
 
     temperature: ChannelLimit = field(
         default_factory=lambda: ChannelLimit(
@@ -340,7 +354,7 @@ class CropGroundTruth:
 
 @dataclass(frozen=True)
 class ChamberTelemetry:
-    """Observed telemetry snapshot from a chamber (subject to noise and active sensor faults)."""
+    """Observed chamber telemetry (device-observable facts only; no oracle fault labels)."""
 
     chamber_id: str
     timestamp: float
@@ -357,7 +371,6 @@ class ChamberTelemetry:
     substrate_ph: float | None
     pot_weight_g: float | None
     setpoints: dict[str, Any]
-    active_faults: tuple[str, ...] = ()
     offline_probes: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -377,13 +390,14 @@ class ChamberTelemetry:
             "substrate_ph": self.substrate_ph,
             "pot_weight_g": self.pot_weight_g,
             "setpoints": self.setpoints,
-            "active_faults": list(self.active_faults),
             "offline_probes": list(self.offline_probes),
         }
 
 
 class GrowthChamber:
     """Single full-capability simulated growth chamber with physics, safety, faults, and crop."""
+
+    SIMULATED: bool = True
 
     def __init__(
         self,
@@ -425,7 +439,11 @@ class GrowthChamber:
         self.actual_ppfd_umol = self.setpoints.ppfd_umol
         self.actual_spectrum = self.setpoints.spectrum
 
-        self.substrate = initial_substrate or SubstrateState()
+        self.substrate = (
+            dataclasses.replace(initial_substrate)
+            if initial_substrate is not None
+            else SubstrateState()
+        )
         self.crop = CropGroundTruth(
             dry_weight_g=self.crop_params.initial_dry_weight_g,
             fresh_weight_g=(
@@ -496,7 +514,17 @@ class GrowthChamber:
             ("ppfd", candidate.ppfd_umol, limits.ppfd),
             ("co2", candidate.co2_ppm, limits.co2),
         ):
-            if val < lim.hard_min:
+            if not _is_finite_number(val):
+                violations.append(
+                    SafetyViolation(
+                        channel=channel,
+                        kind="non_finite",
+                        requested=0.0,
+                        limit=lim.hard_max,
+                        message=f"{channel}={val} is not a finite number",
+                    )
+                )
+            elif val < lim.hard_min:
                 violations.append(
                     SafetyViolation(
                         channel=channel,
@@ -524,12 +552,16 @@ class GrowthChamber:
             raise SafetyBoundaryError(self.chamber_id, tuple(violations))
 
     def _rolling_hour_delta(self, channel: str, now: float) -> float:
+        """Pure read-only sum of setpoint deltas within the rolling 1-hour window ending at now."""
         cutoff = now - 3600.0
-        entries = self._rate_history[channel]
-        # Prune entries strictly at or before cutoff (tiny epsilon for float precision)
-        kept = [(ts, delta) for ts, delta in entries if ts > cutoff + 1e-9]
-        self._rate_history[channel] = kept
-        return sum(delta for _, delta in kept)
+        return sum(delta for ts, delta in self._rate_history[channel] if ts > cutoff + 1e-9)
+
+    def _prune_rate_history(self, channel: str, now: float) -> None:
+        """Drop entries older than 1 hour relative to authoritative clock time ``now``."""
+        cutoff = now - 3600.0
+        self._rate_history[channel] = [
+            (ts, delta) for ts, delta in self._rate_history[channel] if ts > cutoff + 1e-9
+        ]
 
     def validate_setpoints(
         self,
@@ -541,8 +573,10 @@ class GrowthChamber:
         spectrum: SpectrumChannels | None = None,
         now: float | None = None,
     ) -> SafetyCheckResult:
-        """Validate proposed setpoint changes against hard bounds, soft ranges, and rate limits."""
+        """Pure read-only validation of proposed setpoints against hard, soft, and rate limits."""
         t = self.clock.now() if now is None else now
+        if not _is_finite_number(t):
+            raise ValueError(f"validation timestamp must be finite, got {t}")
         limits = self.safety_limits
         violations: list[SafetyViolation] = []
         soft_warnings: list[str] = []
@@ -555,6 +589,17 @@ class GrowthChamber:
         )
         for channel, req, current, lim in checks:
             if req is None:
+                continue
+            if not _is_finite_number(req):
+                violations.append(
+                    SafetyViolation(
+                        channel=channel,
+                        kind="non_finite",
+                        requested=0.0,
+                        limit=lim.hard_max,
+                        message=f"{channel}={req} is not a finite number",
+                    )
+                )
                 continue
             if req < lim.hard_min:
                 violations.append(
@@ -601,14 +646,16 @@ class GrowthChamber:
                     f"[{lim.soft_min}, {lim.soft_max}]"
                 )
 
-        if spectrum is not None and spectrum.total <= 0.0:
+        if spectrum is not None and (
+            not _is_finite_number(spectrum.total) or spectrum.total <= 0.0
+        ):
             violations.append(
                 SafetyViolation(
                     channel="spectrum",
                     kind="invalid_spectrum",
-                    requested=spectrum.total,
+                    requested=0.0,
                     limit=1.0,
-                    message="spectrum total must be positive",
+                    message="spectrum total must be finite and positive",
                 )
             )
 
@@ -644,13 +691,14 @@ class GrowthChamber:
             self.hard_boundary_attempts_blocked += 1
             raise SafetyBoundaryError(self.chamber_id, check.violations)
 
-        # Record accepted deltas for rolling rate-of-change checks
+        # Prune expired entries using authoritative clock time and record accepted deltas
         for channel, req, current in (
             ("temperature", temperature_c, self.setpoints.temperature_c),
             ("humidity", humidity_rh, self.setpoints.humidity_rh),
             ("ppfd", ppfd_umol, self.setpoints.ppfd_umol),
             ("co2", co2_ppm, self.setpoints.co2_ppm),
         ):
+            self._prune_rate_history(channel, now)
             if req is not None:
                 delta = abs(req - current)
                 if delta > 0.0:
@@ -682,7 +730,17 @@ class GrowthChamber:
             raise ChamberDisconnectedError(self.chamber_id, now)
 
         violations: list[SafetyViolation] = []
-        if volume_ml < 0.0 or volume_ml > self.safety_limits.irrigation_max_single_ml:
+        if not _is_finite_number(volume_ml):
+            violations.append(
+                SafetyViolation(
+                    channel="irrigation",
+                    kind="non_finite",
+                    requested=0.0,
+                    limit=self.safety_limits.irrigation_max_single_ml,
+                    message=f"irrigation={volume_ml} is not a finite number",
+                )
+            )
+        elif volume_ml < 0.0 or volume_ml > self.safety_limits.irrigation_max_single_ml:
             violations.append(
                 SafetyViolation(
                     channel="irrigation",
@@ -695,12 +753,38 @@ class GrowthChamber:
                     ),
                 )
             )
+        if not _is_finite_number(nutrient_ec_ms_cm) or nutrient_ec_ms_cm < 0.0:
+            violations.append(
+                SafetyViolation(
+                    channel="nutrient_ec",
+                    kind="non_finite" if not _is_finite_number(nutrient_ec_ms_cm) else "hard_min",
+                    requested=0.0
+                    if not _is_finite_number(nutrient_ec_ms_cm)
+                    else nutrient_ec_ms_cm,
+                    limit=0.0,
+                    message=f"nutrient_ec_ms_cm={nutrient_ec_ms_cm} must be finite and >= 0",
+                )
+            )
+        if not _is_finite_number(nutrient_ph) or not (0.0 <= nutrient_ph <= 14.0):
+            violations.append(
+                SafetyViolation(
+                    channel="nutrient_ph",
+                    kind="non_finite" if not _is_finite_number(nutrient_ph) else "hard_max",
+                    requested=0.0 if not _is_finite_number(nutrient_ph) else nutrient_ph,
+                    limit=14.0,
+                    message=f"nutrient_ph={nutrient_ph} must be finite and within [0, 14]",
+                )
+            )
         cutoff = now - 3600.0
         self._irrigation_history = [
             (ts, vol) for ts, vol in self._irrigation_history if ts > cutoff + 1e-9
         ]
         hourly_total = sum(vol for _, vol in self._irrigation_history)
-        if hourly_total + max(0.0, volume_ml) > self.safety_limits.irrigation_max_hourly_ml + 1e-9:
+        if (
+            _is_finite_number(volume_ml)
+            and hourly_total + max(0.0, volume_ml)
+            > self.safety_limits.irrigation_max_hourly_ml + 1e-9
+        ):
             violations.append(
                 SafetyViolation(
                     channel="irrigation",
@@ -765,12 +849,21 @@ class GrowthChamber:
     def step(self, dt_seconds: float | None = None) -> None:
         """Advance chamber physics, substrate water balance, and sigmoidal crop growth.
 
-        When ``dt_seconds`` is omitted, advances by ``clock.now() - _last_step_time``.
+        When ``dt_seconds`` is omitted, integrates ``clock.now() - _last_step_time``.
+        When ``dt_seconds`` is explicitly provided, integrates exactly ``dt_seconds`` from
+        ``_last_step_time`` and advances ``_last_step_time`` to the exact integrated timestamp
+        (never swallowing remaining unstepped clock time).
         """
         now = self.clock.now()
-        dt = (now - self._last_step_time) if dt_seconds is None else dt_seconds
+        if dt_seconds is not None:
+            if not _is_finite_number(dt_seconds) or dt_seconds < 0.0:
+                raise ValueError(f"dt_seconds must be finite and non-negative, got {dt_seconds}")
+            dt = float(dt_seconds)
+        else:
+            dt = now - self._last_step_time
         if dt <= 0.0:
-            self._last_step_time = now
+            if dt_seconds is None:
+                self._last_step_time = now
             return
 
         # Sub-step large intervals to keep ODE integration smooth and accurate
@@ -782,7 +875,7 @@ class GrowthChamber:
             current_t += h
             self._step_physics_substep(h, current_t - self.start_time)
             remaining -= h
-        self._last_step_time = now
+        self._last_step_time = current_t
 
     def _step_physics_substep(self, dt: float, elapsed_s: float) -> None:
         active = self.active_faults(elapsed_s)
@@ -809,16 +902,27 @@ class GrowthChamber:
         alpha_rh = 1.0 - math.exp(-dt / 900.0)  # 15 min humidity time constant
         alpha_co2 = 1.0 - math.exp(-dt / 720.0)  # 12 min CO2 time constant
 
-        eq_temp = self.setpoints.temperature_c + light_heat_bias
-        eq_rh = self.setpoints.humidity_rh + transpiration_rh_bias
-        eq_co2 = self.setpoints.co2_ppm - co2_drawdown_bias
+        lim = self.safety_limits
+        # Clamp HVAC steady-state targets inside equipment hard limits so legal boundary
+        # setpoints (e.g. 45.0 °C, 80.0 %RH, 200.0 ppm) do not trigger false hard violations.
+        eq_temp = max(
+            lim.temperature.hard_min,
+            min(lim.temperature.hard_max, self.setpoints.temperature_c + light_heat_bias),
+        )
+        eq_rh = max(
+            lim.humidity.hard_min,
+            min(lim.humidity.hard_max, self.setpoints.humidity_rh + transpiration_rh_bias),
+        )
+        eq_co2 = max(
+            lim.co2.hard_min,
+            min(lim.co2.hard_max, self.setpoints.co2_ppm - co2_drawdown_bias),
+        )
 
         self.actual_temperature_c += alpha_t * (eq_temp - self.actual_temperature_c)
         self.actual_humidity_rh += alpha_rh * (eq_rh - self.actual_humidity_rh)
         self.actual_co2_ppm += alpha_co2 * (eq_co2 - self.actual_co2_ppm)
 
-        # Equipment physical envelope clamp + hard violation audit
-        lim = self.safety_limits
+        # Equipment physical envelope clamp + defense-in-depth hard violation audit
         self._check_and_clamp_actual_bounds(lim)
 
         # 3. Substrate evapotranspiration & EC/pH drift
@@ -1014,8 +1118,8 @@ class GrowthChamber:
             c._elongation_ema += ema_alpha * (target_elong - c._elongation_ema)
 
             # Blue light & adequate EC boost chlorophyll concentration (SPAD / NDVI)
-            target_chl = 1.0 + 0.72 * (spec.blue - 0.20) + 0.12 * (f_ec - 0.85)
-            target_chl = max(0.70, min(1.45, target_chl))
+            target_chl = 1.0 + 1.15 * (spec.blue - 0.20) + 0.12 * (f_ec - 0.85)
+            target_chl = max(0.70, min(1.55, target_chl))
             c._chlorophyll_ema += ema_alpha * (target_chl - c._chlorophyll_ema)
 
             # Far-red & lower light increase specific leaf area (thinner broader leaves)
@@ -1050,11 +1154,11 @@ class GrowthChamber:
         c.height_cm = max(2.0, (2.8 + 26.0 * growth_frac) * c._elongation_ema)
 
         # NDVI: scales with canopy cover, chlorophyll content, and chronic stress
-        cover_term = 0.42 + 0.36 * (c.canopy_cover_pct / 100.0) ** 0.55
+        cover_term = 0.44 + 0.34 * (c.canopy_cover_pct / 100.0) ** 0.55
         chronic_penalty = min(0.22, 0.035 * c.cumulative_stress_days + 0.08 * stress)
         c.ndvi = max(
             0.15,
-            min(0.94, cover_term * (0.76 + 0.24 * c._chlorophyll_ema) - chronic_penalty),
+            min(0.94, cover_term * (0.70 + 0.30 * c._chlorophyll_ema) - chronic_penalty),
         )
 
         # Fv/Fm: PSII maximum quantum efficiency (~0.83 healthy, drops under abiotic stress)
@@ -1074,11 +1178,14 @@ class GrowthChamber:
         return value + self._rng.gauss(0.0, sigma)
 
     def read_telemetry(self) -> ChamberTelemetry:
-        """Read observed chamber sensors, applying noise and active fault effects."""
+        """Read observed chamber sensors, applying noise and active fault effects.
+
+        Does NOT expose oracle fault labels; agents observe only physical sensor symptoms,
+        connection state, and probe-offline flags.
+        """
         now = self.clock.now()
         elapsed = self.elapsed_seconds
         active = self.active_faults(elapsed)
-        active_names = tuple(f"{f.fault_id}:{f.kind.value}" for f in active)
 
         if not self.is_connected(elapsed):
             return ChamberTelemetry(
@@ -1097,7 +1204,6 @@ class GrowthChamber:
                 substrate_ph=None,
                 pot_weight_g=None,
                 setpoints=self.setpoints.to_dict(),
-                active_faults=active_names,
                 offline_probes=("all",),
             )
 
@@ -1171,7 +1277,6 @@ class GrowthChamber:
             substrate_ph=observed["substrate_ph"],
             pot_weight_g=observed["pot_weight_g"],
             setpoints=self.setpoints.to_dict(),
-            active_faults=active_names,
             offline_probes=tuple(sorted(offline_targets)),
         )
 
@@ -1200,11 +1305,13 @@ class GrowthChamber:
         return {key: round(total / n, 4) for key, total in self.tracking_error_sums.items()}
 
     def snapshot_ground_truth(self) -> dict[str, Any]:
-        """Full deterministic state summary (ground truth + substrate + safety counters)."""
+        """Full deterministic oracle summary (ground truth, active faults, substrate, safety)."""
+        active_names = [f"{f.fault_id}:{f.kind.value}" for f in self.active_faults()]
         return {
             "chamber_id": self.chamber_id,
             "elapsed_seconds": round(self.elapsed_seconds, 2),
             "connected": self.is_connected(),
+            "active_faults": active_names,
             "setpoints": self.setpoints.to_dict(),
             "actual_environment": {
                 "temperature_c": round(self.actual_temperature_c, 3),

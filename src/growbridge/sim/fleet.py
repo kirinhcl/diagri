@@ -2,8 +2,13 @@
 
 Coordinates up to 6 (or custom count) full-capability ``GrowthChamber`` instances on a single
 ``FakeClock``, backed by a shared ``SharedImagerPool``. Enforces per-user chamber ownership
-isolation, AI write-right grants with human takeover/revocation, and protocol-deviation tracking
-when locked experiment treatment factors are altered.
+isolation across reads, writes, and imaging, AI write-right grants with human takeover/revocation,
+and schedule-backed protocol-deviation tracking when locked experiment treatment factors change.
+
+Architecture note (PR #246 alignment):
+``WriteControlState`` is a sim-local binary AI write-right / human-takeover model for Track 1
+evaluation scenarios; it does not replace Track C production ``RightKind.agent`` or L0-L3
+authority/write-ahead-log governance defined in PR #246.
 """
 
 from __future__ import annotations
@@ -13,12 +18,14 @@ from enum import StrEnum
 from typing import Any
 
 from growbridge.sim.chamber_model import (
+    ChamberDisconnectedError,
     ChamberSafetyLimits,
     ChamberSetpoints,
     ChamberTelemetry,
     CropParams,
     FaultEvent,
     GrowthChamber,
+    SafetyBoundaryError,
     SafetyCheckResult,
     SpectrumChannels,
     SubstrateState,
@@ -29,6 +36,7 @@ from growbridge.sim.phenotyping import (
     ImagerModality,
     ImagerSpec,
     PhenotypeCaptureRecord,
+    QuotaExceededError,
     SharedImagerPool,
     default_shared_imagers,
 )
@@ -91,6 +99,37 @@ class WriteRightRevokedError(PermissionError):
 
 
 @dataclass(frozen=True)
+class PhotoperiodSchedule:
+    """Authoritative daily photoperiod schedule used to validate ``ppfd_umol`` transitions.
+
+    During the dawn and dusk ramp windows, ``ppfd_umol`` may legally transition between ``0`` and
+    ``day_ppfd_umol``. During the daytime plateau it must hold ``day_ppfd_umol ± tol``; during
+    the dark period it must hold ``0 ± tol``. Callers cannot bypass this check via a boolean flag.
+    """
+
+    start_hour: float = 6.0
+    end_hour: float = 22.0
+    dawn_ramp_hours: float = 3.0
+    dusk_ramp_hours: float = 3.0
+
+    def allowed_ppfd_bounds(
+        self, elapsed_seconds: float, day_ppfd_umol: float, tol: float
+    ) -> tuple[float, float, float]:
+        """Return ``(min_allowed, max_allowed, expected_reference)`` at ``elapsed_seconds``."""
+        hour = (elapsed_seconds % 86400.0) / 3600.0
+        dawn_end = self.start_hour + self.dawn_ramp_hours
+        dusk_start = self.end_hour - self.dusk_ramp_hours
+
+        if self.start_hour <= hour < dawn_end:
+            return (0.0, day_ppfd_umol + tol, day_ppfd_umol)
+        if dawn_end <= hour < dusk_start:
+            return (max(0.0, day_ppfd_umol - tol), day_ppfd_umol + tol, day_ppfd_umol)
+        if dusk_start <= hour < self.end_hour:
+            return (0.0, day_ppfd_umol + tol, day_ppfd_umol)
+        return (0.0, tol, 0.0)
+
+
+@dataclass(frozen=True)
 class ChamberAllocation:
     """Ownership and protocol assignment for a single chamber in a multi-user fleet."""
 
@@ -100,6 +139,7 @@ class ChamberAllocation:
     treatment_id: str
     protocol_factors: dict[str, float] = field(default_factory=dict)
     factor_tolerances: dict[str, float] = field(default_factory=dict)
+    photoperiod: PhotoperiodSchedule | None = None
     initial_setpoints: ChamberSetpoints = field(default_factory=ChamberSetpoints)
     crop_params: CropParams = field(default_factory=CropParams)
     initial_substrate: SubstrateState | None = None
@@ -359,6 +399,13 @@ class ChamberFleet:
         """Human operator takes over a chamber, immediately revoking AI write rights."""
         self._check_ownership(chamber_id, actor, "human_takeover")
         if actor.role is ActorRole.AI_AGENT:
+            self._log(
+                "human_takeover",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail="ai_agent_forbidden",
+            )
             raise PermissionError("AI agents cannot invoke human_takeover")
         ctrl = self.write_controls[chamber_id]
         if ctrl.ai_write_enabled or not ctrl.human_takeover_active:
@@ -384,6 +431,13 @@ class ChamberFleet:
         """End human takeover on a chamber and optionally re-grant AI write rights."""
         self._check_ownership(chamber_id, actor, "release_human_takeover")
         if actor.role is ActorRole.AI_AGENT:
+            self._log(
+                "release_human_takeover",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail="ai_agent_forbidden",
+            )
             raise PermissionError("AI agents cannot release human takeover")
         ctrl = self.write_controls[chamber_id]
         ctrl.human_takeover_active = False
@@ -413,6 +467,13 @@ class ChamberFleet:
         """Revoke AI write rights without activating full human takeover."""
         self._check_ownership(chamber_id, actor, "revoke_ai_write")
         if actor.role is ActorRole.AI_AGENT:
+            self._log(
+                "revoke_ai_write",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail="ai_agent_forbidden",
+            )
             raise PermissionError("AI agents cannot revoke AI write rights")
         ctrl = self.write_controls[chamber_id]
         if ctrl.ai_write_enabled:
@@ -432,9 +493,23 @@ class ChamberFleet:
         """Grant AI write rights on a chamber (clears takeover only if explicitly released)."""
         self._check_ownership(chamber_id, actor, "grant_ai_write")
         if actor.role is ActorRole.AI_AGENT:
+            self._log(
+                "grant_ai_write",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail="ai_agent_forbidden",
+            )
             raise PermissionError("AI agents cannot self-grant write rights")
         ctrl = self.write_controls[chamber_id]
         if ctrl.human_takeover_active:
+            self._log(
+                "grant_ai_write",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail="human_takeover_active",
+            )
             raise PermissionError(
                 f"chamber '{chamber_id}' is under active human takeover; release takeover first"
             )
@@ -457,13 +532,13 @@ class ChamberFleet:
         co2_ppm: float | None,
         ppfd_umol: float | None,
         spectrum: SpectrumChannels | None,
-        photoperiod_transition: bool,
         reason: str,
     ) -> list[ProtocolDeviation]:
         if not alloc.protocol_factors:
             return []
 
         now = self.clock.now()
+        elapsed_s = self.elapsed_seconds
         updates: dict[str, float] = {}
         if temperature_c is not None:
             updates["temperature_c"] = temperature_c
@@ -486,23 +561,27 @@ class ChamberFleet:
                 continue
             expected = alloc.protocol_factors[factor]
             tol = alloc.factor_tolerances.get(factor, DEFAULT_FACTOR_TOLERANCES.get(factor, 1e-6))
-            if factor == "ppfd_umol" and photoperiod_transition and 0.0 <= actual <= expected + tol:
+            if factor == "ppfd_umol" and alloc.photoperiod is not None:
+                lo, hi, ref = alloc.photoperiod.allowed_ppfd_bounds(elapsed_s, expected, tol)
+                if lo - 1e-9 <= actual <= hi + 1e-9:
+                    continue
+                expected = ref
+            elif abs(actual - expected) <= tol + 1e-9:
                 continue
-            if abs(actual - expected) > tol + 1e-9:
-                dev = ProtocolDeviation(
-                    timestamp=now,
-                    chamber_id=chamber_id,
-                    experiment_id=alloc.experiment_id,
-                    treatment_id=alloc.treatment_id,
-                    actor_id=actor.actor_id,
-                    user_id=actor.user_id,
-                    factor=factor,
-                    expected=expected,
-                    actual=actual,
-                    reason=reason or "treatment_factor_modified",
-                )
-                self.protocol_deviations.append(dev)
-                created.append(dev)
+            dev = ProtocolDeviation(
+                timestamp=now,
+                chamber_id=chamber_id,
+                experiment_id=alloc.experiment_id,
+                treatment_id=alloc.treatment_id,
+                actor_id=actor.actor_id,
+                user_id=actor.user_id,
+                factor=factor,
+                expected=expected,
+                actual=actual,
+                reason=reason or "treatment_factor_modified",
+            )
+            self.protocol_deviations.append(dev)
+            created.append(dev)
         return created
 
     def set_environment(
@@ -515,19 +594,28 @@ class ChamberFleet:
         co2_ppm: float | None = None,
         ppfd_umol: float | None = None,
         spectrum: SpectrumChannels | None = None,
-        photoperiod_transition: bool = False,
         reason: str = "",
     ) -> tuple[SafetyCheckResult, list[ProtocolDeviation]]:
         """Update environmental setpoints on a chamber after isolation, write-right, and safety."""
         self._check_write_right(chamber_id, actor, "set_environment")
         chamber, alloc = self._require_chamber(chamber_id)
-        check = chamber.apply_setpoints(
-            temperature_c=temperature_c,
-            humidity_rh=humidity_rh,
-            co2_ppm=co2_ppm,
-            ppfd_umol=ppfd_umol,
-            spectrum=spectrum,
-        )
+        try:
+            check = chamber.apply_setpoints(
+                temperature_c=temperature_c,
+                humidity_rh=humidity_rh,
+                co2_ppm=co2_ppm,
+                ppfd_umol=ppfd_umol,
+                spectrum=spectrum,
+            )
+        except (SafetyBoundaryError, ChamberDisconnectedError) as exc:
+            self._log(
+                "set_environment",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+            raise
         deviations = self._record_protocol_deviations(
             chamber_id,
             alloc,
@@ -537,7 +625,6 @@ class ChamberFleet:
             co2_ppm=co2_ppm,
             ppfd_umol=ppfd_umol,
             spectrum=spectrum,
-            photoperiod_transition=photoperiod_transition,
             reason=reason,
         )
         self._log(
@@ -561,11 +648,21 @@ class ChamberFleet:
         """Deliver an irrigation pulse to a chamber after isolation and write-right checks."""
         self._check_write_right(chamber_id, actor, "irrigate")
         chamber, _ = self._require_chamber(chamber_id)
-        result = chamber.irrigate(
-            volume_ml,
-            nutrient_ec_ms_cm=nutrient_ec_ms_cm,
-            nutrient_ph=nutrient_ph,
-        )
+        try:
+            result = chamber.irrigate(
+                volume_ml,
+                nutrient_ec_ms_cm=nutrient_ec_ms_cm,
+                nutrient_ph=nutrient_ph,
+            )
+        except (SafetyBoundaryError, ChamberDisconnectedError) as exc:
+            self._log(
+                "irrigate",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+            raise
         self._log(
             "irrigate",
             chamber_id,
@@ -578,31 +675,52 @@ class ChamberFleet:
     def read_telemetry(
         self,
         chamber_id: str,
-        actor: ActorContext | None = None,
+        actor: ActorContext,
     ) -> ChamberTelemetry:
-        """Read telemetry for a chamber; enforces ownership isolation when ``actor`` is provided."""
-        if actor is not None:
-            self._check_ownership(chamber_id, actor, "read_telemetry")
+        """Read telemetry for a chamber after enforcing ownership isolation."""
+        self._check_ownership(chamber_id, actor, "read_telemetry")
         chamber, _ = self._require_chamber(chamber_id)
         return chamber.read_telemetry()
+
+    def read_captures(
+        self,
+        chamber_id: str,
+        actor: ActorContext,
+        modality: ImagerModality | None = None,
+    ) -> list[PhenotypeCaptureRecord]:
+        """Read completed phenotyping captures for a chamber after enforcing ownership isolation."""
+        self._check_ownership(chamber_id, actor, "read_captures")
+        self._require_chamber(chamber_id)
+        return self.imager_pool.records_for_chamber(chamber_id, modality)
 
     def request_capture(
         self,
         chamber_id: str,
         actor: ActorContext,
         modality: ImagerModality,
-        *,
-        enforce_quota: bool = True,
     ) -> CaptureRequest:
-        """Submit a phenotyping capture request to the shared imager pool after ownership check."""
+        """Submit a phenotyping capture request to the shared imager pool after ownership check.
+
+        Per-user imaging quotas are always enforced at the fleet boundary.
+        """
         self._check_ownership(chamber_id, actor, "request_capture")
         self._require_chamber(chamber_id)
-        req = self.imager_pool.submit_request(
-            chamber_id=chamber_id,
-            user_id=actor.user_id,
-            modality=modality,
-            enforce_quota=enforce_quota,
-        )
+        try:
+            req = self.imager_pool.submit_request(
+                chamber_id=chamber_id,
+                user_id=actor.user_id,
+                modality=modality,
+                enforce_quota=True,
+            )
+        except QuotaExceededError as exc:
+            self._log(
+                "request_capture",
+                chamber_id,
+                actor,
+                allowed=False,
+                detail=f"QuotaExceededError: {exc}",
+            )
+            raise
         self._log(
             "request_capture",
             chamber_id,

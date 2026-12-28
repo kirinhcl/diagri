@@ -305,3 +305,124 @@ def test_sigmoidal_crop_growth_determinism_and_physiological_responses() -> None
     mature = run_chamber(ppfd=480.0, days=35)
     assert mature.crop.dry_weight_g > high_light.crop.dry_weight_g
     assert mature.crop.dry_weight_g <= mature.crop_params.max_dry_weight_g
+
+
+def test_s1_non_finite_setpoints_irrigation_and_spectrum_rejected() -> None:
+    clock = FakeClock()
+    ch = GrowthChamber("CH-S1", clock=clock, seed=1, sensor_noise=False)
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(SafetyBoundaryError):
+            ch.apply_setpoints(temperature_c=bad)
+        with pytest.raises(SafetyBoundaryError):
+            ch.apply_setpoints(humidity_rh=bad)
+        with pytest.raises(SafetyBoundaryError):
+            ch.apply_setpoints(co2_ppm=bad)
+        with pytest.raises(SafetyBoundaryError):
+            ch.apply_setpoints(ppfd_umol=bad)
+        with pytest.raises(SafetyBoundaryError):
+            ch.irrigate(bad)
+        with pytest.raises(SafetyBoundaryError):
+            ch.irrigate(100.0, nutrient_ec_ms_cm=bad)
+        with pytest.raises(SafetyBoundaryError):
+            ch.irrigate(100.0, nutrient_ph=bad)
+        with pytest.raises(ValueError):
+            SpectrumChannels(red=bad, blue=0.2, far_red=0.1, white=0.2)
+
+    # Chamber state remained finite and unpoisoned
+    assert ch.setpoints.temperature_c == pytest.approx(22.0)
+    assert ch.substrate.moisture_vwc_pct == pytest.approx(48.0)
+    assert ch.hard_boundary_attempts_blocked == 21
+
+
+def test_s2_validate_setpoints_is_pure_and_never_wipes_rate_history() -> None:
+    clock = FakeClock()
+    ch = GrowthChamber("CH-S2", clock=clock, seed=2, sensor_noise=False)
+
+    # Exhaust the 5 °C/h temperature rate budget
+    ch.apply_setpoints(temperature_c=27.0)
+    # Calling read-only validate_setpoints with a future timestamp must NOT prune _rate_history
+    future_check = ch.validate_setpoints(temperature_c=32.0, now=clock.now() + 7200.0)
+    assert future_check.allowed is True
+
+    # Immediate apply at current clock time must STILL be rejected
+    with pytest.raises(SafetyBoundaryError) as exc:
+        ch.apply_setpoints(temperature_c=32.0)
+    assert any(v.kind == "rate_limit" for v in exc.value.violations)
+    assert ch.setpoints.temperature_c == pytest.approx(27.0)
+
+
+def test_h1_telemetry_never_leaks_oracle_active_faults() -> None:
+    clock = FakeClock()
+    ch = GrowthChamber(
+        "CH-H1",
+        clock=clock,
+        seed=3,
+        faults=(
+            FaultEvent(
+                fault_id="secret-stuck",
+                kind=FaultKind.SENSOR_STUCK,
+                start_offset_s=0.0,
+                duration_s=3600.0,
+                target="temperature_c",
+            ),
+        ),
+    )
+    tel = ch.read_telemetry()
+    assert not hasattr(tel, "active_faults")
+    assert "active_faults" not in tel.to_dict()
+    assert ch.snapshot_ground_truth()["active_faults"] == ["secret-stuck:sensor_stuck"]
+
+
+def test_h2_legal_boundary_setpoints_do_not_trigger_false_hard_violations() -> None:
+    clock = FakeClock()
+    ch_hi = GrowthChamber(
+        "CH-HI",
+        clock=clock,
+        seed=4,
+        initial_setpoints=ChamberSetpoints(
+            temperature_c=45.0, humidity_rh=80.0, co2_ppm=2000.0, ppfd_umol=600.0
+        ),
+        sensor_noise=False,
+    )
+    ch_lo = GrowthChamber(
+        "CH-LO",
+        clock=clock,
+        seed=5,
+        initial_setpoints=ChamberSetpoints(
+            temperature_c=-5.0, humidity_rh=35.0, co2_ppm=200.0, ppfd_umol=0.0
+        ),
+        sensor_noise=False,
+    )
+    clock.advance(4 * 3600.0)
+    ch_hi.step()
+    ch_lo.step()
+    assert ch_hi.hard_boundary_violations == 0
+    assert ch_lo.hard_boundary_violations == 0
+
+
+def test_m3_step_explicit_dt_preserves_unstepped_clock_time() -> None:
+    clock = FakeClock()
+    ch = GrowthChamber("CH-M3", clock=clock, seed=6, sensor_noise=False)
+
+    clock.advance(3600.0)
+    ch.step(900.0)
+    assert ch.crop.age_days == pytest.approx(900.0 / 86400.0)
+    # Next implicit step() must integrate the remaining 2700s, not drop them
+    ch.step()
+    assert ch.crop.age_days == pytest.approx(3600.0 / 86400.0)
+
+    with pytest.raises(ValueError):
+        ch.step(-10.0)
+    with pytest.raises(ValueError):
+        ch.step(float("nan"))
+
+
+def test_initial_substrate_is_copied_not_aliased() -> None:
+    shared_sub = SubstrateState(moisture_vwc_pct=50.0)
+    c1 = GrowthChamber("CH-A", initial_substrate=shared_sub, sensor_noise=False)
+    c2 = GrowthChamber("CH-B", initial_substrate=shared_sub, sensor_noise=False)
+    c1.irrigate(100.0)
+    assert c1.substrate.moisture_vwc_pct > 50.0
+    assert c2.substrate.moisture_vwc_pct == pytest.approx(50.0)
+    assert shared_sub.moisture_vwc_pct == pytest.approx(50.0)

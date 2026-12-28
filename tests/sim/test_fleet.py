@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import pytest
 
-from growbridge.sim.chamber_model import ChamberSetpoints, SpectrumChannels
+from growbridge.sim.chamber_model import (
+    ChamberSafetyLimits,
+    ChamberSetpoints,
+    SafetyBoundaryError,
+    SpectrumChannels,
+)
 from growbridge.sim.fleet import (
     ActorContext,
     ActorRole,
     ChamberAllocation,
     ChamberFleet,
     PermissionDeniedError,
+    PhotoperiodSchedule,
     WriteRightRevokedError,
 )
-from growbridge.sim.phenotyping import ImagerModality
+from growbridge.sim.phenotyping import ImagerModality, ImagerSpec, QuotaExceededError
 
 
 def test_6_chamber_2_plus_4_allocation_and_strict_permission_isolation() -> None:
@@ -93,25 +99,23 @@ def test_treatment_factor_changes_mark_protocol_deviations() -> None:
             "ppfd_umol": 300.0,
             "spectrum_red": 0.70,
         },
+        photoperiod=PhotoperiodSchedule(
+            start_hour=6.0, end_hour=22.0, dawn_ramp_hours=3.0, dusk_ramp_hours=3.0
+        ),
         initial_setpoints=ChamberSetpoints(
             temperature_c=22.0,
             humidity_rh=60.0,
             co2_ppm=1100.0,
-            ppfd_umol=300.0,
+            ppfd_umol=0.0,
             spectrum=SpectrumChannels(red=0.70, blue=0.15, far_red=0.05, white=0.10),
         ),
     )
     fleet = ChamberFleet((alloc,), seed=12)
     alice_ai = ActorContext(actor_id="ai-alice", user_id="alice", role=ActorRole.AI_AGENT)
 
-    # Changing non-treatment channel (temperature) or photoperiod ramp does NOT log deviation
-    _, devs_ok = fleet.set_environment(
-        "CH-01",
-        alice_ai,
-        temperature_c=23.0,
-        ppfd_umol=150.0,
-        photoperiod_transition=True,
-    )
+    # Advance to dawn ramp window (07:00): ramping PPFD and adjusting non-factor temp has 0 devs
+    fleet.advance(7 * 3600.0)
+    _, devs_ok = fleet.set_environment("CH-01", alice_ai, temperature_c=23.0, ppfd_umol=150.0)
     assert devs_ok == []
     assert len(fleet.protocol_deviations) == 0
 
@@ -131,6 +135,95 @@ def test_treatment_factor_changes_mark_protocol_deviations() -> None:
     assert len(devs_spec) == 1
     assert devs_spec[0].factor == "spectrum_red"
     assert len(fleet.protocol_deviations) == 2
+
+
+def test_s3_ppfd_protocol_deviation_cannot_be_bypassed_on_plateau_or_dark() -> None:
+    alloc = ChamberAllocation(
+        chamber_id="CH-01",
+        owner_user_id="alice",
+        experiment_id="exp-light",
+        treatment_id="ppfd_480",
+        protocol_factors={"ppfd_umol": 480.0},
+        photoperiod=PhotoperiodSchedule(
+            start_hour=6.0, end_hour=22.0, dawn_ramp_hours=3.0, dusk_ramp_hours=3.0
+        ),
+        initial_setpoints=ChamberSetpoints(ppfd_umol=480.0),
+    )
+    fleet = ChamberFleet((alloc,), seed=15, safety_limits=ChamberSafetyLimits())
+    alice_ai = ActorContext(actor_id="ai-alice", user_id="alice", role=ActorRole.AI_AGENT)
+
+    # Move to daytime plateau (12:00): lowering PPFD away from 480 MUST record a ProtocolDeviation
+    fleet.advance(12 * 3600.0)
+    _, devs_day = fleet.set_environment("CH-01", alice_ai, ppfd_umol=300.0)
+    assert len(devs_day) == 1
+    assert devs_day[0].factor == "ppfd_umol"
+    assert devs_day[0].expected == pytest.approx(480.0)
+
+    # Caller cannot pass removed photoperiod_transition bypass keyword
+    with pytest.raises(TypeError):
+        fleet.set_environment("CH-01", alice_ai, ppfd_umol=250.0, photoperiod_transition=True)  # type: ignore[call-arg]
+
+    # Move to deep night (02:00 next day): turning light ON MUST also record a ProtocolDeviation
+    fleet.advance(14 * 3600.0)
+    _, devs_night = fleet.set_environment("CH-01", alice_ai, ppfd_umol=150.0)
+    assert len(devs_night) == 1
+    assert devs_night[0].expected == pytest.approx(0.0)
+
+
+def test_s4_mandatory_actor_capture_isolation_quota_and_denial_audit() -> None:
+    tight_rgb = ImagerSpec(
+        imager_id="rgb-tight",
+        modality=ImagerModality.RGB,
+        supported_chambers=("CH-01", "CH-02", "CH-03", "CH-04", "CH-05", "CH-06"),
+        warmup_seconds=0.0,
+        capture_seconds=30.0,
+        per_user_quota_per_window=1,
+        quota_window_seconds=3600.0,
+    )
+    allocs = tuple(
+        ChamberAllocation(
+            chamber_id=f"CH-0{i}",
+            owner_user_id="alice" if i <= 2 else "bob",
+            experiment_id="exp-a" if i <= 2 else "exp-b",
+            treatment_id=f"t{i}",
+        )
+        for i in range(1, 7)
+    )
+    fleet = ChamberFleet(allocs, imagers=(tight_rgb,), seed=99)
+    alice_ai = ActorContext(actor_id="ai-alice", user_id="alice", role=ActorRole.AI_AGENT)
+    bob_ai = ActorContext(actor_id="ai-bob", user_id="bob", role=ActorRole.AI_AGENT)
+
+    # 1. read_telemetry requires actor (no anonymous bypass)
+    with pytest.raises(TypeError):
+        fleet.read_telemetry("CH-01")  # type: ignore[call-arg]
+
+    # 2. Bob captures CH-03; Alice cannot read Bob's captures via fleet.read_captures
+    fleet.request_capture("CH-03", bob_ai, ImagerModality.RGB)
+    fleet.advance(120.0)
+    assert len(fleet.read_captures("CH-03", bob_ai, ImagerModality.RGB)) == 1
+    with pytest.raises(PermissionDeniedError):
+        fleet.read_captures("CH-03", alice_ai, ImagerModality.RGB)
+
+    # 3. Quota cannot be bypassed via request_capture and quota rejection is audited
+    with pytest.raises(TypeError):
+        fleet.request_capture("CH-03", bob_ai, ImagerModality.RGB, enforce_quota=False)  # type: ignore[call-arg]
+    with pytest.raises(QuotaExceededError):
+        fleet.request_capture("CH-03", bob_ai, ImagerModality.RGB)
+
+    # 4. Safety boundary error and AI-agent privilege escalation attempts are audited
+    with pytest.raises(SafetyBoundaryError):
+        fleet.set_environment("CH-01", alice_ai, temperature_c=60.0)
+    with pytest.raises(PermissionError):
+        fleet.human_takeover("CH-01", alice_ai)
+    with pytest.raises(PermissionError):
+        fleet.grant_ai_write("CH-01", alice_ai)
+
+    denied_actions = [entry.action for entry in fleet.audit_log if not entry.allowed]
+    assert "read_captures" in denied_actions
+    assert "request_capture" in denied_actions
+    assert "set_environment" in denied_actions
+    assert "human_takeover" in denied_actions
+    assert "grant_ai_write" in denied_actions
 
 
 def test_shared_fake_clock_advances_all_6_chambers_and_imagers_in_lockstep() -> None:
