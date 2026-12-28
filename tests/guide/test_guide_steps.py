@@ -51,6 +51,12 @@ def test_a_factor_the_device_applies_needs_a_number(value):
     assert problem.startswith("treatment b: factor light ") and f'not "{value}"' in problem
 
 
+def test_a_level_the_device_applies_must_be_a_whole_number():
+    answer = treatments(t("a", {"light": 40.0}), t("b", {"light": 70.5}))
+    (problem,) = answer_problems("treatments", answer, TEST_CATALOG)
+    assert problem.startswith("treatment b: factor light ") and problem.endswith("not 70.5")
+
+
 def test_the_control_must_be_one_of_the_treatments():
     answer = treatments(t("a", {"light": 40}), t("b", {"light": 70}), control="z")
     assert any("z" in p for p in answer_problems("treatments", answer, TEST_CATALOG))
