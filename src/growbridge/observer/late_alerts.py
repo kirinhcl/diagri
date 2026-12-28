@@ -9,7 +9,7 @@ raised. A crash forgets the memory; what is still wrong then is raised and sent 
 import logging
 import sqlite3
 from collections import OrderedDict
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence, Set
 from contextlib import contextmanager
 from typing import Any
 
@@ -146,9 +146,9 @@ class KnownRows:
         waiting = [row for row in rows if row["status"] not in FINISHED]
         return sorted(waiting, key=lambda row: (row["created_at"], *key_of(row)))
 
-    def forget(self, event_id: str) -> tuple[Key, ...]:
-        """Drop the rows in memory of one alert; returns their keys."""
-        gone = tuple(key for key in self.late if key[0] == event_id)
+    def forget(self, event_ids: Set[str]) -> tuple[Key, ...]:
+        """Drop the rows in memory of these alerts, in one pass; returns their keys."""
+        gone = tuple(key for key in self.late if key[0] in event_ids)
         for key in gone:
             del self.late[key]
         return gone
@@ -167,7 +167,8 @@ def drop_closed(book: Any, outbox: Any) -> None:
     def value(alert: Any) -> tuple[bool, float]:
         return undelivered.get(alert.event_id, alert.severity == "critical"), alert.first_at
 
-    for alert in sorted(closed, key=value)[:extra]:
-        book.forget(alert.event_id)
-        outbox.forget(alert.event_id)
+    dropped = {alert.event_id for alert in sorted(closed, key=value)[:extra]}
+    for event_id in dropped:
+        book.forget(event_id)
+    outbox.forget(dropped)
     log.error("%d closed alerts kept in memory are dropped: there are too many", extra)

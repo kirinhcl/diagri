@@ -48,6 +48,36 @@ def test_withdrawal_wins_over_a_review_in_the_state(db, clock):
     assert ledger.withdraw(pid, "operator:alice", "typo").state == "withdrawn"
 
 
+def test_the_first_withdrawal_stays(db, clock):
+    ledger = CatalogProposals(db, clock)
+    pid = ledger.propose(SPAD, "operator:alice").proposal.id
+    first = ledger.withdraw(pid, "operator:alice", "typo").withdrawal
+    again = ledger.withdraw(pid, "operator:root", "another reason").withdrawal
+    assert again == first and (again.actor, again.reason) == ("operator:alice", "typo")
+
+
+def test_a_rejected_proposal_is_rejected_and_never_a_confirmed_entry(db, clock):
+    ledger = CatalogProposals(db, clock)
+    pid = ledger.propose(SPAD, "operator:alice").proposal.id
+    assert ledger.review(pid, "rejected", "operator:root", "no").state == "rejected"
+    assert ledger.record(pid).state == "rejected"
+    assert ledger.confirmed_entries() == ()
+
+
+def test_reading_a_database_with_the_tables_gives_only_what_is_confirmed(db, clock):
+    ledger = CatalogProposals(db, clock)
+    assert read_confirmed_entries(db) == ()  # the tables are there, and empty
+    pids = {}
+    for name in ("leaf_a", "leaf_b", "leaf_c", "leaf_d"):
+        entry = SPAD.model_copy(update={"id": name})
+        pids[name] = ledger.propose(entry, "operator:alice").proposal.id
+    ledger.review(pids["leaf_a"], "confirmed", "operator:root")
+    ledger.review(pids["leaf_b"], "rejected", "operator:root")
+    ledger.review(pids["leaf_c"], "confirmed", "operator:root")
+    ledger.withdraw(pids["leaf_c"], "operator:alice", "typo")
+    assert read_confirmed_entries(db) == (SPAD.model_copy(update={"id": "leaf_a"}),)
+
+
 def test_confirmed_entries_follow_proposal_order_and_skip_the_rest(db, clock):
     ledger = CatalogProposals(db, clock)
     a = ledger.propose(SPAD, "operator:alice").proposal.id

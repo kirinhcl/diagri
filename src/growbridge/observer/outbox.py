@@ -33,7 +33,8 @@ others. Who accepted is kept in memory only, so after a restart one retry goes t
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Collection, Iterable, Mapping
+from collections import deque
+from collections.abc import Collection, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 
 from growbridge.archive.clock import Clock
@@ -57,6 +58,7 @@ NEVER = 1e12
 CLOCK_STEP_SECONDS = 60.0  # a clock set back by more than this does not hold up a retry
 OVERDUE_TURN = 4  # of a channel's sends, one in this many goes to a retry overdue by the cap
 KEPT_SENDS = 20  # of one notification, while they cannot be recorded
+PLAN_SECONDS = 1.0  # a delivery reads all rows again after so long, so time can make others due
 MAX_BACKOFF_EXPONENT = 30
 SEND_LIMIT_SECONDS = 30.0  # the longest one send may take before its outcome counts as unknown
 STEPS = (
@@ -108,6 +110,49 @@ class _Due:
     text: str
     attempts: int  # of this text so far
     next_at: float
+
+    @property
+    def key(self) -> Key:
+        return self.event_id, self.channel
+
+
+class _Plan:
+    """The notifications found due at one moment, in the orders they are taken from. What has been
+    tried since is passed over, each once, so all picks together cost no more than the reading."""
+
+    def __init__(self, due: Sequence[_Due], at: float, changes: int):
+        """``due``: oldest first. ``changes``: those of the outbox before ``due`` was read."""
+        self.due = due
+        self.at = at
+        self.changes = changes
+        by_channel: dict[str, list[_Due]] = {}  # the channel of the oldest first
+        for item in due:
+            by_channel.setdefault(item.channel, []).append(item)
+        # sorting is stable: of equal ones the oldest stays first
+        self._least_tried = {
+            name: deque(sorted(items, key=lambda item: item.attempts))
+            for name, items in by_channel.items()
+        }
+        self._longest_due = {
+            name: deque(sorted(items, key=lambda item: item.next_at))
+            for name, items in by_channel.items()
+        }
+
+    def channels(self, tried: Collection[Key]) -> list[str]:
+        """The channels with something left to try."""
+        return [name for name in self._least_tried if self.least_tried(name, tried) is not None]
+
+    def least_tried(self, channel: str, tried: Collection[Key]) -> _Due | None:
+        return self._first(self._least_tried[channel], tried)
+
+    def longest_due(self, channel: str, tried: Collection[Key]) -> _Due | None:
+        return self._first(self._longest_due[channel], tried)
+
+    @staticmethod
+    def _first(items: deque[_Due], tried: Collection[Key]) -> _Due | None:
+        while items and items[0].key in tried:
+            items.popleft()
+        return items[0] if items else None
 
 
 def _error_kind(error: sqlite3.Error) -> tuple[type[sqlite3.Error], int | None]:
@@ -166,6 +211,9 @@ class Outbox:
         self._turns = 0
         self._last_turn: dict[str, int] = {}  # by channel: the turn it last had
         self._sends: dict[str, int] = {}  # by channel: sends that ended
+        # goes up after every change of the rows but the outcome of a send: a delivery under way
+        # then looks at all of them again
+        self._changes = 0
         db.migrate(NAMESPACE, STEPS)
 
     def queue_notification(self, event_id: str, channel: str, text: str) -> bool:
@@ -179,6 +227,7 @@ class Outbox:
         if cursor.rowcount != 1:
             return False
         self._queued[event_id, channel] = self.clock.monotonic()
+        self._changes += 1
         return True
 
     def queue_alert(self, event_id: str, channel: str, severity: Severity, message: str) -> bool:
@@ -210,6 +259,7 @@ class Outbox:
                 "next_at": now,
             }
             stored = self._store(row)
+            self._changes += 1
             self._reached.pop(key, None)  # nobody has the worse message yet
             if new_age:
                 self._queued[key] = self.clock.monotonic()
@@ -286,6 +336,7 @@ class Outbox:
                 self._rows.remember(_after(row, written.get(key, ())))
         for key in written:
             del self._unrecorded[key]
+        self._changes += 1  # a milder one no longer waits for the table
 
     def undelivered_critical(self) -> dict[str, bool]:
         """Of each alert with a critical message in memory: whether a channel still lacks it."""
@@ -299,11 +350,12 @@ class Outbox:
         """How many messages in memory no channel has taken: a stop now loses them."""
         return sum(not self._over(row) for row in self._rows.late.values())
 
-    def forget(self, event_id: str) -> None:
-        """Drop what waits in memory for one alert."""
-        for key in self._rows.forget(event_id):
+    def forget(self, event_ids: Set[str]) -> None:
+        """Drop what waits in memory for these alerts."""
+        for key in self._rows.forget(event_ids):
             for kept in (self._unrecorded, self._reached, self._queued):
                 kept.pop(key, None)
+        self._changes += 1
 
     # --- the severity and the rows -------------------------------------------------------------
 
@@ -428,22 +480,27 @@ class Outbox:
         exponent = min(max(attempts - 1, 0), MAX_BACKOFF_EXPONENT)
         return min(self.cap_seconds, self.base_seconds * 2**exponent)
 
-    def _next(
-        self, channels: Mapping[str, NotifyChannel], tried: Collection[tuple[str, str]]
-    ) -> _Due | None:
-        """What to send next. ``None`` ends the delivery: nothing is due, or one it has ``tried``
-        is due again (a retry, or a worse message). The next delivery then goes on by the same
-        rules, so each delivery tries a notification once at most."""
+    def _plan(self, channels: Mapping[str, NotifyChannel]) -> _Plan:
+        changes = self._changes  # before the reading: a change during it is read again
         due = self._due(channels)
-        if not due or any((item.event_id, item.channel) in tried for item in due):
+        return _Plan(due, self.clock.now(), changes)
+
+    def _holds(self, plan: _Plan) -> bool:
+        """Whether ``plan`` still tells what is due: no row was queued, stored or dropped since,
+        and no clock step or passing of time can have made others due."""
+        return plan.changes == self._changes and 0 <= self.clock.now() - plan.at < PLAN_SECONDS
+
+    def _next(self, plan: _Plan, tried: Collection[Key]) -> _Due | None:
+        """What to send next of what ``plan`` holds and was not ``tried``."""
+        names = plan.channels(tried)
+        if not names:
             return None
-        channel = min((item.channel for item in due), key=lambda name: self._last_turn.get(name, 0))
-        waiting = [item for item in due if item.channel == channel]  # oldest first
+        channel = min(names, key=lambda name: self._last_turn.get(name, 0))
         if self._sends.get(channel, 0) % OVERDUE_TURN == OVERDUE_TURN - 1:
-            longest = min(waiting, key=lambda item: item.next_at)
-            if self.clock.now() - longest.next_at > self.cap_seconds:
+            longest = plan.longest_due(channel, tried)
+            if longest is not None and self.clock.now() - longest.next_at > self.cap_seconds:
                 return longest
-        return min(waiting, key=lambda item: item.attempts)
+        return plan.least_tried(channel, tried)
 
     def _due(self, channels: Mapping[str, NotifyChannel]) -> list[_Due]:
         """Every notification that may be sent now, oldest first."""
@@ -537,24 +594,39 @@ class Outbox:
         return outcome
 
     async def deliver(self, channels: Mapping[str, NotifyChannel]) -> int:
-        """Try the due notifications, each once at most, until ``_next`` ends it; returns how many
-        were accepted. An outcome that cannot be recorded does not keep the others waiting: the
-        first such error is raised at the end."""
+        """Try the due notifications, each once at most, until nothing is due or one it has tried
+        is due again (a retry, or a worse message), which the next delivery goes on with by the
+        same rules; returns how many were accepted. An outcome that cannot be recorded does not
+        keep the others waiting: the first such error is raised at the end.
+
+        The event loop runs after every send and every record, also when a channel answers at
+        once, so thousands of notifications hold up nothing else."""
         accepted = 0
         failure: sqlite3.Error | None = None
         # The event loop waits with a write for another connection's lock: no write of an outcome
         # kept from an earlier delivery waits, and after one write has failed, no later one waits.
         for event_id, name in tuple(self._unrecorded):
+            if (event_id, name) not in self._unrecorded:
+                continue  # stored or dropped while the loop ran
             error = self._record(event_id, name, wait=False)
             failure = _first_failure(failure, error, _delivery(event_id, name))
+            await asyncio.sleep(0)
         # even after such a failure: one outcome that is refused for good must not keep the old
         # notifications from being given up
         failure = _first_failure(failure, self._give_up(), "the end of notifications too old")
-        tried: set[tuple[str, str]] = set()
-        # chosen anew after every send: what was queued meanwhile does not wait for the rest
-        while (item := self._next(channels, tried)) is not None:
+        tried: set[Key] = set()
+        plan: _Plan | None = None
+        while True:
+            # what was queued during a send does not wait for the rest
+            if plan is None or not self._holds(plan):
+                plan = self._plan(channels)
+                if any(item.key in tried for item in plan.due):
+                    break
+            item = self._next(plan, tried)
+            if item is None:
+                break
             event_id, name, text = item.event_id, item.channel, item.text
-            tried.add((event_id, name))
+            tried.add(item.key)
             self._turns += 1
             self._last_turn[name] = self._turns  # before the send, which may be cut off
             try:
@@ -570,6 +642,7 @@ class Outbox:
             accepted += outcome == "accepted"
             error = self._record(event_id, name, wait=failure is None)
             failure = _first_failure(failure, error, _delivery(event_id, name))
+            await asyncio.sleep(0)  # only now: a cancel here loses no outcome
         if failure is not None:
             raise failure
         return accepted
