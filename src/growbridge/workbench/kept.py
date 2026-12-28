@@ -2,29 +2,33 @@
 
 A service stop cancels the requests still open after their drain time. A pause, stop or takeover
 lost that way would let the stage go on by itself after the restart, and an on-site check would
-have cleared the interlock without its record. Not for an order that gives writing back to the
-system (start, resume, hand-back): that one is cut off with its request.
+have cleared the interlock without its record. Not for an order that gives a stage's writing back
+to the system (start, resume, hand-back): that one is cut off with its request.
 
 The stop does not wait for the order itself, but it does wait for a call to the edge the order has
 under way: closing the link needs the lock that call holds. So an order does its edge calls, which
 it can do without, through ``at_edge``: they end as soon as the request is gone, and the order goes
 on to be saved. What it may still wait for then is the receipt of an action already on its way,
 which holds no such lock and ends with the link.
+
+A write by hand and a device test do not use ``at_edge``: a write, its read-back and the restore
+after a test are never cut short because the request is gone. The stop may then have to wait for
+the edge's answer to such a write (``remote_ble.RPC_SECONDS`` at most).
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any
+from typing import Any, Generic, TypeVar
 
-from growbridge.ports import StageRuntime
 from growbridge.workflow.recovery import EdgeStep
 
 log = logging.getLogger(__name__)
+Answer = TypeVar("Answer")
 
 
-class _Order:
-    def __init__(self, give: Callable[[EdgeStep], Coroutine[Any, Any, StageRuntime]]):
+class _Order(Generic[Answer]):
+    def __init__(self, give: Callable[[EdgeStep], Coroutine[Any, Any, Answer]]):
         self._gone = False  # the request was cancelled
         self._waits = False  # the order is in an edge step
         self.task = asyncio.ensure_future(give(self._at_edge))
@@ -53,9 +57,7 @@ class _Order:
             self.task.uncancel()
 
 
-async def kept(
-    give: Callable[[EdgeStep], Coroutine[Any, Any, StageRuntime]], name: str
-) -> StageRuntime:
+async def kept(give: Callable[[EdgeStep], Coroutine[Any, Any, Answer]], name: str) -> Answer:
     """The answer of the order ``give`` returns, which goes on when its request is cancelled.
     ``give`` gets the function the order does its edge steps through."""
     order = _Order(give)
@@ -68,8 +70,8 @@ async def kept(
     return order.task.result()
 
 
-def _log_unheard(done: "asyncio.Task[StageRuntime]", name: str) -> None:
+def _log_unheard(done: "asyncio.Task[Any]", name: str) -> None:
     if done.cancelled():
-        log.error("the %s whose request was cancelled was cut off before it was saved", name)
+        log.error("the %s whose request was cancelled was cut off before it ended", name)
     elif error := done.exception():
         log.error("the %s whose request was cancelled then failed", name, exc_info=error)
