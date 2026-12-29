@@ -15,13 +15,13 @@ import tempfile
 from pathlib import Path
 
 from .archive.ids import json_lines
-from .ports import Denied
 from .protocol import NOTIFY_UUID, WRITE_UUID, encode
 
 
 def _refuse_model_transport_write(command: dict) -> None:
     """Independent real BLE transport gate (D-sim-ai-setpoint-autonomy rule 8): refuses any
-    model/agent write unconditionally regardless of write rights."""
+    model/agent write unconditionally regardless of write rights, without adding server-side
+    imports to the Raspberry Pi edge load graph."""
     role: str | None = None
     driver_mod = sys.modules.get("growbridge.control.driver")
     if driver_mod is not None:
@@ -47,11 +47,13 @@ def _refuse_model_transport_write(command: dict) -> None:
                 role = str(mapping["agent_role"])
                 break
     if role is not None:
-        raise Denied(
-            "model_role",
-            "real BLE transport refuses model/agent writes unconditionally",
-            reason="model_no_controls",
-            params={"role": role},
+        refusals_mod = sys.modules.get("growbridge.control.refusals")
+        if refusals_mod is not None:
+            maker = getattr(refusals_mod, "agent_not_allowed_on_real_device", None)
+            if callable(maker):
+                raise maker(role)
+        raise PermissionError(
+            f"real BLE transport refuses model/agent write ({role}) unconditionally"
         )
 
 
