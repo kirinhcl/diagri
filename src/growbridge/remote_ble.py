@@ -52,6 +52,44 @@ class EdgeRefused(ConnectionError):
     """The edge answered the request with an error: it did not carry it out."""
 
 
+def _refuse_model_ssh_write(command):
+    """Independent real SSH-BLE transport gate (D-sim-ai-setpoint-autonomy rule 8): refuses any
+    model/agent write unconditionally while keeping edge execution stdlib-only."""
+    role = None
+    driver_mod = sys.modules.get("growbridge.control.driver")
+    if driver_mod is not None:
+        getter = getattr(driver_mod, "active_agent_write_role", None)
+        if callable(getter):
+            role = getter()
+    if role is None and isinstance(command, dict):
+        sources = [command]
+        for nested_key in ("params", "metadata", "_meta"):
+            nested = command.get(nested_key)
+            if isinstance(nested, dict):
+                sources.append(nested)
+        for mapping in sources:
+            rk = mapping.get("right_kind")
+            if isinstance(rk, str) and rk.strip().lower() == "agent":
+                role = str(mapping.get("agent_role") or mapping.get("actor_id") or "agent")
+                break
+            ak = mapping.get("actor_kind")
+            if isinstance(ak, str) and ak.strip().lower() == "model":
+                role = str(mapping.get("agent_role") or mapping.get("actor_id") or "model")
+                break
+            if mapping.get("agent_role"):
+                role = str(mapping["agent_role"])
+                break
+    if role is not None:
+        refusals_mod = sys.modules.get("growbridge.control.refusals")
+        if refusals_mod is not None:
+            maker = getattr(refusals_mod, "agent_not_allowed_on_real_device", None)
+            if callable(maker):
+                raise maker(role)
+        raise PermissionError(
+            f"real SSH BLE transport refuses model/agent write ({role}) unconditionally"
+        )
+
+
 def edge_features(reply):
     """Protocol, fired guard events and how many the edge has logged, from a connect reply.
 
@@ -246,6 +284,7 @@ class SSHTransport:
         return True
 
     async def send(self, command):
+        _refuse_model_ssh_write(command)
         await self._edge_call("send", command=command)
 
     async def arm(self, command, request_id):

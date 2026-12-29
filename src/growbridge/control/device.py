@@ -13,11 +13,13 @@ from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
 from growbridge.archive.ids import content_digest
-from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel
+from growbridge.archive.models import LEVEL_RANGES, ActionState, Channel, RightKind
 from growbridge.config import Settings
+from growbridge.control import refusals
+from growbridge.control.driver import active_agent_write_role
 from growbridge.control.outlet_roles import OUTLET_COUNT
 from growbridge.outlets import light_powered, outlet_on, outlet_state
-from growbridge.ports import Capabilities, DeviceState, Reading
+from growbridge.ports import Actor, Capabilities, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
 
 log = logging.getLogger(__name__)
@@ -80,6 +82,22 @@ async def guarded(write: Awaitable[Outcome]) -> Outcome:
             f"{type(error).__name__}: {error}",
             error_code="internal_error",
         )
+
+
+def _guard_real_device_io(
+    *, right_kind: RightKind | str | None = None, actor: Actor | None = None
+) -> None:
+    """Independent AC5 I/O gate: refuses any model/agent write before bytes reach the bridge."""
+    ctx_role = active_agent_write_role()
+    if ctx_role is not None:
+        raise refusals.agent_not_allowed_on_real_device(ctx_role)
+    if right_kind is RightKind.AGENT or (
+        isinstance(right_kind, str) and right_kind.strip().lower() == RightKind.AGENT.value
+    ):
+        role = actor.id if actor is not None else "agent"
+        raise refusals.agent_not_allowed_on_real_device(role)
+    if actor is not None and actor.kind == "model":
+        raise refusals.agent_not_allowed_on_real_device(actor.id)
 
 
 class DeviceIO:
@@ -223,9 +241,18 @@ class DeviceIO:
         found = {number: outlet_state(data, number) for number in range(1, OUTLET_COUNT + 1)}
         return {number: on for number, on in found.items() if on is not None}
 
-    async def write_outlet(self, channel: Channel, number: int, on: bool) -> Outcome:
+    async def write_outlet(
+        self,
+        channel: Channel,
+        number: int,
+        on: bool,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Switch outlet ``O<number>`` (which powers ``channel``) by hand and read it back: its
         on/off in the status, then its manual mode. Never raises for device or link trouble."""
+        _guard_real_device_io(right_kind=right_kind, actor=actor)
         try:
             config = await self.bridge.configuration()
             params = dict(self.bridge.outlet_params(config, number, on))
@@ -265,9 +292,17 @@ class DeviceIO:
             block["maxSpeed"] = level
         return {"keyPath": ["device", module], module: block}
 
-    async def write(self, channel: Channel, level: int) -> Outcome:
+    async def write(
+        self,
+        channel: Channel,
+        level: int,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Send one write (two for a switched light) and read it back. Never raises for device
         or link trouble."""
+        _guard_real_device_io(right_kind=right_kind, actor=actor)
         try:
             config = await self.bridge.configuration()
             params = self.params(config, channel, level)
@@ -311,6 +346,7 @@ class DeviceIO:
 
     async def _send_field(self, params: dict[str, Any]) -> Outcome | None:
         """Send one ``setConfigField``; the failed outcome, or None once the device answered."""
+        _guard_real_device_io()
         try:
             await self.bridge.request("setConfigField", params)
         except BridgeError as error:
@@ -357,10 +393,14 @@ class DeviceIO:
         block: dict[str, Any],
         level: int,
         power_block: dict[str, Any] | None = None,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
     ) -> Outcome:
         """Write a whole block back unchanged and read it back; a switched light's outlet block
         too (last when it is on, first when it is off). Never raises for device or link
         trouble."""
+        _guard_real_device_io(right_kind=right_kind, actor=actor)
         section, key = self.key_path(channel)
         params = {"keyPath": [section, key], key: copy.deepcopy(block)}
         if power_block is None:

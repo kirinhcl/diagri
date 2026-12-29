@@ -35,6 +35,7 @@ from growbridge.control.driver import (
     RollingRateTracker,
     SetpointTarget,
     VariableSpec,
+    active_agent_write_role,
     is_driver_simulated,
     is_finite_number,
     validate_target,
@@ -133,7 +134,10 @@ def _reject_agent_write(
     target: SetpointTarget | None = None,
 ) -> None:
     """Independent real-transport guard: AC5 unconditionally refuses model/agent writes
-    regardless of any right or caller claim (D-sim-ai-setpoint-autonomy rules 1 & 8)."""
+    regardless of any right, metadata combination, or wrapper (D-sim-ai-setpoint-autonomy)."""
+    ctx_role = active_agent_write_role()
+    if ctx_role is not None:
+        raise refusals.agent_not_allowed_on_real_device(ctx_role)
     if right_kind is RightKind.AGENT or (
         isinstance(right_kind, str) and right_kind.strip().lower() == RightKind.AGENT.value
     ):
@@ -153,8 +157,13 @@ def _reject_agent_write(
         if isinstance(meta_actor_kind, str) and meta_actor_kind.strip().lower() == "model":
             role = str(meta.get("agent_role") or meta.get("actor_id") or "model")
             raise refusals.agent_not_allowed_on_real_device(role)
-        if meta.get("agent_role") and meta_actor_kind != "operator":
+        # Any agent_role metadata is unconditionally refused regardless of actor_kind.
+        if meta.get("agent_role"):
             raise refusals.agent_not_allowed_on_real_device(str(meta["agent_role"]))
+        if meta.get("run_id") and str(meta_actor_kind or "").strip().lower() != "operator":
+            raise refusals.agent_not_allowed_on_real_device(
+                str(meta.get("actor_id") or meta["run_id"])
+            )
 
 
 class AC5ChamberDriver(BaseChamberDriver):
@@ -579,8 +588,15 @@ class AC5ChamberDriver(BaseChamberDriver):
             power_block=power_block,
         )
 
-    async def restore_channel(self, snapshot: ChannelSnapshot) -> Outcome:
+    async def restore_channel(
+        self,
+        snapshot: ChannelSnapshot,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Verify snapshot integrity and write the saved configuration block(s) back."""
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         expected = snapshot_digest(snapshot.channel, snapshot.block, snapshot.power_block)
         if snapshot.block_digest != expected:
             raise DriverValidationError(
@@ -595,6 +611,12 @@ class AC5ChamberDriver(BaseChamberDriver):
             power_block=snapshot.power_block,
         )
 
-    async def safe_pump_off(self) -> Outcome:
+    async def safe_pump_off(
+        self,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Dedicated safe pump-off path: switch the pump outlet OFF and confirm read-back."""
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         return await self.device_io.write(Channel.PUMP, 0)

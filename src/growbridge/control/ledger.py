@@ -9,7 +9,7 @@ import json
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from growbridge.archive.db import Database
@@ -55,10 +55,14 @@ STEPS = (
     " model_action_id TEXT NOT NULL, right_number INTEGER NOT NULL, device_id TEXT NOT NULL,"
     " project_id TEXT NOT NULL, variable TEXT NOT NULL, previous_value REAL,"
     " requested_value REAL NOT NULL, applied_value REAL, state TEXT NOT NULL,"
-    " actor_kind TEXT NOT NULL, actor_id TEXT NOT NULL, created_at REAL NOT NULL,"
-    " sent_at REAL, settled_at REAL, error TEXT, error_code TEXT)",
+    " authority_level TEXT NOT NULL DEFAULT 'L2', out_of_scope INTEGER NOT NULL DEFAULT 0,"
+    " actor_kind TEXT NOT NULL, actor_id TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',"
+    " created_at REAL NOT NULL, sent_at REAL, settled_at REAL, settled_unknown_at REAL,"
+    " error TEXT, error_code TEXT)",
     "CREATE INDEX control_agent_writes_action ON control_agent_writes(model_action_id)",
     "CREATE INDEX control_agent_writes_state ON control_agent_writes(state)",
+    "CREATE INDEX control_agent_writes_rate ON control_agent_writes"
+    "(device_id, variable, settled_at)",
 )
 FLAG_INTERLOCK = "interlock"
 FLAG_TRANSPORT_STOPPED = "transport_stopped"
@@ -70,6 +74,33 @@ PUMP_OFF_COMMAND = "pump_off_command"  # an operator's "pump off", kept by sendi
 CHAIN_LIMIT = 50  # supersedes steps from an interlock's action back to its pump run
 Event = tuple[float, str, dict[str, Any]]  # a control event: server time, kind, detail
 Timed = tuple[float, dict[str, Any]]  # one of them without its kind
+
+
+@dataclass(frozen=True)
+class AgentWriteRecord:
+    """Typed control-layer record for a simulated-chamber agent/undo/protection setpoint write."""
+
+    request_id: str
+    model_action_id: str
+    right_number: int
+    device_id: str
+    project_id: str
+    variable: str
+    previous_value: float | None
+    requested_value: float
+    applied_value: float | None
+    state: ActionState
+    authority_level: str
+    out_of_scope: bool
+    actor_kind: str
+    actor_id: str
+    reason: str
+    created_at: float
+    sent_at: float | None
+    settled_at: float | None
+    settled_unknown_at: float | None
+    error: str | None
+    error_code: str | None
 
 
 class Ledger:
@@ -393,12 +424,17 @@ class Ledger:
         actor_kind: str,
         actor_id: str,
         created_at: float,
+        authority_level: str = "L2",
+        out_of_scope: bool = False,
+        reason: str = "",
     ) -> None:
         self.db.execute(
             "INSERT INTO control_agent_writes(request_id, model_action_id, right_number,"
             " device_id, project_id, variable, previous_value, requested_value, applied_value,"
-            " state, actor_kind, actor_id, created_at, sent_at, settled_at, error, error_code)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, NULL, NULL)",
+            " state, authority_level, out_of_scope, actor_kind, actor_id, reason, created_at,"
+            " sent_at, settled_at, settled_unknown_at, error, error_code)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL,"
+            " NULL, NULL)",
             (
                 request_id,
                 model_action_id,
@@ -409,8 +445,11 @@ class Ledger:
                 previous_value,
                 requested_value,
                 state.value,
+                authority_level,
+                int(out_of_scope),
                 actor_kind,
                 actor_id,
+                reason,
                 created_at,
             ),
         )
@@ -420,28 +459,46 @@ class Ledger:
         request_id: str,
         *,
         state: ActionState,
+        previous_value: float | None = None,
         applied_value: float | None = None,
+        out_of_scope: bool | None = None,
         sent_at: float | None = None,
         settled_at: float | None = None,
+        settled_unknown_at: float | None = None,
         error: str | None = None,
         error_code: str | None = None,
     ) -> None:
+        out_val = None if out_of_scope is None else int(out_of_scope)
         self.db.execute(
             "UPDATE control_agent_writes SET state = ?,"
+            " previous_value = COALESCE(?, previous_value),"
             " applied_value = COALESCE(?, applied_value),"
+            " out_of_scope = COALESCE(?, out_of_scope),"
             " sent_at = COALESCE(?, sent_at),"
             " settled_at = COALESCE(?, settled_at),"
+            " settled_unknown_at = COALESCE(?, settled_unknown_at),"
             " error = COALESCE(?, error),"
             " error_code = COALESCE(?, error_code)"
             " WHERE request_id = ?",
-            (state.value, applied_value, sent_at, settled_at, error, error_code, request_id),
+            (
+                state.value,
+                previous_value,
+                applied_value,
+                out_val,
+                sent_at,
+                settled_at,
+                settled_unknown_at,
+                error,
+                error_code,
+                request_id,
+            ),
         )
 
-    def agent_write(self, request_id: str) -> dict[str, Any] | None:
+    def agent_write(self, request_id: str) -> AgentWriteRecord | None:
         row = self.db.one("SELECT * FROM control_agent_writes WHERE request_id = ?", (request_id,))
         return None if row is None else _agent_write(row)
 
-    def agent_write_by_action(self, model_action_id: str) -> dict[str, Any] | None:
+    def agent_write_by_action(self, model_action_id: str) -> AgentWriteRecord | None:
         row = self.db.one(
             "SELECT * FROM control_agent_writes WHERE model_action_id = ?"
             " ORDER BY rowid DESC LIMIT 1",
@@ -451,7 +508,7 @@ class Ledger:
 
     def agent_writes_in(
         self, *states: ActionState, device_id: str | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> list[AgentWriteRecord]:
         marks = ", ".join("?" for _ in states)
         rows = self.db.query(
             f"SELECT * FROM control_agent_writes WHERE state IN ({marks})"
@@ -459,6 +516,71 @@ class Ledger:
             (*(s.value for s in states), device_id, device_id),
         )
         return [_agent_write(row) for row in rows]
+
+    def unsettled_agent_writes(self, device_id: str | None = None) -> list[AgentWriteRecord]:
+        """Unsettled simulated-chamber writes: ``MAYBE_SENT`` or ``UNKNOWN`` without explicit
+        settlement. Blocks subsequent AI writes until settled."""
+        rows = self.db.query(
+            "SELECT * FROM control_agent_writes"
+            " WHERE (state = ? OR (state = ? AND settled_unknown_at IS NULL))"
+            " AND (? IS NULL OR device_id = ?) ORDER BY rowid",
+            (ActionState.MAYBE_SENT.value, ActionState.UNKNOWN.value, device_id, device_id),
+        )
+        return [_agent_write(row) for row in rows]
+
+    def settle_unknown_agent_writes(self, device_id: str, at: float) -> list[AgentWriteRecord]:
+        """Mark unsettled ``UNKNOWN`` simulated writes on ``device_id`` as operator-settled."""
+        open_rows = [
+            rec
+            for rec in self.unsettled_agent_writes(device_id)
+            if rec.state is ActionState.UNKNOWN
+        ]
+        for rec in open_rows:
+            self.update_agent_write(
+                rec.request_id, state=ActionState.UNKNOWN, settled_unknown_at=at
+            )
+        return [self.agent_write(rec.request_id) or rec for rec in open_rows]
+
+    def confirmed_agent_writes_since(
+        self, device_id: str, variable: str, since_wall: float
+    ) -> list[AgentWriteRecord]:
+        """Confirmed model-initiated setpoint writes for ``(device_id, variable)`` after
+        ``since_wall`` (used to enforce persistent rolling 1-hour rate and count caps)."""
+        rows = self.db.query(
+            "SELECT * FROM control_agent_writes"
+            " WHERE device_id = ? AND variable = ? AND state = ? AND actor_kind = 'model'"
+            " AND settled_at IS NOT NULL AND settled_at > ? ORDER BY settled_at, rowid",
+            (device_id, variable, ActionState.CONFIRMED.value, float(since_wall)),
+        )
+        return [_agent_write(row) for row in rows]
+
+    def close_unfinished_agent_writes(self, at: float) -> list[AgentWriteRecord]:
+        """Restart recovery inside caller's transaction: ``MAYBE_SENT`` -> ``UNKNOWN`` (never
+        replayed) and ``PENDING`` -> ``VOID``."""
+        changed: list[AgentWriteRecord] = []
+        for rec in self.agent_writes_in(ActionState.MAYBE_SENT):
+            self.update_agent_write(
+                rec.request_id,
+                state=ActionState.UNKNOWN,
+                settled_at=at,
+                error="process stopped before receipt was stored; not replayed",
+                error_code="lost_receipt",
+            )
+            updated = self.agent_write(rec.request_id)
+            if updated is not None:
+                changed.append(updated)
+        for rec in self.agent_writes_in(ActionState.PENDING):
+            self.update_agent_write(
+                rec.request_id,
+                state=ActionState.VOID,
+                settled_at=at,
+                error="process stopped before action was sent",
+                error_code="void_restart",
+            )
+            updated = self.agent_write(rec.request_id)
+            if updated is not None:
+                changed.append(updated)
+        return changed
 
     # --- actions ------------------------------------------------------------------------------
 
@@ -658,26 +780,30 @@ def _agent_right_meta(row: Any) -> dict[str, Any]:
     }
 
 
-def _agent_write(row: Any) -> dict[str, Any]:
-    return {
-        "request_id": str(row["request_id"]),
-        "model_action_id": str(row["model_action_id"]),
-        "right_number": int(row["right_number"]),
-        "device_id": str(row["device_id"]),
-        "project_id": str(row["project_id"]),
-        "variable": str(row["variable"]),
-        "previous_value": row["previous_value"],
-        "requested_value": float(row["requested_value"]),
-        "applied_value": row["applied_value"],
-        "state": ActionState(row["state"]),
-        "actor_kind": str(row["actor_kind"]),
-        "actor_id": str(row["actor_id"]),
-        "created_at": float(row["created_at"]),
-        "sent_at": row["sent_at"],
-        "settled_at": row["settled_at"],
-        "error": row["error"],
-        "error_code": row["error_code"],
-    }
+def _agent_write(row: Any) -> AgentWriteRecord:
+    return AgentWriteRecord(
+        request_id=str(row["request_id"]),
+        model_action_id=str(row["model_action_id"]),
+        right_number=int(row["right_number"]),
+        device_id=str(row["device_id"]),
+        project_id=str(row["project_id"]),
+        variable=str(row["variable"]),
+        previous_value=row["previous_value"],
+        requested_value=float(row["requested_value"]),
+        applied_value=row["applied_value"],
+        state=ActionState(row["state"]),
+        authority_level=str(row["authority_level"]),
+        out_of_scope=bool(row["out_of_scope"]),
+        actor_kind=str(row["actor_kind"]),
+        actor_id=str(row["actor_id"]),
+        reason=str(row["reason"]),
+        created_at=float(row["created_at"]),
+        sent_at=row["sent_at"],
+        settled_at=row["settled_at"],
+        settled_unknown_at=row["settled_unknown_at"],
+        error=row["error"],
+        error_code=row["error_code"],
+    )
 
 
 def _right(row: Any) -> WriteRight:

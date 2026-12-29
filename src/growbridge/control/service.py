@@ -211,7 +211,7 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
             held = self.ledger.active_rights(self.device_id, recovery, RightKind.STAGE)
             if held and kind in rights.ORDINARY_KINDS:
                 raise refusals.right_held(self.device_id, held[0].stage_id)
-            if kind in (RightKind.MANUAL, RightKind.HAND):
+            if kind in (RightKind.MANUAL, RightKind.HAND, RightKind.TEST):
                 self.ledger.revoke_agent_rights_for_takeover(
                     self.device_id, operator or "", now, reason=f"{kind.value}_takeover"
                 )
@@ -224,7 +224,8 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
         if not self.ready or self._handing or self._runs or self.ledger.damaged():
             return None  # a right that a damaged file does not show is not a dead one
         active = self.ledger.active_rights(self.device_id, self.ledger.recovery())
-        return tuple(right for right in active if right.kind is not RightKind.PROTECTION)
+        excluded = (RightKind.PROTECTION, RightKind.AGENT)
+        return tuple(right for right in active if right.kind not in excluded)
 
     async def handover(self, number: int, reason: str) -> None:
         now, why = self.clock.now(), f"hand-over: {reason}"
@@ -353,6 +354,7 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
         changed.extend(
             self._void_queued("process stopped before the action was sent", code=VOID_RESTART)
         )
+        self.ledger.close_unfinished_agent_writes(self.clock.now())
         return changed
 
     def _void_queued(

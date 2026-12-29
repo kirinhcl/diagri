@@ -17,6 +17,8 @@ from growbridge.control.agent_authority import (
     ChamberAssignment,
     ChamberDelegation,
     ControlPriority,
+    OperatorUndoDispatch,
+    UndoMismatchError,
     VariableSoftBound,
     arbitrate_priority,
     parse_authority_level,
@@ -35,10 +37,13 @@ from growbridge.control.driver import (
     RollingRateTracker,
     SetpointTarget,
     VariableSpec,
+    active_agent_write_role,
+    agent_write_scope,
     is_driver_simulated,
     is_finite_number,
     validate_target,
 )
+from growbridge.control.ledger import AgentWriteRecord
 from growbridge.control.service import ControlService
 
 __all__ = [
@@ -49,6 +54,7 @@ __all__ = [
     "AC5ChamberDriver",
     "AgentAuthorityService",
     "AgentWriteReceipt",
+    "AgentWriteRecord",
     "AgentWriteRight",
     "ApplyReceipt",
     "BaseChamberDriver",
@@ -61,11 +67,15 @@ __all__ = [
     "DriverCapabilities",
     "DriverReadback",
     "DriverValidationError",
+    "OperatorUndoDispatch",
     "RollingRateTracker",
     "STAGE_LIFECYCLE_ACTIONS",
     "SetpointTarget",
+    "UndoMismatchError",
     "VariableSoftBound",
     "VariableSpec",
+    "active_agent_write_role",
+    "agent_write_scope",
     "arbitrate_priority",
     "channel_to_variable",
     "is_driver_simulated",

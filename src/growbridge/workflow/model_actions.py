@@ -10,9 +10,12 @@ Aligned with D-sim-ai-setpoint-autonomy (rules 3, 5, 6, 9) and PR #246 §5.6 / �
   review queue with a 30-minute simulated-time undo window.
 - When a project reaches ``MAX_UNREVIEWED_OUT_OF_SCOPE`` (8) unreviewed out-of-scope edits, new
   out-of-scope writes are automatically paused (refused back to suggest-only) until an operator
-  reviews or reverts at least one.
-- Undo is ALWAYS recorded as a NEW operator-signed action (never mutating or deleting historical
-  intent rows), passes driver hard-bound validation, and never stops a stage or deletes data.
+  reviews or reverts at least one — verified BOTH at write-ahead intent AND inside the shared
+  ``PriorityGate`` to eliminate concurrent TOCTOU bypasses.
+- Undo is ALWAYS routed through ``AgentAuthorityService.submit_operator_undo`` (checking
+  ``is_driver_simulated``, acquiring the shared ``PriorityGate(URGENT)``, and writing to
+  ``control_agent_writes``), recorded as a NEW operator-signed action (never mutating or deleting
+  historical intent rows or allowing re-undo overwrite), and never stops a stage or deletes data.
 - Modifying a variable that is a treatment factor of the active protocol automatically records a
   ``ProtocolDeviation`` and downgrades the round's conclusion label to ``exploratory`` until the
   project owner approves the deviation.
@@ -21,7 +24,6 @@ Aligned with D-sim-ai-setpoint-autonomy (rules 3, 5, 6, 9) and PR #246 §5.6 / �
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -40,6 +42,7 @@ from growbridge.archive.models import (
 from growbridge.control.agent_authority import (
     AgentAuthorityService,
     AgentWriteReceipt,
+    UndoMismatchError,
 )
 from growbridge.control.driver import (
     ApplyReceipt,
@@ -47,10 +50,10 @@ from growbridge.control.driver import (
     DriverValidationError,
     SetpointTarget,
     is_driver_simulated,
-    validate_target,
 )
 from growbridge.control.ledger import Ledger as ControlLedger
 from growbridge.ports import Actor, Denied
+from growbridge.workflow import denials
 from growbridge.workflow.permissions import require_operator
 
 NAMESPACE = "model_actions"
@@ -337,15 +340,27 @@ class ModelActionLedger:
         clock: Clock,
         *,
         autonomy_check: Callable[[str], bool] | None = None,
+        access: Any | None = None,
+        project_owner_check: Callable[[Actor, str], None] | None = None,
         undo_window_seconds: float = UNDO_WINDOW_SECONDS,
         max_unreviewed_out_of_scope: int = MAX_UNREVIEWED_OUT_OF_SCOPE,
     ) -> None:
         self.db = db
         self.clock = clock
         self._autonomy_check = autonomy_check
+        self._access = access
+        self._project_owner_check = project_owner_check
         self.undo_window_seconds = float(undo_window_seconds)
         self.max_unreviewed_out_of_scope = int(max_unreviewed_out_of_scope)
         db.migrate(NAMESPACE, STEPS)
+
+    def _require_project_access(self, actor: Actor, project_id: str) -> None:
+        """Enforce multi-user project ownership when Access or an ownership guard is bound."""
+        if self._access is not None:
+            hidden = lambda: denials.unknown("project", project_id)  # noqa: E731
+            self._access.require_project(actor, project_id, hidden)
+        if self._project_owner_check is not None:
+            self._project_owner_check(actor, project_id)
 
     # --- queries ------------------------------------------------------------------------------
 
@@ -388,14 +403,40 @@ class ModelActionLedger:
         )
         return [_action_from_row(row) for row in rows]
 
-    def unreviewed_out_of_scope_count(self, project_id: str) -> int:
-        row = self.db.one(
-            "SELECT COUNT(*) AS n FROM model_actions"
-            " WHERE project_id = ? AND out_of_scope = 1 AND review_state = 'pending_review'"
-            " AND state IN ('pending', 'applied', 'unknown')",
-            (project_id,),
-        )
+    def unreviewed_out_of_scope_count(
+        self, project_id: str, *, exclude_action_id: str | None = None
+    ) -> int:
+        if exclude_action_id is not None:
+            row = self.db.one(
+                "SELECT COUNT(*) AS n FROM model_actions"
+                " WHERE project_id = ? AND out_of_scope = 1 AND review_state = 'pending_review'"
+                " AND state IN ('pending', 'applied', 'unknown') AND action_id != ?",
+                (project_id, exclude_action_id),
+            )
+        else:
+            row = self.db.one(
+                "SELECT COUNT(*) AS n FROM model_actions"
+                " WHERE project_id = ? AND out_of_scope = 1 AND review_state = 'pending_review'"
+                " AND state IN ('pending', 'applied', 'unknown')",
+                (project_id,),
+            )
         return int(row["n"]) if row is not None else 0
+
+    def _check_out_of_scope_cap(
+        self, project_id: str, *, exclude_action_id: str | None = None
+    ) -> None:
+        unreviewed = self.unreviewed_out_of_scope_count(
+            project_id, exclude_action_id=exclude_action_id
+        )
+        if unreviewed >= self.max_unreviewed_out_of_scope:
+            raise Denied(
+                "quota",
+                f"project {project_id} reached the limit of "
+                f"{self.max_unreviewed_out_of_scope} unreviewed out-of-scope edits; "
+                "further out-of-scope edits are paused until an operator reviews them",
+                reason="quota_proposal_limit",
+                params={"max_proposals": self.max_unreviewed_out_of_scope},
+            )
 
     def out_of_scope_paused(self, project_id: str) -> bool:
         """True when the project reached its unreviewed out-of-scope cap (default 8)."""
@@ -495,7 +536,8 @@ class ModelActionLedger:
     def approve_deviation(
         self, deviation_id: str, actor: Actor, *, note: str = ""
     ) -> ProtocolDeviation:
-        """Project-owner sign-off on a treatment-factor protocol deviation."""
+        """Project-owner sign-off on a treatment-factor protocol deviation (idempotent once
+        approved; never appends bogus duplicate audit events)."""
         now = self.clock.now()
         require_operator(actor, now)
         existing = self.get_deviation(deviation_id)
@@ -506,19 +548,23 @@ class ModelActionLedger:
                 reason="record_not_found",
                 params={"record_kind": "protocol_deviation", "record_id": deviation_id},
             )
+        self._require_project_access(actor, existing.project_id)
+        if existing.approved_at is not None:
+            return existing
         with self.db.transaction():
-            self.db.execute(
+            cursor = self.db.execute(
                 "UPDATE protocol_deviations SET approved_by = ?, approved_at = ?, approval_note = ?"
                 " WHERE deviation_id = ? AND approved_at IS NULL",
                 (actor.id, now, note.strip(), deviation_id),
             )
-            self._append_event(
-                existing.action_id,
-                now,
-                "deviation_approved",
-                actor.id,
-                {"deviation_id": deviation_id, "note": note.strip()},
-            )
+            if cursor.rowcount > 0:
+                self._append_event(
+                    existing.action_id,
+                    now,
+                    "deviation_approved",
+                    actor.id,
+                    {"deviation_id": deviation_id, "note": note.strip()},
+                )
         updated = self.get_deviation(deviation_id)
         assert updated is not None
         return updated
@@ -577,16 +623,7 @@ class ModelActionLedger:
                         params={"project_id": project_id},
                     )
             if out_of_scope:
-                unreviewed = self.unreviewed_out_of_scope_count(project_id)
-                if unreviewed >= self.max_unreviewed_out_of_scope:
-                    raise Denied(
-                        "quota",
-                        f"project {project_id} reached the limit of "
-                        f"{self.max_unreviewed_out_of_scope} unreviewed out-of-scope edits; "
-                        "further out-of-scope edits are paused until an operator reviews them",
-                        reason="quota_proposal_limit",
-                        params={"max_proposals": self.max_unreviewed_out_of_scope},
-                    )
+                self._check_out_of_scope_cap(project_id)
             self.db.execute(
                 "INSERT INTO model_actions("
                 " action_id, created_at, project_id, round_id, experiment_id, stage_id,"
@@ -647,7 +684,7 @@ class ModelActionLedger:
         assert stored is not None
         return stored
 
-    # --- Step 3: Finalize receipt & record protocol deviation ---------------------------------
+    # --- Step 3: Finalize receipt (monotonic PENDING -> terminal) & protocol deviation --------
 
     def finalize_receipt(
         self,
@@ -655,13 +692,18 @@ class ModelActionLedger:
         *,
         state: Literal["applied", "rejected", "unknown"] | ModelActionState,
         applied_value: float | None = None,
+        actual_previous_value: float | None = None,
+        actual_out_of_scope: bool | None = None,
         error: str | None = None,
         actor_label: str = "system",
         event_name: str | None = None,
     ) -> tuple[ModelActionRecord, ProtocolDeviation | None]:
-        """Record the device write receipt for a pending model action without modifying its
-        original intent columns; creates a ``ProtocolDeviation`` when an applied (or unknown)
-        edit touched a treatment factor."""
+        """Record the device write receipt for a ``PENDING`` model action.
+
+        Terminal rows are immutable: calling ``finalize_receipt`` on an already-settled action is
+        refused. Syncs actual inside-gate ``previous_value`` and ``out_of_scope`` before settling,
+        and creates a ``ProtocolDeviation`` when an applied/unknown edit touched a treatment factor.
+        """
         existing = self.get(action_id)
         if existing is None:
             raise Denied(
@@ -670,12 +712,32 @@ class ModelActionLedger:
                 reason="record_not_found",
                 params={"record_kind": "model_action", "record_id": action_id},
             )
+        if existing.state is not ModelActionState.PENDING:
+            raise Denied(
+                "state",
+                f"model action {action_id} is already finalized ({existing.state.value})",
+                reason="stage_changed_concurrently",
+                params={"stage_id": action_id},
+            )
+
         final_state = ModelActionState(state)
         now = self.clock.now()
         deviation: ProtocolDeviation | None = None
+
+        effective_out_of_scope = (
+            bool(actual_out_of_scope) if actual_out_of_scope is not None else existing.out_of_scope
+        )
+        effective_previous = (
+            actual_previous_value if actual_previous_value is not None else existing.previous_value
+        )
         review_state = existing.review_state
+        undo_until = existing.undo_window_until
         if final_state is ModelActionState.REJECTED:
             review_state = "not_required"
+        elif effective_out_of_scope and existing.kind == "setpoint":
+            review_state = "pending_review"
+            if undo_until is None:
+                undo_until = now + self.undo_window_seconds
 
         with self.db.transaction():
             deviation_id = existing.protocol_deviation_id
@@ -708,28 +770,44 @@ class ModelActionLedger:
                         existing.action_id,
                         existing.target_key,
                         factor_name,
-                        existing.previous_value,
+                        effective_previous,
                         new_val,
                         existing.reason,
                         existing.role,
                         now,
                     ),
                 )
-            self.db.execute(
-                "UPDATE model_actions SET state = ?, applied_value = COALESCE(?, applied_value),"
-                " review_state = ?, protocol_deviation_id = COALESCE(?, protocol_deviation_id),"
+            cursor = self.db.execute(
+                "UPDATE model_actions SET state = ?,"
+                " previous_value = ?,"
+                " applied_value = COALESCE(?, applied_value),"
+                " out_of_scope = ?,"
+                " review_state = ?,"
+                " undo_window_until = ?,"
+                " protocol_deviation_id = COALESCE(?, protocol_deviation_id),"
                 " receipt_error = ?, settled_at = ?"
-                " WHERE action_id = ?",
+                " WHERE action_id = ? AND state = ?",
                 (
                     final_state.value,
+                    effective_previous,
                     applied_value,
+                    int(effective_out_of_scope),
                     review_state,
+                    undo_until,
                     deviation_id,
                     error,
                     now,
                     action_id,
+                    ModelActionState.PENDING.value,
                 ),
             )
+            if cursor.rowcount == 0:
+                raise Denied(
+                    "state",
+                    f"model action {action_id} was already finalized concurrently",
+                    reason="stage_changed_concurrently",
+                    params={"stage_id": action_id},
+                )
             self._append_event(
                 action_id,
                 now,
@@ -737,16 +815,61 @@ class ModelActionLedger:
                 actor_label,
                 {
                     "state": final_state.value,
+                    "previous_value": effective_previous,
                     "applied_value": applied_value,
+                    "out_of_scope": effective_out_of_scope,
                     "error": error,
                     "protocol_deviation_id": deviation_id,
                 },
             )
+            # If a pending undo action settled to APPLIED (e.g., via crash reconciliation),
+            # also mark the original AI action as reverted without mutating its history.
+            if (
+                existing.kind == "undo"
+                and final_state is ModelActionState.APPLIED
+                and existing.reverts_action_id is not None
+            ):
+                self._mark_original_reverted(
+                    original_action_id=existing.reverts_action_id,
+                    undo_action_id=existing.action_id,
+                    operator=existing.signed_by_operator or actor_label,
+                    reason=existing.reason,
+                    at=now,
+                    within_window=False,
+                )
         updated = self.get(action_id)
         assert updated is not None
         if updated.protocol_deviation_id is not None:
             deviation = self.get_deviation(updated.protocol_deviation_id)
         return updated, deviation
+
+    def _mark_original_reverted(
+        self,
+        *,
+        original_action_id: str,
+        undo_action_id: str,
+        operator: str,
+        reason: str,
+        at: float,
+        within_window: bool,
+    ) -> None:
+        self.db.execute(
+            "UPDATE model_actions SET review_state = 'reverted',"
+            " reverted_by_action_id = ?, reviewed_by = ?, reviewed_at = ?,"
+            " review_note = ? WHERE action_id = ? AND reverted_by_action_id IS NULL",
+            (undo_action_id, operator, at, reason, original_action_id),
+        )
+        self._append_event(
+            original_action_id,
+            at,
+            "reverted_by_operator",
+            operator,
+            {
+                "undo_action_id": undo_action_id,
+                "within_undo_window": within_window,
+                "reason": reason,
+            },
+        )
 
     # --- End-to-end 3-phase write-ahead AI setpoint execution ---------------------------------
 
@@ -769,11 +892,9 @@ class ModelActionLedger:
     ) -> SetpointExecutionResult:
         """Execute one AI setpoint write using the 3-step write-ahead protocol:
         (1) persist ``pending`` intent in ``workflow`` DB;
-        (2) submit through ``AgentAuthorityService`` to the simulated driver;
-        (3) write final receipt (``applied`` / ``rejected`` / ``unknown``) + deviation."""
-        # Pre-flight validation before writing anything to the workflow ledger.
+        (2) submit through ``AgentAuthorityService`` with inside-gate TOCTOU cap guard;
+        (3) sync actual inside-gate ``previous_value`` / ``out_of_scope`` and finalize receipt."""
         if not is_driver_simulated(driver):
-            # Delegate immediately so the control layer's refusal is raised without recording noise.
             authority.evaluate_setpoint(
                 right_number=right_number,
                 driver=driver,
@@ -836,7 +957,11 @@ class ModelActionLedger:
             team_spec=team_spec,
         )
 
-        # Step 2: execute via control authority layer.
+        def inside_gate_cap_guard(project_id: str) -> None:
+            with self.db.transaction():
+                self._check_out_of_scope_cap(project_id, exclude_action_id=pending.action_id)
+
+        # Step 2: execute via control authority layer (re-checks cap inside gate).
         try:
             receipt = await authority.submit_agent_setpoint(
                 right_number=right.number,
@@ -845,9 +970,9 @@ class ModelActionLedger:
                 actor=actor,
                 request_id=pending.control_request_id,
                 model_action_id=pending.action_id,
+                out_of_scope_guard=inside_gate_cap_guard,
             )
         except (Denied, DriverValidationError) as error:
-            # Step 3 (rejected): mark intent rejected so it never leaks into the 8-item cap.
             self.finalize_receipt(
                 pending.action_id,
                 state=ModelActionState.REJECTED,
@@ -855,8 +980,26 @@ class ModelActionLedger:
                 actor_label=actor.id,
             )
             raise
+        except BaseException as error:
+            ctrl = (
+                authority.ledger.agent_write(pending.control_request_id)
+                if pending.control_request_id
+                else None
+            )
+            settled = (
+                ModelActionState.UNKNOWN
+                if ctrl is not None and ctrl.state in (ActionState.MAYBE_SENT, ActionState.UNKNOWN)
+                else ModelActionState.REJECTED
+            )
+            self.finalize_receipt(
+                pending.action_id,
+                state=settled,
+                error=f"{type(error).__name__}: {error}",
+                actor_label=actor.id,
+            )
+            raise
 
-        # Step 3 (receipt): translate control ActionState -> workflow receipt state.
+        # Step 3: translate control ActionState -> workflow receipt and sync inside-gate facts.
         if receipt.state is ActionState.CONFIRMED:
             wf_state = ModelActionState.APPLIED
         elif receipt.state is ActionState.UNKNOWN:
@@ -868,6 +1011,8 @@ class ModelActionLedger:
             pending.action_id,
             state=wf_state,
             applied_value=receipt.applied_value,
+            actual_previous_value=receipt.previous_value,
+            actual_out_of_scope=receipt.out_of_scope,
             error=receipt.error,
             actor_label=actor.id,
         )
@@ -878,7 +1023,7 @@ class ModelActionLedger:
                 f"recorded as protocol deviation {deviation.deviation_id} and round downgraded "
                 "to exploratory until approved by project owner"
             )
-        if out_of_scope:
+        if final_action.out_of_scope:
             warnings.append(
                 f"out-of-scope L2 edit queued for post-hoc review with "
                 f"{int(self.undo_window_seconds // 60)}-minute undo window"
@@ -896,10 +1041,10 @@ class ModelActionLedger:
     def reconcile_pending(
         self, control_ledger: ControlLedger
     ) -> list[tuple[ModelActionRecord, ProtocolDeviation | None]]:
-        """Reconcile any ``pending`` workflow intents against ``control_agent_writes`` after a
-        restart or crash (D-sim-ai-setpoint-autonomy rule 6).
+        """Reconcile any ``pending`` workflow intents (both AI edits and operator undos) against
+        ``control_agent_writes`` after a restart or crash (D-sim-ai-setpoint-autonomy rule 6).
 
-        - Control ``CONFIRMED`` -> workflow ``APPLIED`` (+ protocol deviation if treatment factor).
+        - Control ``CONFIRMED`` -> workflow ``APPLIED`` (+ deviation or original-undo link).
         - Control ``MAYBE_SENT`` -> control ``UNKNOWN`` (never replayed!), workflow ``UNKNOWN``.
         - Control ``UNKNOWN`` -> workflow ``UNKNOWN``.
         - Control ``FAILED`` / ``VOID`` / absent -> workflow ``REJECTED`` (not applied).
@@ -926,19 +1071,21 @@ class ModelActionLedger:
                 reconciled.append(outcome)
                 continue
 
-            ctrl_state = ctrl["state"]
+            ctrl_state = ctrl.state
             if ctrl_state is ActionState.CONFIRMED:
                 outcome = self.finalize_receipt(
                     pending.action_id,
                     state=ModelActionState.APPLIED,
-                    applied_value=ctrl["applied_value"],
+                    applied_value=ctrl.applied_value,
+                    actual_previous_value=ctrl.previous_value,
+                    actual_out_of_scope=ctrl.out_of_scope,
                     actor_label="system:reconcile",
                     event_name="reconciled_applied",
                 )
             elif ctrl_state is ActionState.MAYBE_SENT:
                 with control_ledger.transaction():
                     control_ledger.update_agent_write(
-                        ctrl["request_id"],
+                        ctrl.request_id,
                         state=ActionState.UNKNOWN,
                         settled_at=now,
                         error="process stopped before receipt was stored; not replayed",
@@ -947,6 +1094,8 @@ class ModelActionLedger:
                 outcome = self.finalize_receipt(
                     pending.action_id,
                     state=ModelActionState.UNKNOWN,
+                    actual_previous_value=ctrl.previous_value,
+                    actual_out_of_scope=ctrl.out_of_scope,
                     error="reconciled after restart: control write was maybe_sent (not replayed)",
                     actor_label="system:reconcile",
                     event_name="reconciled_unknown",
@@ -955,7 +1104,9 @@ class ModelActionLedger:
                 outcome = self.finalize_receipt(
                     pending.action_id,
                     state=ModelActionState.UNKNOWN,
-                    error=ctrl["error"] or "reconciled after restart: control result unknown",
+                    actual_previous_value=ctrl.previous_value,
+                    actual_out_of_scope=ctrl.out_of_scope,
+                    error=ctrl.error or "reconciled after restart: control result unknown",
                     actor_label="system:reconcile",
                     event_name="reconciled_unknown",
                 )
@@ -963,7 +1114,7 @@ class ModelActionLedger:
                 if ctrl_state is ActionState.PENDING:
                     with control_ledger.transaction():
                         control_ledger.update_agent_write(
-                            ctrl["request_id"],
+                            ctrl.request_id,
                             state=ActionState.VOID,
                             settled_at=now,
                             error="process stopped before action was sent",
@@ -972,14 +1123,14 @@ class ModelActionLedger:
                 outcome = self.finalize_receipt(
                     pending.action_id,
                     state=ModelActionState.REJECTED,
-                    error=ctrl["error"] or "reconciled after restart: control write not applied",
+                    error=ctrl.error or "reconciled after restart: control write not applied",
                     actor_label="system:reconcile",
                     event_name="reconciled_rejected",
                 )
             reconciled.append(outcome)
         return reconciled
 
-    # --- Post-hoc review & operator-signed one-click undo -------------------------------------
+    # --- Post-hoc review & serialized operator-signed one-click undo --------------------------
 
     def review_action(
         self,
@@ -989,9 +1140,10 @@ class ModelActionLedger:
         *,
         note: str = "",
     ) -> ModelActionRecord:
-        """Operator review (approve or veto) of an out-of-scope action; frees up the 8-item cap.
+        """Operator review (approve or veto) of a ``pending_review`` out-of-scope action.
 
-        Neither approving nor vetoing stops a stage or deletes any record.
+        Terminal review states are immutable: already reviewed/reverted actions cannot be
+        overwritten. Neither approving nor vetoing stops a stage or deletes any record.
         """
         now = self.clock.now()
         require_operator(actor, now)
@@ -1010,13 +1162,33 @@ class ModelActionLedger:
                 reason="record_not_found",
                 params={"record_kind": "model_action", "record_id": action_id},
             )
+        self._require_project_access(actor, existing.project_id)
+        if (
+            existing.state not in (ModelActionState.APPLIED, ModelActionState.UNKNOWN)
+            or existing.review_state != "pending_review"
+        ):
+            raise Denied(
+                "state",
+                f"action {action_id} is not awaiting review "
+                f"(state={existing.state.value}, review_state={existing.review_state})",
+                reason="stage_changed_concurrently",
+                params={"stage_id": action_id},
+            )
+
         new_review_state: ReviewState = "approved" if decision == "approve" else "vetoed"
         with self.db.transaction():
-            self.db.execute(
+            cursor = self.db.execute(
                 "UPDATE model_actions SET review_state = ?, reviewed_by = ?, reviewed_at = ?,"
-                " review_note = ? WHERE action_id = ?",
+                " review_note = ? WHERE action_id = ? AND review_state = 'pending_review'",
                 (new_review_state, actor.id, now, note.strip(), action_id),
             )
+            if cursor.rowcount == 0:
+                raise Denied(
+                    "state",
+                    f"action {action_id} review state changed concurrently",
+                    reason="stage_changed_concurrently",
+                    params={"stage_id": action_id},
+                )
             self._append_event(
                 action_id,
                 now,
@@ -1034,15 +1206,17 @@ class ModelActionLedger:
         actor: Actor,
         driver: ChamberDriver,
         *,
+        authority: AgentAuthorityService,
         reason: str = "",
         force: bool = False,
     ) -> UndoResult:
-        """One-click operator-signed undo of an AI setpoint edit.
+        """One-click operator-signed undo of an AI setpoint edit on a simulated chamber.
 
-        Records a BRAND NEW action row signed by ``actor.id`` writing back ``previous_value``,
-        never mutates or deletes the original action's history, validates against driver hard
-        bounds, checks whether the chamber still holds the AI's applied value (unless ``force``),
-        and never stops a stage or deletes data.
+        Serialized through ``authority.submit_operator_undo`` (checking ``is_driver_simulated``,
+        acquiring the shared ``PriorityGate(URGENT)``, and writing to ``control_agent_writes``).
+        Records a BRAND NEW action row signed by ``actor.id``, preserves original history
+        immutably, forbids re-undoing an already-reverted action, and never stops a stage or
+        deletes data.
         """
         now = self.clock.now()
         require_operator(actor, now)
@@ -1055,6 +1229,8 @@ class ModelActionLedger:
                 reason="record_not_found",
                 params={"record_kind": "model_action", "record_id": action_id},
             )
+        self._require_project_access(actor, original.project_id)
+
         if (
             original.kind != "setpoint"
             or original.state is not ModelActionState.APPLIED
@@ -1067,6 +1243,13 @@ class ModelActionLedger:
                 reason="param_wrong_type",
                 params={"field": "action_id", "expected_kind": "applied setpoint action"},
             )
+        if original.reverted_by_action_id is not None or original.review_state == "reverted":
+            raise Denied(
+                "state",
+                f"action {action_id} was already reverted by {original.reverted_by_action_id}",
+                reason="stage_changed_concurrently",
+                params={"stage_id": action_id},
+            )
         if original.device_id != driver.driver_id:
             raise Denied(
                 "scope",
@@ -1074,61 +1257,23 @@ class ModelActionLedger:
                 reason="unknown_device",
                 params={"device_id": driver.driver_id},
             )
-        if not driver.connected():
+        if not is_driver_simulated(driver):
             raise Denied(
-                "not_connected",
-                f"chamber {driver.driver_id} is disconnected",
-                reason="no_live_link",
-                params={"device_id": driver.driver_id},
+                "model_role",
+                "real hardware undo must go through ControlService, not ModelActionLedger",
+                reason="model_no_controls",
+                params={"role": actor.id},
             )
 
-        readback = await driver.read()
-        if not readback.connected:
-            raise Denied(
-                "not_connected",
-                f"chamber {driver.driver_id} readback reported disconnected",
-                reason="no_live_link",
-                params={"device_id": driver.driver_id},
-            )
-        current_value = readback.setpoints.get(original.target_key)
+        within_window = original.within_undo_window(now)
+        undo_reason = reason.strip() or f"operator undo of {original.action_id}"
+        undo_action_id = new_id("mact")
+        undo_req_id = new_id("undo")
         expected_value = (
             original.applied_value if original.applied_value is not None else original.target_value
         )
-        if (
-            not force
-            and expected_value is not None
-            and (
-                current_value is None
-                or not math.isclose(current_value, expected_value, abs_tol=1e-6)
-            )
-        ):
-            raise UndoConflictError(
-                action_id=original.action_id,
-                variable=original.target_key,
-                expected_value=float(expected_value),
-                current_value=current_value,
-                previous_value=float(original.previous_value),
-            )
 
-        # Undo must also pass driver hard safety bounds (design §5.6).
-        spec = driver.capabilities().require_variable(original.target_key)
-        undo_reason = reason.strip() or f"operator undo of {original.action_id}"
-        undo_target = SetpointTarget(
-            variable=original.target_key,
-            value=float(original.previous_value),
-            reason=undo_reason,
-            metadata={
-                "actor_kind": "operator",
-                "actor_id": actor.id,
-                "reverts_action_id": original.action_id,
-            },
-        )
-        validate_target(spec, undo_target, current_value=current_value)
-
-        within_window = original.within_undo_window(now)
-        undo_action_id = new_id("mact")
-
-        # Write-ahead: persist the NEW operator-signed undo row BEFORE touching the driver.
+        # Write-ahead: persist the NEW operator-signed undo row with control_request_id first.
         with self.db.transaction():
             self.db.execute(
                 "INSERT INTO model_actions("
@@ -1141,7 +1286,7 @@ class ModelActionLedger:
                 " reviewed_by, reviewed_at, review_note, receipt_error, settled_at"
                 ") VALUES ("
                 " ?, ?, ?, ?, ?, ?, ?, '', '', '', 'undo', ?, ?, ?, ?, NULL, ?, NULL,"
-                " 0, 0, NULL, NULL, ?, 'not_required', NULL, NULL, NULL,"
+                " 0, 0, NULL, NULL, ?, 'not_required', NULL, ?, 0,"
                 " ?, ?, NULL, NULL, NULL, NULL, NULL, NULL"
                 ")",
                 (
@@ -1154,10 +1299,11 @@ class ModelActionLedger:
                     f"operator:{actor.id}",
                     original.device_id,
                     original.target_key,
-                    current_value,
+                    expected_value,
                     float(original.previous_value),
                     undo_reason,
                     ModelActionState.PENDING.value,
+                    undo_req_id,
                     actor.id,
                     original.action_id,
                 ),
@@ -1170,15 +1316,41 @@ class ModelActionLedger:
                 {
                     "reverts_action_id": original.action_id,
                     "variable": original.target_key,
-                    "previous_value": current_value,
                     "target_value": float(original.previous_value),
+                    "control_request_id": undo_req_id,
                     "within_undo_window": within_window,
                 },
             )
 
         try:
-            driver_receipt = await driver.apply_setpoint(undo_target)
-        except DriverValidationError as error:
+            dispatched = await authority.submit_operator_undo(
+                driver=driver,
+                project_id=original.project_id,
+                variable=original.target_key,
+                target_value=float(original.previous_value),
+                expected_current=float(expected_value) if expected_value is not None else None,
+                actor=actor,
+                reason=undo_reason,
+                request_id=undo_req_id,
+                model_action_id=undo_action_id,
+                force=force,
+            )
+        except UndoMismatchError as mismatch:
+            self.finalize_receipt(
+                undo_action_id,
+                state=ModelActionState.REJECTED,
+                actual_previous_value=mismatch.current_value,
+                error=str(mismatch),
+                actor_label=actor.id,
+            )
+            raise UndoConflictError(
+                action_id=original.action_id,
+                variable=mismatch.variable,
+                expected_value=mismatch.expected_value,
+                current_value=mismatch.current_value,
+                previous_value=mismatch.previous_value,
+            ) from mismatch
+        except (Denied, DriverValidationError) as error:
             self.finalize_receipt(
                 undo_action_id,
                 state=ModelActionState.REJECTED,
@@ -1186,7 +1358,22 @@ class ModelActionLedger:
                 actor_label=actor.id,
             )
             raise
+        except BaseException as error:
+            ctrl = authority.ledger.agent_write(undo_req_id)
+            settled = (
+                ModelActionState.UNKNOWN
+                if ctrl is not None and ctrl.state in (ActionState.MAYBE_SENT, ActionState.UNKNOWN)
+                else ModelActionState.REJECTED
+            )
+            self.finalize_receipt(
+                undo_action_id,
+                state=settled,
+                error=f"{type(error).__name__}: {error}",
+                actor_label=actor.id,
+            )
+            raise
 
+        driver_receipt = dispatched.driver_receipt
         settled_at = self.clock.now()
         if driver_receipt.state is ActionState.CONFIRMED:
             undo_state = ModelActionState.APPLIED
@@ -1197,14 +1384,16 @@ class ModelActionLedger:
 
         with self.db.transaction():
             self.db.execute(
-                "UPDATE model_actions SET state = ?, applied_value = ?, receipt_error = ?,"
-                " settled_at = ? WHERE action_id = ?",
+                "UPDATE model_actions SET state = ?, previous_value = ?, applied_value = ?,"
+                " receipt_error = ?, settled_at = ? WHERE action_id = ? AND state = ?",
                 (
                     undo_state.value,
+                    dispatched.observed_previous_value,
                     driver_receipt.applied_value,
                     driver_receipt.error,
                     settled_at,
                     undo_action_id,
+                    ModelActionState.PENDING.value,
                 ),
             )
             self._append_event(
@@ -1219,23 +1408,13 @@ class ModelActionLedger:
                 },
             )
             if undo_state is ModelActionState.APPLIED:
-                # Preserve every original intent column; record only review/reversion link.
-                self.db.execute(
-                    "UPDATE model_actions SET review_state = 'reverted',"
-                    " reverted_by_action_id = ?, reviewed_by = ?, reviewed_at = ?,"
-                    " review_note = ? WHERE action_id = ?",
-                    (undo_action_id, actor.id, settled_at, undo_reason, original.action_id),
-                )
-                self._append_event(
-                    original.action_id,
-                    settled_at,
-                    "reverted_by_operator",
-                    actor.id,
-                    {
-                        "undo_action_id": undo_action_id,
-                        "within_undo_window": within_window,
-                        "reason": undo_reason,
-                    },
+                self._mark_original_reverted(
+                    original_action_id=original.action_id,
+                    undo_action_id=undo_action_id,
+                    operator=actor.id,
+                    reason=undo_reason,
+                    at=settled_at,
+                    within_window=within_window,
                 )
 
         updated_original = self.get(original.action_id)

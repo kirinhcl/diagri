@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import math
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
@@ -34,6 +36,27 @@ _INSTANCE_SIMULATED: weakref.WeakKeyDictionary[Any, tuple[type[Any], bool]] = (
 )
 _BASE_DRIVER_CLS: type[Any] | None = None
 _EMPTY_MAPPING: Mapping[str, Any] = MappingProxyType({})
+# Active model/agent write provenance propagated across await boundaries so real-device layers
+# (AC5ChamberDriver, DeviceIO, Native/Bleak/SSH transports) independently refuse model writes even
+# if a wrapper driver strips SetpointTarget.metadata or omits kwargs.
+_ACTIVE_AGENT_WRITE_ROLE: ContextVar[str | None] = ContextVar(
+    "growbridge_active_agent_write_role", default=None
+)
+
+
+def active_agent_write_role() -> str | None:
+    """Return the active model role if currently dispatching an AI setpoint write, else None."""
+    return _ACTIVE_AGENT_WRITE_ROLE.get()
+
+
+@contextmanager
+def agent_write_scope(role: str) -> Iterator[None]:
+    """Mark the current async execution context as an AI model setpoint write for ``role``."""
+    token = _ACTIVE_AGENT_WRITE_ROLE.set(role.strip() or "agent")
+    try:
+        yield
+    finally:
+        _ACTIVE_AGENT_WRITE_ROLE.reset(token)
 
 
 def is_finite_number(value: object) -> bool:
