@@ -199,15 +199,22 @@ class ControlService(RequestChecks, PumpOffs, ActionSending):
     # --- rights -------------------------------------------------------------------------------
 
     def grant(self, kind: RightKind, scope: RightScope, operator: str | None = None) -> int:
+        if kind is RightKind.AGENT:
+            raise refusals.agent_not_allowed_on_real_device(operator or "agent")
         self._require_host()
         if scope.device_id != self.device_id:
             raise refusals.unknown_device(scope.device_id)
+        now = self.clock.now()
         with self.ledger.transaction():
             recovery = self.ledger.recovery()
-            right = rights.build_right(kind, scope, operator, recovery, self.clock.now())
+            right = rights.build_right(kind, scope, operator, recovery, now)
             held = self.ledger.active_rights(self.device_id, recovery, RightKind.STAGE)
             if held and kind in rights.ORDINARY_KINDS:
                 raise refusals.right_held(self.device_id, held[0].stage_id)
+            if kind in (RightKind.MANUAL, RightKind.HAND):
+                self.ledger.revoke_agent_rights_for_takeover(
+                    self.device_id, operator or "", now, reason=f"{kind.value}_takeover"
+                )
             return self.ledger.add_right(right)
 
     def right(self, number: int) -> WriteRight | None:

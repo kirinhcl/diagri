@@ -56,6 +56,22 @@ class RightKind(StrEnum):
     TEST = "test"  # an operator's short on-site device test on an idle greenhouse
     PROTECTION = "protection"
     HAND = "hand"  # an operator's hand control of an idle greenhouse (manual device panel)
+    AGENT = "agent"  # simulated-chamber AI setpoint write right only (D-sim-ai-setpoint-autonomy)
+
+
+class AuthorityLevel(StrEnum):
+    """AI setpoint authority levels on simulated chambers (D-sim-ai-setpoint-autonomy).
+
+    L3 (stage approval/start/pause/resume/switch/stop) is explicitly NOT built under this
+    decision; stage lifecycle controls remain operator-only everywhere, simulated chambers included.
+    """
+
+    L0 = "L0"  # suggest only
+    L1 = "L1"  # direct setpoint write within delegated soft bounds; suggest outside
+    L2 = "L2"  # direct write in soft bounds; outside soft bounds gets undo + review
+
+
+DEFAULT_SIM_AUTHORITY_LEVEL = AuthorityLevel.L2
 
 
 class ActionState(StrEnum):

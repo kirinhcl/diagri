@@ -41,6 +41,24 @@ STEPS = (
     " recovery_number INTEGER NOT NULL, operator TEXT NOT NULL, approved_at REAL NOT NULL)",
     "CREATE TABLE control_events(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL,"
     " kind TEXT NOT NULL, detail TEXT NOT NULL)",
+    # simulated-chamber AI setpoint rights, takeover state, and write-ahead setpoint receipts
+    "CREATE TABLE control_agent_rights(right_number INTEGER PRIMARY KEY,"
+    " project_id TEXT NOT NULL, device_id TEXT NOT NULL, agent_role TEXT NOT NULL,"
+    " run_id TEXT NOT NULL, authority_level TEXT NOT NULL, variables TEXT NOT NULL,"
+    " soft_bounds TEXT NOT NULL, expires_at REAL NOT NULL, granted_at REAL NOT NULL,"
+    " revoked_at REAL, revoke_reason TEXT, revoked_by TEXT)",
+    "CREATE INDEX control_agent_rights_device ON control_agent_rights(device_id, revoked_at)",
+    "CREATE TABLE control_chamber_takeover(device_id TEXT PRIMARY KEY,"
+    " taken_over INTEGER NOT NULL DEFAULT 0, operator TEXT, taken_at REAL,"
+    " reason TEXT NOT NULL DEFAULT '', handed_back_by TEXT, handed_back_at REAL)",
+    "CREATE TABLE control_agent_writes(request_id TEXT PRIMARY KEY,"
+    " model_action_id TEXT NOT NULL, right_number INTEGER NOT NULL, device_id TEXT NOT NULL,"
+    " project_id TEXT NOT NULL, variable TEXT NOT NULL, previous_value REAL,"
+    " requested_value REAL NOT NULL, applied_value REAL, state TEXT NOT NULL,"
+    " actor_kind TEXT NOT NULL, actor_id TEXT NOT NULL, created_at REAL NOT NULL,"
+    " sent_at REAL, settled_at REAL, error TEXT, error_code TEXT)",
+    "CREATE INDEX control_agent_writes_action ON control_agent_writes(model_action_id)",
+    "CREATE INDEX control_agent_writes_state ON control_agent_writes(state)",
 )
 FLAG_INTERLOCK = "interlock"
 FLAG_TRANSPORT_STOPPED = "transport_stopped"
@@ -167,9 +185,280 @@ class Ledger:
             "UPDATE control_rights SET revoked_at = ? WHERE number = ? AND revoked_at IS NULL",
             (at, number),
         )
+        self.db.execute(
+            "UPDATE control_agent_rights SET revoked_at = ?,"
+            " revoke_reason = COALESCE(revoke_reason, 'revoked')"
+            " WHERE right_number = ? AND revoked_at IS NULL",
+            (at, number),
+        )
 
     def revoke_all(self, at: float) -> None:
         self.db.execute("UPDATE control_rights SET revoked_at = ? WHERE revoked_at IS NULL", (at,))
+        self.db.execute(
+            "UPDATE control_agent_rights SET revoked_at = ?,"
+            " revoke_reason = COALESCE(revoke_reason, 'revoke_all')"
+            " WHERE revoked_at IS NULL",
+            (at,),
+        )
+
+    # --- simulated-chamber agent rights, human takeover, and agent write ledger ---------------
+
+    def add_agent_right(
+        self,
+        *,
+        device_id: str,
+        recovery_number: int,
+        granted_at: float,
+        project_id: str,
+        agent_role: str,
+        run_id: str,
+        authority_level: str,
+        variables: tuple[str, ...],
+        soft_bounds: dict[str, dict[str, Any]],
+        expires_at: float,
+    ) -> int:
+        """Persist a ``RightKind.AGENT`` row in ``control_rights`` and its metadata side table."""
+        right = WriteRight(
+            number=0,
+            kind=RightKind.AGENT,
+            device_id=device_id,
+            recovery_number=recovery_number,
+            granted_at=granted_at,
+            operator=agent_role,
+        )
+        number = self.add_right(right)
+        self.db.execute(
+            "INSERT INTO control_agent_rights(right_number, project_id, device_id, agent_role,"
+            " run_id, authority_level, variables, soft_bounds, expires_at, granted_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                number,
+                project_id,
+                device_id,
+                agent_role,
+                run_id,
+                authority_level,
+                json.dumps(list(variables)),
+                json.dumps(soft_bounds, sort_keys=True),
+                expires_at,
+                granted_at,
+            ),
+        )
+        return number
+
+    def agent_right_meta(self, number: int) -> dict[str, Any] | None:
+        row = self.db.one("SELECT * FROM control_agent_rights WHERE right_number = ?", (number,))
+        if row is None:
+            return None
+        return _agent_right_meta(row)
+
+    def active_agent_rights(
+        self, device_id: str, recovery: int
+    ) -> list[tuple[WriteRight, dict[str, Any]]]:
+        rows = self.db.query(
+            "SELECT r.*, a.project_id, a.agent_role, a.run_id, a.authority_level,"
+            " a.variables, a.soft_bounds, a.expires_at, a.revoke_reason, a.revoked_by"
+            " FROM control_rights r"
+            " JOIN control_agent_rights a ON a.right_number = r.number"
+            " WHERE r.device_id = ? AND r.recovery_number = ? AND r.kind = ?"
+            " AND r.revoked_at IS NULL AND a.revoked_at IS NULL"
+            " ORDER BY r.number",
+            (device_id, recovery, RightKind.AGENT.value),
+        )
+        return [(_right(row), _agent_right_meta(row)) for row in rows]
+
+    def revoke_agent_right(
+        self,
+        number: int,
+        at: float,
+        *,
+        reason: str = "revoked",
+        revoked_by: str | None = None,
+    ) -> None:
+        self.db.execute(
+            "UPDATE control_rights SET revoked_at = ? WHERE number = ? AND revoked_at IS NULL",
+            (at, number),
+        )
+        self.db.execute(
+            "UPDATE control_agent_rights SET revoked_at = ?, revoke_reason = ?, revoked_by = ?"
+            " WHERE right_number = ? AND revoked_at IS NULL",
+            (at, reason, revoked_by, number),
+        )
+
+    def revoke_agent_rights_for_takeover(
+        self,
+        device_id: str,
+        operator: str,
+        at: float,
+        *,
+        reason: str = "human_takeover",
+    ) -> list[int]:
+        """Atomically (inside caller's transaction) revoke every active ``RightKind.AGENT`` right
+        on ``device_id``, void pending agent writes, and lock the chamber until explicit operator
+        handback (D-sim-ai-setpoint-autonomy rule 4)."""
+        rows = self.db.query(
+            "SELECT number FROM control_rights"
+            " WHERE device_id = ? AND kind = ? AND revoked_at IS NULL",
+            (device_id, RightKind.AGENT.value),
+        )
+        revoked_ids = [int(row["number"]) for row in rows]
+        if revoked_ids:
+            marks = ", ".join("?" for _ in revoked_ids)
+            self.db.execute(
+                f"UPDATE control_rights SET revoked_at = ? WHERE number IN ({marks})",
+                (at, *revoked_ids),
+            )
+            self.db.execute(
+                "UPDATE control_agent_rights SET revoked_at = ?, revoke_reason = ?, revoked_by = ?"
+                f" WHERE right_number IN ({marks}) AND revoked_at IS NULL",
+                (at, reason, operator, *revoked_ids),
+            )
+            self.db.execute(
+                "UPDATE control_agent_writes SET state = ?, settled_at = ?,"
+                " error = ?, error_code = ?"
+                f" WHERE right_number IN ({marks}) AND state = ?",
+                (
+                    ActionState.VOID.value,
+                    at,
+                    f"voided by human takeover ({operator})",
+                    "void_takeover",
+                    *revoked_ids,
+                    ActionState.PENDING.value,
+                ),
+            )
+        self.db.execute(
+            "INSERT INTO control_chamber_takeover(device_id, taken_over, operator, taken_at,"
+            " reason, handed_back_by, handed_back_at) VALUES (?, 1, ?, ?, ?, NULL, NULL)"
+            " ON CONFLICT(device_id) DO UPDATE SET taken_over = 1, operator = excluded.operator,"
+            " taken_at = excluded.taken_at, reason = excluded.reason,"
+            " handed_back_by = NULL, handed_back_at = NULL",
+            (device_id, operator, at, reason),
+        )
+        self.event(
+            "agent_takeover_revoked",
+            {
+                "device_id": device_id,
+                "operator": operator,
+                "reason": reason,
+                "revoked_rights": revoked_ids,
+            },
+            at,
+        )
+        return revoked_ids
+
+    def chamber_takeover_state(self, device_id: str) -> dict[str, Any] | None:
+        row = self.db.one(
+            "SELECT * FROM control_chamber_takeover WHERE device_id = ?", (device_id,)
+        )
+        if row is None:
+            return None
+        return {
+            "device_id": str(row["device_id"]),
+            "taken_over": bool(row["taken_over"]),
+            "operator": row["operator"],
+            "taken_at": row["taken_at"],
+            "reason": str(row["reason"]),
+            "handed_back_by": row["handed_back_by"],
+            "handed_back_at": row["handed_back_at"],
+        }
+
+    def handback_chamber_to_agent(self, device_id: str, operator: str, at: float) -> None:
+        """Explicit human authorization restoring agent eligibility after takeover (never timed)."""
+        self.db.execute(
+            "INSERT INTO control_chamber_takeover(device_id, taken_over, operator, taken_at,"
+            " reason, handed_back_by, handed_back_at) VALUES (?, 0, NULL, NULL, '', ?, ?)"
+            " ON CONFLICT(device_id) DO UPDATE SET taken_over = 0,"
+            " handed_back_by = excluded.handed_back_by,"
+            " handed_back_at = excluded.handed_back_at",
+            (device_id, operator, at),
+        )
+        self.event(
+            "agent_takeover_handback",
+            {"device_id": device_id, "operator": operator},
+            at,
+        )
+
+    def insert_agent_write(
+        self,
+        *,
+        request_id: str,
+        model_action_id: str,
+        right_number: int,
+        device_id: str,
+        project_id: str,
+        variable: str,
+        previous_value: float | None,
+        requested_value: float,
+        state: ActionState,
+        actor_kind: str,
+        actor_id: str,
+        created_at: float,
+    ) -> None:
+        self.db.execute(
+            "INSERT INTO control_agent_writes(request_id, model_action_id, right_number,"
+            " device_id, project_id, variable, previous_value, requested_value, applied_value,"
+            " state, actor_kind, actor_id, created_at, sent_at, settled_at, error, error_code)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, NULL, NULL, NULL)",
+            (
+                request_id,
+                model_action_id,
+                right_number,
+                device_id,
+                project_id,
+                variable,
+                previous_value,
+                requested_value,
+                state.value,
+                actor_kind,
+                actor_id,
+                created_at,
+            ),
+        )
+
+    def update_agent_write(
+        self,
+        request_id: str,
+        *,
+        state: ActionState,
+        applied_value: float | None = None,
+        sent_at: float | None = None,
+        settled_at: float | None = None,
+        error: str | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        self.db.execute(
+            "UPDATE control_agent_writes SET state = ?,"
+            " applied_value = COALESCE(?, applied_value),"
+            " sent_at = COALESCE(?, sent_at),"
+            " settled_at = COALESCE(?, settled_at),"
+            " error = COALESCE(?, error),"
+            " error_code = COALESCE(?, error_code)"
+            " WHERE request_id = ?",
+            (state.value, applied_value, sent_at, settled_at, error, error_code, request_id),
+        )
+
+    def agent_write(self, request_id: str) -> dict[str, Any] | None:
+        row = self.db.one("SELECT * FROM control_agent_writes WHERE request_id = ?", (request_id,))
+        return None if row is None else _agent_write(row)
+
+    def agent_write_by_action(self, model_action_id: str) -> dict[str, Any] | None:
+        row = self.db.one(
+            "SELECT * FROM control_agent_writes WHERE model_action_id = ?"
+            " ORDER BY rowid DESC LIMIT 1",
+            (model_action_id,),
+        )
+        return None if row is None else _agent_write(row)
+
+    def agent_writes_in(
+        self, *states: ActionState, device_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        marks = ", ".join("?" for _ in states)
+        rows = self.db.query(
+            f"SELECT * FROM control_agent_writes WHERE state IN ({marks})"
+            " AND (? IS NULL OR device_id = ?) ORDER BY rowid",
+            (*(s.value for s in states), device_id, device_id),
+        )
+        return [_agent_write(row) for row in rows]
 
     # --- actions ------------------------------------------------------------------------------
 
@@ -349,6 +638,46 @@ def _sent_between(report: dict[str, Any], start: float, end: float) -> bool:
 
 def _number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _agent_right_meta(row: Any) -> dict[str, Any]:
+    return {
+        "right_number": int(row["right_number"] if "right_number" in row.keys() else row["number"]),
+        "project_id": str(row["project_id"]),
+        "device_id": str(row["device_id"]),
+        "agent_role": str(row["agent_role"]),
+        "run_id": str(row["run_id"]),
+        "authority_level": str(row["authority_level"]),
+        "variables": tuple(json.loads(row["variables"])),
+        "soft_bounds": json.loads(row["soft_bounds"]),
+        "expires_at": float(row["expires_at"]),
+        "granted_at": float(row["granted_at"]),
+        "revoked_at": row["revoked_at"],
+        "revoke_reason": row["revoke_reason"],
+        "revoked_by": row["revoked_by"],
+    }
+
+
+def _agent_write(row: Any) -> dict[str, Any]:
+    return {
+        "request_id": str(row["request_id"]),
+        "model_action_id": str(row["model_action_id"]),
+        "right_number": int(row["right_number"]),
+        "device_id": str(row["device_id"]),
+        "project_id": str(row["project_id"]),
+        "variable": str(row["variable"]),
+        "previous_value": row["previous_value"],
+        "requested_value": float(row["requested_value"]),
+        "applied_value": row["applied_value"],
+        "state": ActionState(row["state"]),
+        "actor_kind": str(row["actor_kind"]),
+        "actor_id": str(row["actor_id"]),
+        "created_at": float(row["created_at"]),
+        "sent_at": row["sent_at"],
+        "settled_at": row["settled_at"],
+        "error": row["error"],
+        "error_code": row["error_code"],
+    }
 
 
 def _right(row: Any) -> WriteRight:

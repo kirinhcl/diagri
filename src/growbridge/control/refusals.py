@@ -347,3 +347,13 @@ def level_below_minimum(channel: str, level: int, minimum: int) -> Denied:
         reason="level_below_minimum",
         params={"channel": channel, "level": level, "min": minimum},
     )
+
+
+def agent_not_allowed_on_real_device(role: str = "agent") -> Denied:
+    """Independent real-device refusal for model/agent write rights (D-sim-ai-setpoint-autonomy)."""
+    return Denied(
+        "model_role",
+        "real AC5 hardware refuses model/agent writes unconditionally",
+        reason="model_no_controls",
+        params={"role": role or "agent"},
+    )

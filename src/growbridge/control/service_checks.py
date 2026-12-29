@@ -61,6 +61,10 @@ class RequestChecks:
             self.ledger.recovery(),
             request.right_number,
         )
+        if right.kind is RightKind.AGENT:
+            raise refusals.agent_not_allowed_on_real_device(
+                request.operator or right.operator or "agent"
+            )
         if starts_pump and not rights.may_irrigate(right, request, planned):
             raise refusals.right_wrong_kind(right.number)
         rights.check_scope(right, request)
