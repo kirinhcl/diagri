@@ -46,6 +46,16 @@ class Control:
     async def irrigation_ended(self) -> None:
         pass
 
+    async def writes_ended(self) -> None:
+        pass
+
+
+class Bridge:
+    """The runtime's bridge as the stop hook uses it."""
+
+    def close_within(self, seconds: float) -> None:
+        pass
+
 
 def served(
     monkeypatch, tmp_path, order: list[str], irrigation: Irrigation, uvicorn_stop, signals=()
@@ -67,9 +77,10 @@ def served(
     async def stop():
         order.append("runtime stopped")
 
+    the_bridge = Bridge()
     runtime = SimpleNamespace(
         compute=None,
-        bridge="the runtime's bridge",
+        bridge=the_bridge,
         start=start,
         tick=tick,
         stop=stop,
@@ -79,7 +90,7 @@ def served(
     )
 
     def create_app(settings, bridge=None, workbench=None, on_shutdown=None):
-        assert bridge == "the runtime's bridge"
+        assert bridge is the_bridge
         return SimpleNamespace(on_shutdown=on_shutdown, order=order)
 
     async def listeners(app, settings, stop_signals=None, on_stop=None):

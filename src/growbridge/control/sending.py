@@ -12,6 +12,7 @@ from growbridge.control import refusals, rights
 from growbridge.control.device import Outcome, guarded
 from growbridge.control.late_facts import stops_water
 from growbridge.control.late_ledger import NotRecorded
+from growbridge.control.priority_gate import URGENT
 from growbridge.control.pump_off import Held
 from growbridge.ports import Denied
 
@@ -78,6 +79,13 @@ class ActionSending:
         if outcome.state is ActionState.CONFIRMED:
             update.update(confirmed_at=self.clock.now(), confirmed_level=record.planned_level)
         return self._save(record.model_copy(update=update))
+
+    async def writes_ended(self) -> None:
+        """Return once no write is under way or queued: the gate is held through a write and its
+        read-back. Cancelling the waiter leaves the writes alone."""
+        while self.gate.locked():
+            async with self.gate.acquire(URGENT):  # passed on at once, to the next in the queue
+                pass
 
     def ledger_locked(self) -> bool:
         """The control ledger cannot be written now: another program holds it, the disk is full or

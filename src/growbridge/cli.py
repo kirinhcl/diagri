@@ -21,8 +21,8 @@ from .trace_cli import add_trace_parser, run_trace
 ROLE_TOKEN_PREFIX = "GROWBRIDGE_ROLE_TOKEN_"
 TICK_SECONDS = 1.0
 AGENT_SECONDS = 30.0
-# at a stop each listener's requests get this long to finish, then they are cancelled: with
-# runtime_auto.SHUTDOWN_HOOK_SECONDS it stays below the services' TimeoutStopSec
+# at a stop each listener's requests get this long to finish, then they are cancelled; part of the
+# stop budget, which is listed at runtime_auto.SHUTDOWN_HOOK_SECONDS
 GRACEFUL_SHUTDOWN_SECONDS = 5
 log = logging.getLogger(__name__)
 

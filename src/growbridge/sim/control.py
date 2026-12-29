@@ -183,6 +183,9 @@ class FakeControl:
     async def irrigation_ended(self) -> None:
         self.log.append(("irrigation_ended",))  # no pump run is ever in flight here
 
+    async def writes_ended(self) -> None:
+        self.log.append(("writes_ended",))  # nor is any write
+
     def pump_reading(self) -> PumpReading:
         return PumpReading(on=None, at=0.0, mono=0.0)  # no status ever received
 

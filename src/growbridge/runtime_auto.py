@@ -44,6 +44,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from growbridge import service
 from growbridge.archive.clock import Clock
 from growbridge.auto_irrigation import AutoIrrigation
 from growbridge.edge_pump_off import EdgePumpOffs
@@ -90,8 +91,14 @@ CONDITIONS = (  # the condition param of auto_resume_expired (autoResume.conditi
 _ATTRIBUTE = "_auto_resume"  # the runtime's AutoResume lives on it (runtime.py has no lines left)
 _EDGE = "_edge_pump_offs"  # and so does its EdgePumpOffs
 _IRRIGATION = "_auto_irrigation"  # and its AutoIrrigation
-# the shutdown hook's budget: with both listeners' drains (cli.GRACEFUL_SHUTDOWN_SECONDS) it
-# leaves time for the bridge and runtime stops before systemd's TimeoutStopSec (30 s at least)
+# The shutdown hook's part of the stop budget. The steps of a stop follow one another:
+#   2 x 5 s  the listeners drain (cli.GRACEFUL_SHUTDOWN_SECONDS)
+#      12 s  this hook
+#       1 s  the link to the edge closes (service.LINK_CLOSE_SECONDS; more when the hook was quick)
+#       3 s  the background jobs end (runtime_background.CLOSE_SECONDS)
+#       2 s  the backup ends (runtime_backup.CLOSE_SECONDS)
+#       1 s  the readings that wait are stored (store.CLOSE_SECONDS)
+# That is 29 s; systemd kills the service after 30 s (TimeoutStopSec): no room for another step.
 SHUTDOWN_HOOK_SECONDS = 12.0
 
 Signature = tuple[str, StageState, float | None] | None
@@ -390,11 +397,15 @@ def before_bridge_closes(
     (uvicorn runs the lifespan shutdown on SIGTERM and SIGINT): end every pump run through the
     control service (``close_for_stop``: also a stop without a signal), cancel ``tasks`` (the
     ticker, so no tick starts another automatic run), then ``stop_auto``, then wait until every
-    pump run has ended with its pump-off (in the control service's own tasks). It gets
+    pump run has ended with its pump-off (in the control service's own tasks), and only then for
+    the other device writes under way, each with its read-back. It gets
     ``SHUTDOWN_HOOK_SECONDS``: a device that does not answer must not hold the stop until systemd
-    kills the service, so it then gives way to the bridge stop and says so."""
+    kills the service, so it then gives way to the bridge stop and says so. The bridge's own time
+    to close the link to an edge starts with the hook (``Bridge.close_within``)."""
+    pumps_off = False
 
     async def close() -> None:
+        nonlocal pumps_off
         runtime.control.close_for_stop()  # no pump run starts from now on; each one ends now
         running = [task for task in tasks if task is not None]
         for task in running:
@@ -404,11 +415,21 @@ def before_bridge_closes(
         # a person's run switches its pump off in the control service's own task, which no
         # request cancel reaches: wait for it here, over this open bridge
         await runtime.control.irrigation_ended()
+        pumps_off = True
+        await runtime.control.writes_ended()
 
     async def hook() -> None:
+        runtime.bridge.close_within(SHUTDOWN_HOOK_SECONDS + service.LINK_CLOSE_SECONDS)
         try:
             await asyncio.wait_for(close(), SHUTDOWN_HOOK_SECONDS)
         except TimeoutError:
+            if pumps_off:
+                log.warning(
+                    "a device write, which may be a pump-off, was still under way after %s s of "
+                    "the shutdown hook; the bridge stops now, and its result may stay unknown",
+                    SHUTDOWN_HOOK_SECONDS,
+                )
+                return
             message = "the shutdown hook did not end within %s s; the bridge stops now: an "
             log.error(
                 message + "automatic irrigation in flight, its pump may still be on",

@@ -8,25 +8,37 @@ request that never ends cannot keep the hook from running; and the on-site liste
 before the lifespan shutdown, so none of its requests still runs when the bridge stops.
 """
 
+import ast
 import asyncio
+import inspect
 import logging
 import re
 import signal
 import socket
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from growbridge import cli, runtime_auto
+from growbridge import (
+    api,
+    cli,
+    runtime,
+    runtime_auto,
+    runtime_background,
+    runtime_backup,
+    service,
+    store,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE_SCRIPTS = ("scripts/install_linux.py", "scripts/bootstrap_split.py")
 LIMIT = 20.0  # real seconds for the subprocess to start or stop
-STOP_MARGIN = 5.0  # what the budgets leave for bridge.stop and runtime.stop
+WRITE_UNDER_WAY = "a device write, which may be a pump-off, was still under way"
 
 SERVED = r"""
 import asyncio
@@ -163,24 +175,53 @@ def test_a_hook_that_does_not_finish_in_its_budget_gives_way_to_the_bridge_stop(
             await asyncio.Event().wait()
 
     monkeypatch.setattr(runtime_auto, "SHUTDOWN_HOOK_SECONDS", 0.05)
-    runtime = SimpleNamespace(_auto_irrigation=Irrigation(), control=Control(irrigating=False))
+    control = Control(irrigating=False)
+    runtime = SimpleNamespace(_auto_irrigation=Irrigation(), control=control, bridge=Bridge())
     hook = runtime_auto.before_bridge_closes(runtime)
 
     async def bounded() -> None:
         await asyncio.wait_for(hook(), timeout=LIMIT / 4)
 
-    with caplog.at_level(logging.ERROR, logger="growbridge.runtime_auto"):
+    with caplog.at_level(logging.WARNING, logger="growbridge.runtime_auto"):
         asyncio.run(bounded())
 
     assert "pump may still be on" in caplog.text
+    assert WRITE_UNDER_WAY not in caplog.text
+
+
+def test_a_write_that_does_not_end_in_the_hooks_time_gets_its_own_warning(monkeypatch, caplog):
+    monkeypatch.setattr(runtime_auto, "SHUTDOWN_HOOK_SECONDS", 0.05)
+    control = Control(irrigating=False, writing=True)
+    hook = runtime_auto.before_bridge_closes(SimpleNamespace(control=control, bridge=Bridge()))
+
+    async def bounded() -> None:
+        await asyncio.wait_for(hook(), timeout=LIMIT / 4)
+
+    with caplog.at_level(logging.WARNING, logger="growbridge.runtime_auto"):
+        asyncio.run(bounded())
+
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING and WRITE_UNDER_WAY in record.getMessage()
+    assert "pump may still be on" not in caplog.text  # every pump run had ended
+
+
+class Bridge:
+    """The bridge as the hook uses it."""
+
+    def __init__(self, order: list[str] | None = None):
+        self.order = [] if order is None else order
+
+    def close_within(self, seconds: float) -> None:
+        self.order.append(f"the bridge closes within {seconds:g} s")
 
 
 class Control:
     """The control service's stop: ``close_for_stop`` ends the run, ``irrigation_ended`` waits
-    for its pump-off."""
+    for its pump-off, ``writes_ended`` for the writes under way."""
 
-    def __init__(self, irrigating: bool, order: list[str] | None = None):
+    def __init__(self, irrigating: bool, order: list[str] | None = None, writing: bool = False):
         self.running = irrigating
+        self.writing = writing
         self.order = [] if order is None else order
 
     def irrigating(self) -> bool:
@@ -194,8 +235,13 @@ class Control:
         while self.running:
             await asyncio.sleep(0.01)
 
+    async def writes_ended(self) -> None:
+        self.order.append("waiting for the writes")
+        while self.writing:
+            await asyncio.sleep(0.01)
 
-def test_the_hook_ends_the_runs_first_and_waits_for_their_pump_off_last():
+
+def test_the_hook_ends_the_runs_first_then_waits_for_their_pump_off_and_then_for_the_writes():
     order: list[str] = []
 
     class Irrigation:
@@ -211,7 +257,8 @@ def test_the_hook_ends_the_runs_first_and_waits_for_their_pump_off_last():
 
     async def stopping() -> None:
         control = Control(irrigating=False, order=order)
-        runtime = SimpleNamespace(_auto_irrigation=Irrigation(), control=control)
+        parts = {"control": control, "bridge": Bridge(order)}
+        runtime = SimpleNamespace(_auto_irrigation=Irrigation(), **parts)
         task = asyncio.create_task(ticker())
         await asyncio.sleep(0)
         await runtime_auto.before_bridge_closes(runtime, task)()
@@ -219,10 +266,12 @@ def test_the_hook_ends_the_runs_first_and_waits_for_their_pump_off_last():
     asyncio.run(stopping())
 
     assert order == [
+        "the bridge closes within 13 s",
         "close_for_stop",
         "ticker cancelled",
         "automatic run ended",
         "waiting for the pump-off",
+        "waiting for the writes",
     ]
 
 
@@ -257,7 +306,7 @@ def test_the_hook_lets_a_cancelled_run_switch_the_pump_off_before_the_bridge_sto
     the bridge still open."""
     order: list[str] = []
     control = Control(irrigating=True)
-    hook = runtime_auto.before_bridge_closes(SimpleNamespace(control=control))
+    hook = runtime_auto.before_bridge_closes(SimpleNamespace(control=control, bridge=Bridge()))
 
     async def pump_off_of_the_cancelled_run() -> None:
         await asyncio.sleep(0.05)
@@ -283,10 +332,65 @@ def stop_timeouts() -> list[int]:
     return found
 
 
+def awaited(function, inner: str | None = None) -> list[str]:
+    """What ``function`` awaits, in the order of its source (``inner``: a function inside it)."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    if inner is not None:
+        kinds = (ast.AsyncFunctionDef, ast.FunctionDef)
+        (tree,) = (n for n in ast.walk(tree) if isinstance(n, kinds) and n.name == inner)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Await):
+            call = node.value.func if isinstance(node.value, ast.Call) else node.value
+            found.append((node.lineno, node.col_offset, ast.unparse(call)))
+        elif isinstance(node, ast.AsyncWith | ast.AsyncFor):
+            found.append((node.lineno, node.col_offset, type(node).__name__))
+    return [text for _, _, text in sorted(found)]
+
+
+def test_the_stop_awaits_only_the_steps_its_budget_counts():
+    """A step added to the stop makes this fail: the budget has no room for one. Give a new step a
+    place in ``test_the_stop_fits_in_the_services_stop_timeout`` and at
+    ``runtime_auto.SHUTDOWN_HOOK_SECONDS`` before listing it here. What a listed step awaits
+    itself, and work that blocks without an await, does not show here."""
+    assert awaited(api.create_app, "lifespan") == ["bridge.start", "on_shutdown", "bridge.stop"]
+    assert awaited(cli._serve_auto_research) == [
+        "runtime.start",
+        "_serve_listeners",  # both drains, then the lifespan above
+        "asyncio.gather",  # the ticker and the agents, cancelled
+        "stopping",  # the hook, when a second signal skipped the lifespan
+        "runtime.stop",
+    ]
+    assert awaited(runtime_auto.before_bridge_closes, "hook") == ["asyncio.wait_for"]
+    assert awaited(runtime.Runtime.stop) == [
+        "self.background.close",
+        "self.backups.close",
+        "self.bridge.stop",
+    ]
+    assert awaited(service.Bridge.stop) == [
+        "asyncio.gather",  # the jobs of the bridge-only mode
+        "self.end_link",
+    ]
+    assert awaited(service.Bridge.end_link) == [
+        "asyncio.gather",  # a link without a limit
+        "asyncio.wait",  # until the deadline
+        "asyncio.gather",  # cut off: waits for nothing any more
+    ]
+
+
 def test_the_stop_fits_in_the_services_stop_timeout():
+    """The limits of the steps the test above lists add up to less than the service gets."""
     timeouts = stop_timeouts()
-    # the on-site listener drains, then the loopback one, then the hook runs
-    worst = 2 * cli.GRACEFUL_SHUTDOWN_SECONDS + runtime_auto.SHUTDOWN_HOOK_SECONDS
+    # one after the other: the on-site listener drains, then the loopback one, the hook runs, the
+    # link to the edge closes, the background jobs and the backup end, the last readings are saved
+    worst = (
+        2 * cli.GRACEFUL_SHUTDOWN_SECONDS
+        + runtime_auto.SHUTDOWN_HOOK_SECONDS
+        + service.LINK_CLOSE_SECONDS
+        + runtime_background.CLOSE_SECONDS
+        + runtime_backup.CLOSE_SECONDS
+        + store.CLOSE_SECONDS
+    )
 
     assert len(timeouts) == len(SERVICE_SCRIPTS)
-    assert worst + STOP_MARGIN <= min(timeouts)
+    assert worst < min(timeouts)

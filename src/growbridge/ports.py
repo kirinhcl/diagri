@@ -417,6 +417,11 @@ class ControlPort(Protocol):
         """Return once no accepted pump run is left; cancelling the waiter leaves them alone."""
         ...
 
+    async def writes_ended(self) -> None:
+        """Return once no device write is under way or queued, read-backs included; cancelling
+        the waiter leaves them alone."""
+        ...
+
     def pump_reading(self) -> PumpReading: ...
 
     def last_cycle_end(self) -> float | None:

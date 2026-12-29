@@ -18,6 +18,9 @@ log = logging.getLogger(__name__)
 PRUNE_SECONDS = 3600  # between two deletions of old readings
 PRUNE_RETRY_SECONDS = 300  # after one that failed
 SAVE_WAITING_SECONDS = 1.0  # of the pause before a reconnect; the shortest pause is as long
+# At a service stop the link to an edge gets at least this long to close, whatever came before it.
+# Part of the stop budget (runtime_auto.SHUTDOWN_HOOK_SECONDS).
+LINK_CLOSE_SECONDS = 1.0
 
 
 class BridgeError(RuntimeError):
@@ -57,6 +60,7 @@ class Bridge:
         self.stage_now = None
         self.stage_unknown = RowOwner(settings.device, False)
         self.stage_unread = False  # whether the log has told that ``stage_now`` fails
+        self.close_by = None  # monotonic: when the link to an edge is cut off at a service stop
 
     @property
     def connected(self):
@@ -200,16 +204,41 @@ class Bridge:
             await self.pause(delay)
             delay = min(delay * 2, 30)
 
+    def close_within(self, seconds):
+        """The service is stopping: ``stop`` has until ``seconds`` from now to close the link to an
+        edge (``LINK_CLOSE_SECONDS`` at least), then cuts it off."""
+        self.close_by = time.monotonic() + seconds
+
     async def stop(self):
         for task in list(self.jobs.values()):
             if not task.done():
                 task.cancel()
         if self.jobs:
             await asyncio.gather(*list(self.jobs.values()), return_exceptions=True)
-        if self.task:
-            self.task.cancel()
-            await asyncio.gather(self.task, return_exceptions=True)
+        if self.task and not self.task.done():
+            await self.end_link()
         self.store.close()
+
+    async def end_link(self):
+        """End the connection task, which closes its transport. Only a link to an edge has a time
+        limit: the edge ends its session by itself, with the pump-off it holds, and nothing would
+        do that for a radio of this process."""
+        transport = self.transport
+        self.task.cancel()
+        if self.close_by is None or transport is None or not transport.guard_required:
+            await asyncio.gather(self.task, return_exceptions=True)
+            return
+        left = max(self.close_by - time.monotonic(), LINK_CLOSE_SECONDS)
+        _, closing = await asyncio.wait({self.task}, timeout=left)
+        if closing:
+            log.warning("the link to the edge did not close in time; it is cut off now")
+            self.task.cancel()  # lands in the transport's close, which then waits for nothing
+            await asyncio.gather(self.task, return_exceptions=True)
+        if not transport.confirmed:
+            log.warning(
+                "the edge did not confirm that it stopped writing; it ends its session by itself, "
+                "and the next start asks again"
+            )
 
     def command(self, method, params=None):
         """One complete device command, as ``request`` sends it: a fresh ``msgId`` each time."""
@@ -237,6 +266,8 @@ class Bridge:
                 self.pending.pop(key, None)
                 if not future.done():
                     future.cancel()
+                elif not future.cancelled():
+                    future.exception()  # read here: the send may have failed first
 
     def health(self):
         age = self.clock.monotonic() - self.received_monotonic if self.received_monotonic else None

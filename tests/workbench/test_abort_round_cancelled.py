@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
 
 from e2e_support import STAGE, World, local
 
+from growbridge import runtime_auto
 from growbridge.archive.models import CareRule, Channel, TimedAction
 from growbridge.config import Settings
 from growbridge.ports import ActionRequest
@@ -185,8 +186,11 @@ async def test_an_abort_that_fails_after_its_request_is_logged_once(
     assert round_state(runtime) is not RoundState.ABORTED
 
 
-async def test_an_abort_the_service_stop_cancels_is_kept_after_the_restart(world, runtime):
+async def test_an_abort_the_service_stop_cancels_is_kept_after_the_restart(
+    world, runtime, monkeypatch
+):
     """The stage's last write gets no answer, so the abort waits until the stop closes the link."""
+    monkeypatch.setattr(runtime_auto, "SHUTDOWN_HOOK_SECONDS", 0.2)  # what the write still gets
     row, control = stage(runtime), runtime.control
     runtime.bridge.request_timeout = LIMIT
     world.sim.lose_replies = True

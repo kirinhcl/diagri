@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
 
 from e2e_support import STAGE, World, local
 
+from growbridge import runtime_auto
 from growbridge.archive.models import CareRule, Channel, TimedAction
 from growbridge.config import Settings
 from growbridge.ports import ActionRequest, Denied, StageEvent, StageEventKind
@@ -236,7 +237,11 @@ async def test_an_order_to_stop_writing_takes_effect_though_its_request_is_cance
 
 
 @pytest.mark.parametrize("order", ["pause", "stop", "takeover"])
-async def test_an_order_a_service_stop_cancels_is_kept_after_the_restart(world, runtime, order):
+async def test_an_order_a_service_stop_cancels_is_kept_after_the_restart(
+    world, runtime, monkeypatch, order
+):
+    # the stop gives the unanswered write this long, then closes the link: that ends its wait
+    monkeypatch.setattr(runtime_auto, "SHUTDOWN_HOOK_SECONDS", 0.2)
     await cancelled_by_a_stop(world, runtime, order)
     before = len(light(world))
 
