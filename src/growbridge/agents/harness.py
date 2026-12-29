@@ -22,6 +22,10 @@ from growbridge.archive.models import Model, ResearchTask
 from growbridge.config import RoleModel
 
 BUILTIN_HARNESS_NAME = "builtin_tool_loop"
+BUILTIN_HARNESS_ALIAS = "builtin"
+SCRIPTED_HARNESS_NAME = "scripted"
+CLAUDE_AGENT_SDK_NAME = "claude-agent-sdk"
+CLAUDE_AGENT_SDK_ALIAS = "claude_agent_sdk"
 
 
 class HarnessTraceEvent(Model):
@@ -185,6 +189,81 @@ class BuiltinToolLoopHarness:
         )
 
 
+class _InlineScriptedClient:
+    """Self-contained scripted client for ``ScriptedHarness`` (never imports ``growbridge.sim``)."""
+
+    def __init__(self, replies: Sequence[ModelReply]):
+        self._replies = list(replies)
+
+    async def create(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[dict],
+        tools: Sequence[dict],
+        max_tokens: int,
+        effort: str,
+    ) -> ModelReply:
+        if not self._replies:
+            raise RuntimeError("ScriptedHarness ran out of scripted replies")
+        return self._replies.pop(0)
+
+
+class ScriptedHarness:
+    """Deterministic scripted ``AgentHarness`` for offline compliance tests and eval baselines."""
+
+    name: str = SCRIPTED_HARNESS_NAME
+
+    def __init__(
+        self,
+        replies: Sequence[ModelReply] | None = None,
+        *,
+        client: ModelClient | None = None,
+    ) -> None:
+        self._replies = tuple(replies) if replies is not None else None
+        self._client = client
+
+    async def run(self, request: HarnessRequest) -> HarnessResult:
+        effective_client: ModelClient | None
+        if self._client is not None:
+            effective_client = self._client
+        elif self._replies is not None:
+            effective_client = _InlineScriptedClient(self._replies)
+        else:
+            effective_client = request.client
+        if effective_client is None:
+            raise ValueError(
+                "ScriptedHarness requires scripted replies, a client, or request.client"
+            )
+        bound_request = HarnessRequest(
+            task=request.task,
+            role=request.role,
+            role_config=request.role_config,
+            system=request.system,
+            user=request.user,
+            toolset=request.toolset,
+            budget=request.budget,
+            project_id=request.project_id,
+            client=effective_client,
+            context=request.context,
+            price=request.price,
+            max_turns=request.max_turns,
+            deadline=request.deadline,
+            out_of_time=request.out_of_time,
+            observe=request.observe,
+            replaying=request.replaying,
+        )
+        result = await BuiltinToolLoopHarness().run(bound_request)
+        return result.model_copy(update={"metadata": {"harness": self.name}})
+
+
+def _create_claude_sdk_harness(**kwargs: Any) -> AgentHarness:
+    from growbridge.agents.harness_claude_sdk import ClaudeAgentSDKHarness
+
+    return ClaudeAgentSDKHarness(**kwargs)
+
+
 HarnessFactory = Callable[..., AgentHarness]
 
 
@@ -222,7 +301,20 @@ def create_default_harness_registry() -> HarnessRegistry:
     return HarnessRegistry({BUILTIN_HARNESS_NAME: BuiltinToolLoopHarness})
 
 
-_DEFAULT_HARNESS_REGISTRY = create_default_harness_registry()
+def create_standard_harness_registry() -> HarnessRegistry:
+    """Create a ``HarnessRegistry`` with built-in, scripted, and Claude Agent SDK harnesses."""
+    return HarnessRegistry(
+        {
+            BUILTIN_HARNESS_NAME: BuiltinToolLoopHarness,
+            BUILTIN_HARNESS_ALIAS: BuiltinToolLoopHarness,
+            SCRIPTED_HARNESS_NAME: ScriptedHarness,
+            CLAUDE_AGENT_SDK_NAME: _create_claude_sdk_harness,
+            CLAUDE_AGENT_SDK_ALIAS: _create_claude_sdk_harness,
+        }
+    )
+
+
+_DEFAULT_HARNESS_REGISTRY = create_standard_harness_registry()
 
 
 def default_harness_registry() -> HarnessRegistry:
