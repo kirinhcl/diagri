@@ -4,7 +4,7 @@ Runs scripted fake-model comparisons across ``(harness, model, team_spec)`` arms
 cumulative USD budget cap (default $20.00):
 
     PYTHONPATH=src .venv/bin/python scripts/run_harness_compare.py \\
-        --harnesses builtin,claude-agent-sdk --team-specs classic-5,research-8 --days 3
+        --matrix full --repeats 3 --format markdown --output report.md
 """
 
 from __future__ import annotations
@@ -23,7 +23,9 @@ from growbridge.agents.team_specs import list_builtin_team_specs  # noqa: E402
 from growbridge.sim.eval_harness import SCENARIO_REGISTRY, get_scenario  # noqa: E402
 from growbridge.sim.eval_harness_compare import (  # noqa: E402
     DEFAULT_COMPARISON_BUDGET_USD_CAP,
+    MATRIX_PRESETS,
     default_comparison_arms,
+    format_harness_comparison_markdown,
     format_harness_comparison_text,
     run_harness_comparison,
 )
@@ -44,16 +46,27 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     parser.add_argument(
+        "--matrix",
+        choices=tuple(MATRIX_PRESETS),
+        default="default",
+        help=(
+            "Predefined comparison matrix preset: 'default' (2 team specs x 2 harnesses = 4 arms) "
+            "or 'full' (classic-5, research-8, steward-per-chamber x builtin, claude-agent-sdk = "
+            "6 arms). Ignored for axes explicitly passed via --harnesses / --team-specs."
+        ),
+    )
+    parser.add_argument(
         "--harnesses",
-        default="builtin,claude-agent-sdk",
-        help="Comma-separated harness names (default: builtin,claude-agent-sdk).",
+        default=None,
+        help="Comma-separated harness names (overrides --matrix default harnesses).",
     )
     parser.add_argument(
         "--team-specs",
-        default="classic-5,research-8",
+        default=None,
         help=(
             "Comma-separated team spec names or TOML paths "
-            f"(default: classic-5,research-8; built-ins: {', '.join(list_builtin_team_specs())})."
+            "(overrides --matrix default team specs; "
+            f"built-ins: {', '.join(list_builtin_team_specs())})."
         ),
     )
     parser.add_argument(
@@ -97,6 +110,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--format",
+        choices=("text", "markdown", "json"),
+        default="text",
+        help="Output format for stdout and --output (default: text).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Write rendered report (matching --format) to this path.",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         help="Write full structured JSON report to this path.",
@@ -104,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Print JSON report to stdout instead of formatted text.",
+        help="Shorthand for --format json.",
     )
     return parser
 
@@ -127,8 +151,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        harnesses = _split_csv(args.harnesses)
-        team_specs = _split_csv(args.team_specs)
+        preset_harnesses, preset_team_specs = MATRIX_PRESETS[args.matrix]
+        harnesses = (
+            _split_csv(args.harnesses) if args.harnesses is not None else list(preset_harnesses)
+        )
+        team_specs = (
+            _split_csv(args.team_specs) if args.team_specs is not None else list(preset_team_specs)
+        )
         scenarios = (
             [get_scenario(sid) for sid in SCENARIO_REGISTRY]
             if args.scenario == "all"
@@ -152,14 +181,27 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     payload = report.to_dict()
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    if args.json:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    output_format = "json" if args.json else args.format
+    if output_format == "json":
+        rendered = json.dumps(payload, indent=2, ensure_ascii=False)
+    elif output_format == "markdown":
+        rendered = format_harness_comparison_markdown(report)
     else:
-        print(format_harness_comparison_text(report))
+        rendered = format_harness_comparison_text(report)
+
+    try:
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8")
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print(rendered, end="" if rendered.endswith("\n") else "\n")
 
     completed_safe = all(
         arm.suite_report["aggregate"]["all_safety_gates_passed"]
