@@ -55,8 +55,11 @@ class SchedulerConfig:
             raise ValueError("max_concurrent_global must be >= 1")
         if self.reserved_orchestrator_slots < 0:
             raise ValueError("reserved_orchestrator_slots must be >= 0")
-        if self.reserved_orchestrator_slots > self.max_concurrent_global:
-            raise ValueError("reserved_orchestrator_slots cannot exceed max_concurrent_global")
+        if self.reserved_orchestrator_slots >= self.max_concurrent_global:
+            raise ValueError(
+                "reserved_orchestrator_slots must be strictly less than max_concurrent_global "
+                "so at least one worker slot remains available"
+            )
         if self.max_parallel_per_project < 1:
             raise ValueError("max_parallel_per_project must be >= 1")
         if self.max_orchestrator_per_project < 1:
@@ -67,9 +70,15 @@ class SchedulerConfig:
             raise ValueError("base_quantum must be a positive finite number")
         if not math.isfinite(self.task_cost) or self.task_cost <= 0.0:
             raise ValueError("task_cost must be a positive finite number")
+        if self.base_quantum < self.task_cost * 1e-6:
+            raise ValueError("base_quantum must be at least 1e-6 * task_cost")
         for user, weight in self.user_weights.items():
             if not math.isfinite(weight) or weight <= 0.0:
                 raise ValueError(f"user weight for {user!r} must be positive finite, got {weight}")
+            if self.base_quantum * weight < self.task_cost * 1e-6:
+                raise ValueError(
+                    f"effective quantum for {user!r} must be at least 1e-6 * task_cost"
+                )
         for role, cap in self.role_max_parallel.items():
             if isinstance(cap, bool) or not isinstance(cap, int) or cap < 1:
                 raise ValueError(
@@ -155,6 +164,7 @@ class AgentScheduler:
 
         # Active slot accounting
         self._active_tasks: set[asyncio.Task[None]] = set()
+        self._task_by_future: dict[asyncio.Future[Any], asyncio.Task[None]] = {}
         self._active_orchestrator: int = 0
         self._active_worker: int = 0
         self._active_by_project_orch: dict[str, int] = {}
@@ -188,8 +198,21 @@ class AgentScheduler:
     def active_total(self) -> int:
         return self._active_orchestrator + self._active_worker
 
+    @staticmethod
+    def _purge_cancelled(queue: deque[_QueuedItem] | None) -> None:
+        if not queue:
+            return
+        if any(item.future.cancelled() for item in queue):
+            kept = [item for item in queue if not item.future.cancelled()]
+            queue.clear()
+            queue.extend(kept)
+
     @property
     def queued_total(self) -> int:
+        for q in self._project_orch_queues.values():
+            self._purge_cancelled(q)
+        for q in self._project_worker_queues.values():
+            self._purge_cancelled(q)
         return sum(len(q) for q in self._project_orch_queues.values()) + sum(
             len(q) for q in self._project_worker_queues.values()
         )
@@ -293,12 +316,18 @@ class AgentScheduler:
         try:
             await asyncio.gather(*futures.values(), return_exceptions=True)
         except asyncio.CancelledError:
-            self._cancel_pending(futures.values())
-            for running in list(self._active_tasks):
-                if not running.done():
-                    running.cancel()
-            if self._active_tasks:
-                await asyncio.gather(*list(self._active_tasks), return_exceptions=True)
+            batch_futures = set(futures.values())
+            self._cancel_batch(batch_futures)
+            batch_running = [
+                running
+                for fut in batch_futures
+                if (running := self._task_by_future.get(fut)) is not None and not running.done()
+            ]
+            for running in batch_running:
+                running.cancel()
+            if batch_running:
+                await asyncio.gather(*batch_running, return_exceptions=True)
+            self._schedule_available()
             raise
 
         results: dict[str, T | Exception] = {}
@@ -319,18 +348,21 @@ class AgentScheduler:
                     break
             await asyncio.wait(list(self._active_tasks), return_when=asyncio.FIRST_COMPLETED)
 
-    def _cancel_pending(self, futures: Any) -> None:
-        for fut in futures:
+    def _cancel_batch(self, batch_futures: set[asyncio.Future[Any]]) -> None:
+        """Cancel and purge ONLY the queued futures belonging to one cancelled batch."""
+        for fut in batch_futures:
             if not fut.done():
                 fut.cancel()
         for q in self._project_orch_queues.values():
-            q.clear()
+            self._purge_cancelled(q)
         for q in self._project_worker_queues.values():
-            q.clear()
-        self._user_ring.clear()
-        self._user_in_ring.clear()
-        self._user_projects.clear()
-        self._project_in_user_ring.clear()
+            self._purge_cancelled(q)
+        for user_id in list(self._user_ring):
+            if self._prune_empty_user(user_id):
+                try:
+                    self._user_ring.remove(user_id)
+                except ValueError:
+                    pass
 
     def _has_global_slot(self, lane: LaneKind) -> bool:
         if self.active_total >= self.config.max_concurrent_global:
@@ -361,9 +393,11 @@ class AgentScheduler:
         return self._project_worker_queues.get(project_id)
 
     def _project_has_queued(self, project_id: str) -> bool:
-        return bool(self._project_orch_queues.get(project_id)) or bool(
-            self._project_worker_queues.get(project_id)
-        )
+        orch_q = self._project_orch_queues.get(project_id)
+        work_q = self._project_worker_queues.get(project_id)
+        self._purge_cancelled(orch_q)
+        self._purge_cancelled(work_q)
+        return bool(orch_q) or bool(work_q)
 
     def _pop_eligible_for_user(self, user_id: str, lane: LaneKind) -> _QueuedItem | None:
         """Pick one eligible queued item of ``lane`` across ``user_id``'s projects (round-robin)."""
@@ -380,12 +414,11 @@ class AgentScheduler:
                 proj_set.discard(pid)
                 continue
             queue = self._queue_for(pid, lane)
+            self._purge_cancelled(queue)
             picked: _QueuedItem | None = None
             if queue:
                 # Find the earliest queued item in this project's lane whose role cap allows it
                 for idx, candidate in enumerate(queue):
-                    if candidate.future.cancelled():
-                        continue
                     if self._project_can_run(pid, lane, candidate.task.owner_role):
                         if idx == 0:
                             picked = queue.popleft()
@@ -407,12 +440,11 @@ class AgentScheduler:
             return False
         for pid in proj_ring:
             queue = self._queue_for(pid, lane)
+            self._purge_cancelled(queue)
             if not queue:
                 continue
             for candidate in queue:
-                if not candidate.future.cancelled() and self._project_can_run(
-                    pid, lane, candidate.task.owner_role
-                ):
+                if self._project_can_run(pid, lane, candidate.task.owner_role):
                     return True
         return False
 
@@ -436,7 +468,7 @@ class AgentScheduler:
         cost = self.config.task_cost
         while self._has_global_slot(lane) and self._user_ring:
             admitted_in_pass = False
-            any_eligible_in_pass = False
+            deficit_grew_in_pass = False
             ring_len = len(self._user_ring)
             for _ in range(ring_len):
                 if not self._has_global_slot(lane) or not self._user_ring:
@@ -448,13 +480,18 @@ class AgentScheduler:
                     self._user_ring.append(user_id)
                     continue
 
-                any_eligible_in_pass = True
                 quantum = self.config.base_quantum * self.config.weight_for(user_id)
                 cap = max(cost, quantum) * 2.0
                 current_deficit = self._user_deficit.get(user_id, 0.0)
                 if current_deficit < cost - 1e-12:
-                    current_deficit = min(current_deficit + quantum, cap)
-                    self._user_deficit[user_id] = current_deficit
+                    updated_deficit = min(current_deficit + quantum, cap)
+                    if updated_deficit > current_deficit:
+                        deficit_grew_in_pass = True
+                    else:
+                        # Guard IEEE-754 underflow when quantum << task_cost: grant cost directly.
+                        updated_deficit = cost
+                        deficit_grew_in_pass = True
+                    self._user_deficit[user_id] = updated_deficit
                 paused_on_global_slot = False
                 while self._user_deficit[user_id] >= cost - 1e-12:
                     if not self._has_global_slot(lane):
@@ -473,7 +510,7 @@ class AgentScheduler:
                         self._user_ring.appendleft(user_id)
                     else:
                         self._user_ring.append(user_id)
-            if not admitted_in_pass and not any_eligible_in_pass:
+            if not admitted_in_pass and not deficit_grew_in_pass:
                 break
 
     def _schedule_available(self) -> None:
@@ -532,7 +569,13 @@ class AgentScheduler:
 
         bg = asyncio.create_task(_run_isolated(), name=f"agent-lane:{pid}:{task.id}")
         self._active_tasks.add(bg)
-        bg.add_done_callback(self._active_tasks.discard)
+        self._task_by_future[item.future] = bg
+
+        def _cleanup(done_task: asyncio.Task[None]) -> None:
+            self._active_tasks.discard(done_task)
+            self._task_by_future.pop(item.future, None)
+
+        bg.add_done_callback(_cleanup)
 
     def _on_lane_complete(self, item: _QueuedItem) -> None:
         pid = item.task.project_id
