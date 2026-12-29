@@ -284,6 +284,7 @@ class GatewayAuditEntry(Model):
 
 
 AuditCallback = Callable[[GatewayAuditEntry], None]
+OutcomeCallback = Callable[[str, Any, ToolOutcome, float, float], None]
 
 
 def _refusal(name: str, code: str, message: str) -> ToolOutcome:
@@ -305,12 +306,14 @@ class ToolGateway:
         clock: Any = None,
         budget: Any = None,
         on_audit: AuditCallback | None = None,
+        on_outcome: OutcomeCallback | None = None,
     ) -> None:
         self._toolset = toolset
         self.permit = permit
         self._clock = clock if clock is not None else _SYSTEM_CLOCK
         self._budget = budget
         self._on_audit = on_audit
+        self._on_outcome = on_outcome
         self._call_lock = asyncio.Lock()
         self._revoked = False
         self._revoke_reason = ""
@@ -384,8 +387,6 @@ class ToolGateway:
 
     @property
     def names(self) -> tuple[str, ...]:
-        if not self.active:
-            return ()
         return tuple(
             name
             for name in self._toolset.names
@@ -571,7 +572,8 @@ class ToolGateway:
                     _refusal(
                         name,
                         "web_isolation_restricted",
-                        f"tool {name!r} is blocked after web content was read in this run",
+                        f"tool {name!r} is not available "
+                        "(blocked after web content was read in this run)",
                     ),
                 )
         gate_error = self._toolset.gate(name, raw_input, restricted=effective_restricted)
@@ -628,10 +630,32 @@ class ToolGateway:
                 log.exception("ToolGateway on_audit callback failed")
         return entry
 
+    def _notify_outcome(
+        self,
+        name: str,
+        raw_input: Any,
+        outcome: ToolOutcome,
+        started_at: float,
+        started_mono: float,
+    ) -> None:
+        if self._on_outcome is None:
+            return
+        try:
+            self._on_outcome(
+                name,
+                raw_input,
+                outcome,
+                started_at,
+                max(0.0, time.perf_counter() - started_mono),
+            )
+        except Exception:
+            log.exception("ToolGateway on_outcome callback failed")
+
     async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
         """Execute one tool call through the serialized 7-step gateway pipeline."""
         async with self._call_lock:
             started_mono = time.perf_counter()
+            started_at = float(self._clock.now())
 
             # Steps 1..5: preflight checks
             refused = self._preflight(name, raw_input, restricted)
@@ -646,6 +670,7 @@ class ToolGateway:
                     raw_input=raw_input,
                     outcome=outcome,
                 )
+                self._notify_outcome(name, raw_input, outcome, started_at, started_mono)
                 return outcome
 
             # Step 6: Execute underlying tool with unconditional server-side task binding
@@ -683,6 +708,7 @@ class ToolGateway:
                 raw_input=raw_input,
                 outcome=outcome,
             )
+            self._notify_outcome(name, raw_input, outcome, started_at, started_mono)
             return outcome
 
 

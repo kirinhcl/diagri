@@ -89,14 +89,34 @@ def _history(
 
 
 def _notes(src: MemorySources, now: float) -> list[dict]:
-    if src.notes is None or src.device_id is None:
+    devices = src.all_device_ids()
+    if src.notes is None or not devices:
         return []
-    recent = src.notes.recent(src.device_id, since=now - NOTE_DAYS * DAY, limit=MAX_NOTES)
+    since = now - NOTE_DAYS * DAY
     zone = ZoneInfo(src.timezone)
-    return [
-        {"at": _local(n.at, zone), "by": n.actor, "sensor": n.sensor, "text": n.text}
-        for n in recent
-    ]
+    if len(devices) == 1:
+        recent = src.notes.recent(devices[0], since=since, limit=MAX_NOTES)
+        return [
+            {"at": _local(n.at, zone), "by": n.actor, "sensor": n.sensor, "text": n.text}
+            for n in recent
+        ]
+    collected: list[tuple[float, dict]] = []
+    for dev in devices:
+        for n in src.notes.recent(dev, since=since, limit=MAX_NOTES):
+            collected.append(
+                (
+                    n.at,
+                    {
+                        "device_id": dev,
+                        "at": _local(n.at, zone),
+                        "by": n.actor,
+                        "sensor": n.sensor,
+                        "text": n.text,
+                    },
+                )
+            )
+    collected.sort(key=lambda item: item[0], reverse=True)
+    return [entry for _, entry in collected[:MAX_NOTES]]
 
 
 def _local(at: float, zone: ZoneInfo) -> str:

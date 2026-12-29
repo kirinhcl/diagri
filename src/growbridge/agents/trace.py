@@ -214,6 +214,33 @@ class RunTrace:
     def toolset(self, inner: Toolset) -> TracingToolset:
         return TracingToolset(self, inner)
 
+    def record_tool(
+        self,
+        name: str,
+        raw_input: Any,
+        outcome: ToolOutcome,
+        *,
+        external: bool,
+        at: float,
+        seconds: float,
+    ) -> None:
+        """Record one tool execution line directly (used when ``ToolGateway`` owns dispatch)."""
+        tool_use_id = self._pending_ids.popleft() if self._pending_ids else None
+        self._write(
+            {
+                "kind": "tool",
+                "turn": self._turn,
+                "at": at,
+                "seconds": seconds,
+                "tool_use_id": tool_use_id,
+                "name": name,
+                "input": raw_input,
+                "content": outcome.content,
+                "is_error": outcome.is_error,
+                "external": external,
+            }
+        )
+
 
 class TracingClient:
     def __init__(self, trace: RunTrace, inner: ModelClient):

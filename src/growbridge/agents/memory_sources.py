@@ -21,3 +21,11 @@ class MemorySources:
     multi_user: bool
     # the language names are written in (a protocol's); a model task's own replaces it
     language: str = TEXT_LANGUAGE
+    # Optional multi-chamber list owned by the project's owner; empty falls back to ``device_id``.
+    device_ids: tuple[str, ...] = ()
+
+    def all_device_ids(self) -> tuple[str, ...]:
+        """All device IDs this memory context covers (preserving single-device default)."""
+        if self.device_ids:
+            return tuple(dict.fromkeys(d for d in self.device_ids if d))
+        return (self.device_id,) if self.device_id is not None else ()

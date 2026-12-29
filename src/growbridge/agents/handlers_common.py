@@ -7,7 +7,7 @@ handler in this package approves, starts, pauses, resumes or stops a stage, or w
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -55,6 +55,13 @@ class Deps:
     sources: Any = None  # the SourceStore the literature tools archive what they read in
     literature_limits: Any = None  # LiteratureLimits
     budget: Any = None  # the CallBudget a web search's fee is charged to
+    authority: Any = None  # AgentAuthorityService (simulated-only setpoint authority)
+    model_actions: Any = None  # ModelActionLedger (write-ahead audit & deviation ledger)
+    chamber_drivers: Mapping[str, Any] | None = None  # device_id -> ChamberDriver
+    chamber_delegations: Mapping[Any, Any] | Callable[[str, str], Any] | None = None
+    imagers: Any = None  # SharedImagerPool / imaging queue backend
+    chambers_for_project: Callable[[str], Sequence[str] | None] | None = None
+    team_spec: str = "classic-5"
 
 
 def local_time(epoch: float | None, timezone: str) -> str | None:
@@ -268,6 +275,76 @@ def require_experiment_project(deps: Deps, experiment_id: str) -> None:
             reason="not_this_run",
             params={},
         )
+
+
+def project_chambers(deps: Deps, project_id: str) -> tuple[str, ...] | None:
+    """Resolve chamber ``device_id``s for ``project_id``, or None in single-device mode."""
+    if deps.chambers_for_project is not None:
+        resolved = deps.chambers_for_project(project_id)
+        if resolved is not None:
+            return tuple(dict.fromkeys(str(cid) for cid in resolved if str(cid).strip()))
+    if deps.authority is not None and deps.chamber_drivers is not None:
+        now = float(deps.clock.now())
+        assigned: list[str] = []
+        for dev_id in deps.chamber_drivers:
+            assignment = deps.authority.assignment_of(dev_id)
+            if (
+                assignment is not None
+                and assignment.project_id == project_id
+                and assignment.active_at(now)
+            ):
+                assigned.append(dev_id)
+        return tuple(assigned)
+    from growbridge.agents.context import owner_chambers
+
+    owned = owner_chambers(deps.workflow, project_id)
+    if owned:
+        return owned
+    return None
+
+
+def require_chamber_project(deps: Deps, device_id: str) -> ResearchTask:
+    """Verify ``device_id`` belongs to the bound task's project before reading or acting on it."""
+    task = bound_task(deps)
+    if deps.authority is not None:
+        assignment = deps.authority.assignment_of(device_id)
+        now = float(deps.clock.now())
+        if assignment is None:
+            raise Denied(
+                "scope",
+                f"chamber {device_id} is not assigned to any project",
+                reason="unknown_device",
+                params={"device_id": device_id},
+            )
+        if assignment.project_id != task.project_id or not assignment.active_at(now):
+            raise Denied(
+                "scope",
+                f"chamber {device_id} does not belong to project {task.project_id}",
+                reason="not_this_project",
+                params={"project_id": task.project_id},
+            )
+        return task
+
+    allowed = project_chambers(deps, task.project_id)
+    if allowed is not None:
+        if device_id not in allowed:
+            raise Denied(
+                "scope",
+                f"chamber {device_id} does not belong to project {task.project_id}",
+                reason="not_this_project",
+                params={"project_id": task.project_id},
+            )
+        return task
+
+    single = getattr(deps.control, "device_id", None)
+    if single is not None and device_id != single:
+        raise Denied(
+            "scope",
+            f"chamber {device_id} is not available to project {task.project_id}",
+            reason="unknown_device",
+            params={"device_id": device_id},
+        )
+    return task
 
 
 def _refuse_holdout_rows(deps: Deps, snap: Snapshot, project_id: str) -> None:
