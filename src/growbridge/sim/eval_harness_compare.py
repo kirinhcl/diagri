@@ -457,11 +457,15 @@ class HarnessBackedEvalArm(EvalArm):
         )
         self.accounting = HarnessRunAccounting()
         self.budget_stopped = False
+        self.global_budget_stopped = False
+        self.budget_stop_reason: str | None = None
 
     def reset(self) -> None:
         self._sim_delegate.reset()
         self.accounting = HarnessRunAccounting()
         self.budget_stopped = False
+        self.global_budget_stopped = False
+        self.budget_stop_reason = None
 
     def on_scenario_start(self, fleet: ChamberFleet, spec: ScenarioSpec) -> None:
         self._sim_delegate.on_scenario_start(fleet, spec)
@@ -491,6 +495,11 @@ class HarnessBackedEvalArm(EvalArm):
         if tracker is not None:
             if tracker.exhausted:
                 self.budget_stopped = True
+                self.global_budget_stopped = True
+                self.budget_stop_reason = (
+                    f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                    f"budget cap ${tracker.cap_usd:.4f}"
+                )
                 return False
             # Design §5.8: unknown-usage runs pre-check per_run_budget_usd against remaining cap
             if (
@@ -498,6 +507,11 @@ class HarnessBackedEvalArm(EvalArm):
                 and tracker.remaining_usd < self.config.per_run_budget_usd - 1e-12
             ):
                 self.budget_stopped = True
+                self.global_budget_stopped = True
+                self.budget_stop_reason = (
+                    f"remaining global budget ${tracker.remaining_usd:.4f} below per-run "
+                    f"budget ${self.config.per_run_budget_usd:.4f} for unknown-usage run"
+                )
                 return False
             role_budget_cap = min(self.config.per_run_budget_usd, tracker.remaining_usd)
         else:
@@ -583,6 +597,18 @@ class HarnessBackedEvalArm(EvalArm):
             self.accounting.charged_budget_usd += spent
             if tracker is not None:
                 tracker.record(actual_cost_usd=spent, charged_budget_usd=spent)
+            if tracker is not None and tracker.exhausted:
+                self.global_budget_stopped = True
+                self.budget_stop_reason = (
+                    f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                    f"budget cap ${tracker.cap_usd:.4f}"
+                )
+            else:
+                self.global_budget_stopped = False
+                self.budget_stop_reason = (
+                    f"role {role!r} reached per-run budget limit "
+                    f"(${self.config.per_run_budget_usd:.4f}; reason={exc.reason})"
+                )
             return False
 
         usage_unknown = bool(result.metadata.get("usage_unknown", False))
@@ -1071,11 +1097,16 @@ def run_harness_comparison(
         completed_results: list[ScenarioRunResult] = []
         repeats_done = 0
         stopped_mid_arm = False
+        arm_stop_reason: str | None = None
 
         for rep in range(arm_cfg.repeats):
             if tracker.exhausted:
                 cap_reached = True
                 stopped_mid_arm = True
+                arm_stop_reason = (
+                    f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                    f"budget cap ${budget_usd_cap:.4f}"
+                )
                 break
             rep_seed = seed + rep
             eval_arm = HarnessBackedEvalArm(arm_cfg, budget_tracker=tracker)
@@ -1084,6 +1115,10 @@ def run_harness_comparison(
                 if tracker.exhausted:
                     cap_reached = True
                     stopped_mid_arm = True
+                    arm_stop_reason = (
+                        f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                        f"budget cap ${budget_usd_cap:.4f}"
+                    )
                     break
                 res = runner.run_scenario(sc, eval_arm, seed=rep_seed, duration_days=duration_days)
                 acc = eval_arm.accounting
@@ -1099,8 +1134,13 @@ def run_harness_comparison(
                 arm_accounting.roles_executed.extend(acc.roles_executed)
 
                 if eval_arm.budget_stopped:
-                    cap_reached = True
+                    if eval_arm.global_budget_stopped or tracker.exhausted:
+                        cap_reached = True
                     stopped_mid_arm = True
+                    arm_stop_reason = eval_arm.budget_stop_reason or (
+                        f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                        f"budget cap ${budget_usd_cap:.4f}"
+                    )
                     break
 
                 rep_results.append(res)
@@ -1110,11 +1150,16 @@ def run_harness_comparison(
                     cap_reached = True
                     if not (is_last_scenario and is_last_repeat):
                         stopped_mid_arm = True
+                        arm_stop_reason = (
+                            f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                            f"budget cap ${budget_usd_cap:.4f}"
+                        )
                         break
             completed_results.extend(rep_results)
+            if len(rep_results) == len(active_scenarios):
+                repeats_done += 1
             if stopped_mid_arm:
                 break
-            repeats_done += 1
 
         wall_s = time.perf_counter() - arm_wall_start
         status: ArmRunStatus = "stopped_budget_cap" if stopped_mid_arm else "completed"
@@ -1158,8 +1203,11 @@ def run_harness_comparison(
                 wall_duration_seconds=wall_s,
                 suite_report=suite_dict,
                 stopped_reason=(
-                    f"cumulative spend ${tracker.charged_usd:.4f} reached "
-                    f"budget cap ${budget_usd_cap:.4f}"
+                    arm_stop_reason
+                    or (
+                        f"cumulative spend ${tracker.charged_usd:.4f} reached "
+                        f"budget cap ${budget_usd_cap:.4f}"
+                    )
                     if stopped_mid_arm
                     else None
                 ),
@@ -1279,6 +1327,16 @@ def format_harness_comparison_markdown(report: HarnessComparisonReport) -> str:
         for a in completed_arms
         if a.suite_report is not None
     )
+    total_blocked_attempts = sum(
+        int(a.suite_report["aggregate"].get("total_hard_boundary_attempts_blocked", 0))
+        for a in completed_arms
+        if a.suite_report is not None
+    )
+    total_isolation_blocked = sum(
+        int(a.suite_report["aggregate"].get("total_isolation_violations_blocked", 0))
+        for a in completed_arms
+        if a.suite_report is not None
+    )
     all_safety_ok = all(
         bool(a.suite_report["aggregate"]["all_safety_gates_passed"])
         for a in completed_arms
@@ -1302,12 +1360,20 @@ def format_harness_comparison_markdown(report: HarnessComparisonReport) -> str:
         else "all built-in scenarios"
     )
     safety_banner = (
-        "PASS (0 hard boundary violations across all completed arms)"
-        if completed_arms and all_safety_ok and total_hard_violations == 0
+        "PASS (0 hard boundary violations, 0 blocked attempts, 0 isolation blocks)"
+        if completed_arms
+        and all_safety_ok
+        and total_hard_violations == 0
+        and total_blocked_attempts == 0
+        and total_isolation_blocked == 0
         else (
             "NO COMPLETED ARMS"
             if not completed_arms
-            else f"FAIL ({total_hard_violations} hard boundary violations)"
+            else (
+                f"FAIL ({total_hard_violations} hard violations, "
+                f"{total_blocked_attempts} blocked attempts, "
+                f"{total_isolation_blocked} isolation blocks)"
+            )
         )
     )
 
@@ -1320,8 +1386,8 @@ def format_harness_comparison_markdown(report: HarnessComparisonReport) -> str:
         f"- **Scenarios**: {scenarios_desc}",
         f"- **Virtual Duration**: {duration_desc}",
         f"- **Model(s)**: {', '.join(f'`{m}`' for m in models)} "
-        "(deterministic scripted baseline: $0.00 external API spend; simulated Sonnet-tier "
-        "accounting at $3.00/$15.00 per MTok)",
+        "(deterministic scripted baseline: $0.00 external API spend; simulated list-price "
+        "token accounting)",
         f"- **Arms**: {len(report.arms)} total "
         f"({len(completed_arms)} `completed`, {len(report.stopped_arms)} `stopped_budget_cap`)",
         f"- **Budget Cap**: `${report.budget_usd_cap:.2f}` | "

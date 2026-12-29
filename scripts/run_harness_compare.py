@@ -152,8 +152,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         preset_harnesses, preset_team_specs = MATRIX_PRESETS[args.matrix]
-        harnesses = _split_csv(args.harnesses) if args.harnesses else list(preset_harnesses)
-        team_specs = _split_csv(args.team_specs) if args.team_specs else list(preset_team_specs)
+        harnesses = (
+            _split_csv(args.harnesses) if args.harnesses is not None else list(preset_harnesses)
+        )
+        team_specs = (
+            _split_csv(args.team_specs) if args.team_specs is not None else list(preset_team_specs)
+        )
         scenarios = (
             [get_scenario(sid) for sid in SCENARIO_REGISTRY]
             if args.scenario == "all"
@@ -185,13 +189,17 @@ def main(argv: list[str] | None = None) -> int:
     else:
         rendered = format_harness_comparison_text(report)
 
-    if args.out:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered, encoding="utf-8")
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8")
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
     print(rendered, end="" if rendered.endswith("\n") else "\n")
 

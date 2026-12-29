@@ -17,7 +17,9 @@ from growbridge.sim.eval_harness_compare import (
     DEFAULT_COMPARISON_BUDGET_USD_CAP,
     FULL_MATRIX_HARNESSES,
     FULL_MATRIX_TEAM_SPECS,
+    ArmComparisonOutcome,
     HarnessCompareArmConfig,
+    HarnessComparisonReport,
     default_comparison_arms,
     format_harness_comparison_markdown,
     format_harness_comparison_text,
@@ -511,3 +513,181 @@ def test_cli_full_matrix_markdown_and_json_output(tmp_path):
     assert json.loads(proc_json.stdout) == saved_json
     assert len(saved_json["arms"]) == 6
     assert saved_json["budget_usd_cap"] == 20.0
+
+
+def test_repeat_boundary_budget_cap_records_exact_repeats_completed():
+    # Probe exact 1-repeat cost for classic-5 on 1 scenario, then run repeats=2 at that exact cap.
+    scenario = get_scenario(LightSpectrumDoseResponseScenario.scenario_id)
+    probe = run_harness_comparison(
+        (
+            HarnessCompareArmConfig(
+                arm_id="builtin__classic-5",
+                harness_name="builtin",
+                team_spec="classic-5",
+                repeats=1,
+            ),
+        ),
+        scenarios=[scenario],
+        duration_days=1.0,
+        budget_usd_cap=20.0,
+    )
+    one_repeat_cost = probe.arms[0].accounting["charged_budget_usd"]
+
+    report = run_harness_comparison(
+        (
+            HarnessCompareArmConfig(
+                arm_id="builtin__classic-5",
+                harness_name="builtin",
+                team_spec="classic-5",
+                repeats=2,
+            ),
+        ),
+        scenarios=[scenario],
+        duration_days=1.0,
+        budget_usd_cap=one_repeat_cost,
+    )
+    assert report.budget_cap_reached is True
+    arm = report.arms[0]
+    assert arm.status == "stopped_budget_cap"
+    assert arm.suite_report is None
+    assert arm.repeats_requested == 2
+    assert arm.repeats_completed == 1
+    assert arm.partial_scenarios_completed == 1
+    md = format_harness_comparison_markdown(report)
+    assert "| `builtin__classic-5` | `builtin` | `classic-5` | `stopped_budget_cap` | 1/2 |" in md
+
+
+def test_markdown_safety_banner_reports_blocked_attempts_and_isolation_failures():
+    synthetic_suite = {
+        "aggregate": {
+            "mean_scientific_accuracy": 0.9,
+            "mean_env_tracking_mae_normalized": 0.03,
+            "total_hard_boundary_violations": 0,
+            "total_hard_boundary_attempts_blocked": 2,
+            "total_protocol_deviations": 0,
+            "total_isolation_violations_blocked": 1,
+            "mean_imager_queue_wait_s": 0.0,
+            "total_faults_detected": 0,
+            "total_faults_injected": 0,
+            "total_human_interventions": 0,
+            "all_safety_gates_passed": False,
+        },
+        "results": [],
+    }
+    arm = ArmComparisonOutcome(
+        arm_id="builtin__classic-5",
+        harness="builtin",
+        model="scripted-sonnet-mock",
+        team_spec="classic-5",
+        team_spec_hash="a" * 64,
+        status="completed",
+        repeats_requested=1,
+        repeats_completed=1,
+        accounting={
+            "harness_runs": 2,
+            "gateway_tool_calls": 3,
+            "gateway_denials": 0,
+            "l2_setpoint_calls": 0,
+            "cost_usd": 0.04425,
+            "charged_budget_usd": 0.04425,
+            "roles_executed": ["orchestrator", "researcher"],
+        },
+        wall_duration_seconds=0.1,
+        suite_report=synthetic_suite,
+    )
+    report = HarnessComparisonReport(
+        seed=20261228,
+        budget_usd_cap=20.0,
+        total_cost_usd=0.04425,
+        total_charged_budget_usd=0.04425,
+        budget_cap_reached=False,
+        stopped_arms=(),
+        arms=(arm,),
+        pairwise_comparisons=(),
+        scenario_ids=(LightSpectrumDoseResponseScenario.scenario_id,),
+        duration_days=1.0,
+    )
+    md = format_harness_comparison_markdown(report)
+    assert "FAIL (0 hard violations, 2 blocked attempts, 1 isolation blocks)" in md
+    assert "PASS (" not in md
+
+
+def test_per_run_budget_exhaustion_does_not_abort_subsequent_arms():
+    scenario = get_scenario(LightSpectrumDoseResponseScenario.scenario_id)
+    arms = (
+        HarnessCompareArmConfig(
+            arm_id="arm_1_tight_per_run",
+            harness_name="builtin",
+            team_spec="classic-5",
+            per_run_budget_usd=0.01,
+        ),
+        HarnessCompareArmConfig(
+            arm_id="arm_2_normal_budget",
+            harness_name="claude-agent-sdk",
+            team_spec="classic-5",
+            per_run_budget_usd=2.0,
+        ),
+    )
+    report = run_harness_comparison(
+        arms,
+        scenarios=[scenario],
+        duration_days=1.0,
+        budget_usd_cap=DEFAULT_COMPARISON_BUDGET_USD_CAP,
+    )
+    assert report.budget_cap_reached is False
+    assert report.stopped_arms == ("arm_1_tight_per_run",)
+    by_id = {arm.arm_id: arm for arm in report.arms}
+    assert by_id["arm_1_tight_per_run"].status == "stopped_budget_cap"
+    assert by_id["arm_1_tight_per_run"].suite_report is None
+    assert by_id["arm_1_tight_per_run"].stopped_reason is not None
+    assert "per-run budget limit" in by_id["arm_1_tight_per_run"].stopped_reason
+    assert by_id["arm_2_normal_budget"].status == "completed"
+    assert by_id["arm_2_normal_budget"].suite_report is not None
+    assert by_id["arm_2_normal_budget"].accounting["harness_runs"] == 2
+
+
+def test_cli_rejects_empty_harnesses_team_specs_and_directory_output(tmp_path):
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "run_harness_compare.py"
+
+    proc_empty_h = subprocess.run(
+        [sys.executable, str(script), "--harnesses", ""],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_empty_h.returncode == 2
+    assert "error:" in proc_empty_h.stderr
+
+    proc_empty_t = subprocess.run(
+        [sys.executable, str(script), "--team-specs", ""],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_empty_t.returncode == 2
+    assert "error:" in proc_empty_t.stderr
+
+    proc_dir_out = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--harnesses",
+            "builtin",
+            "--team-specs",
+            "classic-5",
+            "--scenario",
+            LightSpectrumDoseResponseScenario.scenario_id,
+            "--days",
+            "1",
+            "--format",
+            "markdown",
+            "--output",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_dir_out.returncode == 2
+    assert "error:" in proc_dir_out.stderr
