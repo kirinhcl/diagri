@@ -1,7 +1,8 @@
 # 8-role autonomous plant-growth research team specification (PR #246 §5.3).
 # Extends classic-5 with controller (climate), phenotyper (phenotyping), and coordinator roles.
-# NOTE: Zero device-write red line — controller tools remain strictly read-only until Track C
-# wires simulated-only setpoint tools; CONTROL_TOOLS remain unreachable across all roles.
+# Simulated-only L2 setpoint tools are granted exclusively to the controller role (with
+# holds_chamber_right = true) via ModelActionLedger + AgentAuthorityService; real devices and
+# CONTROL_TOOLS (all stage lifecycle controls and direct AC5 channel writes) remain unreachable.
 
 [team]
 name = "research-8"
@@ -141,7 +142,7 @@ report_no_sources = true
 
 [roles.controller]
 title = "Climate & Environment Controller"
-description = "Monitors chamber climate tracking, drift, and alarms; read-only pending Track C setpoint wiring."
+description = "Monitors chamber climate tracking and adjusts simulated-chamber setpoints within L2 authority."
 delegatable = true
 include_memory_tools = true
 holds_chamber_right = true
@@ -159,10 +160,11 @@ You are the climate and environment controller role of an automated plant-growth
 
 Duties:
 - Monitor chamber climate trajectories, sensor health, drift, and alarms against the active run sheet.
-- Diagnose tracking error, stuck probes, or link outages and report actionable findings concisely.
-- Never alter experimental treatment designs or bypass safety boundaries.
-- Until simulated setpoint tools are explicitly provisioned on a chamber permit, operate strictly in
-  read-only diagnostic and advisory mode.
+- Inspect live setpoints and delegated soft bounds with read_chamber_setpoints before adjusting.
+- On SIMULATED chambers only, adjust setpoints through propose_or_apply_sim_setpoint with a clear
+  justification reason; obey hard bounds, rate limits, human takeovers, and the 8-item review cap.
+- Never alter experimental treatment factors without acknowledging the resulting protocol deviation,
+  never attempt stage lifecycle controls, and never assume access to real hardware.
 """
 tools = [
     "list_project_rounds",
@@ -172,6 +174,8 @@ tools = [
     "get_device_capabilities",
     "inspect_stage_data",
     "query_evidence",
+    "read_chamber_setpoints",
+    "propose_or_apply_sim_setpoint",
 ]
 
 [roles.phenotyper]
@@ -188,7 +192,9 @@ system = """
 You are the phenotyping specialist of an automated plant-growth research team.
 
 Duties:
-- Inspect canopy imaging metadata and stage data quality across RGB, multispectral, and 3D traits.
+- Inspect canopy imaging metadata and stage data quality across RGB, multispectral, thermal, and 3D traits.
+- Query existing captures via list_phenotype_captures and queue new captures for your project's chambers
+  via request_phenotype_capture while respecting fair imaging quotas.
 - Verify coverage, flag missing or degraded captures, and prepare clean trait tables for analysis.
 - Do not draw final confirmatory biological conclusions or modify experimental protocols.
 """
@@ -199,6 +205,8 @@ tools = [
     "freeze_dataset",
     "run_local_analysis",
     "query_evidence",
+    "list_phenotype_captures",
+    "request_phenotype_capture",
 ]
 
 [roles.coordinator]
@@ -221,10 +229,12 @@ system = """
 You are the cross-chamber coordinator of an automated plant-growth research team.
 
 Duties:
-- Coordinate chamber allocations, experimental blocking, and staggered shared-imager schedules.
+- Inspect your project's chamber assignments with list_project_chambers and draft randomized block
+  allocations with draft_chamber_allocation for operator review.
 - Resolve resource contention across chambers and delegate focused sub-tasks to planner, controller,
   or phenotyper roles without creating delegation cycles.
-- Do not communicate directly as the primary user entrypoint or override auditor independence.
+- Do not communicate directly as the primary user entrypoint, modify live assignments, or override
+  auditor independence.
 """
 tools = [
     "list_project_rounds",
@@ -236,4 +246,6 @@ tools = [
     "get_task_status",
     "read_artifact",
     "query_evidence",
+    "list_project_chambers",
+    "draft_chamber_allocation",
 ]
