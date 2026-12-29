@@ -315,7 +315,10 @@ async def test_compliance_final_text_never_counts_as_deliverable(harness_kind, e
 
 async def test_claude_sdk_harness_isolation_cwd_builtin_disallowed_and_token_cleanup():
     toolset = build_toolset("orchestrator", [make_tool("get_project_state")])
-    runner = ScriptedClaudeSDKRunner(
+    captured_live_auth: list[str] = []
+    captured_live_repr: list[str] = []
+
+    base_runner = ScriptedClaudeSDKRunner(
         ScriptedClient(
             [
                 # Attempt a built-in SDK tool ("Bash") AND a valid DiAGRI tool
@@ -327,7 +330,15 @@ async def test_claude_sdk_harness_isolation_cwd_builtin_disallowed_and_token_cle
             ]
         )
     )
-    harness = ClaudeAgentSDKHarness(runner=runner)
+
+    class InspectingRunner:
+        async def run(self, config: ClaudeSDKLaunchConfig, request: HarnessRequest) -> Any:
+            auth = str(config.mcp_servers[MCP_SERVER_NAME]["headers"]["Authorization"])
+            captured_live_auth.append(auth)
+            captured_live_repr.append(repr(config))
+            return await base_runner.run(config, request)
+
+    harness = ClaudeAgentSDKHarness(runner=InspectingRunner())
     req = HarnessRequest(
         task=_sample_task(),
         role="orchestrator",
@@ -341,10 +352,24 @@ async def test_claude_sdk_harness_isolation_cwd_builtin_disallowed_and_token_cle
 
     result = await harness.run(req)
 
-    # Verify launch constraints observed during the run
+    # Extract raw bearer token captured during the run to verify zero leakage & post-close 401
+    assert len(captured_live_auth) == 1
+    raw_token = captured_live_auth[0].removeprefix("Bearer ")
+    assert raw_token and raw_token != "<redacted>"
+    # Launch config __repr__ NEVER leaks the raw bearer token
+    assert raw_token not in captured_live_repr[0]
+    assert "<redacted>" in captured_live_repr[0]
+
+    # Verify launch constraints observed and retained without plaintext bearer token
     cfg = harness.last_config
     assert cfg is not None
+    assert raw_token not in repr(cfg)
+    assert raw_token not in str(cfg.mcp_servers)
+    assert cfg.mcp_servers[MCP_SERVER_NAME]["headers"]["Authorization"] == "<redacted>"
+    assert raw_token not in str(base_runner.configs[0].mcp_servers)
     assert cfg.allowed_builtin_tools == ()
+    assert cfg.extra_args == {"strict-mcp-config": None}
+    assert cfg.permission_mode == "default"
     assert set(BUILTIN_SDK_DISALLOWED_TOOLS) <= set(cfg.disallowed_tools)
     assert cfg.setting_sources == ()
     assert cfg.system_prompt == "Role-only system prompt"
@@ -352,12 +377,13 @@ async def test_claude_sdk_harness_isolation_cwd_builtin_disallowed_and_token_cle
     assert str(cfg.mcp_servers[MCP_SERVER_NAME]["url"]).startswith("http://127.0.0.1:")
 
     # Verify cwd was empty and read-only during execution, and deleted afterward
-    assert runner.observed_cwd_empty is True
-    assert runner.observed_cwd_readonly is True
+    assert base_runner.observed_cwd_empty is True
+    assert base_runner.observed_cwd_readonly is True
     assert harness.last_cwd is not None and not Path(harness.last_cwd).exists()
 
     # Verify second-line permission callback
     assert cfg.can_use_tool("Bash", {})[0] is False
+    assert cfg.can_use_tool("BashOutput", {})[0] is False
     assert cfg.can_use_tool(f"{MCP_TOOL_PREFIX}run_pump", {})[0] is False
     assert cfg.can_use_tool(f"{MCP_TOOL_PREFIX}freeze_dataset", {})[0] is False
     assert cfg.can_use_tool(f"{MCP_TOOL_PREFIX}get_project_state", {})[0] is True
@@ -369,18 +395,119 @@ async def test_claude_sdk_harness_isolation_cwd_builtin_disallowed_and_token_cle
     )
     assert result.deliverables == ()
 
-    # Token & MCP endpoint destroyed immediately on exit
+    # Token & MCP endpoint destroyed immediately on exit; harness state retains no raw token
     assert harness.last_mcp_server is not None
     assert harness.last_mcp_server.active is False
     assert harness.last_mcp_server.token_sha256_hex is None
-    assert harness.last_endpoint is not None
+    assert harness.last_endpoint is not None and harness.last_endpoint.token == "<redacted>"
     status, _, _ = await harness.last_mcp_server.handle_http_request(
         "POST",
         "/mcp",
-        {"Authorization": f"Bearer {harness.last_endpoint.token}"},
+        {"Authorization": f"Bearer {raw_token}"},
         b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
     )
     assert status == 401
+
+
+async def test_real_claude_sdk_runner_passes_tools_empty_strict_mcp_effort_budget_and_timeout(
+    monkeypatch,
+):
+    """Verify live SDK options disable all built-ins (tools=[]), pass strict-mcp-config,
+    charge budget, and respect out_of_time."""
+    import types
+
+    captured_options: list[dict[str, Any]] = []
+
+    class FakeOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_options.append(kwargs)
+            self.kwargs = kwargs
+
+    class AssistantMessage:
+        def __init__(self, text: str) -> None:
+            self.content = [types.SimpleNamespace(text=text)]
+
+    class ResultMessage:
+        def __init__(self, input_tokens: int, output_tokens: int) -> None:
+            self.usage = {"input_tokens": input_tokens, "output_tokens": output_tokens}
+            self.is_error = False
+
+    async def fake_query(*, prompt: str, options: FakeOptions):
+        yield AssistantMessage("turn 1")
+        yield ResultMessage(500, 120)
+
+    fake_mod = types.ModuleType("claude_agent_sdk")
+    fake_mod.ClaudeAgentOptions = FakeOptions  # type: ignore[attr-defined]
+    fake_mod.query = fake_query  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake_mod)
+
+    budget = FakeBudget()
+    harness = ClaudeAgentSDKHarness()
+    req = HarnessRequest(
+        task=_sample_task(),
+        role="orchestrator",
+        role_config=RoleModel(effort="high"),
+        system="sys",
+        user="go",
+        toolset=build_toolset("orchestrator", [make_tool("get_project_state")]),
+        budget=budget,
+        project_id="p1",
+    )
+    res = await harness.run(req)
+
+    assert len(captured_options) == 1
+    opts = captured_options[0]
+    assert opts["tools"] == []
+    assert opts["extra_args"] == {"strict-mcp-config": None}
+    assert opts["setting_sources"] == []
+    assert opts["permission_mode"] == "default"
+    assert opts["effort"] == "high"
+    assert res.usage.input_tokens == 500 and res.usage.output_tokens == 120
+    assert budget.reserved == 1
+    assert len(budget.charges) == 1 and budget.charges[0][1] > 0
+
+    # Verify out_of_time stops before launching query
+    req_late = HarnessRequest(
+        task=_sample_task(),
+        role="orchestrator",
+        role_config=RoleModel(),
+        system="sys",
+        user="go",
+        toolset=build_toolset("orchestrator", [make_tool("get_project_state")]),
+        budget=FakeBudget(),
+        project_id="p1",
+        out_of_time=lambda _turn: True,
+    )
+    res_late = await harness.run(req_late)
+    assert res_late.stop_reason == "time_limit" and res_late.turns == 0
+
+
+async def test_claude_sdk_ensure_gateway_preserves_deliverable_deadline_exemptions():
+    from growbridge.agents.harness_claude_sdk import _ensure_gateway
+    from growbridge.agents.time_limit import RunDeadline
+
+    clock = FakeClock()
+    deadline = RunDeadline.start(clock, 10.0)
+    toolset = build_toolset(
+        "planner",
+        [make_tool("validate_run_sheet"), make_tool("save_plan_draft", writes=True)],
+    )
+    req = HarnessRequest(
+        task=_sample_task("planner"),
+        role="planner",
+        role_config=RoleModel(),
+        system="sys",
+        user="plan",
+        toolset=toolset,
+        budget=FakeBudget(),
+        project_id="p1",
+        deadline=deadline,
+    )
+    gw = _ensure_gateway(req)
+    assert "save_plan_draft" in gw.permit.exempt_from_deadline
+    clock.advance(20.0)
+    assert (await gw.call("validate_run_sheet", {"text": "x"})).is_error
+    assert not (await gw.call("save_plan_draft", {"text": "x"})).is_error
 
 
 async def test_claude_sdk_harness_missing_optional_dependency_raises_clear_error(monkeypatch):

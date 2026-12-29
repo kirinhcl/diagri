@@ -1,8 +1,9 @@
 """Declarative TOML team specifications, validation, and deterministic content hashing.
 
-Loads packaged team specs from ``src/growbridge/agents/specs/*.toml`` (``classic-5``,
-``research-8``, ``steward-per-chamber``) or arbitrary TOML files, validates safety and topology
-invariants, computes a deterministic SHA-256 ``spec_hash``, and projects into ``RoleRegistry``.
+Loads packaged team specs via ``importlib.resources`` from ``growbridge.agents/specs/*.toml``
+(``classic-5``, ``research-8``, ``steward-per-chamber``) or external TOML files by path,
+validates safety and topology invariants, computes a deterministic SHA-256 ``spec_hash`` over
+both spec metadata and resolved prompts, and projects into ``RoleRegistry``.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ import math
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib import resources
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
 from growbridge.agents.role_registry import (
@@ -34,7 +37,8 @@ from growbridge.agents.roles import (
 from growbridge.agents.tool_gateway import AutonomyTier
 from growbridge.ports import Denied
 
-SPECS_DIR = Path(__file__).resolve().parent / "specs"
+SPECS_PACKAGE = "growbridge.agents"
+SPECS_SUBDIR = "specs"
 DEFAULT_TEAM_SPEC = "classic-5"
 
 # Built-in web-reading tools: any role declaring one MUST set reads_web = true.
@@ -125,6 +129,9 @@ class TeamRoleSpec:
     max_parallel: int | None = None
     instance_per: Literal["project", "chamber"] = "project"
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "deliverables", MappingProxyType(dict(self.deliverables)))
+
     def to_role_spec(self) -> RoleSpec:
         """Convert to a runtime ``RoleSpec``, keeping built-in tool builders when compatible."""
         tool_builder: ToolBuilder | None = None
@@ -148,17 +155,25 @@ class TeamRoleSpec:
         )
 
     def canonical_dict(self) -> dict[str, Any]:
-        """Deterministic JSON-serializable representation used for ``TeamSpec.spec_hash``."""
-        prompt_repr = (
-            self.prompt_ref
-            if self.prompt_ref is not None
-            else (self.system(True) if callable(self.system) else self.system)
-        )
+        """Deterministic JSON-serializable representation used for ``TeamSpec.spec_hash``.
+
+        Includes both ``prompt_ref`` and the resolved prompt text (both ``literature=True`` and
+        ``literature=False`` variants for callable prompts) so any prompt edit updates the hash.
+        """
+        resolved_prompt: Any
+        if callable(self.system):
+            resolved_prompt = {
+                "literature_true": self.system(True),
+                "literature_false": self.system(False),
+            }
+        else:
+            resolved_prompt = self.system
         return {
             "name": self.name,
             "title": self.title,
             "description": self.description,
-            "prompt": prompt_repr,
+            "prompt_ref": self.prompt_ref,
+            "resolved_prompt": resolved_prompt,
             "tools": sorted(self.tools),
             "include_memory_tools": self.include_memory_tools,
             "is_lead": self.is_lead,
@@ -190,6 +205,9 @@ class TeamSpec:
     roles: Mapping[str, TeamRoleSpec]
     spec_hash: str
     source_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "roles", MappingProxyType(dict(self.roles)))
 
     @property
     def spec_id(self) -> str:
@@ -237,6 +255,21 @@ def _compute_spec_hash(
     }
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _parse_bool(
+    raw: Mapping[str, Any],
+    key: str,
+    default: bool,
+    *,
+    role_name: str,
+) -> bool:
+    if key not in raw:
+        return default
+    val = raw[key]
+    if not isinstance(val, bool):
+        raise ValueError(f"role {role_name!r} {key!r} must be a boolean, got {type(val).__name__}")
+    return val
 
 
 def _parse_str_list(value: Any, *, field_name: str, role_name: str) -> list[str]:
@@ -287,7 +320,7 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
             params={"role": role_name},
         )
 
-    reads_web = bool(raw.get("reads_web", False))
+    reads_web = _parse_bool(raw, "reads_web", False, role_name=role_name)
     web_tools_present = tools & KNOWN_WEB_READING_TOOLS
     if web_tools_present and not reads_web:
         raise ValueError(
@@ -295,11 +328,14 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
             "but does not set reads_web = true"
         )
 
-    is_lead = bool(raw.get("is_lead", False))
+    is_lead = _parse_bool(raw, "is_lead", False, role_name=role_name)
     if is_lead and reads_web:
         raise ValueError(f"lead role {role_name!r} cannot set reads_web = true")
 
-    delegatable = bool(raw.get("delegatable", False))
+    delegatable = _parse_bool(raw, "delegatable", False, role_name=role_name)
+    include_memory_tools = _parse_bool(raw, "include_memory_tools", True, role_name=role_name)
+    holds_chamber_right = _parse_bool(raw, "holds_chamber_right", False, role_name=role_name)
+
     if "can_delegate_to" in raw and "delegates_to" in raw:
         raise ValueError(f"role {role_name!r} cannot specify both can_delegate_to and delegates_to")
     raw_targets = raw.get("can_delegate_to", raw.get("delegates_to"))
@@ -342,8 +378,8 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
             )
         margin = float(margin)
 
-    raw_tier = str(raw.get("autonomy_tier", "L0"))
-    if raw_tier not in VALID_AUTONOMY_TIERS:
+    raw_tier = raw.get("autonomy_tier", "L0")
+    if not isinstance(raw_tier, str) or raw_tier not in VALID_AUTONOMY_TIERS:
         raise ValueError(
             f"role {role_name!r} invalid autonomy_tier {raw_tier!r}; "
             f"expected one of {sorted(VALID_AUTONOMY_TIERS)}"
@@ -359,8 +395,8 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
             f"role {role_name!r} references unknown wakes_on event(s): {sorted(unknown_events)}"
         )
 
-    raw_instance_per = str(raw.get("instance_per", "project"))
-    if raw_instance_per not in VALID_INSTANCE_PER:
+    raw_instance_per = raw.get("instance_per", "project")
+    if not isinstance(raw_instance_per, str) or raw_instance_per not in VALID_INSTANCE_PER:
         raise ValueError(
             f"role {role_name!r} invalid instance_per {raw_instance_per!r}; "
             f"expected one of {sorted(VALID_INSTANCE_PER)}"
@@ -380,7 +416,7 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
         tools=tools,
         system=system,
         prompt_ref=prompt_ref,
-        include_memory_tools=bool(raw.get("include_memory_tools", True)),
+        include_memory_tools=include_memory_tools,
         is_lead=is_lead,
         delegatable=delegatable,
         can_delegate_to=can_delegate_to,
@@ -391,7 +427,7 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
         description=str(raw.get("description", "")),
         autonomy_tier=autonomy_tier,
         wakes_on=wakes_on,
-        holds_chamber_right=bool(raw.get("holds_chamber_right", False)),
+        holds_chamber_right=holds_chamber_right,
         max_parallel=max_parallel,
         instance_per=instance_per,
     )
@@ -402,6 +438,12 @@ def _validate_topology(lead: str, roles: Mapping[str, TeamRoleSpec]) -> None:
         raise ValueError(f"team lead role {lead!r} is not defined in [roles]")
     if not roles[lead].is_lead:
         raise ValueError(f"team lead role {lead!r} must declare is_lead = true")
+
+    extra_leads = sorted(name for name, spec in roles.items() if spec.is_lead and name != lead)
+    if extra_leads:
+        raise ValueError(
+            f"only team lead {lead!r} may declare is_lead = true; unexpected lead(s): {extra_leads}"
+        )
 
     # At most one role per team may hold the chamber write right (PR #246 §5.3)
     right_holders = [name for name, spec in roles.items() if spec.holds_chamber_right]
@@ -504,11 +546,22 @@ def parse_team_spec_toml(text: str, *, source_path: Path | None = None) -> TeamS
     )
 
 
+def _packaged_specs_root() -> Any:
+    return resources.files(SPECS_PACKAGE).joinpath(SPECS_SUBDIR)
+
+
 def list_builtin_team_specs() -> tuple[str, ...]:
-    """Return sorted names of all packaged TOML team specifications."""
-    if not SPECS_DIR.is_dir():
+    """Return sorted names of all packaged TOML team specifications via ``importlib.resources``."""
+    root = _packaged_specs_root()
+    if not root.is_dir():
         return ()
-    return tuple(sorted(p.stem for p in SPECS_DIR.glob("*.toml")))
+    return tuple(
+        sorted(
+            entry.name[:-5]
+            for entry in root.iterdir()
+            if entry.is_file() and entry.name.endswith(".toml")
+        )
+    )
 
 
 def load_team_spec(name_or_path: str | Path = DEFAULT_TEAM_SPEC) -> TeamSpec:
@@ -523,11 +576,16 @@ def load_team_spec(name_or_path: str | Path = DEFAULT_TEAM_SPEC) -> TeamSpec:
     if not raw:
         raise ValueError("team spec name_or_path must be non-empty")
 
-    # Check packaged specs first when a bare name (or name.toml) is given
-    stem = raw[:-5] if raw.endswith(".toml") else raw
-    packaged = SPECS_DIR / f"{stem}.toml"
-    if packaged.is_file() and "/" not in raw and "\\" not in raw:
-        return parse_team_spec_toml(packaged.read_text(encoding="utf-8"), source_path=packaged)
+    # Check packaged specs via importlib.resources when a bare name (or name.toml) is given
+    if "/" not in raw and "\\" not in raw:
+        stem = raw[:-5] if raw.endswith(".toml") else raw
+        packaged = _packaged_specs_root().joinpath(f"{stem}.toml")
+        if packaged.is_file():
+            resolved_path = packaged if isinstance(packaged, Path) else None
+            return parse_team_spec_toml(
+                packaged.read_text(encoding="utf-8"),
+                source_path=resolved_path,
+            )
 
     candidate = Path(raw)
     if candidate.is_file():

@@ -13,7 +13,8 @@ pipeline:
 For out-of-process or SDK-based harnesses, ``LoopbackMCPGatewayServer`` exposes this exact gateway
 over a single-run ``127.0.0.1`` loopback HTTP JSON-RPC 2.0 MCP endpoint guarded by a one-time
 high-entropy bearer token stored server-side only as its SHA-256 digest and verified in constant
-time. Closing the server revokes the permit and wipes the token digest immediately.
+time. Closing the server immediately aborts active clients, revokes the permit, and wipes the
+token digest.
 """
 
 from __future__ import annotations
@@ -46,9 +47,13 @@ MCP_PATH = "/mcp"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 MAX_MCP_BODY_BYTES = 1024 * 1024  # 1 MiB
 SUMMARY_CHARS = 300
+SERVER_CLOSE_TIMEOUT_S = 0.5
 
 _CHAMBER_SINGLE_KEYS = frozenset({"chamber_id", "device_id"})
 _CHAMBER_LIST_KEYS = frozenset({"chamber_ids", "chambers", "device_ids"})
+# Orchestrator status queries legitimately inspect delegated child/predecessor task IDs
+# (enforced by handlers_orchestrator._visible_task unless visible_task_ids is explicitly pinned).
+_CHILD_TASK_QUERY_TOOLS = frozenset({"get_task_status"})
 
 
 class AutonomyTier(StrEnum):
@@ -89,23 +94,42 @@ def _clip_summary(value: Any, limit: int = SUMMARY_CHARS) -> str:
 
 
 def _extract_chamber_ids(node: Any) -> set[str]:
-    """Recursively collect chamber/device IDs referenced anywhere in tool arguments."""
+    """Recursively collect chamber/device IDs referenced anywhere in tool arguments.
+
+    Handles scalar string fields, sequences containing strings or nested objects, and mappings
+    keyed by chamber IDs (e.g. ``{"chambers": {"CH-99": {...}}}`` or
+    ``{"chambers": [{"chamber_id": "CH-99"}]}``).
+    """
     found: set[str] = set()
     if isinstance(node, Mapping):
         for key, value in node.items():
-            if key in _CHAMBER_SINGLE_KEYS and isinstance(value, str) and value.strip():
-                found.add(value.strip())
-            elif (
-                key in _CHAMBER_LIST_KEYS
-                and isinstance(value, Sequence)
-                and not isinstance(value, str | bytes)
-            ):
-                for item in value:
-                    if isinstance(item, str) and item.strip():
-                        found.add(item.strip())
+            if key in _CHAMBER_SINGLE_KEYS:
+                if isinstance(value, str):
+                    if value.strip():
+                        found.add(value.strip())
+                else:
+                    found.update(_extract_chamber_ids(value))
+            elif key in _CHAMBER_LIST_KEYS:
+                if isinstance(value, str):
+                    if value.strip():
+                        found.add(value.strip())
+                elif isinstance(value, Mapping):
+                    for sub_key, sub_val in value.items():
+                        if isinstance(sub_key, str) and sub_key.strip():
+                            found.add(sub_key.strip())
+                        found.update(_extract_chamber_ids(sub_val))
+                elif isinstance(value, Sequence) and not isinstance(value, bytes | bytearray):
+                    for item in value:
+                        if isinstance(item, str):
+                            if item.strip():
+                                found.add(item.strip())
+                        else:
+                            found.update(_extract_chamber_ids(item))
+                else:
+                    found.update(_extract_chamber_ids(value))
             else:
                 found.update(_extract_chamber_ids(value))
-    elif isinstance(node, list | tuple):
+    elif isinstance(node, list | tuple | set | frozenset):
         for item in node:
             found.update(_extract_chamber_ids(item))
     return found
@@ -128,20 +152,19 @@ class RunPermit:
     reads_web: bool = False
     team_spec: str = "classic-5"
     exempt_from_deadline: frozenset[str] = frozenset()
+    visible_task_ids: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_id, str) or not self.run_id.strip():
             raise ValueError("run_id must be a non-empty string")
         if not isinstance(self.role, str) or not self.role.strip():
             raise ValueError("role must be a non-empty string")
-        # Normalize tier to AutonomyTier
         tier = (
             self.autonomy_tier
             if isinstance(self.autonomy_tier, AutonomyTier)
             else AutonomyTier(str(self.autonomy_tier))
         )
         object.__setattr__(self, "autonomy_tier", tier)
-        # Ensure sets are immutable frozensets
         allowlist = frozenset(str(name) for name in self.tool_allowlist)
         object.__setattr__(self, "tool_allowlist", allowlist)
         if self.allowed_chambers is not None:
@@ -155,6 +178,12 @@ class RunPermit:
             "exempt_from_deadline",
             frozenset(str(name) for name in self.exempt_from_deadline),
         )
+        if self.visible_task_ids is not None:
+            object.__setattr__(
+                self,
+                "visible_task_ids",
+                frozenset(str(tid) for tid in self.visible_task_ids),
+            )
         if self.budget_usd_cap is not None:
             if (
                 isinstance(self.budget_usd_cap, bool)
@@ -196,6 +225,7 @@ class RunPermit:
         reads_web: bool = False,
         team_spec: str = "classic-5",
         exempt_from_deadline: Sequence[str] | set[str] | frozenset[str] = (),
+        visible_task_ids: Sequence[str] | set[str] | frozenset[str] | None = None,
         run_id: str | None = None,
     ) -> RunPermit:
         """Issue a validated ``RunPermit``, refusing any ``CONTROL_TOOLS`` upfront."""
@@ -212,6 +242,9 @@ class RunPermit:
         chambers = (
             None if allowed_chambers is None else frozenset(str(cid) for cid in allowed_chambers)
         )
+        visible = (
+            None if visible_task_ids is None else frozenset(str(tid) for tid in visible_task_ids)
+        )
         return cls(
             run_id=run_id or new_id("run"),
             project_id=project_id,
@@ -226,6 +259,7 @@ class RunPermit:
             reads_web=reads_web,
             team_spec=team_spec,
             exempt_from_deadline=frozenset(str(name) for name in exempt_from_deadline),
+            visible_task_ids=visible,
         )
 
 
@@ -259,9 +293,8 @@ def _refusal(name: str, code: str, message: str) -> ToolOutcome:
 class ToolGateway:
     """Unified 7-step tool enforcement gateway over a DiAGRI toolset.
 
-    Implements the same ``names`` / ``schemas`` / ``reads_web`` / ``external`` / ``gate`` /
-    ``call`` interface as ``Toolset`` so built-in loops, ``Dispatcher``, and external harnesses
-    (via ``LoopbackMCPGatewayServer``) share identical server-enforced guardrails.
+    Serializes tool calls with an ``asyncio.Lock`` so concurrent MCP clients cannot race on the
+    web-isolation latch, budget checks, or audit ordering.
     """
 
     def __init__(
@@ -278,6 +311,7 @@ class ToolGateway:
         self._clock = clock if clock is not None else _SYSTEM_CLOCK
         self._budget = budget
         self._on_audit = on_audit
+        self._call_lock = asyncio.Lock()
         self._revoked = False
         self._revoke_reason = ""
         self._closed = False
@@ -401,7 +435,9 @@ class ToolGateway:
                 f"run budget cap (${self.permit.budget_usd_cap:.4f}) reached",
             )
         if self._budget is not None and self.permit.project_id:
-            usage_fn = getattr(self._budget, "usage", None)
+            # Support both CallBudget directly and PatientBudget(CallBudget) wrappers
+            inner_budget = getattr(self._budget, "budget", self._budget)
+            usage_fn = getattr(inner_budget, "usage", None)
             if callable(usage_fn):
                 usage = usage_fn(self.permit.project_id)
                 if usage is not None and usage.used_cost >= usage.max_cost:
@@ -410,6 +446,15 @@ class ToolGateway:
                         f"project cost budget exhausted for {self.permit.project_id}",
                     )
         return None
+
+    def _task_id_allowed(self, tool_name: str, arg_task: str) -> bool:
+        if arg_task == self.permit.task_id:
+            return True
+        if tool_name in _CHILD_TASK_QUERY_TOOLS:
+            if self.permit.visible_task_ids is None:
+                return True
+            return arg_task in self.permit.visible_task_ids
+        return False
 
     def _preflight(
         self, name: str, raw_input: Any, restricted: bool
@@ -480,7 +525,7 @@ class ToolGateway:
             if (
                 self.permit.task_id
                 and isinstance(arg_task, str)
-                and arg_task != self.permit.task_id
+                and not self._task_id_allowed(name, arg_task)
             ):
                 return (
                     3,
@@ -584,58 +629,61 @@ class ToolGateway:
         return entry
 
     async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
-        """Execute one tool call through the full 7-step gateway pipeline."""
-        started_mono = time.perf_counter()
+        """Execute one tool call through the serialized 7-step gateway pipeline."""
+        async with self._call_lock:
+            started_mono = time.perf_counter()
 
-        # Steps 1..5: preflight checks
-        refused = self._preflight(name, raw_input, restricted)
-        if refused is not None:
-            step_failed, denial_code, outcome = refused
+            # Steps 1..5: preflight checks
+            refused = self._preflight(name, raw_input, restricted)
+            if refused is not None:
+                step_failed, denial_code, outcome = refused
+                self._record_audit(
+                    tool_name=name,
+                    status="denied",
+                    denial_code=denial_code,
+                    step_failed=step_failed,
+                    started_mono=started_mono,
+                    raw_input=raw_input,
+                    outcome=outcome,
+                )
+                return outcome
+
+            # Step 6: Execute underlying tool with unconditional server-side task binding
+            effective_restricted = restricted or self._web_restricted
+            self._tool_calls_used += 1
+            ctx = (
+                bind_task(self.permit.task_id)
+                if self.permit.task_id and bound_task_id() != self.permit.task_id
+                else nullcontext()
+            )
+            try:
+                with ctx:
+                    outcome = await self._toolset.call(
+                        name, raw_input, restricted=effective_restricted
+                    )
+            except Exception as exc:
+                log.exception("ToolGateway tool %s raised unexpected exception", name)
+                outcome = ToolOutcome(
+                    name=name,
+                    content=f"Error: {name} failed ({type(exc).__name__})",
+                    is_error=True,
+                )
+
+            # Latch web isolation permanently if a web-reading tool succeeded
+            if self._toolset.reads_web(name) and not outcome.is_error:
+                self._web_restricted = True
+
+            # Step 7: Full audit recording
             self._record_audit(
                 tool_name=name,
-                status="denied",
-                denial_code=denial_code,
-                step_failed=step_failed,
+                status="tool_error" if outcome.is_error else "ok",
+                denial_code=None,
+                step_failed=6 if outcome.is_error else None,
                 started_mono=started_mono,
                 raw_input=raw_input,
                 outcome=outcome,
             )
             return outcome
-
-        # Step 6: Execute underlying tool with server-side task binding
-        effective_restricted = restricted or self._web_restricted
-        self._tool_calls_used += 1
-        ctx = (
-            bind_task(self.permit.task_id)
-            if self.permit.task_id and bound_task_id() is None
-            else nullcontext()
-        )
-        try:
-            with ctx:
-                outcome = await self._toolset.call(name, raw_input, restricted=effective_restricted)
-        except Exception as exc:
-            log.exception("ToolGateway tool %s raised unexpected exception", name)
-            outcome = ToolOutcome(
-                name=name,
-                content=f"Error: {name} failed ({type(exc).__name__})",
-                is_error=True,
-            )
-
-        # Latch web isolation permanently if a web-reading tool succeeded
-        if self._toolset.reads_web(name) and not outcome.is_error:
-            self._web_restricted = True
-
-        # Step 7: Full audit recording
-        self._record_audit(
-            tool_name=name,
-            status="tool_error" if outcome.is_error else "ok",
-            denial_code=None,
-            step_failed=6 if outcome.is_error else None,
-            started_mono=started_mono,
-            raw_input=raw_input,
-            outcome=outcome,
-        )
-        return outcome
 
 
 @dataclass(frozen=True)
@@ -693,7 +741,8 @@ class LoopbackMCPGatewayServer:
     - Binds strictly to ``127.0.0.1`` (non-loopback hosts are rejected).
     - Generates a fresh 256-bit random token per run and stores ONLY its SHA-256 digest.
     - Verifies ``Authorization: Bearer <token>`` using constant-time ``hmac.compare_digest``.
-    - Immediately revokes the gateway, wipes the token digest, and closes the socket on ``close()``.
+    - Immediately aborts active client sockets, revokes the gateway, wipes the token digest,
+      and closes the listener on ``close()`` without hanging.
     """
 
     def __init__(
@@ -715,6 +764,8 @@ class LoopbackMCPGatewayServer:
         self._bound_port: int | None = None
         self._started = False
         self._closed = False
+        self._active_writers: set[asyncio.StreamWriter] = set()
+        self._active_tasks: set[asyncio.Task[Any]] = set()
 
     @property
     def active(self) -> bool:
@@ -761,14 +812,41 @@ class LoopbackMCPGatewayServer:
         )
 
     async def close(self) -> None:
-        """Immediately wipe the token digest, revoke the gateway, and shut down the listener."""
+        """Immediately wipe token digest, revoke gateway, abort active clients, and stop server."""
         self._closed = True
         self._token_sha256 = None
         self._gateway.close()
+
+        # Proactively terminate any open client sockets/tasks so wait_closed() never hangs
+        for writer in list(self._active_writers):
+            try:
+                transport = getattr(writer, "transport", None)
+                if transport is not None and hasattr(transport, "abort"):
+                    transport.abort()
+                else:
+                    writer.close()
+            except Exception:
+                pass
+        for task in list(self._active_tasks):
+            if not task.done():
+                task.cancel()
+
         server, self._server = self._server, None
         if server is not None:
             server.close()
-            await server.wait_closed()
+            abort_clients = getattr(server, "abort_clients", None)
+            if callable(abort_clients):
+                try:
+                    abort_clients()
+                except Exception:
+                    pass
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=SERVER_CLOSE_TIMEOUT_S)
+            except TimeoutError:
+                log.warning("LoopbackMCPGatewayServer wait_closed timed out after forced abort")
+
+        if self._active_tasks:
+            await asyncio.gather(*list(self._active_tasks), return_exceptions=True)
 
     async def __aenter__(self) -> LoopbackMCPEndpoint:
         return await self.start()
@@ -823,7 +901,10 @@ class LoopbackMCPGatewayServer:
 
         req_id = payload.get("id")
         rpc_method = payload.get("method")
-        params = payload.get("params") or {}
+        if "params" not in payload or payload["params"] is None:
+            params: Any = {}
+        else:
+            params = payload["params"]
         if not isinstance(rpc_method, str) or not isinstance(params, dict):
             return 400, "Bad Request", _jsonrpc_error(req_id, -32600, "invalid method or params")
 
@@ -884,13 +965,15 @@ class LoopbackMCPGatewayServer:
     async def _handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        current = asyncio.current_task()
+        self._active_writers.add(writer)
+        if current is not None:
+            self._active_tasks.add(current)
         try:
-            raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
-        except Exception:
-            writer.close()
-            await writer.wait_closed()
-            return
-        try:
+            try:
+                raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
+            except Exception:
+                return
             head_text = raw_head.decode("iso-8859-1")
             lines = head_text.split("\r\n")
             request_line = lines[0].split(" ")
@@ -907,8 +990,43 @@ class LoopbackMCPGatewayServer:
                 if ":" in line:
                     k, v = line.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
-            content_length = int(headers.get("content-length", "0") or "0")
-            if content_length < 0 or content_length > MAX_MCP_BODY_BYTES:
+
+            if "transfer-encoding" in headers and "chunked" in headers["transfer-encoding"].lower():
+                writer.write(
+                    _http_response(
+                        411,
+                        "Length Required",
+                        _jsonrpc_error(None, -32600, "chunked transfer-encoding is not supported"),
+                    )
+                )
+                await writer.drain()
+                return
+
+            raw_length = headers.get("content-length", "0").strip()
+            try:
+                content_length = int(raw_length) if raw_length else 0
+            except ValueError:
+                writer.write(
+                    _http_response(
+                        400,
+                        "Bad Request",
+                        _jsonrpc_error(None, -32600, "invalid Content-Length header"),
+                    )
+                )
+                await writer.drain()
+                return
+
+            if content_length < 0:
+                writer.write(
+                    _http_response(
+                        400,
+                        "Bad Request",
+                        _jsonrpc_error(None, -32600, "negative Content-Length header"),
+                    )
+                )
+                await writer.drain()
+                return
+            if content_length > MAX_MCP_BODY_BYTES:
                 writer.write(
                     _http_response(
                         413,
@@ -918,6 +1036,7 @@ class LoopbackMCPGatewayServer:
                 )
                 await writer.drain()
                 return
+
             body = (
                 await asyncio.wait_for(reader.readexactly(content_length), timeout=5.0)
                 if content_length > 0
@@ -926,6 +1045,8 @@ class LoopbackMCPGatewayServer:
             status, reason, resp_body = await self.handle_http_request(method, path, headers, body)
             writer.write(_http_response(status, reason, resp_body))
             await writer.drain()
+        except asyncio.CancelledError:
+            raise
         except Exception:
             log.exception("LoopbackMCPGatewayServer failed handling connection")
             try:
@@ -940,7 +1061,13 @@ class LoopbackMCPGatewayServer:
             except Exception:
                 pass
         finally:
-            writer.close()
+            self._active_writers.discard(writer)
+            if current is not None:
+                self._active_tasks.discard(current)
+            try:
+                writer.close()
+            except Exception:
+                pass
             try:
                 await writer.wait_closed()
             except Exception:

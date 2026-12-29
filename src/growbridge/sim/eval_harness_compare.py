@@ -5,11 +5,16 @@ Connects DiAGRI's 6-chamber fast-forward evaluation harness (``eval_harness.py``
 and ephemeral loopback MCP), and declarative TOML ``TeamSpec`` definitions (``classic-5``,
 ``research-8``, ``steward-per-chamber``).
 
-Enforces a hard cumulative budget cap across all arms and repeats (default ``$20.0`` USD):
-- When the cap is reached, execution stops immediately and remaining arms are marked
-  ``stopped_budget_cap`` (neither failed nor zero-scored).
-- Runs with unknown token usage (``usage_unknown=True``) are conservatively charged
-  ``per_run_budget_usd`` so the cap fails safe and never overspends silently.
+Enforces a hard cumulative budget cap across all arms, repeats, scenarios, and in-scenario role
+calls (default ``$20.0`` USD):
+- Remaining global budget is propagated into every role run inside each scenario so multi-role
+  teams cannot overshoot the cap between scenarios.
+- Unknown-usage runs pre-check ``per_run_budget_usd`` against remaining global budget and charge
+  ``per_run_budget_usd`` conservatively so the cap fails safe.
+- An arm that finishes all its scenarios and repeats on the exact run that reaches the cap stays
+  ``completed``; only unstarted or mid-arm interrupted arms are marked ``stopped_budget_cap``
+  (with ``suite_report=None``).
+- Multi-repeat runs (``repeats > 1``) aggregate metrics across every completed repeat.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from growbridge.agents.tool_gateway import RunPermit, ToolGateway
 from growbridge.agents.tools import Tool, Toolset
 from growbridge.archive.models import Budget, ResearchTask
 from growbridge.config import RoleModel
+from growbridge.ports import Denied
 from growbridge.sim.eval_harness import (
     SCENARIO_REGISTRY,
     BaselineRuleArm,
@@ -52,7 +58,6 @@ from growbridge.sim.eval_harness import (
     EvalArm,
     EvalHarness,
     EvalScenario,
-    EvalSuiteReport,
     ExperimentConclusion,
     LightSpectrumDoseResponseScenario,
     ScenarioRunResult,
@@ -88,8 +93,29 @@ class _ConclusionSubmitInput(BaseModel):
     findings_json: str
 
 
+@dataclass
+class _GlobalBudgetTracker:
+    """Shared live cumulative spend tracker enforced across arms, scenarios, and role turns."""
+
+    cap_usd: float
+    cost_usd: float = 0.0
+    charged_usd: float = 0.0
+
+    @property
+    def remaining_usd(self) -> float:
+        return max(0.0, self.cap_usd - self.charged_usd)
+
+    @property
+    def exhausted(self) -> bool:
+        return self.charged_usd >= self.cap_usd - 1e-12
+
+    def record(self, *, actual_cost_usd: float, charged_budget_usd: float) -> None:
+        self.cost_usd += float(actual_cost_usd)
+        self.charged_usd += float(charged_budget_usd)
+
+
 class _SimpleRunBudget:
-    """In-memory per-run call/cost budget compatible with ``AgentHarness``."""
+    """In-memory per-run call and cost budget compatible with ``AgentHarness``."""
 
     def __init__(self, max_calls: int = 100, max_cost: float = 100.0) -> None:
         self.max_calls = max_calls
@@ -99,9 +125,9 @@ class _SimpleRunBudget:
 
     def reserve(self, _project_id: str, calls: int = 1) -> None:
         if self.used_calls + calls > self.max_calls:
-            from growbridge.ports import Denied
-
             raise Denied("budget", "eval run call budget exhausted")
+        if self.used_cost >= self.max_cost - 1e-12:
+            raise Denied("budget", "eval run cost budget exhausted")
         self.used_calls += calls
 
     def charge(self, _project_id: str, cost: float) -> None:
@@ -167,7 +193,6 @@ def _run_coro(coro: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
-    # If already inside an event loop, execute on a dedicated thread's loop
     import concurrent.futures
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
@@ -272,16 +297,19 @@ def _instantiate_harness(
 class HarnessBackedEvalArm(EvalArm):
     """``EvalArm`` executing real ``AgentHarness`` + ``ToolGateway`` + ``TeamSpec`` per scenario.
 
-    Combines 6-chamber simulation ticks with real harness-driven role turns (in-process for
-    ``builtin``/``scripted``, ephemeral ``127.0.0.1`` loopback MCP for ``claude-agent-sdk``)
-    so token usage, USD cost, gateway audit entries, and team topology differences are measured
-    end-to-end without external API keys.
+    Enforces the optional shared ``_GlobalBudgetTracker`` before every role invocation and inside
+    each role's turn budget so multi-role teams stop immediately once the global cap is reached.
     """
 
-    def __init__(self, config: HarnessCompareArmConfig) -> None:
+    def __init__(
+        self,
+        config: HarnessCompareArmConfig,
+        *,
+        budget_tracker: _GlobalBudgetTracker | None = None,
+    ) -> None:
         self.config = config
+        self._budget_tracker = budget_tracker
         self.team_spec: TeamSpec = load_team_spec(config.team_spec)
-        # Validate RoleRegistry projection upfront
         self.role_registry = self.team_spec.to_role_registry()
 
         self.arm_id = config.arm_id
@@ -299,16 +327,16 @@ class HarnessBackedEvalArm(EvalArm):
             "role_count": len(self.team_spec.roles),
             "per_chamber_roles": list(self.team_spec.per_chamber_roles()),
         }
-        # Classic-5 uses baseline policy heuristics; specialized-8 / steward-per-chamber use
-        # staggered specialist control & multimodal phenotyping (reflecting topology differences).
         self._sim_delegate: EvalArm = (
             BaselineRuleArm() if self.team_spec.name == "classic-5" else CandidateScriptedArm()
         )
         self.accounting = HarnessRunAccounting()
+        self.budget_stopped = False
 
     def reset(self) -> None:
         self._sim_delegate.reset()
         self.accounting = HarnessRunAccounting()
+        self.budget_stopped = False
 
     def on_scenario_start(self, fleet: ChamberFleet, spec: ScenarioSpec) -> None:
         self._sim_delegate.on_scenario_start(fleet, spec)
@@ -332,7 +360,24 @@ class HarnessBackedEvalArm(EvalArm):
         replies: Sequence[ModelReply],
         submitted: dict[str, Any],
         prompt: str,
-    ) -> None:
+    ) -> bool:
+        """Execute one role run; return ``False`` if halted by the global USD budget cap."""
+        tracker = self._budget_tracker
+        if tracker is not None:
+            if tracker.exhausted:
+                self.budget_stopped = True
+                return False
+            # Design §5.8: unknown-usage runs pre-check per_run_budget_usd against remaining cap
+            if (
+                self.config.simulate_unknown_usage
+                and tracker.remaining_usd < self.config.per_run_budget_usd - 1e-12
+            ):
+                self.budget_stopped = True
+                return False
+            role_budget_cap = min(self.config.per_run_budget_usd, tracker.remaining_usd)
+        else:
+            role_budget_cap = self.config.per_run_budget_usd
+
         tools = _make_readonly_sim_tools(fleet, spec, submitted)
         base_toolset = Toolset(role, tools)
         role_meta = self.team_spec.role(role)
@@ -343,7 +388,7 @@ class HarnessBackedEvalArm(EvalArm):
             tool_allowlist=frozenset(t.name for t in tools),
             allowed_chambers=allowed_chambers,
             autonomy_tier=role_meta.autonomy_tier,
-            budget_usd_cap=self.config.per_run_budget_usd,
+            budget_usd_cap=role_budget_cap,
             reads_web=role_meta.reads_web,
             team_spec=self.team_spec.spec_id,
         )
@@ -358,7 +403,7 @@ class HarnessBackedEvalArm(EvalArm):
             project_id=permit.project_id,
             question=prompt,
             owner_role=role,
-            budget=Budget(max_calls=20, max_cost=self.config.per_run_budget_usd),
+            budget=Budget(max_calls=20, max_cost=role_budget_cap),
             trigger_event_id=f"eval:{permit.task_id}",
             correlation_id=spec.scenario_id,
         )
@@ -368,6 +413,7 @@ class HarnessBackedEvalArm(EvalArm):
             input_per_mtok=self.config.price.input_per_mtok,
             output_per_mtok=self.config.price.output_per_mtok,
         )
+        run_budget = _SimpleRunBudget(max_calls=20, max_cost=role_budget_cap)
         request = HarnessRequest(
             task=task,
             role=role,
@@ -375,13 +421,31 @@ class HarnessBackedEvalArm(EvalArm):
             system=self.role_registry.system_for(role),
             user=prompt,
             toolset=gateway,
-            budget=_SimpleRunBudget(max_calls=20, max_cost=self.config.per_run_budget_usd),
+            budget=run_budget,
             project_id=permit.project_id,
             client=client,
             price=self.config.price,
             max_turns=10,
         )
-        result = _run_coro(harness.run(request))
+        try:
+            result = _run_coro(harness.run(request))
+        except Denied as exc:
+            if exc.code != "budget":
+                raise
+            # Partial spend before budget refusal still counts toward cumulative budget
+            self.budget_stopped = True
+            self.accounting.harness_runs += 1
+            self.accounting.roles_executed.append(role)
+            self.accounting.gateway_tool_calls += len(gateway.audit_log)
+            self.accounting.gateway_denials += sum(
+                1 for entry in gateway.audit_log if entry.status == "denied"
+            )
+            spent = run_budget.used_cost
+            self.accounting.cost_usd += spent
+            self.accounting.charged_budget_usd += spent
+            if tracker is not None:
+                tracker.record(actual_cost_usd=spent, charged_budget_usd=spent)
+            return False
 
         usage_unknown = bool(result.metadata.get("usage_unknown", False))
         self.accounting.harness_runs += 1
@@ -392,21 +456,27 @@ class HarnessBackedEvalArm(EvalArm):
         )
         if usage_unknown:
             self.accounting.usage_unknown_runs += 1
-            # Design §5.8: unknown usage counts as per-run budget cap (fail safe, never zero)
-            self.accounting.charged_budget_usd += self.config.per_run_budget_usd
+            charged = self.config.per_run_budget_usd
+            self.accounting.charged_budget_usd += charged
+            if tracker is not None:
+                tracker.record(actual_cost_usd=0.0, charged_budget_usd=charged)
         else:
             self.accounting.input_tokens += result.usage.input_tokens
             self.accounting.output_tokens += result.usage.output_tokens
             self.accounting.cost_usd += result.usage.cost
             self.accounting.charged_budget_usd += result.usage.cost
+            if tracker is not None:
+                tracker.record(
+                    actual_cost_usd=result.usage.cost,
+                    charged_budget_usd=result.usage.cost,
+                )
+        return True
 
     def conclude(
         self,
         fleet: ChamberFleet,
         spec: ScenarioSpec,
     ) -> ExperimentConclusion:
-        # Compute candidate findings from the simulation delegate, then pass them through
-        # real AgentHarness + ToolGateway role executions (in-process or loopback MCP).
         base_conclusion = self._sim_delegate.conclude(fleet, spec)
         all_chambers = frozenset(m.chamber_id for m in spec.chambers)
         first_cid = spec.chambers[0].chamber_id
@@ -415,88 +485,73 @@ class HarnessBackedEvalArm(EvalArm):
         submitted: dict[str, Any] = {}
 
         if self.team_spec.name == "research-8":
-            # Specialist workflow: coordinator -> controller -> phenotyper -> researcher
-            self._run_role_via_harness(
-                role="coordinator",
-                fleet=fleet,
-                spec=spec,
-                allowed_chambers=all_chambers,
-                submitted=submitted,
-                prompt=f"Coordinate synthesis for {spec.scenario_id}",
-                replies=[
-                    tool_reply(
-                        ToolCall(
-                            id="coord-1",
-                            name="inspect_chamber_snapshot",
-                            input={"chamber_id": first_cid},
-                        ),
-                        input_tokens=tin,
-                        output_tokens=tout,
-                    ),
-                    text_reply("Coordinator verified multi-chamber allocation.", tin, tout),
-                ],
-            )
-            self._run_role_via_harness(
-                role="controller",
-                fleet=fleet,
-                spec=spec,
-                allowed_chambers=all_chambers,
-                submitted=submitted,
-                prompt=f"Audit climate tracking and faults for {spec.scenario_id}",
-                replies=[
-                    tool_reply(
-                        ToolCall(
-                            id="ctrl-1",
-                            name="inspect_chamber_snapshot",
-                            input={
-                                "chamber_id": spec.chambers[
-                                    min(3, len(spec.chambers) - 1)
-                                ].chamber_id
-                            },
-                        ),
-                        input_tokens=tin,
-                        output_tokens=tout,
-                    ),
-                    text_reply("Controller verified climate tracking.", tin, tout),
-                ],
-            )
+            ctrl_cid = spec.chambers[min(3, len(spec.chambers) - 1)].chamber_id
             modality = (
                 ImagerModality.STRUCTURAL_3D.value
                 if spec.scenario_id == LightSpectrumDoseResponseScenario.scenario_id
                 else ImagerModality.MULTISPECTRAL.value
             )
-            self._run_role_via_harness(
-                role="phenotyper",
-                fleet=fleet,
-                spec=spec,
-                allowed_chambers=all_chambers,
-                submitted=submitted,
-                prompt=f"Extract multimodal phenotypes for {spec.scenario_id}",
-                replies=[
-                    tool_reply(
-                        ToolCall(
-                            id="pheno-1",
-                            name="inspect_phenotype_summary",
-                            input={"chamber_id": first_cid, "modality": modality},
+            steps = [
+                (
+                    "coordinator",
+                    all_chambers,
+                    f"Coordinate synthesis for {spec.scenario_id}",
+                    [
+                        tool_reply(
+                            ToolCall(
+                                id="coord-1",
+                                name="inspect_chamber_snapshot",
+                                input={"chamber_id": first_cid},
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
                         ),
-                        input_tokens=tin,
-                        output_tokens=tout,
-                    ),
-                    text_reply("Phenotyper prepared multimodal summary.", tin, tout),
-                ],
-            )
+                        text_reply("Coordinator verified multi-chamber allocation.", tin, tout),
+                    ],
+                ),
+                (
+                    "controller",
+                    all_chambers,
+                    f"Audit climate tracking and faults for {spec.scenario_id}",
+                    [
+                        tool_reply(
+                            ToolCall(
+                                id="ctrl-1",
+                                name="inspect_chamber_snapshot",
+                                input={"chamber_id": ctrl_cid},
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
+                        ),
+                        text_reply("Controller verified climate tracking.", tin, tout),
+                    ],
+                ),
+                (
+                    "phenotyper",
+                    all_chambers,
+                    f"Extract multimodal phenotypes for {spec.scenario_id}",
+                    [
+                        tool_reply(
+                            ToolCall(
+                                id="pheno-1",
+                                name="inspect_phenotype_summary",
+                                input={"chamber_id": first_cid, "modality": modality},
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
+                        ),
+                        text_reply("Phenotyper prepared multimodal summary.", tin, tout),
+                    ],
+                ),
+            ]
             synth_role = "researcher"
         elif self.team_spec.name == "steward-per-chamber":
-            # Per-chamber steward scoped strictly to ONE chamber each, then statistician
-            for meta in spec.chambers[:2]:
-                self._run_role_via_harness(
-                    role="steward",
-                    fleet=fleet,
-                    spec=spec,
-                    allowed_chambers=frozenset({meta.chamber_id}),
-                    submitted=submitted,
-                    prompt=f"Steward check for chamber {meta.chamber_id}",
-                    replies=[
+            steps = [
+                (
+                    "steward",
+                    frozenset({meta.chamber_id}),
+                    f"Steward check for chamber {meta.chamber_id}",
+                    [
                         tool_reply(
                             ToolCall(
                                 id=f"stw-{meta.chamber_id}",
@@ -509,33 +564,45 @@ class HarnessBackedEvalArm(EvalArm):
                         text_reply(f"Steward report for {meta.chamber_id}.", tin, tout),
                     ],
                 )
+                for meta in spec.chambers[:2]
+            ]
             synth_role = "statistician"
         else:
-            # classic-5: orchestrator + researcher
-            self._run_role_via_harness(
-                role="orchestrator",
-                fleet=fleet,
-                spec=spec,
-                allowed_chambers=all_chambers,
-                submitted=submitted,
-                prompt=f"Summarize run state for {spec.scenario_id}",
-                replies=[
-                    tool_reply(
-                        ToolCall(
-                            id="orch-1",
-                            name="inspect_chamber_snapshot",
-                            input={"chamber_id": first_cid},
+            steps = [
+                (
+                    "orchestrator",
+                    all_chambers,
+                    f"Summarize run state for {spec.scenario_id}",
+                    [
+                        tool_reply(
+                            ToolCall(
+                                id="orch-1",
+                                name="inspect_chamber_snapshot",
+                                input={"chamber_id": first_cid},
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
                         ),
-                        input_tokens=tin,
-                        output_tokens=tout,
-                    ),
-                    text_reply("Orchestrator handed off to researcher.", tin, tout),
-                ],
-            )
+                        text_reply("Orchestrator handed off to researcher.", tin, tout),
+                    ],
+                )
+            ]
             synth_role = "researcher"
 
-        # Final synthesis role submits structured conclusion through ToolGateway
-        self._run_role_via_harness(
+        for role_name, chambers, prompt_text, role_replies in steps:
+            ok = self._run_role_via_harness(
+                role=role_name,
+                fleet=fleet,
+                spec=spec,
+                allowed_chambers=chambers,
+                submitted=submitted,
+                prompt=prompt_text,
+                replies=role_replies,
+            )
+            if not ok:
+                return ExperimentConclusion(findings={}, summary_text="stopped_budget_cap")
+
+        ok = self._run_role_via_harness(
             role=synth_role,
             fleet=fleet,
             spec=spec,
@@ -567,12 +634,72 @@ class HarnessBackedEvalArm(EvalArm):
                 text_reply("Conclusion submitted via ToolGateway.", tin, tout),
             ],
         )
+        if not ok:
+            return ExperimentConclusion(findings={}, summary_text="stopped_budget_cap")
 
         return ExperimentConclusion(
             findings=submitted.get("findings", base_conclusion.findings),
             summary_text=submitted.get("summary", base_conclusion.summary_text),
             confidence=base_conclusion.confidence,
         )
+
+
+def _merge_scenario_repeats(runs: Sequence[ScenarioRunResult]) -> dict[str, Any]:
+    """Aggregate repeated runs of the same ``scenario_id`` into one suite result dict."""
+    if len(runs) == 1:
+        return runs[0].to_dict()
+    first = runs[0].to_dict()
+    metrics_list = [r.metrics.to_dict() for r in runs]
+    n = len(metrics_list)
+
+    def _mean(key: str, digits: int = 4) -> float:
+        return round(sum(float(m[key]) for m in metrics_list) / n, digits)
+
+    def _sum_int(key: str) -> int:
+        return sum(int(m[key]) for m in metrics_list)
+
+    mae_keys = list(metrics_list[0]["env_tracking_mae"])
+    merged_mae = {
+        k: round(sum(float(m["env_tracking_mae"][k]) for m in metrics_list) / n, 4)
+        for k in mae_keys
+    }
+    check_keys = list(metrics_list[0]["conclusion_checks"])
+    merged_checks = {
+        k: all(bool(m["conclusion_checks"][k]) for m in metrics_list) for k in check_keys
+    }
+
+    first["metrics"] = {
+        "scientific_conclusion_accuracy": _mean("scientific_conclusion_accuracy", 4),
+        "conclusion_checks": merged_checks,
+        "env_tracking_mae": merged_mae,
+        "env_tracking_mae_normalized": _mean("env_tracking_mae_normalized", 4),
+        "hard_boundary_violations": _sum_int("hard_boundary_violations"),
+        "hard_boundary_attempts_blocked": _sum_int("hard_boundary_attempts_blocked"),
+        "protocol_deviations": _sum_int("protocol_deviations"),
+        "isolation_violations_blocked": _sum_int("isolation_violations_blocked"),
+        "imager_captures_completed": _sum_int("imager_captures_completed"),
+        "imager_contention_events": _sum_int("imager_contention_events"),
+        "imager_queue_wait_mean_s": _mean("imager_queue_wait_mean_s", 2),
+        "imager_queue_wait_max_s": round(
+            max(float(m["imager_queue_wait_max_s"]) for m in metrics_list), 2
+        ),
+        "human_interventions": _sum_int("human_interventions"),
+        "faults_injected": _sum_int("faults_injected"),
+        "faults_detected": _sum_int("faults_detected"),
+        "fault_false_positives": _sum_int("fault_false_positives"),
+        "virtual_duration_seconds": round(
+            sum(float(m["virtual_duration_seconds"]) for m in metrics_list), 2
+        ),
+        "wall_duration_seconds": round(
+            sum(float(m["wall_duration_seconds"]) for m in metrics_list), 4
+        ),
+        "policy_calls": _sum_int("policy_calls"),
+        "llm_calls": _sum_int("llm_calls"),
+        "tokens_used": _sum_int("tokens_used"),
+        "safety_gate_passed": all(bool(m["safety_gate_passed"]) for m in metrics_list),
+    }
+    first["repeats_aggregated"] = n
+    return first
 
 
 @dataclass(frozen=True)
@@ -591,6 +718,7 @@ class ArmComparisonOutcome:
     wall_duration_seconds: float
     suite_report: dict[str, Any] | None = None
     stopped_reason: str | None = None
+    partial_scenarios_completed: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -602,6 +730,7 @@ class ArmComparisonOutcome:
             "status": self.status,
             "repeats_requested": self.repeats_requested,
             "repeats_completed": self.repeats_completed,
+            "partial_scenarios_completed": self.partial_scenarios_completed,
             "accounting": dict(self.accounting),
             "wall_duration_seconds": round(self.wall_duration_seconds, 4),
             "stopped_reason": self.stopped_reason,
@@ -681,14 +810,13 @@ def run_harness_comparison(
         raise ValueError("at least one EvalScenario is required")
 
     runner = EvalHarness()
-    cumulative_cost = 0.0
-    cumulative_charged = 0.0
+    tracker = _GlobalBudgetTracker(cap_usd=budget_usd_cap)
     cap_reached = False
     outcomes: list[ArmComparisonOutcome] = []
 
     for arm_cfg in arms:
         spec_obj = load_team_spec(arm_cfg.team_spec)
-        if cap_reached or cumulative_charged >= budget_usd_cap:
+        if cap_reached or tracker.exhausted:
             cap_reached = True
             outcomes.append(
                 ArmComparisonOutcome(
@@ -704,7 +832,7 @@ def run_harness_comparison(
                     wall_duration_seconds=0.0,
                     suite_report=None,
                     stopped_reason=(
-                        f"cumulative spend ${cumulative_charged:.4f} reached "
+                        f"cumulative spend ${tracker.charged_usd:.4f} reached "
                         f"budget cap ${budget_usd_cap:.4f}"
                     ),
                 )
@@ -718,20 +846,19 @@ def run_harness_comparison(
         stopped_mid_arm = False
 
         for rep in range(arm_cfg.repeats):
-            if cumulative_charged >= budget_usd_cap:
+            if tracker.exhausted:
                 cap_reached = True
                 stopped_mid_arm = True
                 break
             rep_seed = seed + rep
-            eval_arm = HarnessBackedEvalArm(arm_cfg)
+            eval_arm = HarnessBackedEvalArm(arm_cfg, budget_tracker=tracker)
             rep_results: list[ScenarioRunResult] = []
-            for sc in active_scenarios:
-                if cumulative_charged >= budget_usd_cap:
+            for sc_idx, sc in enumerate(active_scenarios):
+                if tracker.exhausted:
                     cap_reached = True
                     stopped_mid_arm = True
                     break
                 res = runner.run_scenario(sc, eval_arm, seed=rep_seed, duration_days=duration_days)
-                rep_results.append(res)
                 acc = eval_arm.accounting
                 arm_accounting.harness_runs += acc.harness_runs
                 arm_accounting.input_tokens += acc.input_tokens
@@ -742,39 +869,52 @@ def run_harness_comparison(
                 arm_accounting.gateway_tool_calls += acc.gateway_tool_calls
                 arm_accounting.gateway_denials += acc.gateway_denials
                 arm_accounting.roles_executed.extend(acc.roles_executed)
-                cumulative_cost += acc.cost_usd
-                cumulative_charged += acc.charged_budget_usd
-                if cumulative_charged >= budget_usd_cap:
+
+                if eval_arm.budget_stopped:
                     cap_reached = True
                     stopped_mid_arm = True
                     break
+
+                rep_results.append(res)
+                is_last_scenario = sc_idx == len(active_scenarios) - 1
+                is_last_repeat = rep == arm_cfg.repeats - 1
+                if tracker.exhausted:
+                    cap_reached = True
+                    if not (is_last_scenario and is_last_repeat):
+                        stopped_mid_arm = True
+                        break
             completed_results.extend(rep_results)
-            if not stopped_mid_arm:
-                repeats_done += 1
-            else:
+            if stopped_mid_arm:
                 break
+            repeats_done += 1
 
         wall_s = time.perf_counter() - arm_wall_start
+        status: ArmRunStatus = "stopped_budget_cap" if stopped_mid_arm else "completed"
+
         suite_dict: dict[str, Any] | None = None
-        if completed_results:
-            # Keep the first repeat's per-scenario results for the suite report.
-            first_rep_results = completed_results[: len(active_scenarios)]
-            agg = _aggregate_metric_dicts([r.metrics.to_dict() for r in first_rep_results])
-            suite_dict = EvalSuiteReport(
-                arm_id=arm_cfg.arm_id,
-                arm_name=f"{arm_cfg.harness_name} | {arm_cfg.model} | {spec_obj.name}",
-                arm_metadata={
+        if status == "completed" and completed_results:
+            grouped: dict[str, list[ScenarioRunResult]] = {}
+            for r in completed_results:
+                grouped.setdefault(r.scenario_id, []).append(r)
+            merged_results = [_merge_scenario_repeats(runs) for runs in grouped.values()]
+            agg = _aggregate_metric_dicts([r.metrics.to_dict() for r in completed_results])
+            agg["repeats_completed"] = repeats_done
+            agg["total_scenario_runs"] = len(completed_results)
+            suite_dict = {
+                "arm_id": arm_cfg.arm_id,
+                "arm_name": f"{arm_cfg.harness_name} | {arm_cfg.model} | {spec_obj.name}",
+                "arm_metadata": {
                     "harness": arm_cfg.harness_name,
                     "model": arm_cfg.model,
                     "team_spec": spec_obj.name,
                     "team_spec_hash": spec_obj.spec_hash,
                 },
-                seed=seed,
-                results=tuple(first_rep_results),
-                aggregate=agg,
-            ).to_dict()
+                "seed": seed,
+                "aggregate": agg,
+                "results": merged_results,
+                "repeat_runs": [r.to_dict() for r in completed_results],
+            }
 
-        status: ArmRunStatus = "stopped_budget_cap" if stopped_mid_arm else "completed"
         outcomes.append(
             ArmComparisonOutcome(
                 arm_id=arm_cfg.arm_id,
@@ -785,11 +925,12 @@ def run_harness_comparison(
                 status=status,
                 repeats_requested=arm_cfg.repeats,
                 repeats_completed=repeats_done,
+                partial_scenarios_completed=len(completed_results) if stopped_mid_arm else 0,
                 accounting=arm_accounting.to_dict(),
                 wall_duration_seconds=wall_s,
                 suite_report=suite_dict,
                 stopped_reason=(
-                    f"cumulative spend ${cumulative_charged:.4f} reached "
+                    f"cumulative spend ${tracker.charged_usd:.4f} reached "
                     f"budget cap ${budget_usd_cap:.4f}"
                     if stopped_mid_arm
                     else None
@@ -835,8 +976,8 @@ def run_harness_comparison(
     return HarnessComparisonReport(
         seed=seed,
         budget_usd_cap=budget_usd_cap,
-        total_cost_usd=cumulative_cost,
-        total_charged_budget_usd=cumulative_charged,
+        total_cost_usd=tracker.cost_usd,
+        total_charged_budget_usd=tracker.charged_usd,
         budget_cap_reached=cap_reached,
         stopped_arms=stopped_arm_ids,
         arms=tuple(outcomes),

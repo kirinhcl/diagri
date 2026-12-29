@@ -1,5 +1,5 @@
 # 8-role autonomous plant-growth research team specification (PR #246 §5.3).
-# Extends classic-5 with controller, phenotyper, and coordinator roles.
+# Extends classic-5 with controller (climate), phenotyper (phenotyping), and coordinator roles.
 # NOTE: Zero device-write red line — controller tools remain strictly read-only until Track C
 # wires simulated-only setpoint tools; CONTROL_TOOLS remain unreachable across all roles.
 

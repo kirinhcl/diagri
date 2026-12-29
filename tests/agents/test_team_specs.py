@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import tomllib
+from fnmatch import fnmatchcase
+from importlib import resources
+from pathlib import Path
+
 import pytest
 
+from growbridge.agents import team_specs
 from growbridge.agents.role_registry import CONTROL_TOOLS, default_role_registry
 from growbridge.agents.team_specs import (
     list_builtin_team_specs,
@@ -282,3 +288,88 @@ system = "C2."
 tools = ["get_project_state"]
 """
         )
+
+
+def test_package_data_covers_all_team_spec_tomls_and_loads_via_importlib_resources():
+    root = Path(__file__).resolve().parents[2]
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = config["tool"]["setuptools"]["package-data"]["growbridge"]
+
+    def _matches(path: str, pattern: str) -> bool:
+        parts, globs = path.split("/"), pattern.split("/")
+        return len(parts) == len(globs) and all(map(fnmatchcase, parts, globs))
+
+    specs_dir = root / "src" / "growbridge" / "agents" / "specs"
+    files = [
+        "agents/specs/" + p.relative_to(specs_dir).as_posix()
+        for p in specs_dir.rglob("*.toml")
+        if p.is_file()
+    ]
+    assert files, "expected packaged team spec TOMLs"
+    unmatched = [f for f in files if not any(_matches(f, p) for p in patterns)]
+    assert unmatched == []
+
+    # Verify importlib.resources sees and loads every built-in spec
+    res_root = resources.files("growbridge.agents").joinpath("specs")
+    res_names = {entry.name[:-5] for entry in res_root.iterdir() if entry.name.endswith(".toml")}
+    assert {"classic-5", "research-8", "steward-per-chamber"} <= res_names
+    for name in res_names:
+        assert load_team_spec(name).name == name
+
+
+def test_team_spec_strict_booleans_single_lead_immutability_and_prompt_hash(monkeypatch):
+    # Non-boolean values must be rejected (never coerced via bool("false") == True)
+    for bad_field in (
+        'delegatable = "false"',
+        'reads_web = "true"',
+        'include_memory_tools = "false"',
+        'holds_chamber_right = "no"',
+        'is_lead = "true"',
+    ):
+        with pytest.raises(ValueError, match="must be a boolean"):
+            parse_team_spec_toml(
+                f"""
+[team]
+name = "bad-bool"
+lead = "lead"
+[roles.lead]
+is_lead = true
+system = "Lead."
+tools = ["get_project_state"]
+[roles.worker]
+system = "Worker."
+tools = ["get_project_state"]
+{bad_field}
+"""
+            )
+
+    # Second role with is_lead = true rejected
+    with pytest.raises(ValueError, match="only team lead"):
+        parse_team_spec_toml(
+            """
+[team]
+name = "two-leads"
+lead = "lead1"
+[roles.lead1]
+is_lead = true
+system = "L1."
+tools = ["get_project_state"]
+[roles.lead2]
+is_lead = true
+system = "L2."
+tools = ["get_project_state"]
+"""
+        )
+
+    # TeamSpec.roles and TeamRoleSpec.deliverables are immutable MappingProxyType
+    spec = load_team_spec("classic-5")
+    with pytest.raises(TypeError):
+        spec.roles["rogue"] = spec.role("planner")  # type: ignore[index]
+    with pytest.raises(TypeError):
+        spec.role("planner").deliverables["rogue"] = None  # type: ignore[index]
+
+    # spec_hash reflects resolved built-in prompt content, not only prompt_ref string
+    hash_before = load_team_spec("classic-5").spec_hash
+    monkeypatch.setitem(team_specs._BUILTIN_PROMPTS, "builtin:planner", "MODIFIED PLANNER PROMPT")
+    hash_after = load_team_spec("classic-5").spec_hash
+    assert hash_after != hash_before

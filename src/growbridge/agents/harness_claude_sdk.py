@@ -6,18 +6,21 @@ Optional dependency contract:
   message without breaking package import or other harnesses.
 
 Security & isolation invariants enforced on every run:
-1. All SDK built-in local tools (Bash, Read, Write, Edit, WebFetch, WebSearch, etc.) are disabled
-   via an empty built-in allowlist, an explicit disallowlist, and a second-line ``can_use_tool``
-   permission callback that rejects anything outside the run's DiAGRI MCP tools or in
-   ``CONTROL_TOOLS``.
+1. All SDK built-in local tools (including any unlisted/future CLI built-ins) are disabled via
+   ``tools=[]`` (empty built-in allowlist), an explicit disallowlist, ``strict-mcp-config``, and a
+   second-line ``can_use_tool`` permission callback rejecting anything outside the run's DiAGRI
+   MCP gateway or in ``CONTROL_TOOLS``.
 2. ``setting_sources`` is empty so no local user/project settings, hooks, or skills are loaded.
 3. ``cwd`` is a freshly created empty read-only (``0o500``) temporary directory removed in
    ``finally``.
 4. DiAGRI tools are reachable solely through a single-run ``127.0.0.1`` loopback
    ``ToolGateway`` MCP endpoint protected by a one-time random bearer token (SHA-256 stored on
-   the server, constant-time verified).
-5. On run completion, error, or cancellation, the MCP server is closed immediately, revoking the
-   permit and wiping the token digest so no token reuse is possible.
+   the server, constant-time verified). Note: using the loopback HTTP MCP transport here keeps
+   one uniform ``ToolGateway`` boundary across SDK and out-of-process harnesses while remaining
+   strictly loopback-only.
+5. Plaintext bearer tokens are redacted from ``ClaudeSDKLaunchConfig.__repr__`` and scrubbed from
+   retained harness/runner diagnostic state on exit; closing the MCP server revokes the permit
+   and wipes the token digest immediately.
 6. Final assistant prose is never treated as a deliverable (``deliverables=()``); deliverables
    are verified solely at the tool boundary by ``Dispatcher`` / ``ToolGateway``.
 """
@@ -29,7 +32,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -43,6 +46,7 @@ from growbridge.agents.harness import (
 from growbridge.agents.llm import ModelClient, ModelReply
 from growbridge.agents.loop import TIME_LIMIT, RunUsage, ToolRecord, wrap_as_data
 from growbridge.agents.role_registry import CONTROL_TOOLS
+from growbridge.agents.time_limit import deliverable_exemptions
 from growbridge.agents.tool_gateway import (
     LoopbackMCPEndpoint,
     LoopbackMCPGatewayServer,
@@ -55,6 +59,7 @@ CLAUDE_AGENT_SDK_HARNESS_NAME = "claude-agent-sdk"
 CLAUDE_AGENT_SDK_HARNESS_ALIAS = "claude_agent_sdk"
 MCP_SERVER_NAME = "diagri_gateway"
 MCP_TOOL_PREFIX = f"mcp__{MCP_SERVER_NAME}__"
+REDACTED = "<redacted>"
 
 BUILTIN_SDK_DISALLOWED_TOOLS: tuple[str, ...] = (
     "Bash",
@@ -80,9 +85,26 @@ class ClaudeAgentSDKUnavailableError(RuntimeError):
     """Raised when ``claude-agent-sdk`` is not installed and no mock runner is supplied."""
 
 
+def _redact_mcp_servers(
+    mcp_servers: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Return a copy of ``mcp_servers`` with all header values replaced by ``<redacted>``."""
+    sanitized: dict[str, dict[str, Any]] = {}
+    for name, cfg in mcp_servers.items():
+        entry = dict(cfg)
+        headers = entry.get("headers")
+        if isinstance(headers, Mapping):
+            entry["headers"] = {k: REDACTED for k in headers}
+        sanitized[name] = entry
+    return sanitized
+
+
 @dataclass(frozen=True)
 class ClaudeSDKLaunchConfig:
-    """Inspectable launch options passed to the Claude Agent SDK runner (or mock transport)."""
+    """Inspectable launch options passed to the Claude Agent SDK runner (or mock transport).
+
+    ``__repr__`` redacts all MCP headers so bearer tokens never leak into logs or tracebacks.
+    """
 
     model: str
     system_prompt: str
@@ -96,6 +118,28 @@ class ClaudeSDKLaunchConfig:
     setting_sources: tuple[str, ...]
     mcp_servers: Mapping[str, Mapping[str, Any]]
     can_use_tool: Callable[[str, Mapping[str, Any]], tuple[bool, str]]
+    extra_args: Mapping[str, str | None] = ()  # type: ignore[assignment]
+    permission_mode: str = "default"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.extra_args, Mapping):
+            object.__setattr__(self, "extra_args", dict(self.extra_args))
+
+    def redacted(self) -> ClaudeSDKLaunchConfig:
+        """Return a copy safe to retain in diagnostics without any plaintext bearer token."""
+        return replace(self, mcp_servers=_redact_mcp_servers(self.mcp_servers))
+
+    def __repr__(self) -> str:
+        safe_servers = _redact_mcp_servers(self.mcp_servers)
+        return (
+            f"ClaudeSDKLaunchConfig(model={self.model!r}, max_turns={self.max_turns}, "
+            f"effort={self.effort!r}, cwd={self.cwd!r}, "
+            f"allowed_builtin_tools={self.allowed_builtin_tools!r}, "
+            f"setting_sources={self.setting_sources!r}, "
+            f"extra_args={dict(self.extra_args)!r}, "
+            f"permission_mode={self.permission_mode!r}, "
+            f"mcp_servers={safe_servers!r})"
+        )
 
 
 @dataclass(frozen=True)
@@ -155,9 +199,7 @@ async def _maybe_await(value: Any) -> Any:
 class ScriptedClaudeSDKRunner:
     """Offline mock transport that exercises the real loopback ``ToolGateway`` MCP endpoint.
 
-    Uses a scripted ``ModelClient`` (or canned ``ModelReply`` sequence) to drive MCP
-    ``initialize``, ``tools/list``, and ``tools/call`` over HTTP on ``127.0.0.1`` using the
-    run's one-time bearer token, while checking ``can_use_tool`` for built-in SDK tools.
+    Retains only redacted launch configs in ``self.configs`` so plaintext tokens never persist.
     """
 
     def __init__(
@@ -213,7 +255,7 @@ class ScriptedClaudeSDKRunner:
         config: ClaudeSDKLaunchConfig,
         request: HarnessRequest,
     ) -> ClaudeSDKRunOutput:
-        self.configs.append(config)
+        self.configs.append(config.redacted())
         cwd_path = Path(config.cwd)
         self.observed_cwd_empty = cwd_path.is_dir() and not any(cwd_path.iterdir())
         self.observed_cwd_readonly = (cwd_path.stat().st_mode & 0o222) == 0
@@ -386,6 +428,16 @@ class ScriptedClaudeSDKRunner:
         )
 
 
+def _accepts_kwarg(callable_obj: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(callable_obj)
+    except (TypeError, ValueError):
+        return True
+    if name in sig.parameters:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
 class _RealClaudeAgentSDKRunner:
     """Live runner backed by the optional ``claude-agent-sdk`` package."""
 
@@ -403,6 +455,13 @@ class _RealClaudeAgentSDKRunner:
                 "ScriptedClaudeSDKRunner for offline testing"
             ) from exc
 
+        if request.out_of_time is not None and request.out_of_time(1):
+            return ClaudeSDKRunOutput(stop_reason=TIME_LIMIT, turns=0)
+        if request.deadline is not None and request.deadline.passed():
+            return ClaudeSDKRunOutput(stop_reason=TIME_LIMIT, turns=0)
+
+        await _maybe_await(request.budget.reserve(request.project_id, calls=1))
+
         async def _permission_callback(
             tool_name: str, tool_input: dict[str, Any], _context: Any = None
         ) -> Any:
@@ -416,17 +475,24 @@ class _RealClaudeAgentSDKRunner:
             return {"behavior": "allow" if allowed else "deny", "message": reason}
 
         options_cls = claude_agent_sdk.ClaudeAgentOptions
-        options = options_cls(
-            model=config.model,
-            system_prompt=config.system_prompt,
-            max_turns=config.max_turns,
-            cwd=config.cwd,
-            allowed_tools=list(config.allowed_mcp_tools),
-            disallowed_tools=list(config.disallowed_tools),
-            setting_sources=list(config.setting_sources),
-            mcp_servers=dict(config.mcp_servers),
-            can_use_tool=_permission_callback,
-        )
+        option_kwargs: dict[str, Any] = {
+            "model": config.model,
+            "system_prompt": config.system_prompt,
+            "max_turns": config.max_turns,
+            "cwd": config.cwd,
+            # Empty tools=[] disables ALL built-in CLI tools (including unlisted/future ones).
+            "tools": list(config.allowed_builtin_tools),
+            "allowed_tools": list(config.allowed_mcp_tools),
+            "disallowed_tools": list(config.disallowed_tools),
+            "setting_sources": list(config.setting_sources),
+            "mcp_servers": dict(config.mcp_servers),
+            "extra_args": dict(config.extra_args),
+            "permission_mode": config.permission_mode,
+            "can_use_tool": _permission_callback,
+        }
+        if _accepts_kwarg(options_cls, "effort"):
+            option_kwargs["effort"] = config.effort
+        options = options_cls(**option_kwargs)
 
         text_parts: list[str] = []
         turns = 0
@@ -441,9 +507,16 @@ class _RealClaudeAgentSDKRunner:
             msg_type = type(message).__name__
             if msg_type == "AssistantMessage":
                 turns += 1
+                if turns > 1:
+                    await _maybe_await(request.budget.reserve(request.project_id, calls=1))
                 for block in getattr(message, "content", ()) or ():
                     if hasattr(block, "text") and isinstance(block.text, str):
                         text_parts.append(block.text)
+                if (request.out_of_time is not None and request.out_of_time(turns + 1)) or (
+                    request.deadline is not None and request.deadline.passed()
+                ):
+                    stop_reason = TIME_LIMIT
+                    break
             elif msg_type == "ResultMessage":
                 usage_obj = getattr(message, "usage", None)
                 if isinstance(usage_obj, Mapping):
@@ -460,6 +533,9 @@ class _RealClaudeAgentSDKRunner:
             if saw_usage
             else 0.0
         )
+        if saw_usage and cost > 0.0:
+            await _maybe_await(request.budget.charge(request.project_id, cost))
+
         return ClaudeSDKRunOutput(
             stop_reason=stop_reason,
             text="\n".join(text_parts),
@@ -500,6 +576,7 @@ def _ensure_gateway(request: HarnessRequest) -> ToolGateway:
     reads_web = any(request.toolset.reads_web(name) for name in raw_names)
     deadline_mono = request.deadline.at if request.deadline is not None else None
     clock = request.deadline.clock if request.deadline is not None else None
+    exempt = deliverable_exemptions(request.role, request.toolset)
     permit = RunPermit.issue(
         project_id=request.project_id,
         task_id=request.task.id,
@@ -508,6 +585,7 @@ def _ensure_gateway(request: HarnessRequest) -> ToolGateway:
         deadline_monotonic=deadline_mono,
         reads_web=reads_web,
         budget_usd_cap=request.task.budget.max_cost if request.task.budget else None,
+        exempt_from_deadline=exempt,
     )
     return ToolGateway(request.toolset, permit, clock=clock, budget=request.budget)
 
@@ -546,12 +624,13 @@ class ClaudeAgentSDKHarness:
 
         tmp_cwd = Path(tempfile.mkdtemp(prefix="diagri-claude-sdk-"))
         self.last_cwd = tmp_cwd
-        os.chmod(tmp_cwd, 0o500)
 
         endpoint: LoopbackMCPEndpoint | None = None
         try:
+            os.chmod(tmp_cwd, 0o500)
             endpoint = await mcp_server.start()
-            self.last_endpoint = endpoint
+            # Never retain plaintext bearer token on harness instance attributes
+            self.last_endpoint = replace(endpoint, token=REDACTED)
 
             max_turns = (
                 request.max_turns
@@ -578,8 +657,10 @@ class ClaudeAgentSDKHarness:
                     }
                 },
                 can_use_tool=_build_permission_callback(gateway.permit),
+                extra_args={"strict-mcp-config": None},
+                permission_mode="default",
             )
-            self.last_config = config
+            self.last_config = config.redacted()
 
             out = await self._runner.run(config, request)
             cost = (
@@ -595,7 +676,6 @@ class ClaudeAgentSDKHarness:
             if not out.usage_unknown and cost > 0:
                 gateway.record_spend(cost)
 
-            # Build tool call records from runner or gateway audit trail
             tool_calls = out.tool_calls or tuple(
                 ToolRecord(name=entry.tool_name, is_error=entry.status != "ok")
                 for entry in gateway.audit_log
@@ -625,6 +705,8 @@ class ClaudeAgentSDKHarness:
             )
         finally:
             await mcp_server.close()
+            if self.last_endpoint is not None:
+                self.last_endpoint = replace(self.last_endpoint, token=REDACTED)
             try:
                 os.chmod(tmp_cwd, 0o700)
             except OSError:

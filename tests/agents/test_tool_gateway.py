@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 
 import httpx
@@ -9,7 +10,8 @@ import pytest
 from agent_helpers import EchoInput, FakeBudget, make_tool
 from pydantic import BaseModel, ConfigDict
 
-from growbridge.agents.handlers_common import bound_task_id
+from growbridge.agents.budget import CallBudget, PatientBudget
+from growbridge.agents.handlers_common import bind_task, bound_task_id
 from growbridge.agents.role_registry import CONTROL_TOOLS
 from growbridge.agents.tool_gateway import (
     AutonomyTier,
@@ -17,8 +19,11 @@ from growbridge.agents.tool_gateway import (
     LoopbackMCPGatewayServer,
     RunPermit,
     ToolGateway,
+    _extract_chamber_ids,
 )
 from growbridge.agents.tools import Tool, Toolset
+from growbridge.archive.db import Database
+from growbridge.archive.models import Budget
 from growbridge.ports import Denied
 from growbridge.sim.clock import FakeClock
 
@@ -416,3 +421,234 @@ async def test_loopback_mcp_server_auth_sha256_tools_and_post_close_revocation()
                 headers={"Authorization": f"Bearer {endpoint.token}"},
                 json={"jsonrpc": "2.0", "id": 9, "method": "tools/list"},
             )
+
+
+class NestedChambersInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chambers: object
+
+
+async def test_gateway_step3_nested_chambers_and_dict_keys_cannot_bypass_scope():
+    assert _extract_chamber_ids({"chambers": [{"chamber_id": "CH-99"}]}) == {"CH-99"}
+    assert _extract_chamber_ids({"chambers": {"CH-99": {"temp": 25}}}) == {"CH-99"}
+    assert _extract_chamber_ids({"chambers": "CH-99"}) == {"CH-99"}
+    assert _extract_chamber_ids({"device_ids": [{"device_id": "CH-04"}]}) == {"CH-04"}
+
+    async def handler(args: NestedChambersInput):
+        return {"ok": True}
+
+    nested_tool = Tool(
+        name="batch_chambers",
+        description="Batch chamber query.",
+        input_model=NestedChambersInput,
+        handler=handler,
+    )
+    permit = RunPermit.issue(
+        project_id="p1",
+        task_id="t1",
+        role="steward",
+        tool_allowlist=["batch_chambers"],
+        allowed_chambers=["CH-01"],
+    )
+    gw = ToolGateway(Toolset("steward", [nested_tool]), permit)
+
+    for payload in (
+        {"chambers": [{"chamber_id": "CH-99"}]},
+        {"chambers": {"CH-99": {"temp": 25}}},
+        {"chambers": "CH-99"},
+    ):
+        res = await gw.call("batch_chambers", payload)
+        assert res.is_error and "chamber_out_of_scope" in res.content
+        assert gw.audit_log[-1].step_failed == 3
+
+    allowed = await gw.call("batch_chambers", {"chambers": {"CH-01": {"temp": 22}}})
+    assert not allowed.is_error
+
+
+async def test_gateway_concurrent_mcp_web_isolation_serialized():
+    """Concurrent MCP tools/call cannot race past the web-isolation latch."""
+    web_started = asyncio.Event()
+
+    async def slow_web(_args: EchoInput):
+        web_started.set()
+        await asyncio.sleep(0.05)
+        return {"hits": ["paper-1"]}
+
+    web_tool = Tool(
+        name="search_web",
+        description="Slow web search.",
+        input_model=EchoInput,
+        handler=slow_web,
+        reads_web=True,
+    )
+    write_tool = make_tool("write_note", writes=True)
+    permit = RunPermit.issue(
+        project_id="p1",
+        task_id="t1",
+        role="literature",
+        tool_allowlist=["search_web", "write_note"],
+        reads_web=True,
+    )
+    gw = ToolGateway(Toolset("literature", [web_tool, write_tool]), permit)
+
+    async with LoopbackMCPGatewayServer(gw) as endpoint:
+        headers = {"Authorization": f"Bearer {endpoint.token}"}
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            t_web = asyncio.create_task(
+                http.post(
+                    endpoint.url,
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": "search_web", "arguments": {"text": "q"}},
+                    },
+                )
+            )
+            await web_started.wait()
+            r_write = await http.post(
+                endpoint.url,
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "write_note", "arguments": {"text": "inject"}},
+                },
+            )
+            r_web = await t_web
+
+    assert r_web.json()["result"]["isError"] is False
+    assert r_write.json()["result"]["isError"] is True
+    assert "web_isolation_restricted" in r_write.json()["result"]["content"][0]["text"]
+
+
+async def test_gateway_step3_get_task_status_child_query_and_step6_rebind():
+    class TaskQueryInput(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        task_id: str
+
+    async def status_handler(args: TaskQueryInput):
+        return {"queried": args.task_id, "bound": bound_task_id()}
+
+    status_tool = Tool(
+        name="get_task_status",
+        description="Read child task status.",
+        input_model=TaskQueryInput,
+        handler=status_handler,
+    )
+    other_tool = Tool(
+        name="mutate_task",
+        description="Task-scoped action.",
+        input_model=TaskQueryInput,
+        handler=status_handler,
+    )
+    ts = Toolset("orchestrator", [status_tool, other_tool])
+
+    # Default visible_task_ids=None permits orchestrator get_task_status on child tasks
+    permit_open = RunPermit.issue(
+        project_id="p1",
+        task_id="orch-parent",
+        role="orchestrator",
+        tool_allowlist=["get_task_status", "mutate_task"],
+    )
+    gw_open = ToolGateway(ts, permit_open)
+    with bind_task("unrelated-outer-task"):
+        child_ok = await gw_open.call("get_task_status", {"task_id": "child-task-1"})
+        assert not child_ok.is_error
+        # Step 6 unconditionally switches bound_task to permit.task_id, then restores outer binding
+        assert '"bound": "orch-parent"' in child_ok.content
+        assert bound_task_id() == "unrelated-outer-task"
+
+        # Non-status tools still strictly enforce task_id == permit.task_id
+        other_denied = await gw_open.call("mutate_task", {"task_id": "child-task-1"})
+        assert other_denied.is_error and "task_out_of_scope" in other_denied.content
+
+    # Explicit visible_task_ids restricts get_task_status to permit.task_id + visible_task_ids
+    permit_pinned = RunPermit.issue(
+        project_id="p1",
+        task_id="orch-parent",
+        role="orchestrator",
+        tool_allowlist=["get_task_status"],
+        visible_task_ids=["child-allowed"],
+    )
+    gw_pinned = ToolGateway(ts, permit_pinned)
+    assert not (await gw_pinned.call("get_task_status", {"task_id": "child-allowed"})).is_error
+    bad = await gw_pinned.call("get_task_status", {"task_id": "child-foreign"})
+    assert bad.is_error and "task_out_of_scope" in bad.content
+
+
+async def test_gateway_step5_enforces_real_call_budget_and_patient_budget(tmp_path):
+    clock = FakeClock()
+    db = Database(tmp_path / "budget.db")
+    try:
+        call_budget = CallBudget(db, clock)
+        call_budget.set("p1", Budget(max_calls=10, max_cost=1.0))
+        patient = PatientBudget(call_budget)
+
+        ts = Toolset("orchestrator", [make_tool("ping")])
+        permit = RunPermit.issue(
+            project_id="p1",
+            task_id="t1",
+            role="orchestrator",
+            tool_allowlist=["ping"],
+        )
+        gw = ToolGateway(ts, permit, budget=patient)
+
+        assert not (await gw.call("ping", {"text": "before"})).is_error
+        call_budget.charge("p1", 1.0)
+        denied = await gw.call("ping", {"text": "after"})
+        assert denied.is_error and "budget_cap_exceeded" in denied.content
+        assert gw.audit_log[-1].step_failed == 5
+    finally:
+        db.close()
+
+
+async def test_loopback_mcp_close_does_not_hang_with_idle_client_and_hardens_http():
+    ts = Toolset("orchestrator", [make_tool("ping")])
+    permit = RunPermit.issue(
+        project_id="p1", task_id="t1", role="orchestrator", tool_allowlist=["ping"]
+    )
+    gw = ToolGateway(ts, permit)
+    server = LoopbackMCPGatewayServer(gw)
+    endpoint = await server.start()
+
+    # Open a raw TCP client and leave it idle (no bytes sent)
+    reader, writer = await asyncio.open_connection(endpoint.host, endpoint.port)
+    try:
+        # Malformed Content-Length -> 400 (not 500)
+        r_bad, w_bad = await asyncio.open_connection(endpoint.host, endpoint.port)
+        w_bad.write(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: not-an-int\r\n\r\n")
+        await w_bad.drain()
+        resp_bad = await asyncio.wait_for(r_bad.read(1024), timeout=2.0)
+        assert b"HTTP/1.1 400 Bad Request" in resp_bad
+        w_bad.close()
+
+        # Transfer-Encoding: chunked -> 411 Length Required
+        r_ch, w_ch = await asyncio.open_connection(endpoint.host, endpoint.port)
+        w_ch.write(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n")
+        await w_ch.drain()
+        resp_ch = await asyncio.wait_for(r_ch.read(1024), timeout=2.0)
+        assert b"HTTP/1.1 411 Length Required" in resp_ch
+        w_ch.close()
+
+        # Falsy non-dict params ([] / false / "") -> 400 Bad Request
+        for bad_params in (b"[]", b"false", b'""'):
+            status, _, _ = await server.handle_http_request(
+                "POST",
+                "/mcp",
+                {"Authorization": f"Bearer {endpoint.token}"},
+                b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":' + bad_params + b"}",
+            )
+            assert status == 400
+
+        # Closing while idle TCP client is still connected must finish promptly (<1s)
+        await asyncio.wait_for(server.close(), timeout=1.0)
+        assert server.active is False
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
