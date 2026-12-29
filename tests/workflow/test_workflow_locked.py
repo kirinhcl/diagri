@@ -11,10 +11,11 @@ from hand_support import make_hand_rig
 
 from growbridge.archive.db import is_busy
 from growbridge.archive.models import Channel, RightKind
-from growbridge.ports import Denied
+from growbridge.ports import Denied, PumpOffClearance
 from growbridge.ports import StageEventKind as Kind
 from growbridge.sim.control import WritingFakeControl
 from growbridge.sim.fixtures import DEVICE
+from growbridge.workbench.api import resumes_by_itself
 
 ALERT = {"rule": "too hot", "alert": "alert-1"}  # as the observer reports a threshold rule
 STUCK = {"channel": "light", "level": 0, "failed": 3}  # as the executor reports a stuck channel
@@ -88,9 +89,15 @@ async def _recovering(world):
     await world.svc.on_restart()
 
 
+async def _outage(world):
+    await world.running()
+    await world.report(Kind.DISCONNECT_AFFECTS)
+
+
 REQUESTS = {
     "start": (_approved, lambda w: w.svc.start_stage("stage-1", w.op)),
     "pause": (_running, lambda w: w.svc.pause_stage("stage-1", w.op, "look")),
+    "keep paused": (_outage, lambda w: w.svc.pause_stage("stage-1", w.op, "look")),
     "stop": (_running, lambda w: w.svc.stop_stage("stage-1", w.op)),
     "takeover": (_running, lambda w: w.svc.takeover("stage-1", w.op)),
     "switch": (
@@ -457,6 +464,31 @@ async def test_an_event_still_in_memory_keeps_the_stage_from_resuming_by_itself(
     await refused_resume(world)
     await world.svc.resume_stage("stage-1", world.op)  # a person may
     assert world.state() == "running"
+
+
+@pytest.mark.parametrize("awaits_edge", [False, True])
+async def test_an_event_still_in_memory_shows_that_the_stage_waits_for_a_person(
+    world, lock, awaits_edge
+):
+    await world.running()
+    if awaits_edge:  # a recovery left on the pump's read-back alone
+        await world.report(Kind.PUMP_OFF_UNCONFIRMED)
+        now = world.clock.now()
+        world.control.clearance = PumpOffClearance("off-1", now, "run-1", None, None)
+        await world.svc.try_exit_recovery("stage-1")
+    else:
+        await world.report(Kind.DISCONNECT_AFFECTS)
+    assert resumes_by_itself(world.svc, world.svc.stage("stage-1")) is True
+    release = lock()
+    await world.report(Kind.ALERT_PAUSE, detail=ALERT)
+    release()
+
+    assert resumes_by_itself(world.svc, world.svc.stage("stage-1")) is False
+    await world.svc.pause_stage("stage-1", world.op, "look")
+    for _ in range(2):  # in memory, then stored
+        (waiting,) = world.svc.waiting_stages()
+        assert waiting["held"] is False
+        await world.svc.catch_up()
 
 
 async def test_an_event_of_another_stage_blocks_nothing(world, lock):

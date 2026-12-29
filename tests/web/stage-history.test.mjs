@@ -21,6 +21,16 @@ test("a move between two states shows both pills", () => {
   assert.equal(countPills(view), 2);
 });
 
+test("a person's pause of a paused stage says that it stays paused", () => {
+  const said = (lang, from, event = "pause") => historyView(testCtx({ lang }), { history: [{ at: 10, from, to: "paused", event, detail: { by: "op-1", reason: "roots" } }] });
+  assert.match(visibleText(said("zh", "paused")), /操作员让阶段保持暂停/);
+  assert.match(visibleText(said("en", "paused")), /An operator kept the stage paused/);
+  assert.equal(countPills(said("en", "paused")), 0);
+  assertNoLeaks(said("zh", "paused"));
+  assert.match(visibleText(said("en", "running")), /An operator paused the stage/);
+  assert.match(visibleText(said("en", "paused", "max_wait_expired")), /reached its longest allowed wait/);
+});
+
 test("durations, times and reasons are written for people; raw values go to the details", () => {
   const { lines, raw } = detailLines(testCtx({ lang: "zh" }), { type: "transition", event: "disconnect_affects", detail: { reasons: ["due_action", "gap_too_long"], seconds: 412.6, state_unreadable: false } });
   assert.ok(lines.some((l) => l.includes("7 分钟")));

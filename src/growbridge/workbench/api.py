@@ -75,6 +75,7 @@ from growbridge.workbench.rounds import ProjectBudget, add_round_routes
 from growbridge.workbench.scope import project_read, project_write, stage_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access, refuse_role_token
+from growbridge.workflow.auto_resume import assumed
 from growbridge.workflow.device_test import DeviceTests
 from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
@@ -82,6 +83,7 @@ from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
 from growbridge.workflow.operator_pump_off import OperatorPumpOff
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
 from growbridge.workflow.service import WorkflowService
+from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
 
 log = logging.getLogger(__name__)
@@ -227,6 +229,14 @@ class GuardedRoute(APIRoute):
 
 def runtime_json(runtime: StageRuntime) -> dict:
     return runtime.model_dump(mode="json", exclude={"run_sheet"})
+
+
+def resumes_by_itself(workflow: WorkflowService, stage: StageRuntime) -> bool | None:
+    """Whether the system may still end the stage's pause, now or once the edge's pump-off report
+    it waits for comes in; None when the stage is not paused."""
+    if stage.state is not StageState.PAUSED:
+        return None
+    return workflow.auto_resume_reason_for(stage.stage_id, assumed) is not None
 
 
 VARIABLE_FIELDS = ("id", "label_en", "label_zh", "unit", "method", "min", "max", "deprecated")
@@ -779,6 +789,7 @@ class Workbench:
                 **body,
                 "round_id": row.round_id if row else None,
                 "state_at": row.state_at if row else None,  # the console proves a finished window
+                "resumes_by_itself": resumes_by_itself(self.workflow, runtime),
                 "project_id": row.project_id if row else runtime.project_id,
                 **(stage_names(store, row) if row else dict.fromkeys(STAGE_NAME_KEYS)),
             }

@@ -20,9 +20,11 @@ function actionsOf(stageState) {
   return [...(ACTIONS_BY_STATE.get(String(stageState)) || []), ...ALWAYS];
 }
 
-// The actions to offer for this state on this entry, in display order (a fresh array).
-export function availableActions(stageState, entry) {
-  return actionsOf(stageState).filter((action) => entry === "lan" || !LAN_ONLY.has(action));
+// The actions to offer for this state on this entry, in display order (a fresh array). A pause that
+// the server says ends by itself comes with one more, first: to keep the stage paused.
+export function availableActions(stageState, entry, resumesByItself = false) {
+  const actions = actionsOf(stageState).filter((action) => entry === "lan" || !LAN_ONLY.has(action));
+  return stageState === "paused" && resumesByItself === true ? ["keep_paused", ...actions] : actions;
 }
 
 // Approval is the human gate over a proposed run sheet: it goes ahead only for the digest the review

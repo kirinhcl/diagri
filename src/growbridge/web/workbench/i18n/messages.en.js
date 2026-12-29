@@ -126,7 +126,7 @@ export default {
   "msg.alert.auto_resume_pending":
     "A stage paused by an outage, stale readings or a restart resumes by itself once the device has stayed reachable for {window_seconds}.",
   "msg.alert.auto_resume_pending.action":
-    "To keep it paused, use “Take over by hand” on the stage page.",
+    "To keep it paused, use “Keep paused” on the stage page.",
   "msg.alert.auto_resume_blocked":
     "A stage paused by an outage, stale readings or a restart does not resume by itself until this holds: {condition}.",
   "msg.alert.auto_resume_blocked.action":

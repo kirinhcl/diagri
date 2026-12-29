@@ -7,12 +7,11 @@ transaction. Nothing is awaited inside a transaction; a stale revision raises ``
 """
 
 import logging
-import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Any, Literal, NamedTuple  # noqa: F401  # Literal: kept importable from here
 
 from growbridge.archive.clock import Clock
-from growbridge.archive.db import Database, is_busy
+from growbridge.archive.db import Database
 from growbridge.archive.ids import new_id  # noqa: F401  # kept importable; users moved out
 from growbridge.archive.models import (
     Approval,
@@ -52,13 +51,18 @@ from growbridge.workflow.access import (  # noqa: F401  # guard_project/round/sh
 from growbridge.workflow.auto_resume import (
     PUMP_OFF_CLEARED,
     Cleared,
+    any_pause,
+    assumed,
     auto_resume_reason,
+    before_kept,
+    given_again_after,
+    may_end_by_itself,
     pause_cause,
     pause_gap_seconds,
 )
 from growbridge.workflow.design_checks import DesignCheckRecorder, DesignCheckStore
 from growbridge.workflow.idle import IdleCare
-from growbridge.workflow.late_interventions import Late, LateRecords, said_once
+from growbridge.workflow.late_interventions import Late, LateRecords
 from growbridge.workflow.permissions import require_kind, require_operator
 from growbridge.workflow.recovery import EdgeStep, StageRecovery, to_its_end
 from growbridge.workflow.service_approval import ApprovalSteps
@@ -67,6 +71,11 @@ from growbridge.workflow.service_design import (  # noqa: F401  # re-exported fr
     DRAFTERS,
     MODEL_DRAFTER,
     DesignSteps,
+)
+from growbridge.workflow.service_events import (  # noqa: F401  # the kinds re-exported from here
+    PAUSE_KINDS,
+    UNCONFIRMED_KINDS,
+    EventSteps,
 )
 from growbridge.workflow.service_rounds import (  # noqa: F401  # Choice re-exported
     Choice,
@@ -82,7 +91,6 @@ from growbridge.workflow.states import (
     StageState,
 )
 from growbridge.workflow.store import (
-    DuplicateEvent,
     Grant,
     Hook,
     Plan,
@@ -90,11 +98,7 @@ from growbridge.workflow.store import (
     StageRow,
     WorkflowStore,
     care_if_missing,
-    end_actions_plan,
-    expiry_plan,
     held,
-    pause_plan,
-    recovery_plan,
     right_scope,
 )
 
@@ -131,18 +135,6 @@ def _chain(*hooks: Hook | None) -> Hook | None:
     return run
 
 
-PAUSE_KINDS = frozenset(
-    {
-        K.DISCONNECT_AFFECTS,
-        K.READINGS_STALE,
-        K.EXTERNAL_CHANGE,
-        K.CLOCK_ANOMALY,
-        K.RESULT_UNKNOWN,
-        K.ALERT_PAUSE,
-        K.RULE_PAUSE,
-    }
-)
-UNCONFIRMED_KINDS = frozenset({K.PUMP_OFF_UNCONFIRMED, K.TRANSPORT_UNCONFIRMED})
 AUTO_RESUME_ID = "auto-resume"  # the `by` of a resume the system made itself
 log = logging.getLogger(__name__)
 
@@ -154,12 +146,14 @@ class WorkflowService(
     DesignSteps,
     ApprovalSteps,
     StartSteps,
+    EventSteps,
     RoundSteps,
 ):
     """Implements ``ports.StagePort``. The recovery check is in ``workflow/recovery.py``, what a
     locked database keeps waiting in ``workflow/late_interventions.py``; the design, approval,
-    start and round steps are in ``workflow/service_design.py``, ``workflow/service_approval.py``,
-    ``workflow/service_start.py`` and ``workflow/service_rounds.py``."""
+    start, event and round steps are in ``workflow/service_design.py``,
+    ``workflow/service_approval.py``, ``workflow/service_start.py``,
+    ``workflow/service_events.py`` and ``workflow/service_rounds.py``."""
 
     def __init__(
         self,
@@ -277,11 +271,15 @@ class WorkflowService(
         noted = self._intervention(stage, "approval_renewed", renewal.by, _renewed(renewal))
         return _chain(record, noted)
 
+    @given_again_after(any_pause)
     async def pause_stage(self, stage_id: str, actor: Actor, reason: str) -> StageRuntime:
         require_kind(actor, ("operator", "observer"))
         stage = self.store.stage(stage_id)
         guard_stage(self.access, actor, stage, emergency=True)
         if stage.state is S.PAUSED:
+            if may_end_by_itself(self.store.history(stage_id)):  # from now on only by a person
+                kept = Plan(S.PAUSED, "pause", reason=reason, detail={"by": actor.id})
+                stage = await self._apply(stage, kept)  # hands nothing over: saved without a wait
             return self._runtime(stage)
         if stage.state is not S.RUNNING:
             raise denials.stage_not_pausable(stage)
@@ -306,28 +304,33 @@ class WorkflowService(
             return self._runtime(stage)
         return await self._resume(stage, actor, "resume", {"by": actor.id}, renew=renew_approval)
 
-    def auto_resume_reason_for(self, stage_id: str) -> str | None:
+    def auto_resume_reason_for(
+        self, stage_id: str, cleared: Cleared | None = None, history: Sequence[dict] | None = None
+    ) -> str | None:
         """The reason the latest pause may end by itself; None when a pause signal was dropped
         since the stage stopped running (it arrived while the stage could not act on it) or still
         waits in memory for a locked database, None after an order to stop writing that was not
-        carried out, and None in a finished round, where only a person resumes."""
+        carried out, and None in a finished round, where only a person resumes. To show or alert,
+        never to resume: ``cleared`` stands in for the evidence, ``history`` for the stage's."""
         rnd = self.store.round(self.store.stage(stage_id).round_id)
         if rnd.state in ROUND_TERMINAL or self._waits_in_memory(stage_id):
             return None
         if self.orders.left_open(stage_id):
             return None
-        return self._outage_reason(stage_id, auto_resume_reason)
+        rows = self.store.history(stage_id) if history is None else history
+        reason = auto_resume_reason(rows, cleared or self.pump_off_cleared)
+        return self._outage_reason(stage_id, reason, rows)
 
     def pause_cause_for(self, stage_id: str) -> str | None:
         """The outage that caused the latest pause, also once it reached its longest wait; the
         operator's resume and a restart's recovery may then put back what it changed."""
-        return self._outage_reason(stage_id, pause_cause)
+        rows = self.store.history(stage_id)
+        return self._outage_reason(stage_id, pause_cause(rows, self.pump_off_cleared), rows)
 
     def _outage_reason(
-        self, stage_id: str, read: Callable[[Sequence[dict], Cleared], str | None]
+        self, stage_id: str, reason: str | None, history: Sequence[dict]
     ) -> str | None:
-        history = self.store.history(stage_id)
-        reason = read(history, self.pump_off_cleared)  # the evidence is looked at again
+        """``reason``, unless a pause signal was dropped since the stage stopped running."""
         if reason is None:
             return None
         left = next((r["at"] for r in reversed(history) if r["from"] == "running"), None)
@@ -407,6 +410,7 @@ class WorkflowService(
             raise denials.not_auto_resumable(stage_id)
         return self._runtime(await self._apply(stage, plan))
 
+    @given_again_after(may_end_by_itself)
     async def stop_stage(self, stage_id: str, actor: Actor) -> StageRuntime:
         require_operator(actor, self.clock.now())
         stage = self.store.stage(stage_id)
@@ -427,6 +431,7 @@ class WorkflowService(
         await self.restore_care()
         return self._runtime(self.store.stage(row.stage_id))
 
+    @given_again_after(may_end_by_itself)
     async def takeover(
         self, stage_id: str, actor: Actor, at_edge: EdgeStep = to_its_end
     ) -> StageRuntime:
@@ -576,7 +581,7 @@ class WorkflowService(
         if conflicts := self.control.safety_conflicts(sheet):
             raise denials.safety_conflict(stage.stage_id, conflicts)
 
-    # --- events from the executor and the observer ---------------------------------------------
+    # --- the stage under way (what events do to it: workflow/service_events.py) ----------------
 
     def active_stage(self, include_released: bool = False) -> StageRuntime | None:
         row = self.store.active(include_released)
@@ -587,58 +592,6 @@ class WorkflowService(
 
     def _idle_right(self) -> int | None:
         return None if self.idle_care is None else self.idle_care.right
-
-    async def report(self, event: StageEvent) -> None:
-        """Raises while another program holds the database, and the reporter says it again; an
-        event nobody would repeat is kept instead (``late_interventions.py``)."""
-        try:
-            await self._take(event)
-        except sqlite3.OperationalError as error:
-            if not (is_busy(error) and said_once(event)):
-                raise
-            self._keep_event(event)
-
-    async def _take(self, event: StageEvent) -> None:
-        stage = self.store.find_stage(event.stage_id)
-        if stage is None or self.store.event_seen(event.event_id):
-            return
-        plan = self._plan_event(stage, event)
-        if plan is None:
-            self._drop(event, stage)
-            return
-        try:
-            await self._apply(stage, plan, event)
-        except DuplicateEvent:
-            return
-        except Denied as error:
-            if error.code != "state":  # "state" means the stage moved on: the event is stale
-                raise
-
-    def _drop(self, event: StageEvent, stage: StageRow) -> None:
-        args = (event.event_id, stage.stage_id, stage.round_id, event.kind.value, event.at)
-        try:
-            self.store.record_event(*args, "dropped", self.clock.now())
-        except DuplicateEvent:
-            return
-
-    def _plan_event(self, stage: StageRow, event: StageEvent) -> Plan | None:
-        claimed = event.detail.get("right_number")
-        if claimed is not None and claimed != stage.right_number:
-            return None  # observed under a write right the stage no longer holds: stale
-        kind, state = event.kind, stage.state
-        if kind in PAUSE_KINDS:
-            return pause_plan(stage, kind.value, self.clock.now()) if state is S.RUNNING else None
-        if kind in UNCONFIRMED_KINDS:
-            live = state in (S.RUNNING, S.PAUSED, S.MANUAL)
-            return recovery_plan(stage, kind.value) if live else None
-        if kind is K.END_CONDITION_MET:
-            running = state is S.RUNNING and not stage.end_pending
-            return Plan(S.RUNNING, kind.value, updates={"end_pending": True}) if running else None
-        if kind is K.END_ACTIONS:
-            return end_actions_plan(stage, event)
-        if kind is K.MAX_WAIT_EXPIRED and state is S.PAUSED:
-            return expiry_plan(S.STOPPED if self._sheet(stage).on_expiry == "stop" else S.PAUSED)
-        return None
 
     # --- queries -------------------------------------------------------------------------------
 
@@ -660,13 +613,18 @@ class WorkflowService(
     def waiting_stages(self) -> tuple[dict, ...]:
         """Every stage that is paused or in recovery check, with the history entry that put it
         there: ``stage_id``, ``state``, and the entry's ``entry`` id, ``at``, ``event`` and
-        ``detail``."""
+        ``detail``; ``held``: only since a person asked to keep it paused does it wait for one."""
         found = []
         for stage in self.store.stages_in((S.PAUSED, S.RECOVERY_CHECK)):
             entry = self.store.entered(stage.stage_id, stage.state)
             if entry is not None:
-                found.append({"stage_id": stage.stage_id, "state": stage.state.value, **entry})
+                own = {"held": self._held(stage.stage_id), **entry}
+                found.append({"stage_id": stage.stage_id, "state": stage.state.value, **own})
         return tuple(found)
+
+    def _held(self, stage_id: str) -> bool:
+        before = before_kept(self.store.history(stage_id))
+        return before is not None and bool(self.auto_resume_reason_for(stage_id, assumed, before))
 
     def _sheet(self, stage: StageRow) -> RunSheet:
         return self.store.run_sheet(stage.run_sheet_id, stage.run_sheet_version)
@@ -753,7 +711,9 @@ class WorkflowService(
                 self.store.record_event(*args, "applied", self.clock.now())
             updated = self.store.update_stage(fresh, **changes)
             if plan.state is S.RUNNING and fresh.state is not S.RUNNING:
-                self.orders.clear(fresh.stage_id)  # a person decided that it goes on
+                # A person decided that it goes on. An automatic resume passes here too: safe only
+                # because nothing is awaited between its last check of the notes and this save.
+                self.orders.clear(fresh.stage_id)
             # What the reporter saw (differences, reasons, request ids) is the only record of
             # why the stage changed. It never replaces what this service decided, except that
             # the reporter's own ``reason`` is more specific than the name of the event.

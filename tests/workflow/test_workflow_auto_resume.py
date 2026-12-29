@@ -5,8 +5,11 @@ from growbridge.ports import Denied, Difference, StageEventKind
 from growbridge.workflow.auto_resume import (
     AUTO_EVENTS,
     auto_resume_reason,
+    before_kept,
     evidence_entry,
+    may_end_by_itself,
     pause_cause,
+    paused_by_operator,
 )
 
 DIFF = Difference(channel=Channel.LIGHT, field="level", expected=60, actual=0)
@@ -282,6 +285,46 @@ def test_the_cause_lookup_agrees_with_the_strict_reason_without_an_expiry():
         if rows[-1]["event"] != "max_wait_expired":
             assert pause_cause(rows) == auto_resume_reason(rows)
     assert pause_cause(cases[3]) is None
+
+
+# --- a person's pause of a stage that is already paused -------------------------------------------
+
+OUTAGE = [START, row("disconnect_affects", "running", "paused")]
+KEPT = row("pause", "paused", "paused")
+RESTART = [
+    row("restart", "paused", "recovery_check"),
+    row("recovery_exit", "recovery_check", "paused"),
+]
+EXPIRY = row("max_wait_expired", "paused", "paused")
+
+
+@pytest.mark.parametrize("after", [[], RESTART, [*RESTART, *RESTART], [EXPIRY], [EXPIRY, *RESTART]])
+def test_a_kept_pause_waits_for_a_person_and_keeps_its_cause(after):
+    rows = [*OUTAGE, KEPT, *after]
+    assert auto_resume_reason(rows) is None and not may_end_by_itself(rows)
+    assert paused_by_operator(rows)
+    assert pause_cause(rows) == "disconnect_affects"  # what the outage changed is put back
+
+
+def test_a_kept_pause_no_longer_waits_for_the_pump_off_evidence():
+    rows = [START, ENTRY, READBACK_ONLY]
+    assert may_end_by_itself(rows)  # the evidence may still come
+
+    evidence = Evidence(True)
+    assert auto_resume_reason([*rows, KEPT], evidence) is None and evidence.asked == []
+    assert evidence_entry([*rows, KEPT]) is None and not may_end_by_itself([*rows, KEPT])
+
+
+@pytest.mark.parametrize("event", ["pause", "alert_pause", "right_lost", "external_change"])
+def test_a_pause_that_waits_for_a_person_cannot_end_by_itself(event):
+    assert not may_end_by_itself([START, row(event, "running", "paused")])
+
+
+def test_a_pause_is_kept_from_the_persons_row_until_the_stage_moves():
+    assert before_kept(OUTAGE) is None and before_kept([*OUTAGE, EXPIRY]) is None
+    assert before_kept([*OUTAGE, KEPT]) == before_kept([*OUTAGE, KEPT, EXPIRY]) == OUTAGE
+    assert before_kept([*OUTAGE, KEPT, *RESTART]) is None
+    assert before_kept([START, row("pause", "running", "paused")]) is None  # its own row says it
 
 
 async def outage_pause(world, **detail):

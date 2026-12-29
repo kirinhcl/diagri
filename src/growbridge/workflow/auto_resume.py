@@ -8,8 +8,12 @@ interlock path's read-back and the edge's report of the run, ``recovery.py``). O
 read-back alone (``readback_only``: the edge's report was not in yet) counts once ``cleared``,
 the caller's look at the evidence since the recovery's entry row, says it now holds."""
 
-from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from functools import wraps
+from typing import Any, TypeVar, cast
+
+from growbridge.ports import Denied
+from growbridge.workflow.states import StageState
 
 AUTO_EVENTS = frozenset({"disconnect_affects", "readings_stale"})
 OPERATOR_PAUSE = "pause"  # the history event of a pause that an operator asked for
@@ -20,10 +24,16 @@ RECOVERY_REASONS = frozenset({"restart", PUMP_OFF_CLEARED})
 
 Row = Mapping[str, Any]
 Cleared = Callable[[Row], bool]  # given a recovery's entry row: the evidence holds now
+Order = TypeVar("Order", bound=Callable[..., Awaitable[Any]])
 
 
 def _never(_entry: Row) -> bool:
     return False
+
+
+def assumed(_entry: Row) -> bool:
+    """A ``Cleared`` for what may still happen: the evidence may come in later."""
+    return True
 
 
 def auto_resume_reason(history: Sequence[Row], cleared: Cleared = _never) -> str | None:
@@ -63,7 +73,58 @@ def evidence_entry(history: Sequence[Row]) -> Row | None:
 def paused_by_operator(history: Sequence[Row]) -> bool:
     """The latest pause is one an operator asked for (history event ``pause``), also once it
     reached its longest wait and across a restart that found the stage paused."""
-    return _pause_origin(history, past_expiry=True) == OPERATOR_PAUSE
+    return _pause_origin(history, past_expiry=True, kept=True) == OPERATOR_PAUSE
+
+
+def may_end_by_itself(history: Sequence[Row]) -> bool:
+    """Whether the latest pause is one the system may end, now or once the pump-off evidence it
+    waits for comes in; by the history alone, so something else may still block it. A person's
+    pause of such a stage is a history row of its own (paused to paused, event ``pause``): being
+    the latest one, it keeps the stage paused."""
+    return auto_resume_reason(history, assumed) is not None
+
+
+def any_pause(_history: Sequence[Row]) -> bool:
+    return True
+
+
+def before_kept(history: Sequence[Row]) -> Sequence[Row] | None:
+    """For a paused stage: the history up to a person's request to keep it paused, made since it
+    last entered ``paused``; None without one."""
+    for at in range(len(history) - 1, -1, -1):
+        row = history[at]
+        if (row["from"], row["to"]) != ("paused", "paused"):
+            return None
+        if row["event"] == OPERATOR_PAUSE:
+            return history[:at]
+    return None
+
+
+def given_again_after(overtaken_by: Callable[[Sequence[Row]], bool]) -> Callable[[Order], Order]:
+    """Around a person's order to take writing away (only such an order: never one that gives it
+    back). When the stage was paused while the order waited, the order was refused because the
+    stage changed; it is then given once more, to the stage as it is now, if ``overtaken_by`` says
+    so of the stage's history. An order given to a paused stage is not repeated."""
+
+    def wrap(order: Order) -> Order:
+        @wraps(order)
+        async def run(service: Any, stage_id: str, *args: Any, **kwargs: Any) -> Any:
+            before = service.store.find_stage(stage_id)
+            try:
+                return await order(service, stage_id, *args, **kwargs)
+            except Denied as error:
+                if error.reason != "stage_changed_concurrently":
+                    raise
+                was, now = before.state, service.store.stage(stage_id).state
+                if was is StageState.PAUSED or now is not StageState.PAUSED:
+                    raise
+                if not overtaken_by(service.store.history(stage_id)):
+                    raise
+            return await order(service, stage_id, *args, **kwargs)
+
+        return cast(Order, run)
+
+    return wrap
 
 
 def _outage_reason(history: Sequence[Row], *, past_expiry: bool, cleared: Cleared) -> str | None:
@@ -72,24 +133,23 @@ def _outage_reason(history: Sequence[Row], *, past_expiry: bool, cleared: Cleare
 
 
 def _pause_origin(
-    history: Sequence[Row], *, past_expiry: bool, cleared: Cleared = _never
+    history: Sequence[Row], *, past_expiry: bool, cleared: Cleared = _never, kept: bool = False
 ) -> str | None:
     """The event that caused the latest pause: ``restart`` for a restart that found the stage
     running, ``pump_off_cleared`` for an edge-confirmed pump-off-unconfirmed recovery that found
     it running, ``recovery_check`` for a recovery another event started, None without a pause.
     Such a restart or cleared recovery that found the stage paused defers to the pause before
     it; ``past_expiry``
-    also skips the paused-to-paused rows a pause that reached its longest wait leaves."""
+    also skips the paused-to-paused rows, such as a pause that reached its longest wait leaves;
+    with ``kept`` a person's pause of a paused stage still counts among them."""
+
+    def decides(row: Row) -> bool:
+        skipped = past_expiry and row["from"] == "paused"
+        return row["to"] == "paused" and (not skipped or (kept and row["event"] == OPERATOR_PAUSE))
+
     rows = list(history)
     while True:
-        entering = next(
-            (
-                i
-                for i in range(len(rows) - 1, -1, -1)
-                if rows[i]["to"] == "paused" and not (past_expiry and rows[i]["from"] == "paused")
-            ),
-            None,
-        )
+        entering = next((i for i in range(len(rows) - 1, -1, -1) if decides(rows[i])), None)
         if entering is None:
             return None
         event = str(rows[entering]["event"])

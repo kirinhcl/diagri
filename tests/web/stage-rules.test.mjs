@@ -19,6 +19,14 @@ test("each stage state offers the actions of the plan's table", () => {
   assert.deepEqual(availableActions("recovery_check", "lan"), ["onsite_check", "pump_off"]);
 });
 
+test("a pause that ends by itself first offers to keep the stage paused", () => {
+  for (const entry of ["lan", "overlay"]) {
+    assert.deepEqual(availableActions("paused", entry, true), ["keep_paused", "resume", "stop", "takeover", "pump_off"]);
+    for (const other of [false, null, undefined]) assert.deepEqual(availableActions("paused", entry, other), ["resume", "stop", "takeover", "pump_off"]);
+    assert.deepEqual(availableActions("running", entry, true), ["pause", "stop", "takeover", "pump_off"]);
+  }
+});
+
 test("irrigation is offered on the on-site entry only", () => {
   assert.deepEqual(availableActions("manual", "overlay"), ["manual", "handback", "stop", "pump_off"]);
   assert.deepEqual(availableActions("manual", null), ["manual", "handback", "stop", "pump_off"]);

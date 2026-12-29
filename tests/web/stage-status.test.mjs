@@ -38,6 +38,23 @@ test("a pending end shows a banner and a pause time shows its row", () => {
   assert.match(text, /暂停时间/);
 });
 
+test("the status says how a paused stage resumes", () => {
+  const cases = [
+    ["zh", true, /怎样恢复.*条件满足时自动恢复，或由人恢复/],
+    ["zh", false, /怎样恢复.*等人恢复/],
+    ["en", true, /Resumes.*by itself if the conditions are met, or when a person resumes it/],
+    ["en", false, /Resumes.*when a person resumes it/],
+  ];
+  for (const [lang, resumes, expected] of cases) {
+    const view = statusView(testCtx({ lang }), { ...stage, state: "paused", resumes_by_itself: resumes });
+    assert.match(visibleText(view), expected);
+    assertNoLeaks(view);
+  }
+  for (const [state, resumes] of [["running", null], ["paused", undefined]]) {
+    assert.doesNotMatch(visibleText(statusView(testCtx({ lang: "zh" }), { ...stage, state, resumes_by_itself: resumes })), /怎样恢复/);
+  }
+});
+
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 function elements(node, name) {
