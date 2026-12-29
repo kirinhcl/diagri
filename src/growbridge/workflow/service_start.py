@@ -34,12 +34,15 @@ class StartSteps:
         self._check_approval(stage, sheet)
         self._check_startable(stage, sheet)
         holders = self.store.other_care_holders(stage.device_id, stage_id)
+        idle_care = self.idle_care_for(stage.device_id)
         plan = Plan(
             S.RUNNING,
             "start",
             updates={"started_at": self.clock.now(), "right_number": None},
             handover=held(
-                stage.care_right, *(holder.care_right for holder in holders), self._idle_right()
+                stage.care_right,
+                *(holder.care_right for holder in holders),
+                self._idle_right(stage.device_id),
             ),
             grants=(Grant(RightKind.STAGE, "right_number"), Grant(RightKind.CARE, "care_right")),
             reason="next stage starts",
@@ -48,7 +51,7 @@ class StartSteps:
             check=lambda: self._check_still_free(stage),
         )
         try:
-            with self.idle_care.held_back() if self.idle_care else nullcontext():
+            with idle_care.held_back() if idle_care else nullcontext():
                 return self._runtime(await self._apply_once(stage, plan, S.RUNNING))
         except BaseException:  # a cancelled request too
             self._drop_dead_care(holders)
@@ -72,12 +75,13 @@ class StartSteps:
             raise device_test_denials.unsettled(busy.greenhouse_id, busy.test_id)
         if self.hand_control is not None:
             self.hand_control.check_free(stage.device_id)
-        if conflicts := self.control.safety_conflicts(sheet):
+        control = self.control_for(stage.device_id)
+        if conflicts := control.safety_conflicts(sheet):
             raise denials.safety_conflict(stage.stage_id, conflicts)
         # the safety configuration in force may be newer than the sheet's review (spec 7.5)
-        if found := safety_contradictions(sheet, self.control.safety()):
+        if found := safety_contradictions(sheet, control.safety()):
             raise denials.safety_conflict(stage.stage_id, [f.message for f in found])
-        if self.control.interlocked():
+        if control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
         self._require_device_free(stage)
 
@@ -89,6 +93,6 @@ class StartSteps:
         """After a start that did not happen: forget the care rights it had already handed back,
         so the next ``restore_care`` issues care again. A right that is still valid stays."""
         for holder in holders:
-            right = self.control.right(holder.care_right)
+            right = self.control_for(holder.device_id).right(holder.care_right)
             if right is None or right.revoked_at is not None:
                 self.store.drop_care(holder.stage_id, holder.care_right)

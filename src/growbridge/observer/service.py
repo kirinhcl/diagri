@@ -15,6 +15,7 @@ from growbridge.observer.alerts import (
     AlertBook,
     AlertRule,
     RuleState,
+    Scope,
     evaluate_alert_rules,
 )
 from growbridge.observer.frozen_watch import FrozenWatch
@@ -41,6 +42,7 @@ class Observer:
         frozen: FrozenWatch | None = None,
         stage_checks: StageChecks | None = None,
         light: LightWatch | None = None,
+        device_id: str | None = None,
     ):
         self.stages = stages
         self.control_readings = control_readings
@@ -52,6 +54,8 @@ class Observer:
         self.frozen = frozen
         self.stage_checks = stage_checks
         self.light = light
+        self.device_id = device_id
+        self._scope: Scope | None = None if device_id is None else ("device", device_id)
         self.states: dict[str, RuleState] = {}
 
     def _queue_open_alerts(self) -> None:
@@ -63,7 +67,11 @@ class Observer:
                 self.outbox.queue_alert(alert.event_id, channel, alert.severity, alert.message)
 
     async def _pause(self, rule: AlertRule, alert: Alert) -> None:
-        stage = self.stages.active_stage()
+        stage = (
+            self.stages.active_stage()
+            if self.device_id is None
+            else self.stages.active_stage(self.device_id)
+        )
         if stage is None:
             return
         await self.stages.report(
@@ -76,14 +84,26 @@ class Observer:
             )
         )
 
+    def _resolve(self, kind: str, key: str) -> None:
+        if self._scope is None:
+            self.book.resolve(kind, key)
+        else:
+            self.book.resolve(kind, key, self._scope)
+
     def _track_gaps(self, gaps: Sequence[str]) -> None:
         for sensor in gaps:
             message = f"No usable {sensor} data; threshold alerts for it are suspended"
             self.book.raise_alert(
-                "data_gap", sensor, "warning", message, code="data_gap", params={"sensor": sensor}
+                "data_gap",
+                sensor,
+                "warning",
+                message,
+                self._scope,
+                code="data_gap",
+                params={"sensor": sensor},
             )
         for sensor in {rule.sensor for rule in self.rules} - set(gaps):
-            self.book.resolve("data_gap", sensor)
+            self._resolve("data_gap", sensor)
 
     async def tick(self) -> None:
         evaluation = evaluate_alert_rules(
@@ -92,7 +112,7 @@ class Observer:
         self.states = dict(evaluation.states)
         self._track_gaps(evaluation.data_gaps)
         for name in evaluation.cleared:
-            self.book.resolve("threshold", name)
+            self._resolve("threshold", name)
         for rule in evaluation.fired:
             message = (
                 f"{rule.sensor} {rule.condition.op} {rule.condition.value} "
@@ -103,6 +123,7 @@ class Observer:
                 rule.name,
                 rule.severity,
                 message,
+                self._scope,
                 code="threshold",
                 params={
                     "sensor": rule.sensor,
@@ -131,12 +152,13 @@ class Observer:
                 "check",
                 "critical",
                 "The frozen-reading check is failing",
+                self._scope,
                 code="frozen_watch",
                 params={},
             )
         else:
             if checked:  # only a completed check shows the failure is over
-                self.book.resolve("frozen_watch", "check")
+                self._resolve("frozen_watch", "check")
 
     async def _watch_light(self) -> None:
         if self.light is None:
@@ -150,12 +172,13 @@ class Observer:
                 "check",
                 "critical",
                 "The light check is failing",
+                self._scope,
                 code="light_watch",
                 params={},
             )
         else:
             if checked:  # only a completed check shows the failure is over
-                self.book.resolve("light_watch", "check")
+                self._resolve("light_watch", "check")
 
     async def _watch_stage(self) -> None:
         if self.stage_checks is None:
@@ -169,12 +192,13 @@ class Observer:
                 "check",
                 "critical",
                 "The stage checks are failing",
+                self._scope,
                 code="stage_checks",
                 params={},
             )
         else:
             if checked:  # only a completed check shows the failure is over
-                self.book.resolve("stage_checks", "check")
+                self._resolve("stage_checks", "check")
 
 
 def build_observer(
@@ -185,6 +209,7 @@ def build_observer(
     outbox: Outbox,
     clock: Clock,
     notify: Sequence[str],
+    device_id: str | None = None,
 ) -> Observer:
     """The observer with its frozen-reading watch, light check and stage checks."""
     return Observer(
@@ -195,7 +220,10 @@ def build_observer(
         DEFAULT_ALERT_RULES,
         clock,
         notify,
-        frozen=FrozenWatch(archive, book, flow, control.safety, clock),
-        stage_checks=StageChecks(archive, book, flow, clock),
-        light=LightWatch(archive, book, control.device.light_power_outlet, clock),
+        frozen=FrozenWatch(archive, book, flow, control.safety, clock, device_id=device_id),
+        stage_checks=StageChecks(archive, book, flow, clock, device_id=device_id),
+        light=LightWatch(
+            archive, book, control.device.light_power_outlet, clock, device_id=device_id
+        ),
+        device_id=device_id,
     )

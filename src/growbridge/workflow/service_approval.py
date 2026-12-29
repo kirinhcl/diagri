@@ -42,6 +42,7 @@ class ApprovalSteps:
         return approval
 
     def _approval_for(self, sheet: RunSheet, actor: Actor, now: float) -> Approval:
+        control = self.control_for(sheet.device_id)
         return Approval(
             id=new_id("approval"),
             run_sheet_id=sheet.id,
@@ -51,8 +52,8 @@ class ApprovalSteps:
             experiment_id=sheet.experiment_id,
             stage_id=sheet.stage_id,
             device_id=sheet.device_id,
-            capability_version=self.control.capabilities().version,
-            recovery_number=self.control.recovery_number(),
+            capability_version=control.capabilities().version,
+            recovery_number=control.recovery_number(),
             operator=actor.id,
             approved_at=now,
         )
@@ -78,7 +79,8 @@ class ApprovalSteps:
         self, approval: Approval, stage: StageRow, sheet: RunSheet
     ) -> Denied | None:
         """Why the approval no longer fits this stage; None when it still does."""
-        capability = self.control.capabilities().version
+        control = self.control_for(stage.device_id)
+        capability = control.capabilities().version
         changed, other = denials.approval_run_sheet_changed, denials.approval_other_target
         checks = (
             (approval.run_sheet_digest != sheet.digest(), changed, "run sheet content changed"),
@@ -96,7 +98,7 @@ class ApprovalSteps:
                 "device capabilities changed",
             ),
             (
-                approval.recovery_number != self.control.recovery_number(),
+                approval.recovery_number != control.recovery_number(),
                 denials.approval_recovery_changed,
                 "recovery number changed",
             ),
@@ -122,14 +124,15 @@ class ApprovalSteps:
         approvals = self.store.approvals(stage_id)
         if stage.state not in (S.PAUSED, S.MANUAL) or not approvals:
             return None
+        control = self.control_for(stage.device_id)
         last, sheet = approvals[-1], self._sheet(stage)
         same_sheet = (
             (last.run_sheet_digest, last.run_sheet_version) == (sheet.digest(), sheet.version)
             and (last.stage_id, last.experiment_id) == (stage.stage_id, stage.experiment_id)
             and last.device_id == sheet.device_id
-            and last.recovery_number == self.control.recovery_number()
+            and last.recovery_number == control.recovery_number()
         )
-        if not same_sheet or last.capability_version == self.control.capabilities().version:
+        if not same_sheet or last.capability_version == control.capabilities().version:
             return None
         found = past_review(self._findings(sheet, stage.round_id))  # as its review counts them
         return None if any(finding.blocking for finding in found) else last

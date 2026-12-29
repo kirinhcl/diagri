@@ -34,11 +34,19 @@ TIME_FORMAT = "%Y-%m-%d %H:%M"  # in the run sheet's time zone
 
 
 class StageChecks:
-    def __init__(self, archive: Archive, book: AlertBook, stages: StagePort, clock: Clock):
+    def __init__(
+        self,
+        archive: Archive,
+        book: AlertBook,
+        stages: StagePort,
+        clock: Clock,
+        device_id: str | None = None,
+    ):
         self.archive = archive
         self.book = book
         self.stages = stages
         self.clock = clock
+        self.device_id = device_id
         self._checked_at: float | None = None
 
     async def tick(self) -> bool:
@@ -47,7 +55,11 @@ class StageChecks:
         if self._checked_at is not None and mono - self._checked_at < CHECK_SECONDS:
             return False
         self._checked_at = mono
-        stage = self.stages.active_stage()
+        stage = (
+            self.stages.active_stage()
+            if self.device_id is None
+            else self.stages.active_stage(self.device_id)
+        )
         self._close_other_stages(None if stage is None else stage.stage_id)
         if stage is None or stage.started_at is None:
             return True
@@ -57,12 +69,17 @@ class StageChecks:
         return True
 
     def _close_other_stages(self, active_id: str | None) -> None:
-        """Resolve the stage alerts of every stage but the active one: nothing re-evaluates them
-        once their stage is no longer active, so they would stay open for ever."""
-        own = None if active_id is None else ("stage", active_id)
+        """Resolve the stage alerts of every stage but the active one(s): nothing re-evaluates
+        them once their stage is no longer active, so they would stay open for ever."""
+        if self.device_id is not None and hasattr(self.stages, "active_stages"):
+            active_scopes = {("stage", s.stage_id) for s in self.stages.active_stages()}
+            if active_id is not None:
+                active_scopes.add(("stage", active_id))
+        else:
+            active_scopes = set() if active_id is None else {("stage", active_id)}
         for alert in self.book.open():
             ours = alert.kind in STAGE_KINDS or alert.kind == AUDIT_TASK
-            if ours and alert.scope != own:  # by its recorded stage, never by its key
+            if ours and alert.scope not in active_scopes:  # by its recorded stage, never by its key
                 self.book.resolve(alert.kind, alert.key, alert.scope)
 
     def _check_tasks(self, stage: StageRuntime, start: float, end: float) -> None:

@@ -108,55 +108,73 @@ class FileProgress:
         rows = self.db.query("SELECT device_id, cursor FROM ingest_cursor")
         return {row["device_id"]: int(row["cursor"]) for row in rows}
 
-    def reached(self, source: SampleSource) -> int:
+    def reached(self, source: SampleSource, device_id: str | None = None) -> int:
         """The row after which archiving goes on."""
         lines = self.lines()
-        whole = lines.get(WHOLE_FILE, 0)
+        key = WHOLE_FILE if device_id is None else device_id
+        whole = lines.get(key, 0)
         if not 0 < whole <= source.top():
             return 0
         rows = {row: at for row, at in source.times_after(0, 1) if row <= whole}
         at = source.received_at(whole)
         if at is not None:  # a row that is gone was deleted: a new file has all its rows
             rows[whole] = at
-        return 0 if self._missing(rows, lines) else whole
+        devices: Iterable[str] = lines if device_id is None else (device_id,)
+        return 0 if self._missing(rows, devices) else whole
 
-    def deletable(self, source: SampleSource) -> int:
+    def deletable(self, source: SampleSource, device_id: str | None = None) -> int:
         """The last row that may be deleted. Every row up to it has been found in the archive,
         so at most ``PRUNE_ROWS`` are let go at a time."""
-        whole = self.reached(source)
+        whole = (
+            self.reached(source) if device_id is None else self.reached(source, device_id=device_id)
+        )
         rows = {row: at for row, at in source.times_after(0, PRUNE_ROWS) if row <= whole}
-        missing = self._missing(rows, self.lines())
+        devices: Iterable[str] = self.lines() if device_id is None else (device_id,)
+        missing = self._missing(rows, devices)
         if missing:
             return min(missing) - 1
         return max(rows) if len(rows) == PRUNE_ROWS else whole
 
-    def ids(self, batch: Sequence[RawSample]) -> list[str | None]:
+    def ids(self, batch: Sequence[RawSample], device_id: str | None = None) -> list[str | None]:
         """The id of each row's record; None: the archive has the row already. Ordinarily
         ``<device>:<row>``. Where a row of an earlier file has that id, the time is added."""
         lines = self.lines()
-        highest = max(lines.values(), default=0)  # no record has a higher row in its id
+        if device_id is not None:
+            devices: Iterable[str] = (device_id,)
+            highest = lines.get(device_id, 0)
+        else:
+            devices = lines
+            highest = max(lines.values(), default=0)  # no record has a higher row in its id
         stored = self._stored(
-            {item.cursor: item.received_at for item in batch if item.cursor <= highest}, lines
+            {item.cursor: item.received_at for item in batch if item.cursor <= highest}, devices
         )
         found: list[str | None] = []
         for item in batch:
             cursor, at = item.cursor, item.received_at
             plain = f"{item.device_id}:{cursor}"
-            if stored and _is_in(stored, lines, cursor, at):
+            if stored and _is_in(stored, devices, cursor, at):
                 found.append(None)
             else:
                 found.append(_timed(plain, at) if plain in stored else plain)
         return found
 
-    def note(self, devices: set[str], cursor: int) -> None:
+    def note(self, devices: set[str], cursor: int, *, update_whole: bool = True) -> None:
         """Part of the transaction that stores the rows up to ``cursor``."""
-        self.db.execute("INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (WHOLE_FILE, cursor))
-        for device in sorted(devices):
+        if update_whole:
             self.db.execute(
-                "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
-                " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
-                (device, cursor),
+                "INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (WHOLE_FILE, cursor)
             )
+            for device in sorted(devices):
+                self.db.execute(
+                    "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
+                    " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
+                    (device, cursor),
+                )
+        else:
+            for device in sorted(devices):
+                self.db.execute(
+                    "INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (device, cursor)
+                )
 
     def _missing(self, rows: dict[int, float], devices: Iterable[str]) -> set[int]:
         """Those of the rows that the archive does not have."""

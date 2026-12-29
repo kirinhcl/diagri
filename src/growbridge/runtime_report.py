@@ -43,9 +43,43 @@ async def daily_report(runtime: Any) -> None:
 
 
 async def _make_due_reports(runtime: Any) -> None:
-    stage = runtime.workflow.active_stage()
-    if stage is None:
+    if hasattr(runtime.workflow, "active_stages"):
+        stages = runtime.workflow.active_stages()
+    else:
+        one = runtime.workflow.active_stage()
+        stages = () if one is None else (one,)
+    if not stages:
         return
+    multi = bool(getattr(runtime, "is_multi_device", False))
+    failure: Exception | None = None
+    for stage in stages:
+        try:
+            await _make_stage_reports(runtime, stage)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            if not multi:
+                raise
+            log.exception(
+                "daily report failed for stage %s on device %s",
+                stage.stage_id,
+                stage.run_sheet.device_id,
+            )
+            device_id = stage.run_sheet.device_id
+            runtime.alert(
+                "tick_step",
+                "report",
+                f"report ({device_id}): {type(error).__name__}: {error}",
+                scope=("device", device_id),
+                code="tick_step",
+                params={"step": "report"},
+            )
+            failure = failure or error
+    if failure is not None:
+        raise failure
+
+
+async def _make_stage_reports(runtime: Any, stage: StageRuntime) -> None:
     settings = runtime.settings
     row = runtime.reports.db.one(
         "SELECT MAX(report_date) AS latest FROM observer_reports WHERE project_id = ?",
@@ -53,15 +87,22 @@ async def _make_due_reports(runtime: Any) -> None:
     )
     last = row["latest"] if row else None
     now = runtime.clock.now()
+    scope = ("device", stage.run_sheet.device_id)
     for target in reports_due(now, settings.report_time, settings.report_timezone, last):
         text = await report_text(runtime, stage, date.fromisoformat(target))
-        _save(runtime, stage.project_id, target, text)
+        _save(runtime, stage.project_id, target, text, scope=scope)
 
 
-def _save(runtime: Any, project_id: str, target: str, text: str) -> None:
+def _save(
+    runtime: Any,
+    project_id: str,
+    target: str,
+    text: str,
+    scope: tuple[str, str] | None = None,
+) -> None:
     """The report and its notifications, all or nothing (both live in the observer database)."""
     with runtime.reports.db.transaction():
-        if not runtime.reports.save(project_id, target, text):
+        if not runtime.reports.save(project_id, target, text, scope=scope):
             return
         event = f"report:{project_id}:{target}"
         for channel in runtime.observer.notify_channels:
@@ -85,7 +126,14 @@ async def report_text(runtime: Any, stage: StageRuntime, day: date) -> str:
         for item in runtime.workflow.interventions(stage.experiment_id)
         if start <= item["at"] < end
     )
-    frozen = frozen_lines(runtime.archive.frozen_periods(start, end), zone, start, end)
+    multi = bool(getattr(runtime, "is_multi_device", False))
+    device_id = stage.run_sheet.device_id
+    frozen_rows = (
+        runtime.archive.frozen_periods(start, end, device_id=device_id)
+        if multi
+        else runtime.archive.frozen_periods(start, end)
+    )
+    frozen = frozen_lines(frozen_rows, zone, start, end)
     row = runtime.workflow.db.one("SELECT name FROM wf_projects WHERE id = ?", (stage.project_id,))
     recurring = (
         () if gaps is None else episodes.report_recurring(runtime, stage, end, zone, gaps=gaps)
@@ -93,6 +141,7 @@ async def report_text(runtime: Any, stage: StageRuntime, day: date) -> str:
     context = ReportContext(
         project_id=stage.project_id,
         project_name=row["name"] if row else stage.project_id,
+        device_id=device_id if multi else None,
         protective_actions=protective,
         manual_interventions=interventions,
         frozen_readings=frozen,

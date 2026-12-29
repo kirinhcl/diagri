@@ -21,21 +21,27 @@ class SettleRights:
     def __init__(self) -> None:
         self._seen: dict[str, int] = {}  # stage id -> its revision when last seen with a dead right
 
-    async def step(self, flow: Any) -> None:
+    async def step(self, flow: Any, device_id: str | None = None) -> None:
         """``flow`` is the ``WorkflowService``."""
-        await self._lost(flow)
-        await _unnamed(flow)
+        await self._lost(flow, device_id)
+        await _unnamed(flow, device_id)
 
-    async def _lost(self, flow: Any) -> None:
+    async def _lost(self, flow: Any, device_id: str | None = None) -> None:
         """A stage that names a dead right on two ticks in a row, unchanged. The tick between is
         for the executor: it reports an event again whose save failed after the hand-over (an
         outage's pause), and that reason lets the stage resume by itself."""
         before, self._seen = self._seen, {}
-        rights = flow.control.rights_at_rest()
+        control = flow.control_for(device_id) if hasattr(flow, "control_for") else flow.control
+        rights = control.rights_at_rest()
         if rights is None:
             return
         valid = {right.number for right in rights}
-        for stage in flow.store.stages_naming_rights():
+        stages = (
+            flow.store.stages_naming_rights(device_id=device_id)
+            if device_id is not None
+            else flow.store.stages_naming_rights()
+        )
+        for stage in stages:
             named = held(stage.right_number, stage.care_right, stage.manual_right)
             lost = [number for number in named if number not in valid]
             if not lost:
@@ -45,33 +51,40 @@ class SettleRights:
                 await flow.give_up_lost_rights(stage, lost)  # awaits nothing, so still at rest
 
 
-async def _unnamed(flow: Any) -> None:
+async def _unnamed(flow: Any, device_id: str | None = None) -> None:
     """Hand back each valid right nobody names. A right's number is never used again, so nobody
     names it later either; but another operation may start during a hand-over, so the rights are
     looked at again before each. A locked ledger leaves the rest to a later tick."""
+    control = flow.control_for(device_id) if hasattr(flow, "control_for") else flow.control
     tried: set[int] = set()
-    while rights := flow.control.rights_at_rest():
-        named = _named(flow) | tried
+    while rights := control.rights_at_rest():
+        named = _named(flow, device_id) | tried
         number = next((right.number for right in rights if right.number not in named), None)
         if number is None:
             return
         tried.add(number)
         try:
-            await flow.control.handover(number, UNNAMED)
+            await control.handover(number, UNNAMED)
         except Denied as error:
             if error.reason != "ledger_locked":
                 raise
             return
 
 
-def _named(flow: Any) -> set[int]:
+def _named(flow: Any, device_id: str | None = None) -> set[int]:
     """Every right somebody holds: the stages, idle care, the open hand sessions and the device
     tests this process is running."""
     named: set[int] = set()
-    for stage in flow.store.stages_naming_rights():
+    stages = (
+        flow.store.stages_naming_rights(device_id=device_id)
+        if device_id is not None
+        else flow.store.stages_naming_rights()
+    )
+    for stage in stages:
         named.update(held(stage.right_number, stage.care_right, stage.manual_right))
-    if flow.idle_care is not None:
-        named.update(held(flow.idle_care.right))
+    idle = flow.idle_care_for(device_id) if hasattr(flow, "idle_care_for") else flow.idle_care
+    if idle is not None:
+        named.update(held(idle.right))
     for holder in (flow.hand_control, flow.device_tests):
         if holder is not None:
             named.update(holder.rights_in_use())

@@ -39,17 +39,26 @@ class SampleIngest:
         self.alert_open: bool | None = None  # None: unknown, as when the last process left one
         self.old_alert_closed = False  # ``OLD_ALERT``, which this program never raises
 
-    def step(self, runtime: Any) -> None:
+    def step(self, runtime: Any, cell: Any = None) -> None:
         """Archive what was received since the last tick, up to a limit. A lock on the archive
         ends the step without an error; any other failure is the tick's to report."""
         stored_any, locked, none_waiting = False, False, False
+        multi = bool(cell is not None and getattr(runtime, "is_multi_device", False))
+        device_id = runtime._device if cell is None else cell.device_id
+        source = runtime.source if cell is None else cell.source
+        scope = ("device", device_id) if multi else None
         try:
-            progress, source = runtime.archive.progress, runtime.source
+            progress = runtime.archive.progress
             for _ in range(BATCHES_PER_TICK):
-                after = progress.reached(source)
-                unmatched = 0 if after else progress.lines().get(WHOLE_FILE, 0)
+                after = (
+                    progress.reached(source, device_id=device_id)
+                    if multi
+                    else progress.reached(source)
+                )
+                cursor_key = device_id if multi else WHOLE_FILE
+                unmatched = 0 if after else progress.lines().get(cursor_key, 0)
                 batch = source.read_after(after, BATCH)
-                locked = not self._store(runtime, batch)
+                locked = not self._store(runtime, batch, device_id, per_device=multi)
                 if locked:
                     break
                 stored_any = True
@@ -64,38 +73,43 @@ class SampleIngest:
                     break
         finally:  # each alert once a step: closing it may wait for the alert database
             if stored_any:
-                self._written(runtime)
+                self._written(runtime, scope)
             if none_waiting and not self.old_alert_closed:
                 self.old_alert_closed = runtime.resolve_alert(*OLD_ALERT)
         if locked:
-            self._locked(runtime)
+            self._locked(runtime, scope)
 
     @staticmethod
-    def _store(runtime: Any, batch: Sequence[RawSample]) -> bool:
+    def _store(
+        runtime: Any, batch: Sequence[RawSample], device_id: str, *, per_device: bool = False
+    ) -> bool:
         """False while another program holds the archive's lock. What the batch needs from other
         databases is read by now, so no other lock is taken for that one."""
         try:
-            runtime.archive.ingest(batch, runtime._device)
+            if per_device:
+                runtime.archive.ingest(batch, device_id, per_device=True)
+            else:
+                runtime.archive.ingest(batch, device_id)
         except sqlite3.OperationalError as error:
             if not is_busy(error):
                 raise
             return False
         return True
 
-    def _written(self, runtime: Any) -> None:
+    def _written(self, runtime: Any, scope: tuple[str, str] | None = None) -> None:
         if self.waiting_since is not None:
             waited = runtime.clock.monotonic() - self.waiting_since
             log.info("the archive database is free again; samples waited %.0f s", waited)
             self.waiting_since = None
-        if self.alert_open is not False and runtime.resolve_alert(KIND, KEY):
+        if self.alert_open is not False and runtime.resolve_alert(KIND, KEY, scope):
             self.alert_open = False
 
-    def _locked(self, runtime: Any) -> None:
+    def _locked(self, runtime: Any, scope: tuple[str, str] | None = None) -> None:
         now = runtime.clock.monotonic()
         if self.waiting_since is None:
             log.warning("the archive database is locked; new samples wait to be archived")
             self.waiting_since = now
         if self.alert_open is not True and now - self.waiting_since >= WARN_SECONDS:
             # ``_alert``, since ``alert`` does not tell whether it was stored
-            stored = runtime._alert(KIND, KEY, MESSAGE, "warning", code=KIND)
+            stored = runtime._alert(KIND, KEY, MESSAGE, "warning", scope, code=KIND)
             self.alert_open = True if stored else None

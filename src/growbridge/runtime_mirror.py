@@ -84,24 +84,37 @@ class ActionCopies:
         # left one open
         self.told: dict[str, dict[str, Any] | None] = {}
 
-    def step(self, runtime: Any) -> None:
-        copies = runtime.control.action_archive
+    def step(self, runtime: Any, cell: Any = None) -> None:
+        control = runtime.control if cell is None else cell.control
+        scope = (
+            ("device", cell.device_id)
+            if cell is not None and getattr(runtime, "is_multi_device", False)
+            else None
+        )
+        copies = control.action_archive
         try:
             copies.step()
         finally:  # also when the ledger could not be read: a failed copy is told all the same
             late = copies.missed | (copies.waiting.keys() if copies.stuck else set())
-            if self._tell(runtime, WAITING, len(late), {"error": copies.error}):
+            if self._tell(runtime, WAITING, len(late), {"error": copies.error}, scope):
                 copies.missed.clear()
                 if copies.checked and not copies.waiting:
-                    self._close(runtime, WAITING)
+                    self._close(runtime, WAITING, scope)
             if copies.refused:
                 named = sorted(copies.refused)[:MAX_NAMED]
                 facts = {"request_ids": named, "error": copies.refused[named[0]].error}
-                self._tell(runtime, REFUSED, len(copies.refused), facts)
+                self._tell(runtime, REFUSED, len(copies.refused), facts, scope)
             elif copies.checked:
-                self._close(runtime, REFUSED)
+                self._close(runtime, REFUSED, scope)
 
-    def _tell(self, runtime: Any, key: str, count: int, facts: dict[str, Any]) -> bool:
+    def _tell(
+        self,
+        runtime: Any,
+        key: str,
+        count: int,
+        facts: dict[str, Any],
+        scope: tuple[str, str] | None = None,
+    ) -> bool:
         """Raise the alert when it has something new to say. False when it could not be stored;
         the next tick tries again."""
         params = {"count": count, **facts}
@@ -109,11 +122,13 @@ class ActionCopies:
             return True
         # ``_alert``, since ``alert`` does not tell whether it was stored
         message, code = ACTION_MESSAGES[key].format(count=count), f"{ACTION_KIND}_{key}"
-        stored = runtime._alert(ACTION_KIND, key, message, "warning", code=code, params=params)
+        stored = runtime._alert(
+            ACTION_KIND, key, message, "warning", scope, code=code, params=params
+        )
         if stored:
             self.told[key] = params
         return stored
 
-    def _close(self, runtime: Any, key: str) -> None:
-        if self.told.get(key, {}) is not None and runtime.resolve_alert(ACTION_KIND, key):
+    def _close(self, runtime: Any, key: str, scope: tuple[str, str] | None = None) -> None:
+        if self.told.get(key, {}) is not None and runtime.resolve_alert(ACTION_KIND, key, scope):
             self.told[key] = None

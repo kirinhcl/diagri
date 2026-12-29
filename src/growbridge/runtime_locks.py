@@ -94,14 +94,19 @@ class _Told:
         self.key = key
         self.params: dict[str, str] | None = {"?": ""}  # the last process may have left it open
 
-    def show(self, runtime: Any, params: dict[str, str] | None) -> None:
+    def show(
+        self,
+        runtime: Any,
+        params: dict[str, str] | None,
+        scope: tuple[str, str] | None = None,
+    ) -> None:
         """Open with ``params``, or closed (None)."""
         if params == self.params:
             return
         if params is None:
-            done = runtime.resolve_alert(self.kind, self.key)
+            done = runtime.resolve_alert(self.kind, self.key, scope)
         else:  # ``alert`` does not tell whether it was stored
-            args = (self.kind, self.key, self.message, self.severity)
+            args = (self.kind, self.key, self.message, self.severity, scope)
             done = runtime._alert(*args, code=self.code, params=params)
         if done:
             self.params = params
@@ -120,22 +125,28 @@ class LockedLedger:
         self._unwritable = _Told(UNWRITABLE_KIND, "ledger_unwritable", UNWRITABLE_MESSAGE)
         self._spare = _Told(SPARE_KIND, "spare_ledger_unread", SPARE_MESSAGE, "warning")
 
-    def step(self, runtime: Any) -> None:
+    def step(self, runtime: Any, cell: Any = None) -> None:
         """Raises when what waits cannot be written because of a mistake of the program."""
-        ledger = runtime.control.ledger
+        control = runtime.control if cell is None else cell.control
+        scope = (
+            ("device", cell.device_id)
+            if cell is not None and getattr(runtime, "is_multi_device", False)
+            else None
+        )
+        ledger = control.ledger
         if self._failing_since is None:
             self._failing_since = runtime.clock.monotonic()  # also when ``catch_up`` raises
         free = ledger.catch_up()
         if free:
             self._failing_since = None
-        self._spare.show(runtime, {} if ledger.spare_unread else None)
+        self._spare.show(runtime, {} if ledger.spare_unread else None, scope)
         cause = None if free else ledger.unwritable
-        self._unwritable.show(runtime, None if cause is None else {"cause": cause})
+        self._unwritable.show(runtime, None if cause is None else {"cause": cause}, scope)
         since = ledger.db.locked_since
         if free or cause is not None:
-            self._locked.show(runtime, None)
+            self._locked.show(runtime, None, scope)
         elif since is not None and runtime.clock.monotonic() - since >= LOCKED_SECONDS:
-            self._locked.show(runtime, {"database": CONTROL})
+            self._locked.show(runtime, {"database": CONTROL}, scope)
 
     def age(self, now: float) -> float:
         """For how many seconds the ledger could not be written, for whatever reason; 0 when it

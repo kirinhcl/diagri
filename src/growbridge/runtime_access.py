@@ -32,7 +32,7 @@ def build_access(
     if not (settings.auto_research and settings.multi_user):
         return None
     registry = settings.greenhouse_registry()
-    locks = GreenhouseLocks(db, clock, registry, workflow.store, control)
+    locks = GreenhouseLocks(db, clock, registry, workflow.store, control, workflow.control_for)
     access = Access(workflow.store, locks, settings.device)
     workflow.access = access
     tests = DeviceTests(

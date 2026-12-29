@@ -16,6 +16,10 @@ STEPS = (
     "CREATE TABLE observer_reports("
     "project_id TEXT NOT NULL, report_date TEXT NOT NULL, text TEXT NOT NULL, "
     "PRIMARY KEY(project_id, report_date))",
+    "CREATE TABLE observer_report_scopes("
+    "project_id TEXT NOT NULL, report_date TEXT NOT NULL,"
+    " scope_kind TEXT NOT NULL, scope_id TEXT NOT NULL,"
+    " PRIMARY KEY(project_id, report_date, scope_kind, scope_id))",
 )
 log = logging.getLogger(__name__)
 GAP_LIST_LIMIT = 5
@@ -26,6 +30,7 @@ MAX_CATCH_UP_DAYS = 7
 class ReportContext(Model):
     project_id: str
     project_name: str
+    device_id: str | None = None
     protective_actions: tuple[str, ...] = ()
     manual_interventions: tuple[str, ...] = ()
     frozen_readings: tuple[str, ...] = ()
@@ -159,7 +164,10 @@ def render_daily_report(
 ) -> str:
     """Every figure comes from ``metrics``; the narrative is appended verbatim and labelled."""
     deviation = context.treatment_deviation
-    lines = [f"Daily report {metrics.date} - {context.project_name}", ""]
+    lines = [f"Daily report {metrics.date} - {context.project_name}"]
+    if context.device_id:
+        lines.append(f"Device: {context.device_id}")
+    lines.append("")
     lines += _environment(metrics) + [""] + _coverage(metrics) + [""]
     if deviation is not None:
         lines += [f"Treatment deviation: {deviation * 100:.1f}%", ""]
@@ -209,13 +217,25 @@ class ReportStore:
         self.db = db
         db.migrate(NAMESPACE, STEPS)
 
-    def save(self, project_id: str, report_date: str, text: str) -> bool:
+    def save(
+        self,
+        project_id: str,
+        report_date: str,
+        text: str,
+        scope: tuple[str, str] | None = None,
+    ) -> bool:
         """Idempotent per project and date: the first report of a day stays."""
         cursor = self.db.execute(
             "INSERT OR IGNORE INTO observer_reports(project_id, report_date, text) "
             "VALUES (?, ?, ?)",
             (project_id, report_date, text),
         )
+        if cursor.rowcount == 1 and scope is not None:
+            self.db.execute(
+                "INSERT OR IGNORE INTO observer_report_scopes"
+                "(project_id, report_date, scope_kind, scope_id) VALUES (?, ?, ?, ?)",
+                (project_id, report_date, scope[0], scope[1]),
+            )
         return cursor.rowcount == 1
 
     def get(self, project_id: str, report_date: str) -> str | None:
@@ -224,3 +244,12 @@ class ReportStore:
             (project_id, report_date),
         )
         return row["text"] if row else None
+
+    def scope_of(self, project_id: str, report_date: str) -> tuple[str, str] | None:
+        """The recorded attribution scope (e.g. ``('device', device_id)``) of a saved report."""
+        row = self.db.one(
+            "SELECT scope_kind, scope_id FROM observer_report_scopes"
+            " WHERE project_id = ? AND report_date = ? ORDER BY rowid LIMIT 1",
+            (project_id, report_date),
+        )
+        return None if row is None else (str(row["scope_kind"]), str(row["scope_id"]))

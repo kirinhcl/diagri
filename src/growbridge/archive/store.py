@@ -83,6 +83,8 @@ STEPS = (
     # The automatic checks made when a literature card was proposed, one row per card.
     "CREATE TABLE evidence_checks(card_id TEXT PRIMARY KEY, body TEXT NOT NULL)",
     "CREATE INDEX actions_by_request ON actions(request_id, seq)",
+    # Which device each frozen-reading period belongs to (side table keeps frozen_marks untouched).
+    "CREATE TABLE frozen_mark_devices(period_id TEXT PRIMARY KEY, device_id TEXT NOT NULL)",
 )
 
 SAMPLES_IN_WINDOW = (
@@ -190,12 +192,14 @@ class Archive:
             self._insert_once("samples", record.id, record, extra)
             self._touch()
 
-    def cursor(self, source: SampleSource) -> int:
+    def cursor(self, source: SampleSource, device_id: str | None = None) -> int:
         """The last row of the source that may be deleted, whichever device it came from: it and
         all rows before it are archived."""
-        return self.progress.deletable(source)
+        return self.progress.deletable(source, device_id=device_id)
 
-    def ingest(self, batch: Sequence[RawSample], device_id: str) -> int:
+    def ingest(
+        self, batch: Sequence[RawSample], device_id: str, *, per_device: bool = False
+    ) -> int:
         """Store the rows that follow ``progress.reached`` in the source, and the progress, in
         one transaction; returns new records.
 
@@ -207,6 +211,7 @@ class Archive:
         """
         if not batch:
             return 0
+        id_device = device_id if per_device else None
         records = [
             SampleRecord(
                 id=record_id,
@@ -219,7 +224,9 @@ class Archive:
                 source=item.source,
                 data=item.data,
             )
-            for item, record_id in zip(batch, self.progress.ids(batch), strict=True)
+            for item, record_id in zip(
+                batch, self.progress.ids(batch, device_id=id_device), strict=True
+            )
             if record_id is not None
         ]
         stored = 0
@@ -227,8 +234,12 @@ class Archive:
             for record in records:
                 extra = {"experiment_id": record.experiment_id, "at": _sample_time(record)}
                 stored += self._insert_once("samples", record.id, record, extra)
-            devices = {device_id, *(item.device_id for item in batch)}
-            self.progress.note(devices, max(item.cursor for item in batch))
+            devices = (
+                {device_id} if per_device else {device_id, *(item.device_id for item in batch)}
+            )
+            self.progress.note(
+                devices, max(item.cursor for item in batch), update_whole=not per_device
+            )
             if stored:
                 self._touch()
         return stored
@@ -252,24 +263,42 @@ class Archive:
         )
         return tuple(SampleRecord.model_validate_json(row["body"]) for row in rows)
 
-    def sensor_points(self, since: float) -> tuple[tuple[float, dict[str, Any]], ...]:
+    def sensor_points(
+        self, since: float, device_id: str | None = None
+    ) -> tuple[tuple[float, dict[str, Any]], ...]:
         """Sensor values of every sample at or after ``since``, across experiments, oldest first."""
-        rows = self.db.query(
-            "SELECT at, CASE WHEN json_type(body, '$.data.sensor') = 'object'"
-            " THEN json_extract(body, '$.data.sensor') END AS sensor FROM samples"
-            " WHERE at >= ? ORDER BY at, id",
-            (since,),
-        )
+        if device_id is None:
+            rows = self.db.query(
+                "SELECT at, CASE WHEN json_type(body, '$.data.sensor') = 'object'"
+                " THEN json_extract(body, '$.data.sensor') END AS sensor FROM samples"
+                " WHERE at >= ? ORDER BY at, id",
+                (since,),
+            )
+        else:
+            rows = self.db.query(
+                "SELECT at, CASE WHEN json_type(body, '$.data.sensor') = 'object'"
+                " THEN json_extract(body, '$.data.sensor') END AS sensor FROM samples"
+                " WHERE at >= ? AND json_extract(body, '$.device_id') = ? ORDER BY at, id",
+                (since, device_id),
+            )
         points = []
         for row in rows:
             sensor = json.loads(row["sensor"]) if row["sensor"] is not None else None
             points.append((float(row["at"]), sensor if isinstance(sensor, dict) else {}))
         return tuple(points)
 
-    def light_points(self, since: float) -> tuple[tuple[float, dict[str, Any]], ...]:
+    def light_points(
+        self, since: float, device_id: str | None = None
+    ) -> tuple[tuple[float, dict[str, Any]], ...]:
         """The light block, outlet blocks and PPFD of every sample at or after ``since``, across
         experiments, oldest first: ``{"light", "outlet", "ppfd"}``, each ``None`` when the sample
         has no value of that shape (a block that is not an object, a PPFD that is not a number)."""
+        where = (
+            "WHERE at >= ?"
+            if device_id is None
+            else "WHERE at >= ? AND json_extract(body, '$.device_id') = ?"
+        )
+        params: tuple[Any, ...] = (since,) if device_id is None else (since, device_id)
         rows = self.db.query(
             "SELECT at,"
             " CASE WHEN json_type(body, '$.data.light') = 'object'"
@@ -278,8 +307,8 @@ class Archive:
             " THEN json_extract(body, '$.data.outlet') END AS outlet,"
             " CASE WHEN json_type(body, '$.data.sensor.ppfd') IN ('integer', 'real')"
             " THEN json_extract(body, '$.data.sensor.ppfd') END AS ppfd"
-            " FROM samples WHERE at >= ? ORDER BY at, id",
-            (since,),
+            f" FROM samples {where} ORDER BY at, id",
+            params,
         )
         return tuple(
             (
@@ -295,7 +324,9 @@ class Archive:
 
     # --- frozen readings -----------------------------------------------------------------------
 
-    def open_frozen(self, sensor: str, value: float, first_at: float) -> str:
+    def open_frozen(
+        self, sensor: str, value: float, first_at: float, device_id: str | None = None
+    ) -> str:
         period_id = new_id("frozen")
         with self.db.transaction():
             self.db.execute(
@@ -303,6 +334,11 @@ class Archive:
                 " VALUES(?, 'opened', ?, ?, ?, ?)",
                 (period_id, sensor, value, first_at, self.clock.now()),
             )
+            if device_id is not None:
+                self.db.execute(
+                    "INSERT INTO frozen_mark_devices(period_id, device_id) VALUES (?, ?)",
+                    (period_id, device_id),
+                )
             self._touch()
         return period_id
 
@@ -328,27 +364,54 @@ class Archive:
             )
             self._touch()
 
-    def open_frozen_periods(self) -> tuple[FrozenPeriod, ...]:
-        rows = self.db.query(
-            "SELECT o.period_id, o.sensor, o.value, o.sample_at AS first_at,"
-            " o.recorded_at AS opened_at FROM frozen_marks o WHERE o.event = 'opened'"
-            " AND NOT EXISTS (SELECT 1 FROM frozen_marks c"
-            " WHERE c.period_id = o.period_id AND c.event = 'closed') ORDER BY o.seq"
-        )
+    def open_frozen_periods(self, device_id: str | None = None) -> tuple[FrozenPeriod, ...]:
+        if device_id is None:
+            rows = self.db.query(
+                "SELECT o.period_id, o.sensor, o.value, o.sample_at AS first_at,"
+                " o.recorded_at AS opened_at FROM frozen_marks o WHERE o.event = 'opened'"
+                " AND NOT EXISTS (SELECT 1 FROM frozen_marks c"
+                " WHERE c.period_id = o.period_id AND c.event = 'closed') ORDER BY o.seq"
+            )
+        else:
+            rows = self.db.query(
+                "SELECT o.period_id, o.sensor, o.value, o.sample_at AS first_at,"
+                " o.recorded_at AS opened_at FROM frozen_marks o"
+                " JOIN frozen_mark_devices d ON d.period_id = o.period_id"
+                " WHERE o.event = 'opened' AND d.device_id = ?"
+                " AND NOT EXISTS (SELECT 1 FROM frozen_marks c"
+                " WHERE c.period_id = o.period_id AND c.event = 'closed') ORDER BY o.seq",
+                (device_id,),
+            )
         return tuple(FrozenPeriod(**dict(row)) for row in rows)
 
-    def frozen_periods(self, start: float, end: float) -> tuple[dict[str, Any], ...]:
+    def frozen_periods(
+        self, start: float, end: float, device_id: str | None = None
+    ) -> tuple[dict[str, Any], ...]:
         """Periods overlapping ``[start, end]``; a still-open one has ``last_at`` None."""
-        rows = self.db.query(
-            "SELECT o.period_id, o.sensor, o.value, o.sample_at AS first_at,"
-            " c.sample_at AS last_at, o.recorded_at AS opened_at, c.recorded_at AS closed_at,"
-            " c.reason AS close_reason"
-            " FROM frozen_marks o LEFT JOIN frozen_marks c"
-            " ON c.period_id = o.period_id AND c.event = 'closed'"
-            " WHERE o.event = 'opened' AND o.sample_at <= ?"
-            " AND (c.sample_at IS NULL OR c.sample_at >= ?) ORDER BY o.seq",
-            (end, start),
-        )
+        if device_id is None:
+            rows = self.db.query(
+                "SELECT o.period_id, o.sensor, o.value, o.sample_at AS first_at,"
+                " c.sample_at AS last_at, o.recorded_at AS opened_at, c.recorded_at AS closed_at,"
+                " c.reason AS close_reason"
+                " FROM frozen_marks o LEFT JOIN frozen_marks c"
+                " ON c.period_id = o.period_id AND c.event = 'closed'"
+                " WHERE o.event = 'opened' AND o.sample_at <= ?"
+                " AND (c.sample_at IS NULL OR c.sample_at >= ?) ORDER BY o.seq",
+                (end, start),
+            )
+        else:
+            rows = self.db.query(
+                "SELECT o.period_id, o.sensor, o.value, o.sample_at AS first_at,"
+                " c.sample_at AS last_at, o.recorded_at AS opened_at, c.recorded_at AS closed_at,"
+                " c.reason AS close_reason"
+                " FROM frozen_marks o"
+                " JOIN frozen_mark_devices d ON d.period_id = o.period_id"
+                " LEFT JOIN frozen_marks c"
+                " ON c.period_id = o.period_id AND c.event = 'closed'"
+                " WHERE o.event = 'opened' AND d.device_id = ? AND o.sample_at <= ?"
+                " AND (c.sample_at IS NULL OR c.sample_at >= ?) ORDER BY o.seq",
+                (device_id, end, start),
+            )
         return tuple(dict(row) for row in rows)
 
     # --- actions -------------------------------------------------------------------------------

@@ -14,17 +14,13 @@ import asyncio
 import inspect
 import logging
 import os
-import secrets
 import shutil
 import sqlite3
-import tempfile
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter
 
@@ -35,14 +31,12 @@ from growbridge.agents.llm import ModelClient
 from growbridge.agents.tools import Tool
 from growbridge.archive.clock import Clock, SystemClock
 from growbridge.archive.db import Database, cannot_write, is_free
-from growbridge.archive.models import Channel, RuleAction, SamplingPlan
 from growbridge.archive.source import LegacySampleSource, protect_history
 from growbridge.archive.storage import StorageGuard
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
 from growbridge.control.late_space import RESERVED_BYTES, SIMULATED_BYTES
-from growbridge.control.ledger import Ledger
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
 from growbridge.guide.services import guide_services
@@ -54,10 +48,10 @@ from growbridge.observer.health import ExternalMonitor, Heartbeat, RunHealth, Ru
 from growbridge.observer.late_alerts import REST_SECONDS, WriteGate
 from growbridge.observer.outbox import Outbox
 from growbridge.observer.report import ReportStore
-from growbridge.observer.service import Observer, build_observer
+from growbridge.observer.service import Observer
 from growbridge.planning.evidence_validity import evidence_gate
 from growbridge.planning.validate import validate_run_sheet
-from growbridge.ports import Actor, Denied
+from growbridge.ports import Denied
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry, project_outcomes
 from growbridge.research.sandbox import Sandbox, make_sandbox
@@ -74,7 +68,27 @@ from growbridge.runtime_auto import auto_step
 from growbridge.runtime_background import JOB_LIMITS, Background, within
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_compute import build_compute
-from growbridge.runtime_health import HEALTH_LIMITS, _probes
+from growbridge.runtime_health import (
+    HEALTH_LIMITS,  # noqa: F401
+    HOST_ID_FILE,  # noqa: F401
+    SIM_MAX_BEATS,  # noqa: F401
+    SIM_STAGE,  # noqa: F401
+    SIM_STAGE_SECONDS,  # noqa: F401
+    SIM_STEP_SECONDS,  # noqa: F401
+    DeviceCell,
+    _GuardedBridge,
+    _probes,  # noqa: F401
+    aggregate_multi_health,
+    build_all_cells,
+    build_run_health,
+    load_host_id,
+    private_dir,
+    register_write_host,  # noqa: F401
+    run_simulated_stage,
+    start_cell,
+    tick_cell,
+    tick_multi_cells,
+)
 from growbridge.runtime_heartbeat import UNCONFIGURED_MESSAGE, send_beat
 from growbridge.runtime_ingest import SampleIngest
 from growbridge.runtime_locks import (
@@ -91,23 +105,19 @@ from growbridge.runtime_refusals import check_on_start, execute_step
 from growbridge.runtime_report import daily_report
 from growbridge.service import Bridge
 from growbridge.sim.clock import FakeClock
-from growbridge.sim.device import SimulatedTransport
-from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_safety, treated_run_sheet
 from growbridge.transport import make_transport
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
 from growbridge.workbench.events import WorkbenchEventStore
 from growbridge.workflow.autonomy import build_autonomy
-from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.settle_rights import SettleRights
-from growbridge.workflow.states import StageState
 from growbridge.workflow.tasks import TaskBoard
 
 log = logging.getLogger(__name__)
 
-DATABASES = ("control", "workflow", "archive", "observer", "compute", "agents")
-HOST_ID_FILE = "host_id"
+SHARED_DATABASES = ("workflow", "archive", "observer", "compute", "agents")
+DATABASES = ("control", *SHARED_DATABASES)
 LINK_WAIT_SECONDS = 20.0  # real seconds start() waits for the device to identify itself
 LINK_POLL_SECONDS = 0.05
 OUTBOX_BASE_SECONDS = 30.0
@@ -119,54 +129,10 @@ TELEGRAM_TOKEN_ENV = "GROWBRIDGE_TELEGRAM_TOKEN"
 TELEGRAM_CHATS_ENV = "GROWBRIDGE_TELEGRAM_CHAT_IDS"
 EMAIL_TO_ENV = "GROWBRIDGE_EMAIL_TO"
 SMTP_HOST_ENV = "GROWBRIDGE_SMTP_HOST"
-SIM_STAGE = "stage-sim"
-SIM_STAGE_SECONDS = 600
-SIM_STEP_SECONDS = 60.0
-SIM_MAX_BEATS = 40
 Step = Callable[[], Awaitable[Any] | Any]
 
 
 # --- small helpers -------------------------------------------------------------------------------
-
-
-def private_dir(path: Path) -> Path:
-    path = Path(path)
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return path
-
-
-def load_host_id(data_dir: Path) -> str:
-    """The write-host id of this machine: read from ``data_dir/host_id`` or created (mode 0600)."""
-    path = private_dir(data_dir) / HOST_ID_FILE
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        existing = path.read_text().strip()
-        if not existing:
-            raise ValueError(f"{path} is empty") from None
-        return existing
-    host_id = secrets.token_hex(16)
-    with os.fdopen(descriptor, "w") as stream:
-        stream.write(host_id + "\n")
-    return host_id
-
-
-def register_write_host(settings: Settings, clock: Clock | None = None) -> str:
-    """Claim the device for this machine without starting a runtime (no BLE, no services)."""
-    clock = clock or SystemClock()
-    host_id = load_host_id(settings.data_dir)
-    db = Database(settings.data_dir / "control.sqlite3")
-    try:
-        if not Ledger(db).register_host(str(settings.device), host_id, clock.now()):
-            raise Denied(
-                "host_unregistered",
-                "another host is registered for this device",
-                reason="other_host_registered",
-                params={"device_id": str(settings.device)},
-            )
-    finally:
-        db.close()
-    return host_id
 
 
 def make_runtime_sandbox(deny_read: list[Path]) -> Sandbox:
@@ -186,22 +152,6 @@ def default_channels() -> dict[str, NotifyChannel]:
     if mails and os.environ.get(SMTP_HOST_ENV):
         found["email"] = EmailChannel(mails)
     return found
-
-
-class _GuardedBridge(Bridge):
-    """The BLE connection opens only on the registered write host, whoever asks to start it."""
-
-    def __init__(self, settings, transport_factory, clock):
-        super().__init__(settings, transport_factory, clock)
-        self.may_open: Callable[[], bool] = lambda: False
-
-    async def start(self):
-        if self.task is not None and not self.task.done():
-            return  # already running (the HTTP lifespan starts it again)
-        if not self.may_open():
-            log.warning("not the registered write host: the BLE connection stays closed")
-            return
-        await super().start()
 
 
 # --- the runtime ---------------------------------------------------------------------------------
@@ -236,6 +186,7 @@ class Runtime:
     conversation: ConversationLog
     backups: Backups
     locked_alerts: LockedAlerts
+    cells: dict[str, DeviceCell] = field(default_factory=dict)
     databases: tuple[Database, ...] = ()
     failing: set[str] = field(default_factory=set)
     stopped: bool = False
@@ -255,6 +206,26 @@ class Runtime:
     events: WorkbenchEventStore | None = None  # migrated during assembly, before startup
     pre_run_copies: bool = False  # set only by the dev workbench: copy the data before a traced run
 
+    # --- device cells --------------------------------------------------------------------------
+
+    @property
+    def is_multi_device(self) -> bool:
+        return len(self.cells) > 1
+
+    def device_ids(self) -> tuple[str, ...]:
+        return tuple(self.cells) if self.cells else (self._device,)
+
+    def cell(self, device_id: str | None = None) -> DeviceCell:
+        target = self._device if device_id is None else device_id
+        if target not in self.cells:
+            raise KeyError(f"unknown device cell {target!r}")
+        return self.cells[target]
+
+    def control_for(self, device_id: str | None = None) -> ControlService:
+        if self.cells:
+            return self.cell(device_id).control
+        return self.control
+
     # --- life cycle ----------------------------------------------------------------------------
 
     async def start(self) -> None:
@@ -263,11 +234,26 @@ class Runtime:
         ledger (its spare one never does), the workflow, the AI roles' or the compute records."""
         await self._start()
         compute = () if self.compute is None else (self.compute.db,)
-        for db in (self.book.db, self.control.db, self.workflow.db, self.agents_db, *compute):
+        control_dbs = (
+            tuple(cell.control.db for cell in self.cells.values())
+            if self.cells
+            else (self.control.db,)
+        )
+        for db in (self.book.db, *control_dbs, self.workflow.db, self.agents_db, *compute):
             db.never_wait(self.clock.monotonic)
 
     async def _start(self) -> None:
-        protect_history(self.bridge.store, lambda: self.archive.cursor(self.source), self.clock)
+        if self.is_multi_device:
+            for cell in self.cells.values():
+                protect_history(
+                    cell.bridge.store,
+                    lambda src=cell.source, dev=cell.device_id: self.archive.cursor(
+                        src, device_id=dev
+                    ),
+                    self.clock,
+                )
+        else:
+            protect_history(self.bridge.store, lambda: self.archive.cursor(self.source), self.clock)
         self.runner.settle_interrupted()  # a run the last process left open cannot be running
         if self.backups.directory is None:
             message = "No backup_dir is configured: the databases are not being backed up"
@@ -291,6 +277,9 @@ class Runtime:
             )
         else:
             self._safely(lambda: self.book.resolve("monitor_unconfigured", "heartbeats"))
+        if self.is_multi_device:
+            await asyncio.gather(*(start_cell(self, cell) for cell in self.cells.values()))
+            return
         if not self.control.host_registered():
             message = "This host is not the registered write host"
             self._alert("runtime", "write_host", message, code="not_write_host")
@@ -307,12 +296,25 @@ class Runtime:
         self.stopped = True
         await self.background.close()  # a queued notification stays queued for the next start
         await self.backups.close()
-        await self.bridge.stop()
+        cells = getattr(self, "cells", None)
+        if cells and len(cells) > 1:
+            await asyncio.gather(
+                *(cell.bridge.stop() for cell in cells.values()), return_exceptions=True
+            )
+        else:
+            await self.bridge.stop()
+        if not self.databases:
+            return
+        ledgers = (
+            {cell.control.db: cell.control.ledger for cell in cells.values()}
+            if cells
+            else {self.control.db: self.control.ledger}
+        )
         for db in self.databases:
             if db is self.book.db:
                 self.locked_alerts.close()
-            elif db is self.control.db:
-                self.control.ledger.close()  # nothing is sent any more
+            elif db in ledgers:
+                ledgers[db].close()  # nothing is sent any more
             elif db is self.workflow.db:
                 self.workflow.close_late()  # before the archive closes: it gets the copies
             db.close()
@@ -334,10 +336,11 @@ class Runtime:
     def _device(self) -> str:
         return str(self.settings.device)
 
-    async def _await_link(self) -> None:
+    async def _await_link(self, bridge: Bridge | None = None) -> None:
+        target = self.bridge if bridge is None else bridge
         deadline = time.monotonic() + LINK_WAIT_SECONDS
         while time.monotonic() < deadline:
-            if self.bridge.identity and self.bridge.connected:
+            if target.identity and target.connected:
                 return
             await asyncio.sleep(LINK_POLL_SECONDS)
         log.warning("the device did not identify itself within %s s", LINK_WAIT_SECONDS)
@@ -373,9 +376,22 @@ class Runtime:
 
     # --- recovery ------------------------------------------------------------------------------
 
-    async def bump_recovery(self, reason: str) -> int:
+    async def bump_recovery(self, reason: str, device_id: str | None = None) -> int:
         """After a restore or a host change: new recovery number, then every live stage into
         恢复待核对 (approvals void), with no stage write in between; then halt the old transport."""
+        if device_id is not None:
+            cell = self.cell(device_id)
+            number = cell.control.bump_recovery(reason)
+            await self.workflow.on_recovery_bump(device_id=device_id)
+            await cell.control.confirm_transport_stopped()
+            return number
+        if self.is_multi_device:
+            number = 0
+            for cell in self.cells.values():
+                number = cell.control.bump_recovery(reason)
+                await self.workflow.on_recovery_bump(device_id=cell.device_id)
+                await cell.control.confirm_transport_stopped()
+            return number
         number = self.control.bump_recovery(reason)
         await self.workflow.on_recovery_bump()
         await self.control.confirm_transport_stopped()
@@ -391,6 +407,9 @@ class Runtime:
         """The steps in order. A step in ``JOB_LIMITS`` waits on a service outside this host or a
         long read, so the tick starts it as a background job and goes on
         (``runtime_background``)."""
+        if self.is_multi_device:
+            await self._tick_multi()
+            return
         steps: tuple[tuple[str, Step], ...] = (
             ("archive", lambda: self.ingest.step(self)),
             ("ledger", lambda: self.locked_ledger.step(self)),
@@ -410,6 +429,29 @@ class Runtime:
             ("heartbeat", self._send_beat),
         )
         for name, step in steps:
+            if name in JOB_LIMITS:
+                self._in_background(name, step)
+            else:
+                await self._guarded(name, step)
+
+    async def tick_cell(self, device_id: str) -> None:
+        """Run one device cell's isolated steps independently."""
+        await tick_cell(self, self.cell(device_id))
+
+    async def _tick_multi(self) -> None:
+        await tick_multi_cells(self)
+        shared: tuple[tuple[str, Step], ...] = (
+            ("stage_alerts", self._stage_alerts),
+            ("device_tests", self._device_tests),
+            ("outbox", self._deliver),
+            ("tasks", self._expire),
+            ("compute", self._recover_compute),
+            ("report", lambda: daily_report(self)),
+            ("backup", self.backups.step),
+            ("health", self._check_health),
+            ("heartbeat", self._send_beat),
+        )
+        for name, step in shared:
             if name in JOB_LIMITS:
                 self._in_background(name, step)
             else:
@@ -482,6 +524,14 @@ class Runtime:
 
     # --- the steps -----------------------------------------------------------------------------
 
+    async def _catch_up_workflow(self) -> None:
+        try:
+            await self.workflow.catch_up()
+        except Exception as error:
+            if not waits_for_ledger(error):
+                log.exception("what waited for the workflow database could not be stored")
+                raise
+
     async def _follow_up(self) -> None:
         # every stage in recovery check, not only the active one: a stage that was waiting for
         # review at the restart has never started, so it is never the active stage
@@ -540,9 +590,15 @@ class Runtime:
         if self.compute is not None:  # rate-limited inside: reconciles what nobody answered
             await self.compute.tick()
 
-    def _capture_limit(self) -> float:
-        stage = self.workflow.active_stage()
+    def _capture_limit(self, device_id: str | None = None) -> float:
+        stage = (
+            self.workflow.active_stage()
+            if device_id is None
+            else self.workflow.active_stage(device_id)
+        )
         if stage is None:
+            if device_id is not None and device_id in self.cells:
+                return self.cells[device_id].settings.stale_seconds
             return self.settings.stale_seconds
         return stage.run_sheet.sampling.max_gap_seconds
 
@@ -553,14 +609,16 @@ class Runtime:
         self._safely(self.locked_alerts.step)  # first: the check asks since when alerts wait
         for records in (self.locked_agents, self.locked_workflow, self.locked_compute):
             self._safely(lambda records=records: records.step(self))
-        self.health.limits["capture"] = self._capture_limit()
-        health = self.last_health = self.health.check()
+        if not self.is_multi_device:
+            self.health.limits["capture"] = self._capture_limit()
+        health = self.health.check()
         if health.ok:
             self.book.resolve("run_health", "run")
         else:
             message = "Run health failing: " + ", ".join(health.failures)
             params = {"failures": list(health.failures)}
             self._alert("run_health", "run", message, code="run_health", params=params)
+        self.last_health = aggregate_multi_health(self, health) if self.is_multi_device else health
 
     async def _send_beat(self) -> None:
         await send_beat(self)
@@ -578,76 +636,106 @@ def build_runtime(
     heartbeats: tuple[Heartbeat, Heartbeat] | None = None,
     compute_templates: Collection[Any] = (),
     compute_members: Mapping[str, str] | None = None,
+    drivers: Mapping[str, Any] | None = None,
 ) -> Runtime:
     """``heartbeats`` is the (host, run) pair of external dead-man's-switch endpoints."""
     clock = clock or SystemClock()
     data_dir = private_dir(settings.data_dir)
     host_id = load_host_id(data_dir)
-    dbs = {name: Database(data_dir / f"{name}.sqlite3") for name in DATABASES}
+    dbs = {name: Database(data_dir / f"{name}.sqlite3") for name in SHARED_DATABASES}
     make_claims_table(dbs["agents"])
-    bridge = _GuardedBridge(settings, transport_factory, clock)
     archive = Archive(dbs["archive"], data_dir / "archive", clock)
     reserve = SIMULATED_BYTES if isinstance(clock, FakeClock) else RESERVED_BYTES
-    control = ControlService(bridge, dbs["control"], clock, host_id, archive, reserve)
     mirror = InterventionMirror(dbs["archive"], archive)
-    bridge.may_open = control.host_registered
-    flow = WorkflowService(
-        dbs["workflow"],
-        clock,
-        control,
-        validate=lambda sheet: (
-            *validate_run_sheet(sheet, control.capabilities(), control.safety(), flow.catalog),
-            *evidence_gate(sheet, archive),
-        ),
-        on_intervention=mirror,
-    )
-    bridge.stage_now = lambda: flow.store.receiving_stage(settings.device) or (None, None)
-    flow.idle_care = IdleCare(flow.store, control, settings.device, settings.local_idle())
-    parts = build_access(settings, dbs["workflow"], clock, flow, control)
     storage = StorageGuard(data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage)
-    executor = ExecutorEngine(control, flow, clock, storage.allows, idle=flow.idle_runtime)
     gate = WriteGate(dbs["observer"], clock, REST_SECONDS)  # what cannot be stored waits in memory
     book = AlertBook(dbs["observer"], clock, settings.device, gate)
     outbox = Outbox(dbs["observer"], clock, OUTBOX_BASE_SECONDS, OUTBOX_CAP_SECONDS, gate=gate)
     selected = default_channels() if channels is None else dict(channels)
-    # only channels that have a sender: a notification queued for any other name is never sent
     notify = tuple(selected)
     operators = Operators(dbs["workflow"], clock)
+    multi = settings.is_multi_device
+    flow_ref: list[WorkflowService] = []
+
+    def _validate(sheet: Any) -> tuple[Any, ...]:
+        wf = flow_ref[0]
+        ctrl = wf.control_for(sheet.device_id)
+        return (
+            *validate_run_sheet(sheet, ctrl.capabilities(), ctrl.safety(), wf.catalog),
+            *evidence_gate(sheet, archive),
+        )
+
+    flow, cells, primary = build_all_cells(
+        settings=settings,
+        bridge_cls=_GuardedBridge,
+        transport_factory=transport_factory,
+        db_factory=Database,
+        clock=clock,
+        host_id=host_id,
+        archive=archive,
+        reserve_bytes=reserve,
+        workflow_db=dbs["workflow"],
+        validate=_validate,
+        on_intervention=mirror,
+        storage_allows=storage.allows,
+        book=book,
+        outbox=outbox,
+        notify=notify,
+        drivers=drivers,
+    )
+    flow_ref.append(flow)
+    locked_alerts = LockedAlerts(book, outbox, clock)
+    parts = build_access(settings, dbs["workflow"], clock, flow, primary.control)
     flow.autonomy = build_autonomy(settings, flow, operators.active, bool(notify))
-    observer = build_observer(flow, control, archive, book, outbox, clock, notify)
-    locked_alerts, locked_ledger = LockedAlerts(book, outbox, clock), LockedLedger()
-    unreadable = [Path.home(), data_dir]  # reads are denied by default; these stay denied
-    if settings.backup_dir is not None:  # even where an allowed path would cover them
+    unreadable = [Path.home(), data_dir]
+    if settings.backup_dir is not None:
         unreadable.append(settings.backup_dir)
     sandbox = make_runtime_sandbox(unreadable)
-    outcomes = project_outcomes(  # a holdout may only be registered before its outcomes exist
+    outcomes = project_outcomes(
         archive.batch_metrics, flow.store.projects_of_experiment, lambda: flow.catalog
     )
+    backup_dbs: dict[str, Database] = (
+        {"control": primary.control_db, **dbs}
+        if not multi
+        else {**dbs, **{f"devices/{dev_id}/control": c.control_db for dev_id, c in cells.items()}}
+    )
     backups = Backups(
-        dict(zip(DATABASES, dbs.values(), strict=True)),
+        backup_dbs,
         settings.backup_dir,
         settings.backup_interval_seconds,
         clock,
-        lambda *_args: None,  # replaced by the runtime's alert once it exists
+        lambda *_args: None,
         book.resolve,
     )
-    limits = {**HEALTH_LIMITS, "capture": settings.stale_seconds}
-    if settings.backup_dir is not None:
-        limits["offsite_backup"] = backups.limit_seconds
+    run_health = build_run_health(
+        settings=settings,
+        primary_cell=primary,
+        clock=clock,
+        archive=archive,
+        outbox=outbox,
+        backups=backups,
+        notify=notify,
+        locked_alerts=locked_alerts,
+    )
+    all_dbs = (
+        (primary.control_db, *dbs.values())
+        if not multi
+        else (*[c.control_db for c in cells.values()], *dbs.values())
+    )
     runtime = Runtime(
         settings=settings,
         clock=clock,
-        bridge=bridge,
-        control=control,
+        bridge=primary.bridge,
+        control=primary.control,
         workflow=flow,
         tasks=TaskBoard(dbs["workflow"], clock),
         budget=CallBudget(dbs["agents"], clock),
         archive=archive,
         storage=storage,
-        executor=executor,
+        executor=primary.executor,
         book=book,
         outbox=outbox,
-        observer=observer,
+        observer=primary.observer,
         reports=ReportStore(dbs["observer"]),
         notes=DeviceNotes(dbs["observer"], clock),
         guide=GuideStore(dbs["workflow"], clock),
@@ -665,105 +753,33 @@ def build_runtime(
             compute_members or {},
         ),
         channels=selected,
-        health=RunHealthCheck(
-            _probes(
-                clock,
-                bridge,
-                executor,
-                archive,
-                outbox,
-                backups,
-                notify,
-                locked_alerts,
-                locked_ledger,
-            ),
-            limits,
-            clock,
-        ),
+        health=run_health,
         monitor=None if heartbeats is None else ExternalMonitor(*heartbeats, clock),
-        source=LegacySampleSource(bridge.store, clock),
+        source=primary.source,
         agents_db=dbs["agents"],
         conversation=ConversationLog(dbs["agents"], clock),
         backups=backups,
         locked_alerts=locked_alerts,
-        locked_ledger=locked_ledger,
-        databases=tuple(dbs.values()),
+        locked_ledger=primary.locked_ledger,
+        ingest=primary.ingest,
+        settle_rights=primary.settle_rights,
+        action_copies=primary.action_copies,
+        cells=cells,
+        databases=all_dbs,
         access_parts=parts,
     )
     mirror.alert = runtime._alert
-    executor.watchdog.alert = runtime._alert
-    executor.watchdog.resolve = runtime.resolve_alert
+    for cell in cells.values():
+        cell.executor.watchdog.alert = runtime._alert
+        cell.executor.watchdog.resolve = runtime.resolve_alert
     backups.alert = runtime.alert
-    wire_device_tests(parts, executor, runtime)
+    wire_device_tests(parts, primary.executor, runtime)
     return runtime
 
 
 # --- simulated run (no radio, no network) --------------------------------------------------------
 
 
-async def _design_and_start(runtime: Runtime, clock: FakeClock) -> str:
-    flow = runtime.workflow
-    operator = Actor(kind="operator", id="simulator", reauth_at=clock.now())
-    runtime.control.approve_safety(make_safety(), operator.id)
-    project = flow.create_project("simulated light stage", operator)
-    protocol = make_protocol(project_id=project)
-    flow.save_protocol(protocol, operator)
-    round_id = flow.create_round(project, protocol.id, operator)
-    sheet = treated_run_sheet(  # the workflow requires round 1's treatment
-        id="sheet-sim",
-        project_id=project,
-        experiment_id="experiment-sim",
-        stage_id=SIM_STAGE,
-        protocol_id=protocol.id,
-        protocol_version=protocol.version,
-        duration_seconds=SIM_STAGE_SECONDS,
-        sampling=SamplingPlan(interval_seconds=60, max_gap_seconds=120),
-        end_actions=(RuleAction(channel=Channel.LIGHT, level=0),),
-    )
-    findings = flow.submit_run_sheet(round_id, sheet, Actor(kind="model", id="planner"))
-    blocking = [item.message for item in findings if item.blocking]
-    if blocking:
-        raise RuntimeError("the simulated run sheet was refused: " + "; ".join(blocking))
-    flow.approve(SIM_STAGE, operator)
-    await flow.start_stage(SIM_STAGE, operator)
-    return round_id
-
-
 async def simulate_stage() -> dict[str, Any]:
     """Approve, run and end one short stage on the simulated device; returns a summary."""
-    start = datetime(2027, 1, 15, 10, 0, tzinfo=ZoneInfo(TIMEZONE)).timestamp()
-    with tempfile.TemporaryDirectory() as directory:
-        settings = Settings(
-            device="SIMULATED",
-            token=secrets.token_urlsafe(32),
-            data_dir=Path(directory) / "data",
-            controls_enabled=True,
-            pump_cooldown_seconds=0,
-            auto_research=True,
-        )
-        clock, device = FakeClock(now=start), SimulatedTransport()
-        runtime = build_runtime(settings, lambda _: device, clock, channels={})
-        runtime.bridge.request_timeout = 0.2
-        runtime.bridge.readback_interval = 0.01
-        try:
-            runtime.control.register_host()
-            await runtime.start()
-            round_id = await _design_and_start(runtime, clock)
-            beats = 0
-            while beats < SIM_MAX_BEATS:
-                beats += 1
-                clock.advance(SIM_STEP_SECONDS)
-                await runtime.bridge.request("getDevSta")
-                await runtime.tick()
-                if runtime.workflow.stage(SIM_STAGE).state is StageState.ENDED:
-                    break
-            writes = [c for c in device.commands if c["method"] == "setConfigField"]
-            return {
-                "stage": runtime.workflow.stage(SIM_STAGE).state.value,
-                "round": runtime.workflow.round_state(round_id).value,
-                "beats": beats,
-                "samples": len(runtime.archive.samples("experiment-sim")),
-                "writes": len(writes),
-            }
-        finally:
-            await runtime.stop()
+    return await run_simulated_stage(build_runtime)

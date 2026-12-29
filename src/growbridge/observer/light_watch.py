@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.store import Archive
-from growbridge.observer.alerts import Alert, AlertBook
+from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.frozen_watch import CHECK_SECONDS
 from growbridge.observer.light_dark import (
     DURATION_SECONDS,
@@ -45,11 +45,14 @@ class LightWatch:
         book: AlertBook,
         outlet: Callable[[], int | None],
         clock: Clock,
+        device_id: str | None = None,
     ):
         self.archive = archive
         self.book = book
         self.outlet = outlet  # the outlet switched with the light; None when not switched
         self.clock = clock
+        self.device_id = device_id
+        self._scope: Scope | None = None if device_id is None else ("device", device_id)
         self._checked_at: float | None = None
         self._read_until: float | None = None  # wall time of the last completed check
 
@@ -86,7 +89,10 @@ class LightWatch:
         """Resolves the alert when a lit sample came after its start: the light worked since."""
         since = _param(alert, "since_at")
         if any(p.kind == "lit" and (since is None or p.at > since) for p in points):
-            self.book.resolve(KIND, KEY)
+            if self._scope is None:
+                self.book.resolve(KIND, KEY)
+            else:
+                self.book.resolve(KIND, KEY, self._scope)
             return True
         return False
 
@@ -109,11 +115,20 @@ class LightWatch:
             self._raise(run.first_at, run.last_at, run.level, run.max_ppfd, outlet)
 
     def _series(self, since: float, outlet: int | None) -> list[LightPoint]:
-        return light_series(self.archive.light_points(since), outlet)
+        points = (
+            self.archive.light_points(since)
+            if self.device_id is None
+            else self.archive.light_points(since, device_id=self.device_id)
+        )
+        return light_series(points, outlet)
 
     def _open_alert(self) -> Alert | None:
         for alert in self.book.open():
-            if alert.kind == KIND and alert.key == KEY:
+            if (
+                alert.kind == KIND
+                and alert.key == KEY
+                and (self._scope is None or alert.scope == self._scope)
+            ):
                 return alert
         return None
 
@@ -126,21 +141,20 @@ class LightWatch:
             " Check the lamp's power and outlet, that the dimmer cable is in LIGHT (not LIGHT2),"
             " and the PPFD probe's cover and position."
         )
-        self.book.raise_alert(
-            KIND,
-            KEY,
-            "critical",
-            message,
-            code="light_dark",
-            params={
-                "sensor": "ppfd",
-                "value": value,
-                "level": level,
-                "since_at": since_at,
-                "channel": "light",
-                "outlet": outlet,
-                "min_level": MIN_LEVEL,
-                "floor": FLOOR,
-                "duration_seconds": DURATION_SECONDS,
-            },
-        )
+        params = {
+            "sensor": "ppfd",
+            "value": value,
+            "level": level,
+            "since_at": since_at,
+            "channel": "light",
+            "outlet": outlet,
+            "min_level": MIN_LEVEL,
+            "floor": FLOOR,
+            "duration_seconds": DURATION_SECONDS,
+        }
+        if self._scope is None:
+            self.book.raise_alert(KIND, KEY, "critical", message, code="light_dark", params=params)
+        else:
+            self.book.raise_alert(
+                KIND, KEY, "critical", message, self._scope, code="light_dark", params=params
+            )
