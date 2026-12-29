@@ -392,19 +392,35 @@ class WorkflowStore:
         )
         return tuple(self._stage_row(row) for row in rows)
 
-    def stages_in(self, states: Iterable[StageState]) -> tuple[StageRow, ...]:
+    def stages_in(
+        self, states: Iterable[StageState], device_id: str | None = None
+    ) -> tuple[StageRow, ...]:
         wanted = [state.value for state in states]
-        rows = self.db.query(
-            f"SELECT * FROM wf_stages WHERE state IN ({_marks(len(wanted))}) ORDER BY rowid",
-            wanted,
-        )
+        if device_id is None:
+            rows = self.db.query(
+                f"SELECT * FROM wf_stages WHERE state IN ({_marks(len(wanted))}) ORDER BY rowid",
+                wanted,
+            )
+        else:
+            rows = self.db.query(
+                f"SELECT * FROM wf_stages WHERE device_id = ? AND state IN ({_marks(len(wanted))})"
+                " ORDER BY rowid",
+                (device_id, *wanted),
+            )
         return tuple(self._stage_row(row) for row in rows)
 
-    def stages_naming_rights(self) -> tuple[StageRow, ...]:
-        rows = self.db.query(
-            "SELECT * FROM wf_stages WHERE COALESCE(right_number, care_right, manual_right)"
-            " IS NOT NULL ORDER BY rowid"
-        )
+    def stages_naming_rights(self, device_id: str | None = None) -> tuple[StageRow, ...]:
+        if device_id is None:
+            rows = self.db.query(
+                "SELECT * FROM wf_stages WHERE COALESCE(right_number, care_right, manual_right)"
+                " IS NOT NULL ORDER BY rowid"
+            )
+        else:
+            rows = self.db.query(
+                "SELECT * FROM wf_stages WHERE device_id = ?"
+                " AND COALESCE(right_number, care_right, manual_right) IS NOT NULL ORDER BY rowid",
+                (device_id,),
+            )
         return tuple(self._stage_row(row) for row in rows)
 
     def other_care_holders(self, device_id: str, stage_id: str) -> tuple[StageRow, ...]:
@@ -493,19 +509,43 @@ class WorkflowStore:
         )
         return None if row is None else self._stage_row(row)
 
-    def active(self, include_released: bool = False) -> StageRow | None:
+    def active(
+        self, include_released: bool = False, *, device_id: str | None = None
+    ) -> StageRow | None:
         """The stage under way, whatever became of its round: one that may still write is always
         governed. Without one, the stage started last (``LAST_STARTED_FIRST``: by the history, not
         a clock) of the rounds not yet delivered or aborted; ``None`` when a greenhouse release
         ended it, unless ``include_released`` (design 2026-11-24, 5.2)."""
-        row = self.db.one(
-            "SELECT s.* FROM wf_stages s JOIN wf_rounds r ON r.id = s.round_id"
-            f" WHERE s.started_at IS NOT NULL AND ({UNDER_WAY} OR r.state NOT IN (?, ?))"
-            f" ORDER BY {LAST_STARTED_FIRST} LIMIT 1",
-            (RoundState.DELIVERED.value, RoundState.ABORTED.value),
-        )
+        if device_id is None:
+            row = self.db.one(
+                "SELECT s.* FROM wf_stages s JOIN wf_rounds r ON r.id = s.round_id"
+                f" WHERE s.started_at IS NOT NULL AND ({UNDER_WAY} OR r.state NOT IN (?, ?))"
+                f" ORDER BY {LAST_STARTED_FIRST} LIMIT 1",
+                (RoundState.DELIVERED.value, RoundState.ABORTED.value),
+            )
+        else:
+            row = self.db.one(
+                "SELECT s.* FROM wf_stages s JOIN wf_rounds r ON r.id = s.round_id"
+                " WHERE s.device_id = ? AND s.started_at IS NOT NULL"
+                f" AND ({UNDER_WAY} OR r.state NOT IN (?, ?))"
+                f" ORDER BY {LAST_STARTED_FIRST} LIMIT 1",
+                (device_id, RoundState.DELIVERED.value, RoundState.ABORTED.value),
+            )
         stage = None if row is None else self._stage_row(row)
         return None if stage and stage.care_released and not include_released else stage
+
+    def active_all(self, include_released: bool = False) -> tuple[StageRow, ...]:
+        """The active stage of each device that currently has one, ordered by ``device_id``."""
+        rows = self.db.query(
+            "SELECT DISTINCT device_id FROM wf_stages WHERE started_at IS NOT NULL"
+            " ORDER BY device_id"
+        )
+        found: list[StageRow] = []
+        for row in rows:
+            stage = self.active(include_released, device_id=str(row["device_id"]))
+            if stage is not None:
+                found.append(stage)
+        return tuple(found)
 
     def receiving_stage(self, device_id: str) -> tuple[str, str] | None:
         """(experiment, stage) a reading of the device received now belongs to: the stage under

@@ -154,6 +154,7 @@ class AutoIrrigation:
         alert: AlertHook,
         settings: Settings,
         resolve: Callable[[str, str, Scope | None], bool],
+        device_id: str | None = None,
     ):
         self._workflow = workflow
         self._control = control
@@ -162,6 +163,7 @@ class AutoIrrigation:
         self._alert = alert
         self._settings = settings
         self._resolve = resolve
+        self._device_id = device_id
         self._stage_id: str | None = None
         self._open: dict[Key, _Open] = {}
         self._handled: set[Key] = set()  # has a record (records are never removed)
@@ -219,7 +221,11 @@ class AutoIrrigation:
     async def step(self) -> None:
         if self._stopped or not self._collect():
             return  # one automatic run at a time: while it is in flight, nothing else starts
-        stage = self._workflow.active_stage()
+        stage = (
+            self._workflow.active_stage()
+            if self._device_id is None
+            else self._workflow.active_stage(self._device_id)
+        )
         if stage is None or stage.started_at is None or stage.window_end() is None:
             return
         if stage.stage_id != self._stage_id:

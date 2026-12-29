@@ -15,7 +15,7 @@ point, nothing at all when the service has no ``Access`` (multi-user off).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from growbridge.observer.alerts import Alert
 from growbridge.ports import Actor, Denied
@@ -27,10 +27,22 @@ Hidden = Callable[[], Exception]
 
 
 class Access:
-    def __init__(self, store: WorkflowStore, locks: GreenhouseLocks, local_device: str):
+    def __init__(
+        self,
+        store: WorkflowStore,
+        locks: GreenhouseLocks,
+        local_device: str,
+        local_devices: Collection[str] | None = None,
+    ):
         self.store = store
         self.locks = locks
         self.local_device = local_device
+        self.local_devices: frozenset[str] = (
+            frozenset(local_devices) if local_devices is not None else frozenset((local_device,))
+        )
+
+    def is_local(self, device_id: str) -> bool:
+        return device_id in self.local_devices
 
     @staticmethod
     def is_admin(actor: Actor) -> bool:

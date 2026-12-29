@@ -210,6 +210,9 @@ class WorkflowService(
         )
         self.access: Access | None = None  # multi-user rules; set once at assembly
         self.idle_care: IdleCare | None = None  # idle levels with no current stage; at assembly
+        self._controls: dict[str, ControlPort] = {}
+        self._idle_cares: dict[str, IdleCare] = {}
+        self._default_device_id: str | None = None
         self.device_tests: Any = None  # DeviceTests (multi-user), set at assembly when built
         self.hand_control: Any = None  # HandControl (multi-user), set at assembly when built
         self.autonomy: Any = None  # ProjectAutonomy, set at assembly with autonomy_enabled
@@ -231,9 +234,10 @@ class WorkflowService(
     # --- stage control -------------------------------------------------------------------------
 
     def _check_controls(self, sheet: RunSheet) -> None:
-        if needs_device_writes(sheet) and not self.control.controls_enabled():
+        control = self.control_for(sheet.device_id)
+        if needs_device_writes(sheet) and not control.controls_enabled():
             raise denials.controls_disabled()
-        if has_automatic_irrigation(sheet) and not self.control.auto_irrigation_enabled():
+        if has_automatic_irrigation(sheet) and not control.auto_irrigation_enabled():
             raise denials.auto_irrigation_disabled()
 
     async def _check_returnable(
@@ -259,9 +263,10 @@ class WorkflowService(
             message = "device capabilities changed; the run sheet can be renewed"
             raise denials.capabilities_changed(stage.stage_id, message, renewable=True)
         self._check_controls(sheet)
-        if self.control.interlocked():
+        control = self.control_for(stage.device_id)
+        if control.interlocked():
             raise denials.pump_unconfirmed(stage.device_id)
-        if unsettled := await self.control.reconcile_unsettled():
+        if unsettled := await control.reconcile_unsettled():
             raise denials.unsettled_actions(stage.stage_id, len(unsettled))
         return renewal
 
@@ -326,8 +331,9 @@ class WorkflowService(
     def _outage_reason(
         self, stage_id: str, read: Callable[[Sequence[dict], Cleared], str | None]
     ) -> str | None:
+        device_id = self.store.stage(stage_id).device_id
         history = self.store.history(stage_id)
-        reason = read(history, self.pump_off_cleared)  # the evidence is looked at again
+        reason = read(history, lambda entry: self.pump_off_cleared(entry, device_id=device_id))
         if reason is None:
             return None
         left = next((r["at"] for r in reversed(history) if r["from"] == "running"), None)
@@ -380,7 +386,8 @@ class WorkflowService(
             raise denials.stage_not_resumable(stage)
         sheet = self._sheet(stage)
         renewal = await self._check_returnable(stage, sheet, by, renew)
-        diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
+        control = self.control_for(stage.device_id)
+        diffs = await control.differences(sheet.expected_levels(self.clock.now()))
         if auto_reason is None:
             auto_reason = self.pause_cause_for(stage.stage_id)
         if diffs and auto_reason is None:
@@ -424,7 +431,7 @@ class WorkflowService(
         )
         with self.orders.given([stage_id], "stop", actor.id):
             row = await self._apply(stage, plan)
-        await self.restore_care()
+        await self.restore_care(stage.device_id)
         return self._runtime(self.store.stage(row.stage_id))
 
     async def takeover(
@@ -448,7 +455,8 @@ class WorkflowService(
             extra=self._intervention(stage, "takeover", actor, {}),
         )
         with self.orders.given([stage_id], "takeover", actor.id):
-            await at_edge(self.control.reconcile_unsettled())  # what can be, before manual writes
+            control = self.control_for(stage.device_id)
+            await at_edge(control.reconcile_unsettled())  # what can be, before manual writes
             return self._runtime(await self._apply(stage, plan))
 
     async def handback(
@@ -469,11 +477,12 @@ class WorkflowService(
             raise denials.stage_not_in_manual(stage)
         sheet = self._sheet(stage)
         renewal = await self._check_returnable(stage, sheet, actor, renew_approval)
+        control = self.control_for(stage.device_id)
         # read first: if the device cannot be read the stage keeps its manual right
-        diffs = await self.control.differences(sheet.expected_levels(self.clock.now()))
+        diffs = await control.differences(sheet.expected_levels(self.clock.now()))
         self._require_unchanged(stage)  # stopped meanwhile: handing over would end irrigation
         self._require_writable()
-        await self.control.handover(stage.manual_right, "handback")
+        await control.handover(stage.manual_right, "handback")
         detail = {"differences": [diff.model_dump(mode="json") for diff in diffs]}
         record = self._intervention(stage, "accepted", actor, detail)
         accepted_by = {"accepted": accept_as_intervention, "by": actor.id}
@@ -566,27 +575,34 @@ class WorkflowService(
             raise denials.run_sheet_too_old(sheet.id, sheet.version, current, message)
         if self.store.run_sheet_digest(sheet.id, sheet.version) is not None:
             raise denials.run_sheet_version_in_use(sheet.id, sheet.version)
-        if stage.recovery_number != self.control.recovery_number():
+        control = self.control_for(stage.device_id)
+        if stage.recovery_number != control.recovery_number():
             message = "recovery number changed; the stage needs review"
             raise denials.approval_recovery_changed(stage.stage_id, message)
         blocking = [f for f in self._findings(sheet, stage.round_id) if f.blocking]
         if blocking:
             message = "the new run sheet has blocking findings"
             raise denials.approval_blocking_findings(stage.stage_id, message, len(blocking))
-        if conflicts := self.control.safety_conflicts(sheet):
+        if conflicts := control.safety_conflicts(sheet):
             raise denials.safety_conflict(stage.stage_id, conflicts)
 
     # --- events from the executor and the observer ---------------------------------------------
 
-    def active_stage(self, include_released: bool = False) -> StageRuntime | None:
-        row = self.store.active(include_released)
+    def active_stage(
+        self, device_id: str | None = None, *, include_released: bool = False
+    ) -> StageRuntime | None:
+        default = self._default_device_id if len(self._controls) > 1 else None
+        row = self.store.active(include_released, device_id=device_id or default)
         return None if row is None else self._runtime(row)
 
-    def idle_runtime(self) -> IdleRuntime | None:
-        return None if self.idle_care is None else self.idle_care.runtime()
+    def active_stages(self, include_released: bool = False) -> tuple[StageRuntime, ...]:
+        return tuple(self._runtime(row) for row in self.store.active_all(include_released))
 
-    def _idle_right(self) -> int | None:
-        return None if self.idle_care is None else self.idle_care.right
+    def idle_runtime(self, device_id: str | None = None) -> IdleRuntime | None:
+        return None if (idle := self.idle_care_for(device_id)) is None else idle.runtime()
+
+    def _idle_right(self, device_id: str | None = None) -> int | None:
+        return None if (idle := self.idle_care_for(device_id)) is None else idle.right
 
     async def report(self, event: StageEvent) -> None:
         """Raises while another program holds the database, and the reporter says it again; an
@@ -704,17 +720,18 @@ class WorkflowService(
     async def _apply(
         self, stage: StageRow, plan: Plan, event: StageEvent | None = None
     ) -> StageRow:
+        control = self.control_for(stage.device_id)
         for number in plan.handover:
             self._require_unchanged(stage)  # a late hand-over would end the device's irrigation
             self._require_writable()  # what follows could not be saved: the right stays
-            await self.control.handover(number, plan.reason or plan.event)
+            await control.handover(number, plan.reason or plan.event)
         numbers: dict[str, int] = {}
         try:
             updated = self._commit(stage, plan, event, numbers)
         except Exception:
             self._unsent.clear()
             # rights issued for a change that was not saved
-            await withdraw(self.control, numbers.values(), "state change rolled back")
+            await withdraw(control, numbers.values(), "state change rolled back")
             raise
         self._hand_on_interventions()
         return updated
@@ -775,4 +792,5 @@ class WorkflowService(
     ) -> None:
         scope = right_scope(stage, sheet, grant.kind)
         if scope is not None:
-            numbers[grant.column] = self.control.grant(grant.kind, scope, grant.operator)
+            control = self.control_for(stage.device_id)
+            numbers[grant.column] = control.grant(grant.kind, scope, grant.operator)

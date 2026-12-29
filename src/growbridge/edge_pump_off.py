@@ -62,12 +62,18 @@ class _Waiting:
 
 class EdgePumpOffs:
     def __init__(
-        self, workflow: WorkflowService, control: ControlPort, archive: Archive, clock: Clock
+        self,
+        workflow: WorkflowService,
+        control: ControlPort,
+        archive: Archive,
+        clock: Clock,
+        device_id: str | None = None,
     ):
         self._workflow = workflow
         self._control = control
         self._archive = archive
         self._clock = clock
+        self._device_id = device_id
         self._waiting: tuple[_Waiting, ...] = ()
         self._replayed = False
 
@@ -116,7 +122,11 @@ class EdgePumpOffs:
         return None if changed_nothing(run.state, run.error, run.error_code) else run
 
     def _live_stage(self, run: ActionRecord) -> StageRuntime | None:
-        stage = self._workflow.active_stage()
+        stage = (
+            self._workflow.active_stage()
+            if self._device_id is None
+            else self._workflow.active_stage(self._device_id)
+        )
         if stage is None or stage.stage_id != run.stage_id or stage.state not in LIVE_STATES:
             return None
         return stage

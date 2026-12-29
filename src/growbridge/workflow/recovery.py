@@ -67,43 +67,87 @@ class StageRecovery:
     orders: StageOrders
     access: Access | None
     idle_care: IdleCare | None
+    _controls: dict[str, ControlPort]
+    _idle_cares: dict[str, IdleCare]
+    _default_device_id: str | None
     pause_cause_for: Callable[[str], str | None]
 
-    async def on_restart(self) -> None:
+    def register_device(
+        self,
+        device_id: str,
+        control: ControlPort,
+        idle_care: IdleCare | None = None,
+        *,
+        default: bool = False,
+    ) -> None:
+        """Bind a device cell's control service and idle care to this shared workflow."""
+        self._controls[device_id] = control
+        if idle_care is not None:
+            self._idle_cares[device_id] = idle_care
+        if default or self._default_device_id is None:
+            self._default_device_id = device_id
+
+    def control_for(self, device_id: str | None = None) -> ControlPort:
+        """The control service for ``device_id``, falling back to the primary ``self.control``."""
+        if device_id is not None and device_id in self._controls:
+            return self._controls[device_id]
+        return self.control
+
+    def idle_care_for(self, device_id: str | None = None) -> IdleCare | None:
+        """The idle care for ``device_id``, falling back to the primary ``self.idle_care``."""
+        if device_id is not None and device_id in self._idle_cares:
+            return self._idle_cares[device_id]
+        return self.idle_care
+
+    async def on_restart(self, device_id: str | None = None) -> None:
         """Process start: every live stage needs checking and every old write right is void."""
-        await self._enter_recovery("restart", void_approvals=False)
+        await self._enter_recovery("restart", void_approvals=False, device_id=device_id)
 
-    async def on_recovery_bump(self) -> None:
+    async def on_recovery_bump(self, device_id: str | None = None) -> None:
         """Restore or host change: the approvals that were given for the old number are void."""
-        await self._enter_recovery("recovery_bump", void_approvals=True)
+        await self._enter_recovery("recovery_bump", void_approvals=True, device_id=device_id)
 
-    async def _enter_recovery(self, event: str, void_approvals: bool) -> None:
+    async def _enter_recovery(
+        self, event: str, void_approvals: bool, device_id: str | None = None
+    ) -> None:
         waiting = (S.PENDING_REVIEW, S.RUNNING, S.PAUSED, S.MANUAL, S.RECOVERY_CHECK)
-        for stage in self.store.stages_in(waiting):
+        for stage in self.store.stages_in(waiting, device_id=device_id):
             prior = stage.prior_state if stage.state is S.RECOVERY_CHECK else stage.state
             updates = {"prior_state": prior, "right_number": None, "manual_right": None}
             updates |= {"care_right": None, "onsite_checked": False}
             void = self._voider(stage.stage_id) if void_approvals else None
             await self._apply(stage, Plan(S.RECOVERY_CHECK, event, updates, extra=void))
-        for stage in self.store.stages_in((S.ENDED, S.STOPPED)):
+        for stage in self.store.stages_in((S.ENDED, S.STOPPED), device_id=device_id):
             if stage.care_right is not None:
                 self.store.update_stage(stage, care_right=None)
-        await self.restore_care()
+        if device_id is not None:
+            await self.restore_care(device_id=device_id)
+        else:
+            await self.restore_care()
 
-    async def restore_care(self) -> None:
+    async def restore_care(self, device_id: str | None = None) -> None:
         """Re-issue the care right of the current stage when it lost it, once old writes are
         confirmed gone; with no current stage, the idle right instead."""
-        self._restore_stage_care()
-        if self.idle_care is not None:
-            self.idle_care.restore()
+        if device_id is None and len(getattr(self, "_controls", {})) > 1:
+            for dev_id in list(self._controls):
+                self._restore_stage_care(dev_id)
+                idle = self.idle_care_for(dev_id)
+                if idle is not None:
+                    idle.restore()
+            return
+        self._restore_stage_care(device_id)
+        idle = self.idle_care_for(device_id)
+        if idle is not None:
+            idle.restore()
 
-    def _restore_stage_care(self) -> None:
-        stage = self.store.active()
+    def _restore_stage_care(self, device_id: str | None = None) -> None:
+        stage = self.store.active(device_id=device_id)
         if stage is None or stage.care_right is not None or stage.care_released:
             return  # a released greenhouse keeps no care
-        if not self._care_due(stage) or stage.recovery_number != self.control.recovery_number():
+        control = self.control_for(stage.device_id)
+        if not self._care_due(stage) or stage.recovery_number != control.recovery_number():
             return
-        if not self.control.transport_stopped() or self.control.interlocked():
+        if not control.transport_stopped() or control.interlocked():
             return
         numbers: dict[str, int] = {}
         with self.db.transaction():  # first: a lock leaves no right behind that nobody names
@@ -115,7 +159,7 @@ class StageRecovery:
         """Whether the stage's state goes with care. A running or paused one lacks it only after
         a refused operation; while one waits for a hand-over, saving care here would refuse it."""
         if stage.state in (S.RUNNING, S.PAUSED):
-            return self.control.rights_at_rest() is not None
+            return self.control_for(stage.device_id).rights_at_rest() is not None
         recovering = stage.state is S.RECOVERY_CHECK and stage.prior_state is not S.MANUAL
         return recovering or stage.state in STAGE_TERMINAL
 
@@ -137,15 +181,19 @@ class StageRecovery:
             return
         await self._apply(stage, replace(plan, handover=()))
 
-    def recovering_stages(self) -> tuple[str, ...]:
-        """Ids of every stage in recovery check, started or not."""
-        return tuple(stage.stage_id for stage in self.store.stages_in((S.RECOVERY_CHECK,)))
+    def recovering_stages(self, device_id: str | None = None) -> tuple[str, ...]:
+        """Ids of every stage in recovery check, started or not (optionally for one device)."""
+        stages = self.store.stages_in((S.RECOVERY_CHECK,), device_id=device_id)
+        return tuple(stage.stage_id for stage in stages)
 
     async def try_exit_recovery(self, stage_id: str) -> StageRuntime:
         stage = self.store.stage(stage_id)
         if stage.state is not S.RECOVERY_CHECK:
             return self._runtime(stage)
-        await self.restore_care()
+        if len(getattr(self, "_controls", {})) > 1:
+            await self.restore_care(stage.device_id)
+        else:
+            await self.restore_care()
         stage = self.store.stage(stage_id)
         clearance = self._pump_off_clearance(stage)
         if not await self._may_exit(stage, self._sheet(stage), clearance):
@@ -155,11 +203,11 @@ class StageRecovery:
             return self._runtime(stage)
         return self._runtime(await self._apply(stage, plan))
 
-    def pump_off_cleared(self, entry: Mapping[str, Any]) -> bool:
+    def pump_off_cleared(self, entry: Mapping[str, Any], *, device_id: str | None = None) -> bool:
         """For a pause a pump-off-unconfirmed recovery left on the read-back alone, asked each
         time automatic resume is considered: the edge's report of the run has come in since and
         the interlock is still off (``ControlPort.pump_off_clearance`` since ``entry``)."""
-        clearance = self.control.pump_off_clearance(float(entry["at"]))
+        clearance = self.control_for(device_id).pump_off_clearance(float(entry["at"]))
         return clearance is not None and clearance.edge_confirmed
 
     def awaits_pump_off_evidence(self, stage_id: str) -> bool:
@@ -172,8 +220,10 @@ class StageRecovery:
     def pump_off_evidence(self, stage_id: str) -> dict[str, Any]:
         """What the ``auto_resume`` row records of the evidence its pause depended on (the
         fields of ``recovery_exit``); empty when the history alone decided."""
+        stage = self.store.stage(stage_id)
         entry = evidence_entry(self.store.history(stage_id))
-        found = None if entry is None else self.control.pump_off_clearance(float(entry["at"]))
+        control = self.control_for(stage.device_id)
+        found = None if entry is None else control.pump_off_clearance(float(entry["at"]))
         return {} if found is None else _clearance_detail(found)
 
     def _pump_off_clearance(self, stage: StageRow) -> PumpOffClearance | None:
@@ -184,14 +234,14 @@ class StageRecovery:
         entry = recovery_entry(self.store.history(stage.stage_id))
         if entry is None or entry["event"] != PUMP_OFF_UNCONFIRMED:
             return None
-        return self.control.pump_off_clearance(float(entry["at"]))
+        return self.control_for(stage.device_id).pump_off_clearance(float(entry["at"]))
 
     async def _may_exit(
         self, stage: StageRow, sheet: RunSheet, clearance: PumpOffClearance | None
     ) -> bool:
         if stage.onsite_checked:
             return True
-        control = self.control
+        control = self.control_for(stage.device_id)
         if not control.transport_stopped() or control.interlocked():
             return False
         if await control.reconcile_unsettled():
@@ -229,8 +279,9 @@ class StageRecovery:
 
     def _exit_target(self, stage: StageRow) -> Plan | None:
         updates: dict[str, Any] = {"prior_state": None, "onsite_checked": False}
-        if stage.recovery_number != self.control.recovery_number():
-            safety = self.control.safety()
+        control = self.control_for(stage.device_id)
+        if stage.recovery_number != control.recovery_number():
+            safety = control.safety()
             if safety is None or safety.approved_by is None:
                 return None  # the safety config has to be confirmed again first
             updates["end_pending"] = False  # the next start is a new run, not yet at its end
@@ -264,7 +315,7 @@ class StageRecovery:
             )
         self._require_writable()  # the check clears the interlock: only together with its record
         # it clears the interlock before its first wait, and only then has the edge drop a pump-off
-        await at_edge(self.control.onsite_check(actor.id, note))
+        await at_edge(self.control_for(stage.device_id).onsite_check(actor.id, note))
         recovering = stage.state is S.RECOVERY_CHECK
         plan = Plan(
             stage.state,

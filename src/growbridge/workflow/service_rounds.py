@@ -113,7 +113,7 @@ class RoundSteps:
             # yet, so it ends once no such request is left; nothing is awaited after the last look
             while due := self._right_to_hand_back(round_id, handed):
                 stage, number = due
-                await self.control.handover(number, "round aborted")
+                await self.control_for(stage.device_id).handover(number, "round aborted")
                 handed.add(number)
                 if stage.state in STAGE_TERMINAL and number == stage.care_right:
                     cared.append((stage.stage_id, number))

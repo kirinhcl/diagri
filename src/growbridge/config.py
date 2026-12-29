@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from growbridge.archive.models import Channel, RuleAction, below_minimum, check_level
+from growbridge.ports import RESERVED_NAMES, UNKNOWN_DEVICE
 
 DEFAULT_MODEL = "claude-opus-5-5"  # the model whose price is built in (agents/llm.py)
 ProviderName = Literal["anthropic", "openai_compatible", "scripted", "claude_code"]
@@ -105,9 +106,55 @@ class Greenhouse(BaseModel):
         return checked_idle(value)
 
 
+def device_dir_name(device_id: str) -> str:
+    """Safe single path component for per-device storage (normalizes BLE MAC colons)."""
+    return device_id.replace(":", "_")
+
+
+class DeviceConfig(BaseModel):
+    """One device or simulated chamber managed by this process in multi-device mode."""
+
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+    kind: Literal["ac5", "simulated"] = "ac5"
+    profile: str = Field(default="full-climate", min_length=1)
+    without: list[str] = Field(default_factory=list)
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    greenhouse_id: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")
+    idle: IdleLevels | None = None
+    controls_enabled: bool | None = None
+    auto_irrigation: bool | None = None
+    stale_seconds: float | None = Field(default=None, ge=5, le=120)
+    max_pump_seconds: float | None = Field(default=None, gt=0, le=60)
+    pump_cooldown_seconds: float | None = Field(default=None, ge=0)
+    exhaust_min_level: int | None = Field(default=None, ge=0, le=100)
+    switch_light_outlet: bool | None = None
+    light_outlet: int | None = Field(default=None, ge=1, le=5)
+    exhaust_outlet: int | None = Field(default=None, ge=1, le=5)
+    fan_outlet: int | None = Field(default=None, ge=1, le=5)
+    pump_outlet: int | None = Field(default=None, ge=1, le=5)
+
+    @field_validator("id")
+    @classmethod
+    def _not_reserved(cls, value: str) -> str:
+        if (
+            value in RESERVED_NAMES
+            or value.lower() == UNKNOWN_DEVICE
+            or value in (".", "..")
+            or value.endswith(".")
+        ):
+            raise ValueError(f"reserved or unsafe device id {value!r}")
+        return value
+
+    @field_validator("idle")
+    @classmethod
+    def _idle_levels(cls, value: IdleLevels | None) -> IdleLevels | None:
+        return checked_idle(value)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    device: str
+    device: str = ""
     token: str = Field(min_length=24)
     data_dir: Path
     port: int = Field(default=8766, ge=1024, le=65535)
@@ -168,6 +215,9 @@ class Settings(BaseModel):
     # design themselves (workflow/autonomy.py). Needs multi_user: a project must have an owner.
     autonomy_enabled: bool = False
     greenhouses: list[Greenhouse] = Field(default_factory=list)  # empty: the local device only
+    # Multi-device / multi-chamber runtime (empty: single local device, N=1 legacy layout).
+    devices: list[DeviceConfig] = Field(default_factory=list)
+    chambers: list[DeviceConfig] = Field(default_factory=list)
     idle: IdleLevels | None = None  # idle levels of the implicit greenhouse (no registry)
 
     @field_validator("idle")
@@ -185,6 +235,33 @@ class Settings(BaseModel):
         return value
 
     @model_validator(mode="after")
+    def _devices_fit(self) -> "Settings":
+        if self.devices and self.chambers:
+            raise ValueError("set either devices or chambers, not both")
+        configured = self.devices or self.chambers
+        if configured:
+            ids = [item.id for item in configured]
+            if len(set(ids)) != len(ids):
+                raise ValueError("configured device id values must be unique")
+            dir_keys = [device_dir_name(item.id).casefold() for item in configured]
+            if len(set(dir_keys)) != len(dir_keys):
+                raise ValueError(
+                    "configured device id values collide on case-insensitive storage paths"
+                )
+            gh_ids = [item.greenhouse_id for item in configured if item.greenhouse_id is not None]
+            if len(set(gh_ids)) != len(gh_ids):
+                raise ValueError("configured device greenhouse_id values must be unique")
+            if not self.device:
+                self.device = configured[0].id
+            elif self.device not in set(ids):
+                raise ValueError(
+                    f"the primary device {self.device!r} is not in the configured devices"
+                )
+        elif not self.device:
+            raise ValueError("device is required when no devices or chambers are configured")
+        return self
+
+    @model_validator(mode="after")
     def _registry_fits(self) -> "Settings":
         if self.ble_ssh_host and not Path(self.ble_ssh_python).is_absolute():
             raise ValueError("ble_ssh_python must be an absolute path on the edge device")
@@ -193,8 +270,21 @@ class Settings(BaseModel):
             values = [getattr(house, field) for house in houses]
             if len(set(values)) != len(values):
                 raise ValueError(f"greenhouse {field} values must be unique")
-        if houses and self.device not in {house.device_id for house in houses}:
-            raise ValueError(f"the local device {self.device!r} is not a registered greenhouse")
+        if houses:
+            registered = {house.device_id for house in houses}
+            if self.device not in registered:
+                raise ValueError(f"the local device {self.device!r} is not a registered greenhouse")
+            for item in self.devices or self.chambers:
+                if item.id not in registered:
+                    raise ValueError(
+                        f"configured device {item.id!r} is not a registered greenhouse"
+                    )
+        elif self.devices or self.chambers:
+            resolved = self.greenhouse_registry()
+            for field in ("id", "device_id"):
+                values = [getattr(house, field) for house in resolved]
+                if len(set(values)) != len(values):
+                    raise ValueError(f"greenhouse {field} values must be unique")
         if houses and self.idle is not None:
             raise ValueError("with registered greenhouses, set idle on each greenhouse")
         return self
@@ -207,26 +297,126 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def _idle_runs(self) -> "Settings":
-        """The local device's idle exhaust is off or at least the controller's minimum."""
-        minimum = self.exhaust_min_level
-        for action in self.local_idle():
-            if action.channel is Channel.EXHAUST and below_minimum(action.level, minimum):
-                raise ValueError(
-                    f"idle exhaust {action.level} is below exhaust_min_level {minimum}: "
-                    f"use 0 (off) or {minimum} to 100"
-                )
+        """Each managed device's idle exhaust is off or at least its controller's minimum."""
+        for spec in self.configured_devices():
+            minimum = (
+                self.exhaust_min_level if spec.exhaust_min_level is None else spec.exhaust_min_level
+            )
+            for action in self.idle_for(spec.id):
+                if action.channel is Channel.EXHAUST and below_minimum(action.level, minimum):
+                    raise ValueError(
+                        f"idle exhaust {action.level} is below exhaust_min_level {minimum}: "
+                        f"use 0 (off) or {minimum} to 100"
+                    )
         return self
 
+    def configured_devices(self) -> tuple[DeviceConfig, ...]:
+        """Every device managed by this process, in configuration order (one entry for N=1)."""
+        if self.devices:
+            return tuple(self.devices)
+        if self.chambers:
+            return tuple(
+                item
+                if "kind" in item.model_fields_set
+                else item.model_copy(update={"kind": "simulated"})
+                for item in self.chambers
+            )
+        return (DeviceConfig.model_construct(id=self.device, kind="ac5", idle=self.idle),)
+
+    @property
+    def is_multi_device(self) -> bool:
+        """True when this process manages more than one device cell."""
+        return len(self.configured_devices()) > 1
+
+    @property
+    def device_ids(self) -> tuple[str, ...]:
+        """Ids of every device managed by this process, in configuration order."""
+        return tuple(spec.id for spec in self.configured_devices())
+
+    def device_config(self, device_id: str) -> DeviceConfig:
+        """Return the ``DeviceConfig`` for ``device_id``; raises ``KeyError`` if unknown."""
+        for spec in self.configured_devices():
+            if spec.id == device_id:
+                return spec
+        raise KeyError(f"unknown device {device_id!r}")
+
+    def device_data_dir(self, device_id: str) -> Path:
+        """Per-device storage directory: ``data_dir`` for N=1, ``data_dir/devices/<id>`` for N>1."""
+        self.device_config(device_id)
+        if not self.is_multi_device:
+            return self.data_dir
+        base = self.data_dir / "devices"
+        target = base / device_dir_name(device_id)
+        if target.resolve().parent != base.resolve():
+            raise ValueError(f"invalid device storage path for {device_id!r}")
+        return target
+
+    def device_settings(self, device_id: str) -> "Settings":
+        """Build a single-device ``Settings`` view for one cell's bridge and control service."""
+        spec = self.device_config(device_id)
+        overrides: dict[str, object] = {
+            "device": spec.id,
+            "data_dir": self.device_data_dir(spec.id),
+            "devices": [],
+            "chambers": [],
+            "greenhouses": [],
+            "idle": self._idle_levels_for(spec.id),
+        }
+        for field_name in (
+            "controls_enabled",
+            "auto_irrigation",
+            "stale_seconds",
+            "max_pump_seconds",
+            "pump_cooldown_seconds",
+            "exhaust_min_level",
+            "switch_light_outlet",
+            "light_outlet",
+            "exhaust_outlet",
+            "fan_outlet",
+            "pump_outlet",
+        ):
+            value = getattr(spec, field_name)
+            if value is not None:
+                overrides[field_name] = value
+        out = self.model_copy(update=overrides)
+        mapping = [out.pump_outlet, out.light_outlet, out.exhaust_outlet, out.fan_outlet]
+        if len(set(mapping)) != len(mapping):
+            raise ValueError(f"device {spec.id!r}: each channel must have a separate outlet")
+        return out
+
     def greenhouse_registry(self) -> tuple[Greenhouse, ...]:
-        """The configured greenhouses, or the local device as the only one."""
+        """The configured greenhouses, or one per managed device when none are listed."""
         if self.greenhouses:
             return tuple(self.greenhouses)
+        configured = self.devices or self.chambers
+        if configured:
+            return tuple(
+                Greenhouse(
+                    id=spec.greenhouse_id or f"gh-{index:02d}",
+                    name=spec.name or f"Greenhouse {index}",
+                    device_id=spec.id,
+                    idle=spec.idle,
+                )
+                for index, spec in enumerate(configured, 1)
+            )
         return (Greenhouse(id="gh-01", name="Greenhouse 1", device_id=self.device, idle=self.idle),)
 
+    def _idle_levels_for(self, device_id: str) -> IdleLevels | None:
+        houses = [h for h in self.greenhouse_registry() if h.device_id == device_id]
+        if houses and houses[0].idle is not None:
+            return houses[0].idle
+        for spec in self.devices or self.chambers:
+            if spec.id == device_id and spec.idle is not None:
+                return spec.idle
+        return None
+
+    def idle_for(self, device_id: str) -> tuple[RuleAction, ...]:
+        """The idle levels of ``device_id``, ``()`` when it has none."""
+        return idle_actions(self._idle_levels_for(device_id))
+
     def local_idle(self) -> tuple[RuleAction, ...]:
-        """The idle levels of the local device, ``()`` when it has none."""
-        houses = [h for h in self.greenhouse_registry() if h.device_id == self.device]
-        return idle_actions(houses[0].idle) if houses else ()
+        """The idle levels of the local (primary) device, ``()`` when it has none."""
+        return self.idle_for(self.device)
 
     @property
     def url(self) -> str:
@@ -253,6 +443,8 @@ def load(path: Path | None = None) -> Settings:
     ]
     if len(set(mapping)) != len(mapping):
         raise ValueError("Each device must have a separate outlet")
+    for spec in settings.configured_devices():
+        settings.device_settings(spec.id)
     return settings
 
 

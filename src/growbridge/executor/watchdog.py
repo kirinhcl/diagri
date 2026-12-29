@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from growbridge.archive.clock import Clock
-from growbridge.observer.alerts import AlertHook, Severity
+from growbridge.observer.alerts import AlertHook, Scope, Severity
 from growbridge.ports import ControlPort, Denied, PumpReading, StagePort, StageRuntime
 
 UNREADABLE = "pump_unreadable"
@@ -47,13 +47,21 @@ Shape = tuple[str, tuple[tuple[str, object], ...]]  # an alert's code and sorted
 
 
 class PumpWatchdog:
-    def __init__(self, control: ControlPort, stages: StagePort, clock: Clock):
+    def __init__(
+        self,
+        control: ControlPort,
+        stages: StagePort,
+        clock: Clock,
+        device_id: str | None = None,
+    ):
         self.control = control
         self.stages = stages
         self.clock = clock
+        self.device_id = device_id
+        self._scope: Scope | None = None if device_id is None else ("device", device_id)
         # hooks report whether the alert was stored; a latch is set only after a stored write
         self.alert: AlertHook | None = None
-        self.resolve: Callable[[str, str], bool] | None = None
+        self.resolve: Callable[..., bool] | None = None
         self._acted: float | None = None  # monotonic time of its own last switch-off
         # latched alerts: ((code, params), monotonic time raised) while active, False once
         # resolved; absent until seen
@@ -156,7 +164,11 @@ class PumpWatchdog:
         """True when the hook stored the alert."""
         if self.alert is None:
             return False
-        return bool(self.alert(kind, key, message, severity, code=code, params=params or {}))
+        if self._scope is None:
+            return bool(self.alert(kind, key, message, severity, code=code, params=params or {}))
+        return bool(
+            self.alert(kind, key, message, severity, self._scope, code=code, params=params or {})
+        )
 
     def step_failed(self, error: Exception) -> None:
         """The engine's report that ``step`` itself raised."""
@@ -196,4 +208,8 @@ class PumpWatchdog:
 
     def _close(self, kind: str, key: str = KEY) -> bool:
         """True when the hook resolved the alert (or found none open)."""
-        return self.resolve is not None and bool(self.resolve(kind, key))
+        if self.resolve is None:
+            return False
+        if self._scope is None:
+            return bool(self.resolve(kind, key))
+        return bool(self.resolve(kind, key, self._scope))

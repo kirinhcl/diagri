@@ -66,13 +66,22 @@ class Pattern(Model):
     recurring: bool
 
 
-def stage_windows(store: Any, project_id: str, now: float) -> tuple[Window, ...]:
-    """When each started stage of the project ran, cut at ``now``."""
-    rows = store.db.query(
-        "SELECT stage_id FROM wf_stages WHERE project_id = ? AND started_at IS NOT NULL"
-        " AND started_at < ? ORDER BY started_at",
-        (project_id, now),
-    )
+def stage_windows(
+    store: Any, project_id: str, now: float, device_id: str | None = None
+) -> tuple[Window, ...]:
+    """When each started stage of the project ran, cut at ``now`` (optionally for one device)."""
+    if device_id is None:
+        rows = store.db.query(
+            "SELECT stage_id FROM wf_stages WHERE project_id = ? AND started_at IS NOT NULL"
+            " AND started_at < ? ORDER BY started_at",
+            (project_id, now),
+        )
+    else:
+        rows = store.db.query(
+            "SELECT stage_id FROM wf_stages WHERE project_id = ? AND device_id = ?"
+            " AND started_at IS NOT NULL AND started_at < ? ORDER BY started_at",
+            (project_id, device_id, now),
+        )
     return tuple(stage_window(store.stage(row["stage_id"]), now) for row in rows)
 
 
@@ -92,17 +101,18 @@ def project_episodes(
     hide_values: bool,
     windows: Sequence[Window] | None = None,
     gaps: Sequence[Episode] | None = None,
+    device_id: str | None = None,
 ) -> list[Episode]:
     """Episodes of ``[since, now]`` in ``windows`` (default: the project's stage windows).
     ``gaps`` are the data gaps of the same period, which a coroutine reads beforehand in a thread
     (``read_gaps``); without them they are read here."""
     if windows is None:
-        windows = stage_windows(store, project_id, now)
+        windows = stage_windows(store, project_id, now, device_id=device_id)
     if gaps is None:
         gaps = read_gaps(archive, gap_windows(store, windows, since, now))
     found = [
         *_protection(archive, windows, since, now),
-        *_frozen(archive, book, windows, since, now, hide_values),
+        *_frozen(archive, book, windows, since, now, hide_values, device_id=device_id),
         *gaps,
     ]
     return sorted(found, key=lambda e: e.start)
@@ -146,10 +156,21 @@ def _episode(kind: str, subject: str, start: float, end: float | None, detail: d
 
 
 def _frozen(
-    archive: Any, book: Any, windows: Sequence[Window], since: float, now: float, hide: bool
+    archive: Any,
+    book: Any,
+    windows: Sequence[Window],
+    since: float,
+    now: float,
+    hide: bool,
+    device_id: str | None = None,
 ) -> list[Episode]:
     found = []
-    for period in archive.frozen_periods(since, now):
+    periods = (
+        archive.frozen_periods(since, now)
+        if device_id is None
+        else archive.frozen_periods(since, now, device_id=device_id)
+    )
+    for period in periods:
         if period["opened_at"] > now:
             continue  # not yet detected at ``now``
         closed = _closed_by(period, now)
@@ -164,7 +185,7 @@ def _frozen(
                 end=end,
                 in_project=inside,
                 detail=detail,
-                notes=_notes(book, period, now, closed),
+                notes=_notes(book, period, now, closed, device_id=device_id),
             )
         )
     return found
@@ -175,15 +196,22 @@ def _closed_by(period: dict, now: float) -> bool:
     return closed_at is not None and closed_at <= now and last_at is not None and last_at <= now
 
 
-def _notes(book: Any, period: dict, now: float, closed: bool) -> tuple[str, ...]:
+def _notes(
+    book: Any, period: dict, now: float, closed: bool, device_id: str | None = None
+) -> tuple[str, ...]:
     """Read notes of the alert raised for this period, matched on the detection timeline: the
     period's opening and closing records against the alert's raise and resolve times."""
     if book is None:
         return ()
     seen_from, seen_to = period["opened_at"], period["closed_at"] if closed else now
+    notes = (
+        book.notes_of("frozen_reading", period["sensor"])
+        if device_id is None
+        else book.notes_of("frozen_reading", period["sensor"], scope=("device", device_id))
+    )
     return tuple(
         n.note
-        for n in book.notes_of("frozen_reading", period["sensor"])
+        for n in notes
         if n.at <= now and n.first_at <= seen_to and (n.resolved_at or now) >= seen_from
     )
 
@@ -313,12 +341,13 @@ def recurring_for_report(
     end: float,
     timezone: str,
     gaps: Sequence[Episode] | None = None,
+    device_id: str | None = None,
 ) -> tuple[str, ...]:
     """The recurring problems a daily report ending at ``end`` lists, as known at ``end``.
     ``gaps`` as in ``project_episodes``."""
     since = end - EPISODE_DAYS * DAY
     reads = (store, archive, book, project_id, since, end)
-    found = project_episodes(*reads, hide_values=False, gaps=gaps)
+    found = project_episodes(*reads, hide_values=False, gaps=gaps, device_id=device_id)
     return recurring_lines(patterns(found, end, timezone))
 
 
@@ -328,12 +357,15 @@ def report_recurring(
     end: float,
     timezone: str,
     gaps: Sequence[Episode] | None = None,
+    device_id: str | None = None,
 ) -> tuple[str, ...]:
     """``recurring_for_report`` for the daily report of ``stage``'s project; a failure here is
     logged and leaves the section out, never the report."""
     try:
         reads = (runtime.workflow.store, runtime.archive, runtime.book)
-        return recurring_for_report(*reads, stage.project_id, end, timezone, gaps)
+        return recurring_for_report(
+            *reads, stage.project_id, end, timezone, gaps, device_id=device_id
+        )
     except Exception:
         log.exception("the recurring section of the daily report could not be built")
         return ()

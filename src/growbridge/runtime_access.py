@@ -32,8 +32,8 @@ def build_access(
     if not (settings.auto_research and settings.multi_user):
         return None
     registry = settings.greenhouse_registry()
-    locks = GreenhouseLocks(db, clock, registry, workflow.store, control)
-    access = Access(workflow.store, locks, settings.device)
+    locks = GreenhouseLocks(db, clock, registry, workflow.store, control, workflow.control_for)
+    access = Access(workflow.store, locks, settings.device, local_devices=settings.device_ids)
     workflow.access = access
     tests = DeviceTests(
         db,
@@ -44,10 +44,22 @@ def build_access(
         workflow.store,
         workflow.idle_care,
         max_pump_seconds=settings.max_pump_seconds,
+        control_for=workflow.control_for,
+        idle_for=workflow.idle_care_for,
     )
     locks.tests = workflow.device_tests = tests
     idle = workflow.idle_care
-    hand = HandControl(db, clock, control, locks, access, workflow.store, idle)
+    hand = HandControl(
+        db,
+        clock,
+        control,
+        locks,
+        access,
+        workflow.store,
+        idle,
+        control_for=workflow.control_for,
+        idle_for=workflow.idle_care_for,
+    )
     hand.tests = tests
     locks.hand = tests.hand = workflow.hand_control = hand
     return AccessParts(locks, access, tests, hand)
@@ -70,6 +82,14 @@ def wire_device_tests(parts: AccessParts | None, executor: Any, runtime: Any) ->
     if parts is None:
         return
     parts.tests.protected = parts.hand.protected = executor.protected_channels
+
+    def _protected_for(device_id: str) -> frozenset[Any]:
+        cells = getattr(runtime, "cells", None) or {}
+        if device_id in cells:
+            return cells[device_id].executor.protected_channels()
+        return executor.protected_channels()
+
+    parts.tests.protected_for = parts.hand.protected_for = _protected_for
     parts.tests.alert = runtime.alert
     parts.tests.resolve = runtime.resolve_alert
 

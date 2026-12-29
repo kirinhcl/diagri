@@ -554,12 +554,21 @@ class AlertBook:
             read = {"read_by": actor.id, "read_at": now, "read_severity": current.severity}
             self.stored([current.model_copy(update=read)])
 
-    def notes_of(self, kind: str, key: str) -> tuple[AlertNote, ...]:
-        """Every read note of the alerts of this kind and key, oldest first."""
-        rows = self.db.query(
-            "SELECT n.event_id, n.at, n.actor, n.note, a.first_at, a.resolved_at"
-            " FROM alert_notes n JOIN observer_alerts a ON a.event_id = n.event_id"
-            " WHERE a.kind = ? AND a.key = ? ORDER BY n.at, n.id",
-            (kind, key),
-        )
+    def notes_of(self, kind: str, key: str, scope: Scope | None = None) -> tuple[AlertNote, ...]:
+        """Every read note of the alerts of this kind and key (optionally for one scope)."""
+        if scope is None:
+            rows = self.db.query(
+                "SELECT n.event_id, n.at, n.actor, n.note, a.first_at, a.resolved_at"
+                " FROM alert_notes n JOIN observer_alerts a ON a.event_id = n.event_id"
+                " WHERE a.kind = ? AND a.key = ? ORDER BY n.at, n.id",
+                (kind, key),
+            )
+        else:
+            rows = self.db.query(
+                "SELECT n.event_id, n.at, n.actor, n.note, a.first_at, a.resolved_at"
+                " FROM alert_notes n JOIN observer_alerts a ON a.event_id = n.event_id"
+                " WHERE a.kind = ? AND a.key = ? AND a.scope_kind = ? AND a.scope_id = ?"
+                " ORDER BY n.at, n.id",
+                (kind, key, scope[0], scope[1]),
+            )
         return tuple(AlertNote(**dict(row)) for row in rows)

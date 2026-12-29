@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import FrozenCheck, FrozenPeriod, SafetyConfig
 from growbridge.archive.store import Archive
-from growbridge.observer.alerts import Alert, AlertBook
+from growbridge.observer.alerts import Alert, AlertBook, Scope
 from growbridge.observer.frozen import first_change, flat_tail, sensors_used
 from growbridge.ports import StageEvent, StageEventKind, StagePort, StageRuntime
 from growbridge.workflow.states import StageState
@@ -56,12 +56,15 @@ class FrozenWatch:
         stages: StagePort,
         safety: Callable[[], SafetyConfig | None],
         clock: Clock,
+        device_id: str | None = None,
     ):
         self.archive = archive
         self.book = book
         self.stages = stages
         self.safety = safety
         self.clock = clock
+        self.device_id = device_id
+        self._scope: Scope | None = None if device_id is None else ("device", device_id)
         self._checked_at: float | None = None
         self._reported: set[str] = set()
         self._protection: frozenset[str] = frozenset()  # sensors of the last config read
@@ -86,12 +89,20 @@ class FrozenWatch:
     ) -> None:
         """Without a configuration the defaults open periods and follow changes, but nothing is
         closed because a sensor is missing from a list that is not there."""
-        periods = self.archive.open_frozen_periods()
+        periods = (
+            self.archive.open_frozen_periods()
+            if self.device_id is None
+            else self.archive.open_frozen_periods(device_id=self.device_id)
+        )
         failed = self._resolve_stale_alerts({period.sensor for period in periods})
         points: Sequence[tuple[float, dict]] = ()
         if settings.minutes:
             window = max(settings.minutes.values()) * 60 + settings.max_gap_seconds
-            points = self.archive.sensor_points(self.clock.now() - window)
+            points = (
+                self.archive.sensor_points(self.clock.now() - window)
+                if self.device_id is None
+                else self.archive.sensor_points(self.clock.now() - window, device_id=self.device_id)
+            )
         critical = sensors_used(protection)
         for period in periods:
             if period.sensor not in settings.minutes:
@@ -114,11 +125,18 @@ class FrozenWatch:
         into the old one. A failure is returned, not raised, so it never holds back detection."""
         try:
             for alert in self.book.open():
-                if alert.kind == KIND and alert.key not in open_sensors:
+                if (
+                    alert.kind == KIND
+                    and (self._scope is None or alert.scope == self._scope)
+                    and alert.key not in open_sensors
+                ):
                     log.warning(
                         "resolving the frozen_reading alert for %s: no open period", alert.key
                     )
-                    self.book.resolve(KIND, alert.key)
+                    if self._scope is None:
+                        self.book.resolve(KIND, alert.key)
+                    else:
+                        self.book.resolve(KIND, alert.key, self._scope)
         except Exception as error:
             return error
         return None
@@ -126,7 +144,10 @@ class FrozenWatch:
     def _close(self, period: FrozenPeriod, series: Series, reason: str) -> None:
         last_at = _last_same(series, period)
         self.archive.close_frozen(period.period_id, period.sensor, last_at, reason)
-        self.book.resolve(KIND, period.sensor)
+        if self._scope is None:
+            self.book.resolve(KIND, period.sensor)
+        else:
+            self.book.resolve(KIND, period.sensor, self._scope)
 
     def _follow(self, period: FrozenPeriod, series: Series, critical: frozenset[str]) -> None:
         after = [point for point in series if point[0] > period.first_at]
@@ -143,24 +164,42 @@ class FrozenWatch:
         run = flat_tail(series, settings.max_gap_seconds)
         if run is None or run.last_at - run.first_at < minutes * 60:
             return
-        self.archive.open_frozen(name, run.value, run.first_at)
+        if self.device_id is None:
+            self.archive.open_frozen(name, run.value, run.first_at)
+        else:
+            self.archive.open_frozen(name, run.value, run.first_at, device_id=self.device_id)
         self._raise(name, run.value, critical)
 
     def _raise(self, name: str, value: float, critical: frozenset[str]) -> None:
         severity = "critical" if name in critical else "warning"
         message = f"{name} has reported exactly {value:g} without change (frozen reading)"
-        self.book.raise_alert(
-            KIND,
-            name,
-            severity,
-            message,
-            code="frozen_reading",
-            params={"sensor": name, "value": value},
-        )
+        if self._scope is None:
+            self.book.raise_alert(
+                KIND,
+                name,
+                severity,
+                message,
+                code="frozen_reading",
+                params={"sensor": name, "value": value},
+            )
+        else:
+            self.book.raise_alert(
+                KIND,
+                name,
+                severity,
+                message,
+                self._scope,
+                code="frozen_reading",
+                params={"sensor": name, "value": value},
+            )
 
     def _open_alert(self, name: str) -> Alert | None:
         for alert in self.book.open():
-            if alert.kind == KIND and alert.key == name:
+            if (
+                alert.kind == KIND
+                and alert.key == name
+                and (self._scope is None or alert.scope == self._scope)
+            ):
                 return alert
         return None
 
@@ -168,25 +207,33 @@ class FrozenWatch:
         alert = self._open_alert(name)
         return alert.event_id if alert else None
 
+    def _active_stage(self) -> StageRuntime | None:
+        if self.device_id is None:
+            return self.stages.active_stage()
+        return self.stages.active_stage(self.device_id)
+
     async def _pause_stage(self, protection: frozenset[str]) -> None:
         """Report a pause for each open period the running stage depends on, protection-used
         sensors first. Once a report has paused the stage (or ended it) the rest wait for a
         later check: a second pause would be dropped and spend its event id."""
-        stage = self.stages.active_stage()
+        stage = self._active_stage()
         if stage is None or stage.state is not StageState.RUNNING:
             return
         critical = sensors_used(protection)
         used = _used_by(stage, protection)
-        periods = sorted(
-            self.archive.open_frozen_periods(), key=lambda p: (p.sensor not in critical, p.first_at)
+        open_periods = (
+            self.archive.open_frozen_periods()
+            if self.device_id is None
+            else self.archive.open_frozen_periods(device_id=self.device_id)
         )
+        periods = sorted(open_periods, key=lambda p: (p.sensor not in critical, p.first_at))
         for period in periods:
             event_id = f"frozen_pause:{period.period_id}:{stage.stage_id}"
             if period.sensor not in used or event_id in self._reported:
                 continue
             await self.stages.report(self._pause_event(event_id, stage.stage_id, period))
             self._reported.add(event_id)
-            stage = self.stages.active_stage()
+            stage = self._active_stage()
             if stage is None or stage.state is not StageState.RUNNING:
                 return
             used = _used_by(stage, protection)  # the stage may now be another one

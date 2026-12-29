@@ -98,17 +98,19 @@ class ExecutorEngine(WritesAndReports):
         clock: Clock,
         allow: Callable[[str], bool] | None = None,
         idle: Callable[[], IdleRuntime | None] | None = None,
+        device_id: str | None = None,
     ):
         self.control = control
         self.stages = stages
         self.clock = clock
+        self.device_id = device_id
         self._allow = allow  # storage guard: "experiment_action", "care" or "protection"
         self._idle_source = idle  # the idle right and levels while there is no current stage
         self._trust = ClockTrust(clock)
         # stages the clock anomaly paused -> the stage right they were paused under
         self._clock_paused: dict[str, int | None] = {}
         self._link = LinkWatch(self._trust)
-        self.watchdog = PumpWatchdog(control, stages, clock)
+        self.watchdog = PumpWatchdog(control, stages, clock, device_id=device_id)
         self._pump_off = InterlockPumpOff(control, clock)
         self._lock = asyncio.Lock()
         self._beat: float | None = None
@@ -148,10 +150,15 @@ class ExecutorEngine(WritesAndReports):
                 written=tuple(tick.written),
             )
 
+    def _active_stage(self) -> StageRuntime | None:
+        if self.device_id is None:
+            return self.stages.active_stage()
+        return self.stages.active_stage(self.device_id)
+
     async def _tick(self, tick: _Tick) -> None:
         stage, now, mono, online = None, None, self.clock.monotonic(), False
         try:
-            stage = self.stages.active_stage()
+            stage = self._active_stage()
             self._clock_checked(stage)
             self._trust.observe()  # not without the stage: a new clock step must outlast the check
             now = self._trust.now()
@@ -436,7 +443,7 @@ class ExecutorEngine(WritesAndReports):
             if await self._unknown(tick, stage):
                 return
             if await self._end_condition(tick, stage, now):
-                stage = self.stages.active_stage() or stage
+                stage = self._active_stage() or stage
         await self._finish(tick, stage)  # 7
 
     async def _unknown(self, tick: _Tick, stage: StageRuntime) -> bool:

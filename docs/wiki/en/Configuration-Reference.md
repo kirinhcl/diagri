@@ -18,11 +18,11 @@ The fields are `Settings` and `RoleModel` in [`config.py`](../../../src/growbrid
 
 ## `Settings` fields
 
-There are 44 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
+There are 46 fields. "Required" means the field has no default. The last column says whether the field has an effect only in DiAGRI mode.
 
 | Field | Type | Default | Allowed values | What it does | DiAGRI only |
 | --- | --- | --- | --- | --- | --- |
-| `device` | string | required | any string | Address or UUID of the AC5, as `growbridge scan` printed it on this machine. | no |
+| `device` | string | `""` (required when neither `devices` nor `chambers` is set) | any string; must match a configured entry when `devices` or `chambers` is set | Address or UUID of the AC5, as `growbridge scan` printed it on this machine. Defaults to the first configured device when `devices` or `chambers` is set. | no |
 | `token` | string | required | at least 24 characters | Bearer token of the bridge HTTP API. The CLI and the MCP server read it from this file. In DiAGRI mode it can read and cannot write. | no |
 | `data_dir` | path | required | any path; `~` is expanded | Directory for the databases, `daemon.lock` and `host_id`. | no |
 | `port` | integer | `8766` | 1024 to 65535 | Port of the listener on `127.0.0.1`. In DiAGRI mode a request is on the overlay entry only if it arrived on this port. | no |
@@ -49,6 +49,8 @@ There are 44 fields. "Required" means the field has no default. The last column 
 | `multi_user` | boolean | `false` | `true`, `false` | With `auto_research`, turns on accounts with roles, greenhouse locks, project owners and per-operator visibility in the workbench (see [Multi-user](#multi-user)). Off, the workbench behaves as before. | yes |
 | `autonomy_enabled` | boolean | `false` | `true`, `false`; `true` needs `multi_user = true` | Shows the owner of each project a switch that is meant to let model roles fill gaps in its research design by themselves, for 1 to 30 days. **The switch has no effect yet: no model tool uses it.** Off, there is no switch and no route for it. Recommended: leave it off until a version adds the changes it allows. Turning it off and on again brings back the switches whose date has not passed. Before going back to an older version, take this key out of the file: that version refuses unknown keys and does not start. See [the autonomy switch of a project](The-Five-Agents.md#the-autonomy-switch-of-a-project). | yes |
 | `greenhouses` | list of tables | `[]` | each `{id, name, device_id}`, optionally `idle`; `id` is `[a-z0-9][a-z0-9-]{0,31}`; ids and devices unique; `device` must be one of them | The greenhouses operators can lock. Empty means one greenhouse, `gh-01`, for `device`. | yes |
+| `devices` | list of `DeviceConfig` tables | `[]` | each `{id, kind="ac5", profile="full-climate", without=[], name?, greenhouse_id?, idle?, ...}`; cannot be set together with `chambers`; `id` values must be unique after case-insensitive storage-path normalization | Multi-device runtime configuration. Empty keeps the single-device (N=1) layout. With more than one entry, each device gets its own isolated `DeviceCell` and `data_dir/devices/<id>/` directory. | yes |
+| `chambers` | list of `DeviceConfig` tables | `[]` | same schema as `devices`, with `kind` defaulting to `"simulated"`; cannot be set together with `devices` | Shorthand for multi-chamber simulated setups. Each entry without an explicit `kind` runs on a simulated chamber transport with isolated per-chamber storage and runtime state. | yes |
 | `idle` | table | none | `light` 0–100, `exhaust` 0 or `exhaust_min_level` to 100, `fan` 0–10; never `pump` | Idle levels of the one implicit greenhouse when `greenhouses` is empty (with registered greenhouses, set `idle` on each). See [Multi-user](#multi-user). | yes |
 | `lan_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the LAN entry. They join the trusted hosts and the allowed browser origins. | yes |
 | `overlay_hosts` | list of strings | `[]` | host names or addresses; a port is ignored | Addresses of the overlay entry. They join the trusted hosts and the allowed browser origins (as `https://`). | yes |

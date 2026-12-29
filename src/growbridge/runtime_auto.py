@@ -120,12 +120,14 @@ class AutoResume:
         clock: Clock,
         alert: AlertHook,
         resolve: Callable[[str, str, Scope | None], bool],
+        device_id: str | None = None,
     ):
         self._workflow = workflow
         self._control = control
         self._clock = clock
         self._alert = alert
         self._resolve = resolve
+        self._device_id = device_id
         self._watch: _Watch | None = None
         self._passed: tuple[str, float | None] | None = None  # a pause that may not end by itself
         # a pause that waits for the pump-off evidence, and when it was last asked about
@@ -134,7 +136,11 @@ class AutoResume:
         self._first = True
 
     async def step(self) -> None:
-        stage = self._workflow.active_stage()
+        stage = (
+            self._workflow.active_stage()
+            if self._device_id is None
+            else self._workflow.active_stage(self._device_id)
+        )
         if self._first:
             self._first = False
             self._adopt(stage)
@@ -347,6 +353,48 @@ class AutoResume:
         return dict(found["detail"]) if found is not None else {}
 
 
+async def auto_step_cell(runtime: "Runtime", cell: Any) -> None:
+    """Run one device cell's AutoResume, EdgePumpOffs and AutoIrrigation steps independently."""
+    if cell.auto_resume is None:
+        cell.auto_resume = AutoResume(
+            runtime.workflow,
+            cell.control,
+            runtime.clock,
+            runtime._alert,
+            runtime.resolve_alert,
+            device_id=cell.device_id,
+        )
+    if cell.edge_pump_offs is None:
+        cell.edge_pump_offs = EdgePumpOffs(
+            runtime.workflow,
+            cell.control,
+            runtime.archive,
+            runtime.clock,
+            device_id=cell.device_id,
+        )
+    if cell.auto_irrigation is None:
+        cell.auto_irrigation = AutoIrrigation(
+            runtime.workflow,
+            cell.control,
+            runtime.archive,
+            runtime.clock,
+            runtime._alert,
+            cell.settings,
+            runtime.resolve_alert,
+            device_id=cell.device_id,
+        )
+    failure: Exception | None = None
+    for part in (cell.auto_resume.step, cell.edge_pump_offs.step, cell.auto_irrigation.step):
+        try:
+            await part()
+        except Exception as error:
+            if failure is not None:
+                log.exception("a further part of the auto step failed for %s", cell.device_id)
+            failure = failure or error
+    if failure is not None:
+        raise failure
+
+
 async def auto_step(runtime: "Runtime") -> None:
     """The runtime's auto step: AutoResume, the edge's pump-off reports (``EdgePumpOffs``), then
     the automatic irrigation (``AutoIrrigation``). Each runs even when an earlier one failed; the
@@ -375,12 +423,36 @@ async def auto_step(runtime: "Runtime") -> None:
 
 
 async def stop_auto(runtime: "Runtime") -> None:
-    """End the automatic irrigation in flight while the bridge is still open, so its pump-off
-    reaches the device (a transport that owns its radio has no edge guard to switch the pump off
-    later). Calling it again does nothing."""
+    """End automatic irrigations in flight concurrently across every device cell while bridges are
+    still open, so each pump-off reaches its device even if another cell stalls or raises."""
+    targets: list[Any] = []
+    seen: set[int] = set()
+    cells = getattr(runtime, "cells", None) or {}
+    for cell in cells.values():
+        irrigation = getattr(cell, "auto_irrigation", None)
+        if irrigation is not None and id(irrigation) not in seen:
+            seen.add(id(irrigation))
+            targets.append(irrigation)
     irrigation = getattr(runtime, _IRRIGATION, None)
-    if irrigation is not None:
-        await irrigation.stop()
+    if irrigation is not None and id(irrigation) not in seen:
+        targets.append(irrigation)
+    if not targets:
+        return
+    results = await asyncio.gather(*(item.stop() for item in targets), return_exceptions=True)
+    first_error: BaseException | None = None
+    for item, result in zip(targets, results, strict=True):
+        if isinstance(result, BaseException):
+            if first_error is None:
+                first_error = result
+            else:
+                log.error(
+                    "auto irrigation stop failed for %s: %s: %s",
+                    getattr(item, "_device_id", None),
+                    type(result).__name__,
+                    result,
+                )
+    if first_error is not None:
+        raise first_error
 
 
 def before_bridge_closes(
@@ -395,15 +467,43 @@ def before_bridge_closes(
     kills the service, so it then gives way to the bridge stop and says so."""
 
     async def close() -> None:
-        runtime.control.close_for_stop()  # no pump run starts from now on; each one ends now
+        cells = getattr(runtime, "cells", None) or {}
+        controls = [cell.control for cell in cells.values()] if cells else [runtime.control]
+        if hasattr(runtime, "close_for_stop"):
+            runtime.close_for_stop()
+        else:
+            for control in controls:
+                try:
+                    control.close_for_stop()
+                except Exception:
+                    log.exception("close_for_stop failed")
         running = [task for task in tasks if task is not None]
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
-        await stop_auto(runtime)
+        first_error: BaseException | None = None
+        try:
+            await stop_auto(runtime)
+        except Exception as error:
+            first_error = error
         # a person's run switches its pump off in the control service's own task, which no
         # request cancel reaches: wait for it here, over this open bridge
-        await runtime.control.irrigation_ended()
+        results = await asyncio.gather(
+            *(control.irrigation_ended() for control in controls), return_exceptions=True
+        )
+        for control, result in zip(controls, results, strict=True):
+            if isinstance(result, BaseException):
+                if first_error is None:
+                    first_error = result
+                else:
+                    log.error(
+                        "irrigation_ended failed for %s: %s: %s",
+                        getattr(control, "device_id", None),
+                        type(result).__name__,
+                        result,
+                    )
+        if first_error is not None:
+            raise first_error
 
     async def hook() -> None:
         try:
