@@ -34,7 +34,7 @@ from growbridge.observer.health import RunHealth, RunHealthCheck
 from growbridge.observer.outbox import Outbox
 from growbridge.observer.service import Observer, build_observer
 from growbridge.ports import Actor, Denied
-from growbridge.runtime_auto import auto_step_cell
+from growbridge.runtime_auto import SHUTDOWN_HOOK_SECONDS, auto_step_cell, stop_auto
 from growbridge.runtime_backup import Backups
 from growbridge.runtime_ingest import SampleIngest
 from growbridge.runtime_locks import LockedAlerts, LockedLedger, waits_for_ledger
@@ -389,29 +389,51 @@ def build_all_cells(
         driver=None if drivers is None else drivers.get(primary_spec.id),
     )
     cells: dict[str, DeviceCell] = {}
-    for spec in settings.configured_devices():
-        if spec.id == primary_cell.device_id:
-            cells[spec.id] = primary_cell
-        else:
-            cells[spec.id] = build_device_cell(
-                device_id=spec.id,
-                root_settings=settings,
-                cell_settings=settings.device_settings(spec.id),
-                bridge_cls=bridge_cls,
-                transport_factory=cell_transport_factory(spec.kind, transport_factory),
-                db_factory=db_factory,
-                clock=clock,
-                host_id=host_id,
-                archive=archive,
-                reserve_bytes=reserve_bytes,
-                flow=flow,
-                storage_allows=storage_allows,
-                book=book,
-                outbox=outbox,
-                notify=notify,
-                driver=None if drivers is None else drivers.get(spec.id),
-            )
+    opened_dbs: list[Database] = [primary_control_db]
+    opened_stores: list[Any] = [primary_bridge.store]
+    try:
+        for spec in settings.configured_devices():
+            if spec.id == primary_cell.device_id:
+                cells[spec.id] = primary_cell
+            else:
+                cell = build_device_cell(
+                    device_id=spec.id,
+                    root_settings=settings,
+                    cell_settings=settings.device_settings(spec.id),
+                    bridge_cls=bridge_cls,
+                    transport_factory=cell_transport_factory(spec.kind, transport_factory),
+                    db_factory=db_factory,
+                    clock=clock,
+                    host_id=host_id,
+                    archive=archive,
+                    reserve_bytes=reserve_bytes,
+                    flow=flow,
+                    storage_allows=storage_allows,
+                    book=book,
+                    outbox=outbox,
+                    notify=notify,
+                    driver=None if drivers is None else drivers.get(spec.id),
+                )
+                opened_dbs.append(cell.control_db)
+                opened_stores.append(cell.bridge.store)
+                cells[spec.id] = cell
+    except BaseException:
+        for store in opened_stores:
+            try:
+                store.close()
+            except Exception:
+                log.exception("failed closing sample store during rollback")
+        for db in opened_dbs:
+            try:
+                db.close()
+            except Exception:
+                log.exception("failed closing control database during rollback")
+        raise
     if multi:
+        try:
+            archive.claim_unowned_frozen(primary_spec.id)
+        except Exception:
+            log.warning("could not claim unowned legacy frozen marks for %s", primary_spec.id)
         primary_cell.health = RunHealthCheck(
             _cell_probes(
                 clock, primary_cell.bridge, primary_cell.executor, primary_cell.locked_ledger
@@ -470,6 +492,7 @@ async def start_cell(runtime: Any, cell: DeviceCell) -> None:
         message = f"This host is not the registered write host for {cell.device_id}"
         runtime._alert("runtime", "write_host", message, scope=scope, code="not_write_host")
         return
+    runtime._safely(lambda: runtime.book.resolve("runtime", "write_host", scope))
     try:
         await cell.bridge.start()
         await runtime._await_link(cell.bridge)
@@ -487,6 +510,122 @@ async def start_cell(runtime: Any, cell: DeviceCell) -> None:
             code="tick_step",
             params={"step": "startup"},
         )
+        return
+    runtime._safely(lambda: runtime.book.resolve("tick_step", "startup", scope))
+
+
+def close_for_stop_all(runtime: Any) -> None:
+    """End in-flight pump runs and refuse new ones across every device cell."""
+    cells = getattr(runtime, "cells", None) or {}
+    if cells:
+        controls = [cell.control for cell in cells.values()]
+    elif (control := getattr(runtime, "control", None)) is not None:
+        controls = [control]
+    else:
+        return
+    for control in controls:
+        close = getattr(control, "close_for_stop", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                log.exception("close_for_stop failed for %s", getattr(control, "device_id", None))
+
+
+async def _stop_pumps_before_bridges(runtime: Any) -> None:
+    """Bounded pump-off safety net if ``Runtime.stop()`` is called directly with a pump active."""
+    close_for_stop_all(runtime)
+    cells = getattr(runtime, "cells", None) or {}
+    if cells:
+        controls = [cell.control for cell in cells.values()]
+    elif (control := getattr(runtime, "control", None)) is not None:
+        controls = [control]
+    else:
+        controls = []
+    if not controls:
+        return
+    try:
+        async with asyncio.timeout(SHUTDOWN_HOOK_SECONDS):
+            try:
+                await stop_auto(runtime)
+            except Exception:
+                log.exception("stop_auto failed during runtime stop")
+            waiter_controls = [
+                ctrl for ctrl in controls if callable(getattr(ctrl, "irrigation_ended", None))
+            ]
+            if waiter_controls:
+                results = await asyncio.gather(
+                    *(ctrl.irrigation_ended() for ctrl in waiter_controls),
+                    return_exceptions=True,
+                )
+                for ctrl, result in zip(waiter_controls, results, strict=True):
+                    if isinstance(result, Exception):
+                        log.error(
+                            "irrigation_ended failed for %s during stop: %s: %s",
+                            getattr(ctrl, "device_id", None),
+                            type(result).__name__,
+                            result,
+                        )
+    except TimeoutError:
+        log.error(
+            "pump shutdown safety net timed out after %s s; closing bridges",
+            SHUTDOWN_HOOK_SECONDS,
+        )
+
+
+async def stop_runtime_cells(runtime: Any) -> None:
+    """Stop jobs, backups, pumps, bridges, ledgers, and databases with fault isolation."""
+    cells = getattr(runtime, "cells", None)
+    try:
+        await runtime.background.close()  # a queued notification stays queued for the next start
+    except Exception:
+        log.exception("background close failed during runtime stop")
+    try:
+        await runtime.backups.close()
+    except Exception:
+        log.exception("backups close failed during runtime stop")
+    await _stop_pumps_before_bridges(runtime)
+    try:
+        if cells and len(cells) > 1:
+            cell_list = list(cells.values())
+            results = await asyncio.gather(
+                *(cell.bridge.stop() for cell in cell_list), return_exceptions=True
+            )
+            for cell, result in zip(cell_list, results, strict=True):
+                if isinstance(result, Exception):
+                    log.error(
+                        "bridge stop failed for %s: %s: %s",
+                        cell.device_id,
+                        type(result).__name__,
+                        result,
+                    )
+        else:
+            try:
+                await runtime.bridge.stop()
+            except Exception:
+                log.exception("bridge stop failed during runtime stop")
+    finally:
+        databases = getattr(runtime, "databases", ())
+        if databases:
+            ledgers = (
+                {cell.control.db: cell.control.ledger for cell in cells.values()}
+                if cells
+                else {runtime.control.db: runtime.control.ledger}
+            )
+            for db in databases:
+                try:
+                    if db is runtime.book.db:
+                        runtime.locked_alerts.close()
+                    elif db in ledgers:
+                        ledgers[db].close()  # nothing is sent any more
+                    elif db is runtime.workflow.db:
+                        runtime.workflow.close_late()  # before archive closes: it gets the copies
+                except Exception:
+                    log.exception("pre-close cleanup failed for database")
+                try:
+                    db.close()
+                except Exception:
+                    log.exception("database close failed during runtime stop")
 
 
 async def _guarded_cell(runtime: Any, cell: DeviceCell, name: str, step: Step) -> None:
@@ -565,7 +704,7 @@ async def tick_cell(runtime: Any, cell: DeviceCell) -> None:
 
 async def tick_multi_cells(runtime: Any) -> None:
     """Run workflow catch-up, then all device cells concurrently without cross-cell failure."""
-    await runtime._guarded("recovery", runtime._catch_up_workflow)
+    await runtime._guarded("workflow_recovery", runtime._catch_up_workflow)
     await asyncio.gather(*(tick_cell(runtime, cell) for cell in runtime.cells.values()))
 
 

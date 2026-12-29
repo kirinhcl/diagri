@@ -23,7 +23,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import NamedTuple, TypeVar
 
@@ -79,7 +79,9 @@ class Facts(NamedTuple):
 # --- what ``serve`` calls -------------------------------------------------------------------------
 
 
-def after_failed_start(settings: Settings, error: BaseException, begun: bool = False) -> None:
+def after_failed_start(
+    settings: Settings, error: BaseException, begun: bool | Mapping[str, bool] = False
+) -> None:
     """Switch the pump off if ``error`` ended a start and the ledger calls for it. The caller holds
     ``daemon.lock``, and the event loop of the failed start has ended. Raises no error.
 
@@ -119,11 +121,17 @@ def without_lock_file(settings: Settings, path: Path, error: OSError) -> None:
 def forget(settings: Settings) -> None:
     """A start succeeded: a later fault needs its own pump-off, and its own notice. The caller
     holds ``daemon.lock``. Raises no error."""
+    targets = (
+        [settings, *(settings.device_settings(spec.id) for spec in settings.configured_devices())]
+        if settings.is_multi_device
+        else [settings]
+    )
     try:
-        for folder in _folders(settings):
-            if folder_trusted(folder, os.getuid()):
-                (folder / MARK).unlink(missing_ok=True)
-                folder.rmdir()
+        for target in targets:
+            for folder in _folders(target):
+                if folder_trusted(folder, os.getuid()):
+                    (folder / MARK).unlink(missing_ok=True)
+                    folder.rmdir()
     except Exception:
         log.exception("the mark of an earlier pump-off could not be removed")
     try:
@@ -157,12 +165,72 @@ def _of_data(error: OSError, data_dir: Path) -> bool:
     return Path(os.fsdecode(error.filename)).resolve().is_relative_to(data_dir.resolve())
 
 
-def _after_failed_start(settings: Settings, error: BaseException, begun: bool) -> None:
+def _after_failed_start(
+    settings: Settings, error: BaseException, begun: bool | Mapping[str, bool]
+) -> None:
     why = unusable(error, settings.data_dir)
     if why is None:
         return
     start = f"the service cannot start ({why})"
     host_id = _host_id(settings.data_dir)
+    if not settings.is_multi_device:
+        was_begun = bool(begun.get(settings.device, False)) if isinstance(begun, Mapping) else begun
+        _after_failed_start_one(settings, start, host_id, was_begun)
+        return
+    pending: list[tuple[Settings, Facts]] = []
+    for spec in settings.configured_devices():
+        dev_settings = settings.device_settings(spec.id)
+        was_begun = bool(begun.get(spec.id, False)) if isinstance(begun, Mapping) else bool(begun)
+        checked = _check_device_needs_pump_off(dev_settings, start, host_id, was_begun)
+        if checked is not None:
+            pending.append((dev_settings, checked))
+    if not pending:
+        return
+    results = asyncio.run(_switch_off_many([dev for dev, _ in pending]))
+    for (dev_settings, facts), confirmed in zip(pending, results, strict=True):
+        if confirmed:
+            log.warning(
+                "%s (%s); the pump was switched off and read back off", start, dev_settings.device
+            )
+            _mark(dev_settings, facts)
+        else:
+            log.error(
+                "%s (%s); the pump-off is not confirmed. Check the pump on site",
+                start,
+                dev_settings.device,
+            )
+
+
+def _check_device_needs_pump_off(
+    settings: Settings, start: str, host_id: str, begun: bool
+) -> Facts | None:
+    facts = _read_facts(settings) if host_id else None
+    if facts is None or facts.host != host_id:
+        log.error(
+            "%s (%s); no pump-off is sent: this computer could not be read as the device's write "
+            "host. Check the pump on site",
+            start,
+            settings.device,
+        )
+        return None
+    if begun and facts.unclean:
+        facts = facts._replace(unclean=False)
+    need = _need(facts, settings.controls_enabled)
+    if need is None:
+        log.warning("%s (%s); no pump-off is sent: nothing calls for one", start, settings.device)
+        return None
+    if _marked(settings, facts):
+        log.warning(
+            "%s (%s); the pump was read back off after an earlier failed start",
+            start,
+            settings.device,
+        )
+        return None
+    log.warning("%s (%s); switching the pump off: %s", start, settings.device, need)
+    return facts
+
+
+def _after_failed_start_one(settings: Settings, start: str, host_id: str, begun: bool) -> None:
     facts = _read_facts(settings) if host_id else None
     if facts is None or facts.host != host_id:
         log.error(
@@ -186,6 +254,19 @@ def _after_failed_start(settings: Settings, error: BaseException, begun: bool) -
         return
     log.warning("%s; the pump was switched off and read back off", start)
     _mark(settings, facts)
+
+
+async def _switch_off_many(targets: list[Settings]) -> list[bool]:
+    """Switch off pumps concurrently across devices so one stalled radio never blocks another."""
+    results = await asyncio.gather(*(_switch_off(dev) for dev in targets), return_exceptions=True)
+    outcomes: list[bool] = []
+    for dev, result in zip(targets, results, strict=True):
+        if isinstance(result, Exception):
+            log.error("pump-off failed for %s: %s: %s", dev.device, type(result).__name__, result)
+            outcomes.append(False)
+        else:
+            outcomes.append(bool(result))
+    return outcomes
 
 
 # --- what the ledger says -------------------------------------------------------------------------

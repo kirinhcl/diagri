@@ -20,6 +20,9 @@ STEPS = (
     "project_id TEXT NOT NULL, report_date TEXT NOT NULL,"
     " scope_kind TEXT NOT NULL, scope_id TEXT NOT NULL,"
     " PRIMARY KEY(project_id, report_date, scope_kind, scope_id))",
+    "CREATE TABLE observer_device_reports("
+    "project_id TEXT NOT NULL, device_id TEXT NOT NULL, report_date TEXT NOT NULL,"
+    " text TEXT NOT NULL, PRIMARY KEY(project_id, device_id, report_date))",
 )
 log = logging.getLogger(__name__)
 GAP_LIST_LIMIT = 5
@@ -224,7 +227,26 @@ class ReportStore:
         text: str,
         scope: tuple[str, str] | None = None,
     ) -> bool:
-        """Idempotent per project and date: the first report of a day stays."""
+        """Idempotent per project and date (and per device when ``scope=('device', id)``)."""
+        if scope is not None and scope[0] == "device":
+            device_id = scope[1]
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO observer_device_reports"
+                "(project_id, device_id, report_date, text) VALUES (?, ?, ?, ?)",
+                (project_id, device_id, report_date, text),
+            )
+            if cursor.rowcount == 1:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO observer_reports(project_id, report_date, text) "
+                    "VALUES (?, ?, ?)",
+                    (project_id, report_date, text),
+                )
+                self.db.execute(
+                    "INSERT OR IGNORE INTO observer_report_scopes"
+                    "(project_id, report_date, scope_kind, scope_id) VALUES (?, ?, ?, ?)",
+                    (project_id, report_date, scope[0], scope[1]),
+                )
+            return cursor.rowcount == 1
         cursor = self.db.execute(
             "INSERT OR IGNORE INTO observer_reports(project_id, report_date, text) "
             "VALUES (?, ?, ?)",
@@ -238,15 +260,48 @@ class ReportStore:
             )
         return cursor.rowcount == 1
 
-    def get(self, project_id: str, report_date: str) -> str | None:
+    def get(self, project_id: str, report_date: str, device_id: str | None = None) -> str | None:
+        if device_id is not None:
+            row = self.db.one(
+                "SELECT text FROM observer_device_reports"
+                " WHERE project_id = ? AND device_id = ? AND report_date = ?",
+                (project_id, device_id, report_date),
+            )
+            if row is not None:
+                return row["text"]
+            return None
         row = self.db.one(
             "SELECT text FROM observer_reports WHERE project_id = ? AND report_date = ?",
             (project_id, report_date),
         )
         return row["text"] if row else None
 
-    def scope_of(self, project_id: str, report_date: str) -> tuple[str, str] | None:
+    def last_date(self, project_id: str, device_id: str | None = None) -> str | None:
+        """Latest saved report date for ``project_id`` (optionally scoped to ``device_id``)."""
+        if device_id is not None:
+            row = self.db.one(
+                "SELECT MAX(report_date) AS latest FROM observer_device_reports"
+                " WHERE project_id = ? AND device_id = ?",
+                (project_id, device_id),
+            )
+            return row["latest"] if row else None
+        row = self.db.one(
+            "SELECT MAX(report_date) AS latest FROM observer_reports WHERE project_id = ?",
+            (project_id,),
+        )
+        return row["latest"] if row else None
+
+    def scope_of(
+        self, project_id: str, report_date: str, device_id: str | None = None
+    ) -> tuple[str, str] | None:
         """The recorded attribution scope (e.g. ``('device', device_id)``) of a saved report."""
+        if device_id is not None:
+            row = self.db.one(
+                "SELECT 1 FROM observer_device_reports"
+                " WHERE project_id = ? AND device_id = ? AND report_date = ?",
+                (project_id, device_id, report_date),
+            )
+            return None if row is None else ("device", device_id)
         row = self.db.one(
             "SELECT scope_kind, scope_id FROM observer_report_scopes"
             " WHERE project_id = ? AND report_date = ? ORDER BY rowid LIMIT 1",

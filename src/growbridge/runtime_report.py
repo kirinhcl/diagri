@@ -51,21 +51,19 @@ async def _make_due_reports(runtime: Any) -> None:
     if not stages:
         return
     multi = bool(getattr(runtime, "is_multi_device", False))
-    failure: Exception | None = None
+    had_failure = False
     for stage in stages:
+        device_id = stage.run_sheet.device_id
         try:
-            await _make_stage_reports(runtime, stage)
+            await _make_stage_reports(runtime, stage, multi=multi)
         except asyncio.CancelledError:
             raise
         except Exception as error:
             if not multi:
                 raise
             log.exception(
-                "daily report failed for stage %s on device %s",
-                stage.stage_id,
-                stage.run_sheet.device_id,
+                "daily report failed for stage %s on device %s", stage.stage_id, device_id
             )
-            device_id = stage.run_sheet.device_id
             runtime.alert(
                 "tick_step",
                 "report",
@@ -74,23 +72,30 @@ async def _make_due_reports(runtime: Any) -> None:
                 code="tick_step",
                 params={"step": "report"},
             )
-            failure = failure or error
-    if failure is not None:
-        raise failure
+            had_failure = True
+        else:
+            if multi:
+                runtime.resolve_alert("tick_step", "report", ("device", device_id))
+    if had_failure:
+        runtime.background.hold("report", RETRY_SECONDS)
 
 
-async def _make_stage_reports(runtime: Any, stage: StageRuntime) -> None:
+async def _make_stage_reports(runtime: Any, stage: StageRuntime, *, multi: bool = False) -> None:
     settings = runtime.settings
-    row = runtime.reports.db.one(
-        "SELECT MAX(report_date) AS latest FROM observer_reports WHERE project_id = ?",
-        (stage.project_id,),
-    )
-    last = row["latest"] if row else None
+    device_id = stage.run_sheet.device_id
+    if multi and hasattr(runtime.reports, "last_date"):
+        last = runtime.reports.last_date(stage.project_id, device_id=device_id)
+    else:
+        row = runtime.reports.db.one(
+            "SELECT MAX(report_date) AS latest FROM observer_reports WHERE project_id = ?",
+            (stage.project_id,),
+        )
+        last = row["latest"] if row else None
     now = runtime.clock.now()
-    scope = ("device", stage.run_sheet.device_id)
+    scope = ("device", device_id)
     for target in reports_due(now, settings.report_time, settings.report_timezone, last):
         text = await report_text(runtime, stage, date.fromisoformat(target))
-        _save(runtime, stage.project_id, target, text, scope=scope)
+        _save(runtime, stage.project_id, target, text, scope=scope, multi=multi)
 
 
 def _save(
@@ -99,12 +104,17 @@ def _save(
     target: str,
     text: str,
     scope: tuple[str, str] | None = None,
+    *,
+    multi: bool = False,
 ) -> None:
     """The report and its notifications, all or nothing (both live in the observer database)."""
     with runtime.reports.db.transaction():
         if not runtime.reports.save(project_id, target, text, scope=scope):
             return
-        event = f"report:{project_id}:{target}"
+        if multi and scope is not None and scope[0] == "device":
+            event = f"report:{project_id}:{scope[1]}:{target}"
+        else:
+            event = f"report:{project_id}:{target}"
         for channel in runtime.observer.notify_channels:
             runtime.outbox.queue_notification(event, channel, text)
 
@@ -136,7 +146,11 @@ async def report_text(runtime: Any, stage: StageRuntime, day: date) -> str:
     frozen = frozen_lines(frozen_rows, zone, start, end)
     row = runtime.workflow.db.one("SELECT name FROM wf_projects WHERE id = ?", (stage.project_id,))
     recurring = (
-        () if gaps is None else episodes.report_recurring(runtime, stage, end, zone, gaps=gaps)
+        ()
+        if gaps is None
+        else episodes.report_recurring(
+            runtime, stage, end, zone, gaps=gaps, device_id=device_id if multi else None
+        )
     )
     context = ReportContext(
         project_id=stage.project_id,
@@ -157,7 +171,9 @@ def _gap_windows(
     """Where to look for the week's data gaps; None, logged, when that cannot be told."""
     try:
         store = runtime.workflow.store
-        windows = episodes.stage_windows(store, stage.project_id, end)
+        multi = bool(getattr(runtime, "is_multi_device", False))
+        device_id = stage.run_sheet.device_id if multi else None
+        windows = episodes.stage_windows(store, stage.project_id, end, device_id=device_id)
         since = end - episodes.EPISODE_DAYS * episodes.DAY
         return episodes.gap_windows(store, windows, since, end)
     except Exception:

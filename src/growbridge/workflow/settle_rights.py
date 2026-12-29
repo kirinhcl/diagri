@@ -87,5 +87,8 @@ def _named(flow: Any, device_id: str | None = None) -> set[int]:
         named.update(held(idle.right))
     for holder in (flow.hand_control, flow.device_tests):
         if holder is not None:
-            named.update(holder.rights_in_use())
+            rights = (
+                holder.rights_in_use(device_id) if device_id is not None else holder.rights_in_use()
+            )
+            named.update(rights)
     return named

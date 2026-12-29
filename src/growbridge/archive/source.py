@@ -11,6 +11,11 @@ from growbridge.store import Store
 PRUNE_ROWS = 5000  # looked up before one deletion of old rows, which comes once an hour
 
 
+def device_cursor_key(device_id: str) -> str:
+    """Current-file ingest cursor key for one device cell (distinct from its high mark)."""
+    return f"{WHOLE_FILE}:{device_id}"
+
+
 class LegacySampleSource:
     """``SampleSource`` over ``Store.samples``; the cursor is the row's ``rowid``.
 
@@ -111,7 +116,7 @@ class FileProgress:
     def reached(self, source: SampleSource, device_id: str | None = None) -> int:
         """The row after which archiving goes on."""
         lines = self.lines()
-        key = WHOLE_FILE if device_id is None else device_id
+        key = WHOLE_FILE if device_id is None else device_cursor_key(device_id)
         whole = lines.get(key, 0)
         if not 0 < whole <= source.top():
             return 0
@@ -140,8 +145,13 @@ class FileProgress:
         ``<device>:<row>``. Where a row of an earlier file has that id, the time is added."""
         lines = self.lines()
         if device_id is not None:
-            devices: Iterable[str] = (device_id,)
-            highest = lines.get(device_id, 0)
+            extra = {
+                item.device_id
+                for item in batch
+                if item.device_id != UNKNOWN_DEVICE and item.device_id != device_id
+            }
+            devices: Iterable[str] = (device_id, *sorted(extra))
+            highest = max((lines.get(dev, 0) for dev in devices), default=0)
         else:
             devices = lines
             highest = max(lines.values(), default=0)  # no record has a higher row in its id
@@ -151,30 +161,43 @@ class FileProgress:
         found: list[str | None] = []
         for item in batch:
             cursor, at = item.cursor, item.received_at
-            plain = f"{item.device_id}:{cursor}"
+            owner = (
+                device_id
+                if device_id is not None and item.device_id == UNKNOWN_DEVICE
+                else item.device_id
+            )
+            plain = f"{owner}:{cursor}"
             if stored and _is_in(stored, devices, cursor, at):
                 found.append(None)
             else:
                 found.append(_timed(plain, at) if plain in stored else plain)
         return found
 
-    def note(self, devices: set[str], cursor: int, *, update_whole: bool = True) -> None:
+    def note(
+        self,
+        devices: set[str],
+        cursor: int,
+        *,
+        update_whole: bool = True,
+        cursor_device: str | None = None,
+    ) -> None:
         """Part of the transaction that stores the rows up to ``cursor``."""
         if update_whole:
             self.db.execute(
                 "INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (WHOLE_FILE, cursor)
             )
-            for device in sorted(devices):
-                self.db.execute(
-                    "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
-                    " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
-                    (device, cursor),
-                )
         else:
-            for device in sorted(devices):
-                self.db.execute(
-                    "INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)", (device, cursor)
-                )
+            target = cursor_device or next(iter(sorted(devices)))
+            self.db.execute(
+                "INSERT OR REPLACE INTO ingest_cursor VALUES(?, ?)",
+                (device_cursor_key(target), cursor),
+            )
+        for device in sorted(devices):
+            self.db.execute(
+                "INSERT INTO ingest_cursor VALUES(?, ?) ON CONFLICT(device_id)"
+                " DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
+                (device, cursor),
+            )
 
     def _missing(self, rows: dict[int, float], devices: Iterable[str]) -> set[int]:
         """Those of the rows that the archive does not have."""

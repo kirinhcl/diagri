@@ -591,23 +591,18 @@ class WorkflowService(
     def active_stage(
         self, device_id: str | None = None, *, include_released: bool = False
     ) -> StageRuntime | None:
-        if device_id is None and len(self._controls) > 1:
-            target = self._default_device_id
-        else:
-            target = device_id
-        row = self.store.active(include_released, device_id=target)
+        default = self._default_device_id if len(self._controls) > 1 else None
+        row = self.store.active(include_released, device_id=device_id or default)
         return None if row is None else self._runtime(row)
 
     def active_stages(self, include_released: bool = False) -> tuple[StageRuntime, ...]:
         return tuple(self._runtime(row) for row in self.store.active_all(include_released))
 
     def idle_runtime(self, device_id: str | None = None) -> IdleRuntime | None:
-        idle = self.idle_care_for(device_id)
-        return None if idle is None else idle.runtime()
+        return None if (idle := self.idle_care_for(device_id)) is None else idle.runtime()
 
     def _idle_right(self, device_id: str | None = None) -> int | None:
-        idle = self.idle_care_for(device_id)
-        return None if idle is None else idle.right
+        return None if (idle := self.idle_care_for(device_id)) is None else idle.right
 
     async def report(self, event: StageEvent) -> None:
         """Raises while another program holds the database, and the reporter says it again; an

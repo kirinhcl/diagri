@@ -93,18 +93,32 @@ class DeviceTests:
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         max_pump_seconds: float = 5,
+        control_for: Callable[[str], ControlPort] | None = None,
+        idle_for: Callable[[str], IdleCare | None] | None = None,
     ):
         self.db, self.clock, self.control = db, clock, control
         self.locks, self.access, self.store, self.idle = locks, access, store, idle
+        self._control_for = control_for
+        self._idle_for = idle_for
         self.sleep = sleep
         self.pump_seconds = min(PUMP_SECONDS, max_pump_seconds)
         # bound once the executor and the runtime exist (runtime_access.wire_device_tests)
         self.protected: Callable[[], frozenset[Channel]] = frozenset
+        self.protected_for: Callable[[str], frozenset[Channel]] | None = None
         self.alert: Callable[..., None] = _ignore
         self.resolve: Callable[..., object] = _ignore
         self.hand: Any = None  # HandControl: no test while devices are controlled by hand
         self._active: set[str] = set()  # tests this process is running now
         db.migrate(NAMESPACE, STEPS)
+
+    def _control(self, device_id: str) -> ControlPort:
+        return self.control if self._control_for is None else self._control_for(device_id)
+
+    def _idle(self, device_id: str) -> IdleCare | None:
+        return self.idle if self._idle_for is None else self._idle_for(device_id)
+
+    def _protected(self, device_id: str) -> frozenset[Channel]:
+        return self.protected() if self.protected_for is None else self.protected_for(device_id)
 
     # --- reading -------------------------------------------------------------------------------
 
@@ -131,13 +145,20 @@ class DeviceTests:
         row = self.db.one("SELECT * FROM device_tests WHERE test_id = ?", (test_id,))
         return None if row is None else _record(row)
 
-    def rights_in_use(self) -> tuple[int, ...]:
+    def rights_in_use(self, device_id: str | None = None) -> tuple[int, ...]:
         """The write rights of the tests this process is running now (``settle_rights.py``)."""
-        rows = self.db.query(
-            "SELECT test_id, right_number FROM device_tests"
-            " WHERE state IN (?, ?) AND right_number IS NOT NULL",
-            OPEN_STATES,
-        )
+        if device_id is None:
+            rows = self.db.query(
+                "SELECT test_id, right_number FROM device_tests"
+                " WHERE state IN (?, ?) AND right_number IS NOT NULL",
+                OPEN_STATES,
+            )
+        else:
+            rows = self.db.query(
+                "SELECT test_id, right_number FROM device_tests"
+                " WHERE state IN (?, ?) AND right_number IS NOT NULL AND device_id = ?",
+                (*OPEN_STATES, device_id),
+            )
         return tuple(row["right_number"] for row in rows if row["test_id"] in self._active)
 
     def history(self, greenhouse_id: str, limit: int = HISTORY) -> list[DeviceTestRecord]:
@@ -151,7 +172,7 @@ class DeviceTests:
     def testable(self, row: dict[str, Any], actor: Actor) -> bool:
         """``row`` is one of ``GreenhouseLocks.overview()``."""
         device = row["device_id"]
-        mine = row["holder"] == actor.id and device == self.access.local_device
+        mine = row["holder"] == actor.id and self.access.is_local(device)
         free = self.open_test(device) is None and not self.by_hand(device)
         return mine and self.idle_device(device) and free
 
@@ -190,7 +211,7 @@ class DeviceTests:
 
     async def _snapshot(self, record: DeviceTestRecord) -> ChannelSnapshot:
         try:
-            return await self.control.snapshot(record.channel)
+            return await self._control(record.device_id).snapshot(record.channel)
         except (BridgeError, ConnectionError, OSError) as error:
             raise _NothingWritten(refusals.no_live_link(record.device_id)) from error
 
@@ -203,19 +224,20 @@ class DeviceTests:
         house = self.locks.greenhouse(greenhouse_id)
         if self.locks.holder_of_device(house.device_id) != actor.id:
             raise denials.not_held(greenhouse_id)
-        if house.device_id != self.access.local_device:
+        if not self.access.is_local(house.device_id):
             raise denials.not_local(greenhouse_id)
         self._check_state(house, channel)
         return house
 
     def _check_state(self, house: Greenhouse, channel: Channel) -> None:
-        starting = self.idle is not None and self.idle.stage_starting
+        idle = self._idle(house.device_id)
+        starting = idle is not None and idle.stage_starting
         if starting or not self.idle_device(house.device_id):
             raise denials.not_idle(house.id)
         if self.hand is not None:
             self.hand.check_free(house.device_id)
         self._check_free(house)
-        if channel in self.protected():
+        if channel in self._protected(house.device_id):
             raise denials.protected(house.id, channel.value)
 
     def _check_free(self, house: Greenhouse) -> None:
@@ -253,7 +275,8 @@ class DeviceTests:
 
     async def _exercise(self, record: DeviceTestRecord, snapshot: ChannelSnapshot) -> dict:
         actions: list[str] = []
-        async with self._idle_paused():
+        control = self._control(record.device_id)
+        async with self._idle_paused(record.device_id):
             try:
                 right = self._grant(record, snapshot)
             except Denied as error:
@@ -261,7 +284,7 @@ class DeviceTests:
             try:
                 result = await self._run_on(record, right, snapshot, actions)
             finally:  # logged when it fails: the answer is what the device received
-                await withdraw(self.control, (right,), "device test")
+                await withdraw(control, (right,), "device test")
         self._finish(record, result)
         return self._reply(record, result, actions)
 
@@ -289,14 +312,15 @@ class DeviceTests:
             log.exception("device test %s: restore refused", record.test_id)
             return "restore_failed"
 
-    def _idle_paused(self):
+    def _idle_paused(self, device_id: str | None = None):
         require_writable(self.db)  # idle care keeps its right when the test's cannot be stored
-        return self.idle.paused() if self.idle is not None else nullcontext()
+        idle = self.idle if device_id is None else self._idle(device_id)
+        return idle.paused() if idle is not None else nullcontext()
 
     def _grant(self, record: DeviceTestRecord, snapshot: ChannelSnapshot) -> int:
         scope = RightScope(device_id=record.device_id, channels=(record.channel,))
         with self.db.transaction():  # first: a lock leaves no right behind that nobody names
-            right = self.control.grant(RightKind.TEST, scope, record.operator)
+            right = self._control(record.device_id).grant(RightKind.TEST, scope, record.operator)
             self.db.execute(
                 "UPDATE device_tests SET snapshot = ?, right_number = ? WHERE test_id = ?",
                 (snapshot.model_dump_json(), right, record.test_id),
@@ -304,24 +328,23 @@ class DeviceTests:
         return right
 
     async def _switch_on(self, record: DeviceTestRecord, right: int) -> ActionRecord:
+        control = self._control(record.device_id)
         if record.channel is Channel.PUMP:
             request = self._request(record, right, f"{record.test_id}-on", 1)
-            return await self.control.irrigate(request, self.pump_seconds)
+            return await control.irrigate(request, self.pump_seconds)
         level = TEST_LEVELS[record.channel]
-        return await self.control.submit(
-            self._request(record, right, f"{record.test_id}-on", level)
-        )
+        return await control.submit(self._request(record, right, f"{record.test_id}-on", level))
 
     async def _put_back(
         self, record: DeviceTestRecord, right: int, snapshot: ChannelSnapshot, actions: list[str]
     ) -> str:
         """Write the snapshot back, unless a protection rule now holds the channel."""
-        if record.channel in self.protected():
+        if record.channel in self._protected(record.device_id):
             return "protected"
         request_id = new_id(f"{record.test_id}-restore")
         request = self._request(record, right, request_id, snapshot.level or 0)
         try:
-            restored = await self.control.restore(request, snapshot)
+            restored = await self._control(record.device_id).restore(request, snapshot)
         except Denied:
             raise  # refused before anything was sent: the caller decides
         except Exception:
@@ -403,13 +426,14 @@ class DeviceTests:
         """Each runtime tick: a restore attempt for every test a restart or a locked ledger left
         running, once the device link is usable. A refusal (still starting, stale link, still
         locked) leaves it for a later tick."""
-        ready = self.control.connected() and self.control.transport_stopped()
-        if not ready or self.control.interlocked():
-            return
         rows = self.db.query("SELECT test_id FROM device_tests WHERE state = 'running'")
         for row in rows:
             record = self.record(row["test_id"])
             if record is None or record.test_id in self._active:
+                continue
+            control = self._control(record.device_id)
+            ready = control.connected() and control.transport_stopped()
+            if not ready or control.interlocked():
                 continue
             try:
                 await self._restore_again(record, [])
@@ -436,12 +460,13 @@ class DeviceTests:
             return "not_run"
         self._active.add(record.test_id)
         try:
-            async with self._idle_paused():
+            control = self._control(record.device_id)
+            async with self._idle_paused(record.device_id):
                 right = self._grant(record, record.snapshot)
                 try:
                     result = await self._put_back(record, right, record.snapshot, actions)
                 finally:
-                    await withdraw(self.control, (right,), "device test")
+                    await withdraw(control, (right,), "device test")
             self._finish(record, result, resolve=True)
             return result
         finally:

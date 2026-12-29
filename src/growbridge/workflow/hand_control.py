@@ -78,15 +78,30 @@ class HandControl:
         access: Access,
         store: WorkflowStore,
         idle: IdleCare | None,
+        *,
+        control_for: Callable[[str], ControlPort] | None = None,
+        idle_for: Callable[[str], IdleCare | None] | None = None,
     ):
         self.db, self.clock, self.control = db, clock, control
         self.locks, self.access, self.store, self.idle = locks, access, store, idle
+        self._control_for = control_for
+        self._idle_for = idle_for
         # bound at assembly (runtime_access): the device tests and the executor's protections
         self.tests: Any = None
         self.protected: Callable[[], frozenset[Channel]] = frozenset
+        self.protected_for: Callable[[str], frozenset[Channel]] | None = None
         self._lock = asyncio.Lock()  # one take, hand back or end at a time
         self._taking: dict[str, str] = {}  # device id -> greenhouse id of a take in progress
         db.migrate(NAMESPACE, STEPS)
+
+    def _control(self, device_id: str) -> ControlPort:
+        return self.control if self._control_for is None else self._control_for(device_id)
+
+    def _idle(self, device_id: str) -> IdleCare | None:
+        return self.idle if self._idle_for is None else self._idle_for(device_id)
+
+    def _protected(self, device_id: str) -> frozenset[Channel]:
+        return self.protected() if self.protected_for is None else self.protected_for(device_id)
 
     # --- reading -------------------------------------------------------------------------------
 
@@ -102,9 +117,15 @@ class HandControl:
         row = self.db.one("SELECT * FROM hand_controls WHERE session_id = ?", (session_id,))
         return None if row is None else HandSession.model_validate(dict(row))
 
-    def rights_in_use(self) -> tuple[int, ...]:
+    def rights_in_use(self, device_id: str | None = None) -> tuple[int, ...]:
         """The write rights of the open sessions (``settle_rights.py``)."""
-        rows = self.db.query("SELECT right_number FROM hand_controls WHERE ended_at IS NULL")
+        if device_id is None:
+            rows = self.db.query("SELECT right_number FROM hand_controls WHERE ended_at IS NULL")
+        else:
+            rows = self.db.query(
+                "SELECT right_number FROM hand_controls WHERE ended_at IS NULL AND device_id = ?",
+                (device_id,),
+            )
         return tuple(row["right_number"] for row in rows)
 
     # --- checks (every refusal comes before anything is written or stored) ---------------------
@@ -114,7 +135,7 @@ class HandControl:
         house = self.locks.greenhouse(greenhouse_id)
         if self.locks.holder_of_device(house.device_id) != actor.id:
             raise device_test_denials.not_held(greenhouse_id)
-        if house.device_id != self.access.local_device:
+        if not self.access.is_local(house.device_id):
             raise denials.not_local(greenhouse_id)
         return house
 
@@ -125,7 +146,8 @@ class HandControl:
             if last.state not in STAGE_TERMINAL:
                 raise denials.stage_running(house.id, last.stage_id)
             raise denials.not_idle(house.id)
-        if self.idle is not None and self.idle.stage_starting:
+        idle = self._idle(house.device_id)
+        if idle is not None and idle.stage_starting:
             raise denials.not_idle(house.id)
         if self.tests is None:
             return
@@ -186,7 +208,7 @@ class HandControl:
             rows = self.db.query("SELECT * FROM hand_controls WHERE ended_at IS NULL")
             for row in rows:
                 session = HandSession.model_validate(dict(row))
-                if not self._valid(session.right_number):
+                if not self._valid(session.device_id, session.right_number):
                     await self._end(session, "right_lost", None, hand_over=False)
 
     # --- writes (design 5.1, 5.6) --------------------------------------------------------------
@@ -230,9 +252,9 @@ class HandControl:
         note: str,
         actor: Actor,
     ) -> ActionRecord:
-        context = self._writable(greenhouse_id, channel, actor)
+        context, control = self._writable(greenhouse_id, channel, actor)
         request = self._request(context, request_id, channel, level, note, actor)
-        return await self._write(context, request, lambda: self.control.submit(request))
+        return await self._write(context, control, request, lambda: control.submit(request))
 
     async def switch_outlet(
         self,
@@ -243,21 +265,25 @@ class HandControl:
         note: str,
         actor: Actor,
     ) -> ActionRecord:
-        capabilities = self.control.capabilities()
+        house = self.locks.greenhouse(greenhouse_id)
+        control = self._control(house.device_id)
+        capabilities = control.capabilities()
         role = switchable(capabilities, number)
         if role is None or role.channel is None:
             raise not_switchable(capabilities, number)
-        context = self._writable(greenhouse_id, role.channel, actor)
+        context, control = self._writable(greenhouse_id, role.channel, actor)
         level = 1 if on else 0
         request = self._request(context, request_id, role.channel, level, note, actor, number)
-        return await self._write(context, request, lambda: self.control.submit(request))
+        return await self._write(context, control, request, lambda: control.submit(request))
 
     async def run_pump(
         self, greenhouse_id: str, seconds: float, request_id: str, note: str, actor: Actor
     ) -> ActionRecord:
-        context = self._writable(greenhouse_id, Channel.PUMP, actor)
+        context, control = self._writable(greenhouse_id, Channel.PUMP, actor)
         request = self._request(context, request_id, Channel.PUMP, 1, note, actor)
-        return await self._write(context, request, lambda: self.control.irrigate(request, seconds))
+        return await self._write(
+            context, control, request, lambda: control.irrigate(request, seconds)
+        )
 
     def recent_actions(self, session_id: str, limit: int = RECENT) -> list[ActionRecord]:
         """The session's writes, newest first, as the control ledger has them now. A request id
@@ -265,19 +291,23 @@ class HandControl:
         session = self.record(session_id)
         if session is None:
             return []
+        control = self._control(session.device_id)
         rows = self.db.query(
             "SELECT request_id FROM hand_control_actions WHERE session_id = ?"
             " ORDER BY at DESC, rowid DESC LIMIT ?",
             (session_id, limit),
         )
-        found = (self.control.receipt(row["request_id"]) for row in rows)
+        found = (control.receipt(row["request_id"]) for row in rows)
         return [record for record in found if record is not None and _own(session, record)]
 
-    def _writable(self, greenhouse_id: str, channel: Channel, actor: Actor) -> WriteContext:
+    def _writable(
+        self, greenhouse_id: str, channel: Channel, actor: Actor
+    ) -> tuple[WriteContext, ControlPort]:
+        house = self.locks.greenhouse(greenhouse_id)
         context = self.context(greenhouse_id, actor)
-        if channel in self.protected():
+        if channel in self._protected(house.device_id):
             raise denials.protected(greenhouse_id, channel.value)
-        return context
+        return context, self._control(house.device_id)
 
     def _request(
         self,
@@ -305,6 +335,7 @@ class HandControl:
     async def _write(
         self,
         context: WriteContext,
+        control: ControlPort,
         request: ActionRequest,
         send: Callable[[], Awaitable[ActionRecord]],
     ) -> ActionRecord:
@@ -317,7 +348,7 @@ class HandControl:
         try:
             return await send()
         except Denied:
-            stored = self.control.receipt(request.request_id)
+            stored = control.receipt(request.request_id)
             if linked and (stored is None or stored.right_number != context.right):
                 self.unlink(context.session_id, request.request_id)
             raise
@@ -344,14 +375,16 @@ class HandControl:
 
     async def _open(self, house: Greenhouse, actor: Actor) -> HandSession:
         require_writable(self.db)  # idle care keeps its right when no session can be stored
-        if self.idle is not None:
-            await self.idle.hold()
+        control = self._control(house.device_id)
+        idle = self._idle(house.device_id)
+        if idle is not None:
+            await idle.hold()
         scope = RightScope(device_id=house.device_id, channels=CHANNELS)
         try:
             require_writable(self.db)  # again: the hand-over waited
-            right = self.control.grant(RightKind.HAND, scope, actor.id)
+            right = control.grant(RightKind.HAND, scope, actor.id)
         except BaseException:
-            self._unhold()
+            self._unhold(house.device_id)
             raise
         session = HandSession(
             session_id=new_id("hand"),
@@ -365,9 +398,9 @@ class HandControl:
             self._store(session)
         except BaseException:
             try:  # logged when it fails: the caller gets the first error
-                await withdraw(self.control, (right,), HANDOVER)
+                await withdraw(control, (right,), HANDOVER)
             finally:
-                self._unhold()
+                self._unhold(house.device_id)
             raise
         return session
 
@@ -392,7 +425,7 @@ class HandControl:
     ) -> HandSession:
         if hand_over:
             require_writable(self.db)  # a session that cannot be ended keeps its right
-            await self.control.handover(session.right_number, HANDOVER)
+            await self._control(session.device_id).handover(session.right_number, HANDOVER)
         with self.db.transaction():
             self.db.execute(
                 "UPDATE hand_controls SET ended_at = ?, end_reason = ?, ended_by = ?"
@@ -400,18 +433,20 @@ class HandControl:
                 (self.clock.now(), reason, by, session.session_id),
             )
             self.locks.note_event(session.greenhouse_id, "hand_back", by or SYSTEM, reason)
-        self._unhold()
+        self._unhold(session.device_id)
         return self.record(session.session_id) or session
 
-    def _unhold(self) -> None:
-        if self.idle is not None:
-            self.idle.unhold()
+    def _unhold(self, device_id: str | None = None) -> None:
+        idle = self.idle if device_id is None else self._idle(device_id)
+        if idle is not None:
+            idle.unhold()
 
-    def _valid(self, number: int) -> bool:
-        right = self.control.right(number)
+    def _valid(self, device_id: str, number: int) -> bool:
+        control = self._control(device_id)
+        right = control.right(number)
         if right is None or right.revoked_at is not None:
             return False
-        return right.recovery_number == self.control.recovery_number()
+        return right.recovery_number == control.recovery_number()
 
 
 def _own(session: HandSession, record: ActionRecord) -> bool:

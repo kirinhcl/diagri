@@ -237,9 +237,15 @@ class Archive:
             devices = (
                 {device_id} if per_device else {device_id, *(item.device_id for item in batch)}
             )
-            self.progress.note(
-                devices, max(item.cursor for item in batch), update_whole=not per_device
-            )
+            if per_device:
+                self.progress.note(
+                    devices,
+                    max(item.cursor for item in batch),
+                    update_whole=False,
+                    cursor_device=device_id,
+                )
+            else:
+                self.progress.note(devices, max(item.cursor for item in batch), update_whole=True)
             if stored:
                 self._touch()
         return stored
@@ -323,6 +329,19 @@ class Archive:
         )
 
     # --- frozen readings -----------------------------------------------------------------------
+
+    def claim_unowned_frozen(self, device_id: str) -> int:
+        """Attach pre-multi-device frozen marks (without a device mapping) to ``device_id``."""
+        with self.db.transaction():
+            cursor = self.db.execute(
+                "INSERT OR IGNORE INTO frozen_mark_devices(period_id, device_id)"
+                " SELECT DISTINCT o.period_id, ? FROM frozen_marks o"
+                " WHERE o.event = 'opened' AND NOT EXISTS ("
+                " SELECT 1 FROM frozen_mark_devices d WHERE d.period_id = o.period_id"
+                " )",
+                (device_id,),
+            )
+        return cursor.rowcount
 
     def open_frozen(
         self, sensor: str, value: float, first_at: float, device_id: str | None = None

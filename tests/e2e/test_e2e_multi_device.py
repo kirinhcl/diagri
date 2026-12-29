@@ -14,25 +14,32 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
+import errno
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from e2e_support import HIGH_LIGHT, ROUND_LIGHT, RecordingChannel, light_schedule, local
 from pydantic import ValidationError
 
-from growbridge import runtime_report
+from growbridge import runtime_report, start_pump_off
 from growbridge.archive.models import (
+    Budget,
     Channel,
     ManualTask,
+    RightKind,
     RuleAction,
     SamplingPlan,
 )
 from growbridge.config import DeviceConfig, Settings
 from growbridge.observer.metrics import day_bounds
-from growbridge.ports import Actor, PumpOffRequest
+from growbridge.ports import UNKNOWN_DEVICE, Actor, PumpOffRequest, RawSample, RightScope
 from growbridge.runtime import DeviceCell, Runtime, build_runtime, register_write_host
-from growbridge.runtime_auto import stop_auto
+from growbridge.runtime_agents import schedule_audits
+from growbridge.runtime_auto import before_bridge_closes, stop_auto
+from growbridge.runtime_health import start_cell
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.device import SimulatedTransport
 from growbridge.sim.fixtures import make_protocol, make_run_sheet, make_safety
@@ -684,5 +691,474 @@ async def test_unknown_cell_raises_key_error(tmp_path):
     try:
         with pytest.raises(KeyError, match="SIM-99"):
             runtime.cell("SIM-99")
+    finally:
+        await world.shutdown()
+
+
+# --- Adversarial & safety regression tests (S1–S5, H2–H4, M1–M6) --------------------------------
+
+
+def test_s2_case_insensitive_and_colon_dir_collisions_and_greenhouse_uniqueness(tmp_path):
+    """S2/M1/M5: Reject case-insensitive & normalized dir collisions, unsafe IDs, dup gh IDs."""
+    # Case-insensitive collision (macOS/Windows APFS/NTFS)
+    with pytest.raises(ValidationError, match="case-insensitive"):
+        Settings(
+            token="t" * 32,
+            data_dir=tmp_path / "d",
+            devices=[DeviceConfig(id="chamber-A"), DeviceConfig(id="chamber-a")],
+        )
+    # Normalized colon collision (AA:BB vs AA_BB)
+    with pytest.raises(ValidationError, match="case-insensitive"):
+        Settings(
+            token="t" * 32,
+            data_dir=tmp_path / "d",
+            devices=[DeviceConfig(id="AA:BB"), DeviceConfig(id="AA_BB")],
+        )
+    # Case-insensitive BLE MAC collision
+    with pytest.raises(ValidationError, match="case-insensitive"):
+        Settings(
+            token="t" * 32,
+            data_dir=tmp_path / "d",
+            devices=[
+                DeviceConfig(id="AA:BB:CC:DD:EE:FF"),
+                DeviceConfig(id="aa:bb:cc:dd:ee:ff"),
+            ],
+        )
+    # BLE MAC maps to colon-free storage directory
+    ble_multi = Settings(
+        token="t" * 32,
+        data_dir=tmp_path / "d",
+        devices=[DeviceConfig(id="AA:BB:CC:DD:EE:01"), DeviceConfig(id="AA:BB:CC:DD:EE:02")],
+    )
+    assert ble_multi.device_data_dir("AA:BB:CC:DD:EE:01") == (
+        tmp_path / "d" / "devices" / "AA_BB_CC_DD_EE_01"
+    )
+    # Trailing dot and case-insensitive reserved "UNKNOWN" rejected
+    with pytest.raises(ValidationError):
+        DeviceConfig(id="SIM-01.")
+    with pytest.raises(ValidationError):
+        DeviceConfig(id="UNKNOWN")
+    # Explicit greenhouse_id colliding with auto-generated gh-01 rejected (M5)
+    with pytest.raises(ValidationError, match="greenhouse id values must be unique"):
+        Settings(
+            token="t" * 32,
+            data_dir=tmp_path / "d",
+            chambers=[DeviceConfig(id="SIM-01"), DeviceConfig(id="SIM-02", greenhouse_id="gh-01")],
+        )
+
+
+async def test_s1_stop_auto_and_before_bridge_closes_isolate_faults_and_run_concurrently():
+    """S1: A stalled or raising device 1 never starves or skips device 2's pump-off."""
+    dev2_stopped = asyncio.Event()
+    dev1_release = asyncio.Event()
+    closed: list[str] = []
+    ended: list[str] = []
+
+    class SlowIrr:
+        _device_id = "SIM-01"
+
+        async def stop(self) -> None:
+            await dev1_release.wait()
+            raise RuntimeError("SIM-01 radio hung")
+
+    class FastIrr:
+        _device_id = "SIM-02"
+
+        async def stop(self) -> None:
+            dev2_stopped.set()
+
+    class FakeCtrl:
+        def __init__(self, device_id: str, fail_end: bool = False):
+            self.device_id = device_id
+            self._fail_end = fail_end
+
+        def close_for_stop(self) -> None:
+            closed.append(self.device_id)
+
+        async def irrigation_ended(self) -> None:
+            ended.append(self.device_id)
+            if self._fail_end:
+                raise RuntimeError(f"{self.device_id} end failed")
+
+    c1, c2 = FakeCtrl("SIM-01", fail_end=True), FakeCtrl("SIM-02")
+    rt = SimpleNamespace(
+        cells={
+            "SIM-01": SimpleNamespace(control=c1, auto_irrigation=SlowIrr()),
+            "SIM-02": SimpleNamespace(control=c2, auto_irrigation=FastIrr()),
+        },
+        control=c1,
+    )
+    stop_task = asyncio.create_task(before_bridge_closes(rt)())
+    # Device 2 must finish stopping while device 1 is still stalled!
+    await asyncio.wait_for(dev2_stopped.wait(), timeout=1.0)
+    dev1_release.set()
+    with pytest.raises(RuntimeError, match="SIM-01 radio hung"):
+        await asyncio.wait_for(stop_task, timeout=1.0)
+    assert closed == ["SIM-01", "SIM-02"]
+    assert set(ended) == {"SIM-01", "SIM-02"}
+
+
+async def test_s1_runtime_stop_direct_closes_for_stop_and_isolates_bridge_failures(tmp_path):
+    """S1/M1: Direct Runtime.stop() calls close_for_stop on all cells and closes DBs on errors."""
+    clock = FakeClock(now=local("10:00"))
+    world = MultiWorld(tmp_path, clock, chamber_ids=("SIM-01", "SIM-02"), multi_user=False)
+    runtime = await world.boot()
+    sim02_bridge_stopped = False
+    orig_stop_02 = runtime.cell("SIM-02").bridge.stop
+
+    async def failing_stop_01() -> None:
+        raise RuntimeError("SIM-01 bridge stop crashed")
+
+    async def tracked_stop_02() -> None:
+        nonlocal sim02_bridge_stopped
+        sim02_bridge_stopped = True
+        await orig_stop_02()
+
+    runtime.cell("SIM-01").bridge.stop = failing_stop_01  # type: ignore[method-assign]
+    runtime.cell("SIM-02").bridge.stop = tracked_stop_02  # type: ignore[method-assign]
+
+    await runtime.stop()
+    assert sim02_bridge_stopped
+    assert runtime.cell("SIM-01").control._stopping
+    assert runtime.cell("SIM-02").control._stopping
+    # Clean up SIM-01's bridge task since we replaced its stop()
+    if runtime.cell("SIM-01").bridge.task is not None:
+        runtime.cell("SIM-01").bridge.task.cancel()
+
+
+def test_s1_start_pump_off_multi_device_switches_off_unclean_device_2(tmp_path, monkeypatch):
+    """S1: Failed startup in multi-device mode inspects devices/<id>/control.sqlite3 for all."""
+    clock = FakeClock(now=local("10:00"))
+    world = MultiWorld(tmp_path, clock, chamber_ids=("SIM-01", "SIM-02"), multi_user=False)
+    register_write_host(world.settings, clock)
+
+    async def _seed() -> None:
+        rt = await world.boot(register=False)
+        # Leave SIM-02 unclean while SIM-01 is clean
+        rt.cell("SIM-01").control.ledger.close()
+        # Close DBs cleanly without marking SIM-02 clean
+        for cell in rt.cells.values():
+            await cell.bridge.stop()
+        for db in rt.databases:
+            db.close()
+
+    asyncio.run(_seed())
+
+    switched: list[str] = []
+
+    async def fake_switch_off(dev_settings: Settings) -> bool:
+        switched.append(dev_settings.device)
+        return True
+
+    monkeypatch.setattr(start_pump_off, "_switch_off", fake_switch_off)
+    monkeypatch.setattr(start_pump_off, "_tell", lambda *_a: None)
+    monkeypatch.setattr(start_pump_off, "_roots", lambda: [tmp_path / "marks"])
+    (tmp_path / "marks").mkdir(mode=0o700)
+
+    err = OSError(errno.ENOSPC, "No space left on device", str(world.settings.data_dir / "db"))
+    start_pump_off.after_failed_start(world.settings, err, begun={"SIM-01": True, "SIM-02": False})
+    assert switched == ["SIM-02"]
+
+    # Second failed start is suppressed by mark until forget() clears it
+    start_pump_off.after_failed_start(world.settings, err, begun={"SIM-01": True, "SIM-02": False})
+    assert switched == ["SIM-02"]
+    start_pump_off.forget(world.settings)
+    start_pump_off.after_failed_start(world.settings, err, begun={"SIM-01": True, "SIM-02": False})
+    assert switched == ["SIM-02", "SIM-02"]
+
+
+async def test_s3_shared_run_health_no_1hz_storm_and_report_and_startup_alerts_resolve(tmp_path):
+    """S3/M6: Healthy cells never close shared run_health; report & startup alerts resolve."""
+    clock = FakeClock(now=local("10:05"))
+    world = MultiWorld(tmp_path, clock, chamber_ids=("SIM-01", "SIM-02"), multi_user=False)
+    runtime = await world.boot()
+    try:
+        for cid in ("SIM-01", "SIM-02"):
+            await world.start_chamber_stage(runtime, cid, "op-1", duration_seconds=2 * 86400)
+
+        # Force a shared run_health failure while both cells stay completely healthy
+        runtime.health.probes["archive_write"] = lambda: 99999.0
+        await world.beat(runtime, 60.0)
+        shared_alerts = [
+            a for a in runtime.book.open() if a.kind == "run_health" and a.key == "shared"
+        ]
+        assert len(shared_alerts) == 1
+        first_event_id = shared_alerts[0].event_id
+
+        # Tick 3 more times with healthy cells: event_id MUST remain identical (no 1 Hz storm!)
+        for _ in range(3):
+            await world.beat(runtime, 60.0)
+        shared_after = [
+            a for a in runtime.book.open() if a.kind == "run_health" and a.key == "shared"
+        ]
+        assert len(shared_after) == 1
+        assert shared_after[0].event_id == first_event_id
+        assert shared_after[0].count >= 4
+
+        # Failed report opens ONLY device-scoped alert, and resolves once report succeeds
+        orig_report_text = runtime_report.report_text
+        should_fail = True
+
+        async def flaky_sim01(rt, stage, day):
+            if should_fail and stage.run_sheet.device_id == "SIM-01":
+                raise RuntimeError("transient report fault")
+            return await orig_report_text(rt, stage, day)
+
+        runtime_report.report_text = flaky_sim01
+        try:
+            clock.advance(86400)
+            await world.beat(runtime, 60.0)
+            rep_alerts = [
+                a for a in runtime.book.open() if a.kind == "tick_step" and a.key == "report"
+            ]
+            assert len(rep_alerts) == 1
+            assert rep_alerts[0].scope == ("device", "SIM-01")
+
+            should_fail = False
+            runtime.background._held_until.clear()
+            await world.beat(runtime, 60.0)
+            rep_alerts_after = [
+                a for a in runtime.book.open() if a.kind == "tick_step" and a.key == "report"
+            ]
+            assert rep_alerts_after == []
+        finally:
+            runtime_report.report_text = orig_report_text
+
+        # M6: start_cell failure alert resolves on clean start_cell
+        runtime._alert(
+            "tick_step",
+            "startup",
+            "startup (SIM-01): boom",
+            scope=("device", "SIM-01"),
+            code="tick_step",
+            params={"step": "startup"},
+        )
+        await start_cell(runtime, runtime.cell("SIM-01"))
+        assert not [
+            a
+            for a in runtime.book.open()
+            if a.kind == "tick_step" and a.key == "startup" and a.scope == ("device", "SIM-01")
+        ]
+    finally:
+        await world.shutdown()
+
+
+async def test_s4_single_project_multi_chamber_reports_and_recurring_frozen_isolation(tmp_path):
+    """S4: One project on 2 chambers gets both reports; SIM-01 recurring frozen never leaks."""
+    clock = FakeClock(now=local("10:05"))
+    channel = RecordingChannel()
+    world = MultiWorld(tmp_path, clock, chamber_ids=("SIM-01", "SIM-02"), multi_user=True)
+    runtime = await world.boot(channels={"telegram": channel})
+    try:
+        runtime.access_parts.locks.lock("alice", ("gh-01", "gh-02"))
+        op = _actor("alice", clock.now())
+        for cid in ("SIM-01", "SIM-02"):
+            runtime.control_for(cid).approve_safety(make_safety(), op.id)
+
+        # ONE shared project with two concurrent rounds/stages on SIM-01 (high) and SIM-02 (control)
+        flow = runtime.workflow
+        project_id = flow.create_project("shared-2chamber", op)
+        proto = make_protocol(id="proto-shared", project_id=project_id)
+        flow.save_protocol(proto, op)
+        for cid, level in (("SIM-01", ROUND_LIGHT[1]), ("SIM-02", 40)):
+            rnd = flow.create_round(project_id, proto.id, op)
+            sheet = make_run_sheet(
+                id=f"sheet-{cid}",
+                project_id=project_id,
+                experiment_id=f"exp-{cid}",
+                stage_id=f"stage-{cid}",
+                device_id=cid,
+                protocol_id=proto.id,
+                protocol_version=proto.version,
+                duration_seconds=5 * 86400,
+                timed_actions=light_schedule(level),
+                sampling=SamplingPlan(interval_seconds=60, max_gap_seconds=120),
+            )
+            findings = flow.submit_run_sheet(rnd, sheet, Actor(kind="model", id="planner"))
+            assert not [f for f in findings if f.blocking], findings
+            flow.approve(f"stage-{cid}", op)
+            await flow.start_stage(f"stage-{cid}", op)
+
+        # Record 3 recurring days of frozen temp on SIM-01 ONLY (2027-01-13, 14, 15 at 11:00)
+        for day_offset in (-2, -1, 0):
+            base = local("11:00") + day_offset * 86400
+            pid = runtime.archive.open_frozen("temp", 21.0, base, device_id="SIM-01")
+            runtime.archive.close_frozen(pid, "temp", base + 1800, "value_changed")
+
+        await world.beat(runtime, 60.0)
+        clock.advance(86400)
+        await world.beat(runtime, 60.0)
+
+        rep1 = runtime.reports.get(project_id, "2027-01-15", device_id="SIM-01")
+        rep2 = runtime.reports.get(project_id, "2027-01-15", device_id="SIM-02")
+        assert rep1 is not None and "Device: SIM-01" in rep1
+        assert rep2 is not None and "Device: SIM-02" in rep2
+        assert "temp frozen on 3 of the last 7 days" in rep1
+        assert "temp frozen" not in rep2
+        assert "temp stuck" not in rep2
+        assert runtime.reports.scope_of(project_id, "2027-01-15", device_id="SIM-01") == (
+            "device",
+            "SIM-01",
+        )
+        assert runtime.reports.scope_of(project_id, "2027-01-15", device_id="SIM-02") == (
+            "device",
+            "SIM-02",
+        )
+    finally:
+        await world.shutdown()
+
+
+async def test_s5_recovery_number_settle_rights_and_hand_control_per_device(tmp_path):
+    """S5: Per-device recovery_number in _add_stage, SettleRights._named, and HandControl."""
+    clock = FakeClock(now=local("10:00"))
+    world = MultiWorld(tmp_path, clock, chamber_ids=("SIM-01", "SIM-02"), multi_user=True)
+    runtime = await world.boot()
+    try:
+        runtime.access_parts.locks.lock("alice", ("gh-01",))
+        runtime.access_parts.locks.lock("bob", ("gh-02",))
+        alice = _actor("alice", clock.now())
+        bob = _actor("bob", clock.now())
+        runtime.control_for("SIM-01").approve_safety(make_safety(), alice.id)
+        runtime.control_for("SIM-02").approve_safety(make_safety(), bob.id)
+        await world.beat(runtime, 10.0)
+
+        # 1) HandControl on SIM-01 (gets right #N) must NOT protect an orphaned right #N on SIM-02
+        hand = runtime.access_parts.hand
+        session1 = await hand.take("gh-01", alice)
+        assert session1.right_number in hand.rights_in_use("SIM-01")
+        assert session1.right_number not in hand.rights_in_use("SIM-02")
+
+        # Also open a HandControl session on non-primary SIM-02 and confirm resume() keeps it alive
+        session2 = await hand.take("gh-02", bob)
+        await hand.resume()
+        assert hand.open_session("SIM-02") is not None
+        assert hand.open_session("SIM-02").session_id == session2.session_id
+        await hand.back("gh-02", bob)
+
+        # Create an orphaned unnamed right on SIM-02 with the same number if possible, and settle
+        ctrl2 = runtime.control_for("SIM-02")
+        orphan = ctrl2.grant(
+            RightKind.MANUAL, RightScope(device_id="SIM-02", channels=(Channel.LIGHT,)), "bob"
+        )
+        assert ctrl2.right(orphan).revoked_at is None
+        await runtime.cell("SIM-02").settle_rights.step(runtime.workflow, device_id="SIM-02")
+        assert ctrl2.right(orphan).revoked_at is not None
+
+        # 2) Bump recovery ONLY on SIM-02; new stage on SIM-02 gets SIM-02's recovery_number
+        new_num = await runtime.bump_recovery("sim02-restore", device_id="SIM-02")
+        assert new_num != runtime.control_for("SIM-01").recovery_number()
+        # Re-approve safety on SIM-02 after recovery bump (new version required)
+        runtime.control_for("SIM-02").approve_safety(make_safety(version=2), bob.id)
+        _proj, _exp, stage2 = await world.start_chamber_stage(runtime, "SIM-02", "bob")
+        row2 = runtime.workflow.store.stage(stage2)
+        assert row2.recovery_number == new_num
+        assert runtime.workflow.stage(stage2).state is StageState.RUNNING
+    finally:
+        await world.shutdown()
+
+
+async def test_h4_m2_file_progress_reset_unknown_samples_legacy_frozen_and_audits(tmp_path):
+    """H4/M2/schedule_audits: DB reset preserves high-water mark, unknown IDs isolated, audits."""
+    clock = FakeClock(now=local("10:00"))
+    world = MultiWorld(tmp_path, clock, chamber_ids=("SIM-01", "SIM-02"), multi_user=False)
+    runtime = await world.boot()
+    try:
+        # 1) H4: Ingest 10 rows for SIM-01, reset file back to row 1, ingest in 2 batches (5+5)
+        t0 = clock.now()
+        batch_old = [
+            RawSample(
+                cursor=i,
+                device_id="SIM-01",
+                experiment_id="exp-h4",
+                stage_id="st-h4",
+                received_at=t0 + i,
+                clock_synced=True,
+                data={"sensor": {"temp": 20.0}},
+            )
+            for i in range(1, 11)
+        ]
+        assert runtime.archive.ingest(batch_old, "SIM-01", per_device=True) == 10
+
+        # New file starts at cursor 1..10 with later timestamps, ingested in two batches
+        batch_new_1 = [
+            RawSample(
+                cursor=i,
+                device_id="SIM-01",
+                experiment_id="exp-h4",
+                stage_id="st-h4",
+                received_at=t0 + 1000 + i,
+                clock_synced=True,
+                data={"sensor": {"temp": 25.0}},
+            )
+            for i in range(1, 6)
+        ]
+        batch_new_2 = [
+            RawSample(
+                cursor=i,
+                device_id="SIM-01",
+                experiment_id="exp-h4",
+                stage_id="st-h4",
+                received_at=t0 + 1000 + i,
+                clock_synced=True,
+                data={"sensor": {"temp": 25.0}},
+            )
+            for i in range(6, 11)
+        ]
+        assert runtime.archive.ingest(batch_new_1, "SIM-01", per_device=True) == 5
+        # High-water mark MUST still be 10 so batch 2 does not collide and drop rows 6..10!
+        assert runtime.archive.progress.lines()["SIM-01"] == 10
+        assert runtime.archive.ingest(batch_new_2, "SIM-01", per_device=True) == 5
+        assert len(runtime.archive.samples("exp-h4")) == 20
+
+        # 2) M2b: Two devices ingesting UNKNOWN_DEVICE rows at cursor 1 do not collide
+        u1 = [
+            RawSample(
+                cursor=1,
+                device_id=UNKNOWN_DEVICE,
+                experiment_id="exp-u1",
+                stage_id=None,
+                received_at=t0 + 2000,
+                clock_synced=True,
+                data={"sensor": {"temp": 19.0}},
+            )
+        ]
+        u2 = [
+            RawSample(
+                cursor=1,
+                device_id=UNKNOWN_DEVICE,
+                experiment_id="exp-u2",
+                stage_id=None,
+                received_at=t0 + 2001,
+                clock_synced=True,
+                data={"sensor": {"temp": 22.0}},
+            )
+        ]
+        assert runtime.archive.ingest(u1, "SIM-01", per_device=True) == 1
+        assert runtime.archive.ingest(u2, "SIM-02", per_device=True) == 1
+
+        # 3) M2a: Legacy unowned frozen_marks claimed by primary SIM-01, invisible to SIM-02
+        legacy_pid = runtime.archive.open_frozen("humi", 55.0, t0, device_id=None)
+        claimed = runtime.archive.claim_unowned_frozen("SIM-01")
+        assert claimed == 1
+        assert any(p.period_id == legacy_pid for p in runtime.archive.open_frozen_periods("SIM-01"))
+        assert not any(
+            p.period_id == legacy_pid for p in runtime.archive.open_frozen_periods("SIM-02")
+        )
+
+        # 4) schedule_audits creates audit tasks for BOTH active chambers (not just primary)
+        p1, _e1, s1 = await world.start_chamber_stage(
+            runtime, "SIM-01", "op-1", duration_seconds=3 * 86400
+        )
+        p2, _e2, s2 = await world.start_chamber_stage(
+            runtime, "SIM-02", "op-1", duration_seconds=3 * 86400
+        )
+        runtime.budget.set(p1, Budget(max_calls=20, max_cost=10.0))
+        runtime.budget.set(p2, Budget(max_calls=20, max_cost=10.0))
+        clock.advance(86400 + 60)
+        created = schedule_audits(runtime)
+        assert created == 2
+        triggers = {t.trigger_event_id for t in runtime.tasks.open_tasks(("auditor",))}
+        assert f"audit:{s1}:day1" in triggers
+        assert f"audit:{s2}:day1" in triggers
     finally:
         await world.shutdown()

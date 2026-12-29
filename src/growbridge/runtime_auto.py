@@ -423,19 +423,36 @@ async def auto_step(runtime: "Runtime") -> None:
 
 
 async def stop_auto(runtime: "Runtime") -> None:
-    """End the automatic irrigation in flight while the bridge is still open, so its pump-off
-    reaches the device (a transport that owns its radio has no edge guard to switch the pump off
-    later). Calling it again does nothing."""
+    """End automatic irrigations in flight concurrently across every device cell while bridges are
+    still open, so each pump-off reaches its device even if another cell stalls or raises."""
+    targets: list[Any] = []
     seen: set[int] = set()
     cells = getattr(runtime, "cells", None) or {}
     for cell in cells.values():
         irrigation = getattr(cell, "auto_irrigation", None)
         if irrigation is not None and id(irrigation) not in seen:
             seen.add(id(irrigation))
-            await irrigation.stop()
+            targets.append(irrigation)
     irrigation = getattr(runtime, _IRRIGATION, None)
     if irrigation is not None and id(irrigation) not in seen:
-        await irrigation.stop()
+        targets.append(irrigation)
+    if not targets:
+        return
+    results = await asyncio.gather(*(item.stop() for item in targets), return_exceptions=True)
+    first_error: BaseException | None = None
+    for item, result in zip(targets, results, strict=True):
+        if isinstance(result, BaseException):
+            if first_error is None:
+                first_error = result
+            else:
+                log.error(
+                    "auto irrigation stop failed for %s: %s: %s",
+                    getattr(item, "_device_id", None),
+                    type(result).__name__,
+                    result,
+                )
+    if first_error is not None:
+        raise first_error
 
 
 def before_bridge_closes(
@@ -452,16 +469,41 @@ def before_bridge_closes(
     async def close() -> None:
         cells = getattr(runtime, "cells", None) or {}
         controls = [cell.control for cell in cells.values()] if cells else [runtime.control]
-        for control in controls:
-            control.close_for_stop()  # no pump run starts from now on; each one ends now
+        if hasattr(runtime, "close_for_stop"):
+            runtime.close_for_stop()
+        else:
+            for control in controls:
+                try:
+                    control.close_for_stop()
+                except Exception:
+                    log.exception("close_for_stop failed")
         running = [task for task in tasks if task is not None]
         for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
-        await stop_auto(runtime)
+        first_error: BaseException | None = None
+        try:
+            await stop_auto(runtime)
+        except Exception as error:
+            first_error = error
         # a person's run switches its pump off in the control service's own task, which no
         # request cancel reaches: wait for it here, over this open bridge
-        await asyncio.gather(*(control.irrigation_ended() for control in controls))
+        results = await asyncio.gather(
+            *(control.irrigation_ended() for control in controls), return_exceptions=True
+        )
+        for control, result in zip(controls, results, strict=True):
+            if isinstance(result, BaseException):
+                if first_error is None:
+                    first_error = result
+                else:
+                    log.error(
+                        "irrigation_ended failed for %s: %s: %s",
+                        getattr(control, "device_id", None),
+                        type(result).__name__,
+                        result,
+                    )
+        if first_error is not None:
+            raise first_error
 
     async def hook() -> None:
         try:

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from growbridge.archive.models import Channel, RuleAction, below_minimum, check_level
+from growbridge.ports import RESERVED_NAMES, UNKNOWN_DEVICE
 
 DEFAULT_MODEL = "claude-opus-5-5"  # the model whose price is built in (agents/llm.py)
 ProviderName = Literal["anthropic", "openai_compatible", "scripted", "claude_code"]
@@ -105,6 +106,11 @@ class Greenhouse(BaseModel):
         return checked_idle(value)
 
 
+def device_dir_name(device_id: str) -> str:
+    """Safe single path component for per-device storage (normalizes BLE MAC colons)."""
+    return device_id.replace(":", "_")
+
+
 class DeviceConfig(BaseModel):
     """One device or simulated chamber managed by this process in multi-device mode."""
 
@@ -131,8 +137,13 @@ class DeviceConfig(BaseModel):
     @field_validator("id")
     @classmethod
     def _not_reserved(cls, value: str) -> str:
-        if value in ("unknown", ".", ".."):
-            raise ValueError(f"reserved device id {value!r}")
+        if (
+            value in RESERVED_NAMES
+            or value.lower() == UNKNOWN_DEVICE
+            or value in (".", "..")
+            or value.endswith(".")
+        ):
+            raise ValueError(f"reserved or unsafe device id {value!r}")
         return value
 
     @field_validator("idle")
@@ -232,6 +243,11 @@ class Settings(BaseModel):
             ids = [item.id for item in configured]
             if len(set(ids)) != len(ids):
                 raise ValueError("configured device id values must be unique")
+            dir_keys = [device_dir_name(item.id).casefold() for item in configured]
+            if len(set(dir_keys)) != len(dir_keys):
+                raise ValueError(
+                    "configured device id values collide on case-insensitive storage paths"
+                )
             gh_ids = [item.greenhouse_id for item in configured if item.greenhouse_id is not None]
             if len(set(gh_ids)) != len(gh_ids):
                 raise ValueError("configured device greenhouse_id values must be unique")
@@ -263,6 +279,12 @@ class Settings(BaseModel):
                     raise ValueError(
                         f"configured device {item.id!r} is not a registered greenhouse"
                     )
+        elif self.devices or self.chambers:
+            resolved = self.greenhouse_registry()
+            for field in ("id", "device_id"):
+                values = [getattr(house, field) for house in resolved]
+                if len(set(values)) != len(values):
+                    raise ValueError(f"greenhouse {field} values must be unique")
         if houses and self.idle is not None:
             raise ValueError("with registered greenhouses, set idle on each greenhouse")
         return self
@@ -323,7 +345,11 @@ class Settings(BaseModel):
         self.device_config(device_id)
         if not self.is_multi_device:
             return self.data_dir
-        return self.data_dir / "devices" / device_id
+        base = self.data_dir / "devices"
+        target = base / device_dir_name(device_id)
+        if target.resolve().parent != base.resolve():
+            raise ValueError(f"invalid device storage path for {device_id!r}")
+        return target
 
     def device_settings(self, device_id: str) -> "Settings":
         """Build a single-device ``Settings`` view for one cell's bridge and control service."""

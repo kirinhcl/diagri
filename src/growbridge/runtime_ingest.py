@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from growbridge.archive.db import is_busy
+from growbridge.archive.source import device_cursor_key
 from growbridge.ports import WHOLE_FILE, RawSample
 
 log = logging.getLogger(__name__)
@@ -55,7 +56,7 @@ class SampleIngest:
                     if multi
                     else progress.reached(source)
                 )
-                cursor_key = device_id if multi else WHOLE_FILE
+                cursor_key = device_cursor_key(device_id) if multi else WHOLE_FILE
                 unmatched = 0 if after else progress.lines().get(cursor_key, 0)
                 batch = source.read_after(after, BATCH)
                 locked = not self._store(runtime, batch, device_id, per_device=multi)

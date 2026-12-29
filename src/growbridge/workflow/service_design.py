@@ -174,7 +174,7 @@ class DesignSteps:
                 run_sheet_version=sheet.version,
                 state=S.PENDING_REVIEW,
                 state_at=now,
-                recovery_number=self.control.recovery_number(),
+                recovery_number=self.control_for(sheet.device_id).recovery_number(),
                 protocol_stage=place,
             )
         )

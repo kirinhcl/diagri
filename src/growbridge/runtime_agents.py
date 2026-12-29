@@ -382,44 +382,53 @@ def _has_budget(runtime: Any, project_id: str) -> bool:
 
 
 def schedule_audits(runtime: Any) -> int:
-    """Open an auditor task for the running stage once per passed stage day and once at its end.
+    """Open an auditor task for every running stage once per passed stage day and once at its end.
 
     Only the model loop calls this, so a stage is only audited while a model is configured.
     Returns how many tasks were newly created."""
-    # a stage released before this ran still gets its end audit
-    stage = runtime.workflow.active_stage(include_released=True)
-    if stage is None:
+    # stages released before this ran still get their end audits
+    if hasattr(runtime.workflow, "active_stages"):
+        stages = runtime.workflow.active_stages(include_released=True)
+    else:
+        one = runtime.workflow.active_stage(include_released=True)
+        stages = () if one is None else (one,)
+    if not stages:
         return 0
     now = runtime.clock.now()
-    due = _audit_trigger(stage, now)
-    if due is None or not _has_budget(runtime, stage.project_id):
-        return 0
-    trigger, label = due
-    prefix = f"audit:{stage.stage_id}:"
     open_audits = runtime.tasks.open_tasks((AUDIT_ROLE,))
-    if any(t.trigger_event_id.startswith(prefix) for t in open_audits):
-        return 0
-    start, end = data_window(stage)
     zone = runtime.settings.report_timezone
-    task = ResearchTask(
-        id=new_id("task"),
-        project_id=stage.project_id,
-        question=(
-            f"Audit stage {stage.stage_id} at {label}. Data window {local_time(start, zone)} to "
-            f"{local_time(end, zone)} ({zone}). "
-            "Compare the run sheet with the records since the last audit."
-        ),
-        owner_role=AUDIT_ROLE,
-        budget=Budget(max_calls=AUDIT_MAX_CALLS, max_cost=1.0),
-        trigger_event_id=trigger,
-        correlation_id=new_id("audit"),
-        input_refs=(f"{STAGE_REF}{stage.stage_id}",),
-        deadline=now + AUDIT_DEADLINE_SECONDS,
-        language=task_language(None, runtime.tasks, stage.project_id),
-    )
-    with runtime.tasks.db.transaction(wait=False):
-        stored = runtime.tasks.create(task)
-    return int(stored.id == task.id)
+    created = 0
+    for stage in stages:
+        due = _audit_trigger(stage, now)
+        if due is None or not _has_budget(runtime, stage.project_id):
+            continue
+        trigger, label = due
+        prefix = f"audit:{stage.stage_id}:"
+        if any(t.trigger_event_id.startswith(prefix) for t in open_audits):
+            continue
+        start, end = data_window(stage)
+        window = f"{local_time(start, zone)} to {local_time(end, zone)} ({zone})"
+        task = ResearchTask(
+            id=new_id("task"),
+            project_id=stage.project_id,
+            question=(
+                f"Audit stage {stage.stage_id} at {label}. Data window {window}. "
+                "Compare the run sheet with the records since the last audit."
+            ),
+            owner_role=AUDIT_ROLE,
+            budget=Budget(max_calls=AUDIT_MAX_CALLS, max_cost=1.0),
+            trigger_event_id=trigger,
+            correlation_id=new_id("audit"),
+            input_refs=(f"{STAGE_REF}{stage.stage_id}",),
+            deadline=now + AUDIT_DEADLINE_SECONDS,
+            language=task_language(None, runtime.tasks, stage.project_id),
+        )
+        with runtime.tasks.db.transaction(wait=False):
+            stored = runtime.tasks.create(task)
+        if stored.id == task.id:
+            created += 1
+            open_audits = (*open_audits, stored)
+    return created
 
 
 def _report_failure(runtime: Any, task: ResearchTask, message: str, *, failed: bool) -> None:

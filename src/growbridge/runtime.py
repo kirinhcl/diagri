@@ -35,7 +35,7 @@ from growbridge.archive.source import LegacySampleSource, protect_history
 from growbridge.archive.storage import StorageGuard
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
-from growbridge.config import Settings
+from growbridge.config import Settings, device_dir_name
 from growbridge.control.late_space import RESERVED_BYTES, SIMULATED_BYTES
 from growbridge.control.service import ControlService
 from growbridge.executor.engine import ExecutorEngine
@@ -81,11 +81,13 @@ from growbridge.runtime_health import (
     aggregate_multi_health,
     build_all_cells,
     build_run_health,
+    close_for_stop_all,
     load_host_id,
     private_dir,
     register_write_host,  # noqa: F401
     run_simulated_stage,
     start_cell,
+    stop_runtime_cells,
     tick_cell,
     tick_multi_cells,
 )
@@ -290,34 +292,15 @@ class Runtime:
         await self.workflow.on_restart()
         check_on_start(self)
 
+    def close_for_stop(self) -> None:
+        """Stop in-flight pump runs and refuse new ones across every device cell."""
+        close_for_stop_all(self)
+
     async def stop(self) -> None:
         if self.stopped:
             return
         self.stopped = True
-        await self.background.close()  # a queued notification stays queued for the next start
-        await self.backups.close()
-        cells = getattr(self, "cells", None)
-        if cells and len(cells) > 1:
-            await asyncio.gather(
-                *(cell.bridge.stop() for cell in cells.values()), return_exceptions=True
-            )
-        else:
-            await self.bridge.stop()
-        if not self.databases:
-            return
-        ledgers = (
-            {cell.control.db: cell.control.ledger for cell in cells.values()}
-            if cells
-            else {self.control.db: self.control.ledger}
-        )
-        for db in self.databases:
-            if db is self.book.db:
-                self.locked_alerts.close()
-            elif db in ledgers:
-                ledgers[db].close()  # nothing is sent any more
-            elif db is self.workflow.db:
-                self.workflow.close_late()  # before the archive closes: it gets the copies
-            db.close()
+        await stop_runtime_cells(self)
 
     def workbench(
         self, role_tokens: Mapping[str, str] | None = None, client: ModelClient | None = None
@@ -612,12 +595,13 @@ class Runtime:
         if not self.is_multi_device:
             self.health.limits["capture"] = self._capture_limit()
         health = self.health.check()
+        health_key = "shared" if self.is_multi_device else "run"
         if health.ok:
-            self.book.resolve("run_health", "run")
+            self.book.resolve("run_health", health_key)
         else:
             message = "Run health failing: " + ", ".join(health.failures)
             params = {"failures": list(health.failures)}
-            self._alert("run_health", "run", message, code="run_health", params=params)
+            self._alert("run_health", health_key, message, code="run_health", params=params)
         self.last_health = aggregate_multi_health(self, health) if self.is_multi_device else health
 
     async def _send_beat(self) -> None:
@@ -642,132 +626,157 @@ def build_runtime(
     clock = clock or SystemClock()
     data_dir = private_dir(settings.data_dir)
     host_id = load_host_id(data_dir)
-    dbs = {name: Database(data_dir / f"{name}.sqlite3") for name in SHARED_DATABASES}
-    make_claims_table(dbs["agents"])
-    archive = Archive(dbs["archive"], data_dir / "archive", clock)
-    reserve = SIMULATED_BYTES if isinstance(clock, FakeClock) else RESERVED_BYTES
-    mirror = InterventionMirror(dbs["archive"], archive)
-    storage = StorageGuard(data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage)
-    gate = WriteGate(dbs["observer"], clock, REST_SECONDS)  # what cannot be stored waits in memory
-    book = AlertBook(dbs["observer"], clock, settings.device, gate)
-    outbox = Outbox(dbs["observer"], clock, OUTBOX_BASE_SECONDS, OUTBOX_CAP_SECONDS, gate=gate)
-    selected = default_channels() if channels is None else dict(channels)
-    notify = tuple(selected)
-    operators = Operators(dbs["workflow"], clock)
-    multi = settings.is_multi_device
-    flow_ref: list[WorkflowService] = []
-
-    def _validate(sheet: Any) -> tuple[Any, ...]:
-        wf = flow_ref[0]
-        ctrl = wf.control_for(sheet.device_id)
-        return (
-            *validate_run_sheet(sheet, ctrl.capabilities(), ctrl.safety(), wf.catalog),
-            *evidence_gate(sheet, archive),
+    dbs: dict[str, Database] = {}
+    cells: dict[str, DeviceCell] = {}
+    try:
+        for name in SHARED_DATABASES:
+            dbs[name] = Database(data_dir / f"{name}.sqlite3")
+        make_claims_table(dbs["agents"])
+        archive = Archive(dbs["archive"], data_dir / "archive", clock)
+        reserve = SIMULATED_BYTES if isinstance(clock, FakeClock) else RESERVED_BYTES
+        mirror = InterventionMirror(dbs["archive"], archive)
+        storage = StorageGuard(
+            data_dir, STORAGE_LOW_BYTES, STORAGE_CRITICAL_BYTES, shutil.disk_usage
         )
+        gate = WriteGate(dbs["observer"], clock, REST_SECONDS)
+        book = AlertBook(dbs["observer"], clock, settings.device, gate)
+        outbox = Outbox(dbs["observer"], clock, OUTBOX_BASE_SECONDS, OUTBOX_CAP_SECONDS, gate=gate)
+        selected = default_channels() if channels is None else dict(channels)
+        notify = tuple(selected)
+        operators = Operators(dbs["workflow"], clock)
+        multi = settings.is_multi_device
+        flow_ref: list[WorkflowService] = []
 
-    flow, cells, primary = build_all_cells(
-        settings=settings,
-        bridge_cls=_GuardedBridge,
-        transport_factory=transport_factory,
-        db_factory=Database,
-        clock=clock,
-        host_id=host_id,
-        archive=archive,
-        reserve_bytes=reserve,
-        workflow_db=dbs["workflow"],
-        validate=_validate,
-        on_intervention=mirror,
-        storage_allows=storage.allows,
-        book=book,
-        outbox=outbox,
-        notify=notify,
-        drivers=drivers,
-    )
-    flow_ref.append(flow)
-    locked_alerts = LockedAlerts(book, outbox, clock)
-    parts = build_access(settings, dbs["workflow"], clock, flow, primary.control)
-    flow.autonomy = build_autonomy(settings, flow, operators.active, bool(notify))
-    unreadable = [Path.home(), data_dir]
-    if settings.backup_dir is not None:
-        unreadable.append(settings.backup_dir)
-    sandbox = make_runtime_sandbox(unreadable)
-    outcomes = project_outcomes(
-        archive.batch_metrics, flow.store.projects_of_experiment, lambda: flow.catalog
-    )
-    backup_dbs: dict[str, Database] = (
-        {"control": primary.control_db, **dbs}
-        if not multi
-        else {**dbs, **{f"devices/{dev_id}/control": c.control_db for dev_id, c in cells.items()}}
-    )
-    backups = Backups(
-        backup_dbs,
-        settings.backup_dir,
-        settings.backup_interval_seconds,
-        clock,
-        lambda *_args: None,
-        book.resolve,
-    )
-    run_health = build_run_health(
-        settings=settings,
-        primary_cell=primary,
-        clock=clock,
-        archive=archive,
-        outbox=outbox,
-        backups=backups,
-        notify=notify,
-        locked_alerts=locked_alerts,
-    )
-    all_dbs = (
-        (primary.control_db, *dbs.values())
-        if not multi
-        else (*[c.control_db for c in cells.values()], *dbs.values())
-    )
-    runtime = Runtime(
-        settings=settings,
-        clock=clock,
-        bridge=primary.bridge,
-        control=primary.control,
-        workflow=flow,
-        tasks=TaskBoard(dbs["workflow"], clock),
-        budget=CallBudget(dbs["agents"], clock),
-        archive=archive,
-        storage=storage,
-        executor=primary.executor,
-        book=book,
-        outbox=outbox,
-        observer=primary.observer,
-        reports=ReportStore(dbs["observer"]),
-        notes=DeviceNotes(dbs["observer"], clock),
-        guide=GuideStore(dbs["workflow"], clock),
-        runner=ConfirmatoryRunner(dbs["agents"], clock, sandbox, data_dir / "analysis"),
-        holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
-        sandbox=sandbox,
-        operators=operators,
-        events=WorkbenchEventStore(dbs["workflow"], clock),
-        compute=build_compute(
-            compute_backend,
-            dbs["compute"],
+        def _validate(sheet: Any) -> tuple[Any, ...]:
+            wf = flow_ref[0]
+            ctrl = wf.control_for(sheet.device_id)
+            return (
+                *validate_run_sheet(sheet, ctrl.capabilities(), ctrl.safety(), wf.catalog),
+                *evidence_gate(sheet, archive),
+            )
+
+        flow, cells, primary = build_all_cells(
+            settings=settings,
+            bridge_cls=_GuardedBridge,
+            transport_factory=transport_factory,
+            db_factory=Database,
+            clock=clock,
+            host_id=host_id,
+            archive=archive,
+            reserve_bytes=reserve,
+            workflow_db=dbs["workflow"],
+            validate=_validate,
+            on_intervention=mirror,
+            storage_allows=storage.allows,
+            book=book,
+            outbox=outbox,
+            notify=notify,
+            drivers=drivers,
+        )
+        flow_ref.append(flow)
+        locked_alerts = LockedAlerts(book, outbox, clock)
+        parts = build_access(settings, dbs["workflow"], clock, flow, primary.control)
+        flow.autonomy = build_autonomy(settings, flow, operators.active, bool(notify))
+        unreadable = [Path.home(), data_dir]
+        if settings.backup_dir is not None:
+            unreadable.append(settings.backup_dir)
+        sandbox = make_runtime_sandbox(unreadable)
+        outcomes = project_outcomes(
+            archive.batch_metrics, flow.store.projects_of_experiment, lambda: flow.catalog
+        )
+        backup_dbs: dict[str, Database] = (
+            {"control": primary.control_db, **dbs}
+            if not multi
+            else {
+                **dbs,
+                **{
+                    f"devices/{device_dir_name(dev_id)}/control": c.control_db
+                    for dev_id, c in cells.items()
+                },
+            }
+        )
+        backups = Backups(
+            backup_dbs,
+            settings.backup_dir,
+            settings.backup_interval_seconds,
             clock,
-            archive.root / "snapshots",
-            compute_templates,
-            compute_members or {},
-        ),
-        channels=selected,
-        health=run_health,
-        monitor=None if heartbeats is None else ExternalMonitor(*heartbeats, clock),
-        source=primary.source,
-        agents_db=dbs["agents"],
-        conversation=ConversationLog(dbs["agents"], clock),
-        backups=backups,
-        locked_alerts=locked_alerts,
-        locked_ledger=primary.locked_ledger,
-        ingest=primary.ingest,
-        settle_rights=primary.settle_rights,
-        action_copies=primary.action_copies,
-        cells=cells,
-        databases=all_dbs,
-        access_parts=parts,
-    )
+            lambda *_args: None,
+            book.resolve,
+        )
+        run_health = build_run_health(
+            settings=settings,
+            primary_cell=primary,
+            clock=clock,
+            archive=archive,
+            outbox=outbox,
+            backups=backups,
+            notify=notify,
+            locked_alerts=locked_alerts,
+        )
+        all_dbs = (
+            (primary.control_db, *dbs.values())
+            if not multi
+            else (*[c.control_db for c in cells.values()], *dbs.values())
+        )
+        runtime = Runtime(
+            settings=settings,
+            clock=clock,
+            bridge=primary.bridge,
+            control=primary.control,
+            workflow=flow,
+            tasks=TaskBoard(dbs["workflow"], clock),
+            budget=CallBudget(dbs["agents"], clock),
+            archive=archive,
+            storage=storage,
+            executor=primary.executor,
+            book=book,
+            outbox=outbox,
+            observer=primary.observer,
+            reports=ReportStore(dbs["observer"]),
+            notes=DeviceNotes(dbs["observer"], clock),
+            guide=GuideStore(dbs["workflow"], clock),
+            runner=ConfirmatoryRunner(dbs["agents"], clock, sandbox, data_dir / "analysis"),
+            holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
+            sandbox=sandbox,
+            operators=operators,
+            events=WorkbenchEventStore(dbs["workflow"], clock),
+            compute=build_compute(
+                compute_backend,
+                dbs["compute"],
+                clock,
+                archive.root / "snapshots",
+                compute_templates,
+                compute_members or {},
+            ),
+            channels=selected,
+            health=run_health,
+            monitor=None if heartbeats is None else ExternalMonitor(*heartbeats, clock),
+            source=primary.source,
+            agents_db=dbs["agents"],
+            conversation=ConversationLog(dbs["agents"], clock),
+            backups=backups,
+            locked_alerts=locked_alerts,
+            locked_ledger=primary.locked_ledger,
+            ingest=primary.ingest,
+            settle_rights=primary.settle_rights,
+            action_copies=primary.action_copies,
+            cells=cells,
+            databases=all_dbs,
+            access_parts=parts,
+        )
+    except BaseException:
+        for cell in cells.values():
+            for handle in (cell.bridge.store, cell.control_db):
+                try:
+                    handle.close()
+                except Exception:
+                    log.exception("failed closing cell handle during build rollback")
+        for db in dbs.values():
+            try:
+                db.close()
+            except Exception:
+                log.exception("failed closing shared database during build rollback")
+        raise
     mirror.alert = runtime._alert
     for cell in cells.values():
         cell.executor.watchdog.alert = runtime._alert

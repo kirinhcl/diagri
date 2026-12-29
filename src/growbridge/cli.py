@@ -249,6 +249,7 @@ class _Start:
     """How far the start of the runtime got, for ``_run_auto_research``."""
 
     control = None  # the control service, once the runtime is about to start
+    controls: tuple = ()
     done = False
 
 
@@ -265,7 +266,12 @@ def _run_auto_research(settings) -> None:
         stop_signals = asyncio.run(_serve_auto_research(settings, start))
     except Exception as error:
         if not start.done:
-            begun = getattr(start.control, "ready", False)
+            if len(start.controls) > 1:
+                begun: bool | dict[str, bool] = {
+                    ctrl.device_id: getattr(ctrl, "ready", False) for ctrl in start.controls
+                }
+            else:
+                begun = getattr(start.control, "ready", False)
             start_pump_off.after_failed_start(settings, error, begun)
         raise
     _raise_again(stop_signals)
@@ -301,6 +307,8 @@ async def _serve_auto_research(settings, start: _Start | None = None) -> list[in
         raise SystemExit(f"growbridge: {error}") from error
     start = start or _Start()
     start.control = runtime.control
+    cells = getattr(runtime, "cells", None) or {}
+    start.controls = tuple(cell.control for cell in cells.values()) if cells else (runtime.control,)
     await runtime.start()
     start.done = True
     start_pump_off.forget(settings)  # before any pump run can start
@@ -313,9 +321,10 @@ async def _serve_auto_research(settings, start: _Start | None = None) -> list[in
     stopping = _once(before_bridge_closes(runtime, ticker))
     app = create_app(settings, bridge=runtime.bridge, workbench=router, on_shutdown=stopping)
     stop_signals: list[int] = []
+    close_for_stop = getattr(runtime, "close_for_stop", runtime.control.close_for_stop)
     try:
-        # each stop signal ends a pump run in flight at once, through the control service
-        await _serve_listeners(app, settings, stop_signals, runtime.control.close_for_stop)
+        # each stop signal ends pump runs in flight across every device at once
+        await _serve_listeners(app, settings, stop_signals, close_for_stop)
     finally:
         background = [t for t in (ticker, agents) if t is not None]
         for background_task in background:
