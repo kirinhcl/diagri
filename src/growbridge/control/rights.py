@@ -41,6 +41,13 @@ def build_right(
     kind: RightKind, scope: RightScope, operator: str | None, recovery: int, at: float
 ) -> WriteRight:
     """A right ready to store (``number`` is assigned by the ledger); raises ``Denied``."""
+    if kind is RightKind.AGENT:
+        raise Denied(
+            "model_role",
+            "agent write rights are only issued through the simulated-chamber authority guard",
+            reason="model_no_controls",
+            params={"role": operator or "agent"},
+        )
     channels = scope.channels
     if kind in LISTED_LEVEL_KINDS:
         if not scope.levels:
@@ -269,7 +276,7 @@ def holding_back(
     Every one holds an ordinary write. A care write (also an idle one) is held only by those on
     its own channel, so care on the other channels keeps the plants going; a protection write
     is never held (it has its own re-send limit)."""
-    if kind in ORDINARY_KINDS:
+    if kind in ORDINARY_KINDS or kind is RightKind.AGENT:
         return list(unsettled)
     if kind is RightKind.CARE:
         return [record for record in unsettled if record.channel is channel]

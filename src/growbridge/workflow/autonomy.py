@@ -31,8 +31,9 @@ from typing import Any, Literal
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
-from growbridge.archive.models import Model
+from growbridge.archive.models import DEFAULT_SIM_AUTHORITY_LEVEL, AuthorityLevel, Model
 from growbridge.config import Settings
+from growbridge.control.agent_authority import parse_authority_level
 from growbridge.ports import Actor
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
@@ -50,6 +51,11 @@ STEPS = (
     "CREATE INDEX autonomy_switches_project ON autonomy_switches(project_id, id)",
     # the recovery number of a switching on; one without it counts as off
     "ALTER TABLE autonomy_switches ADD COLUMN recovery_number INTEGER",
+    # simulated-chamber setpoint authority level (append-only; L3 is never permitted)
+    "CREATE TABLE autonomy_sim_levels(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " project_id TEXT NOT NULL, level TEXT NOT NULL CHECK (level IN ('L0', 'L1', 'L2')),"
+    " actor TEXT NOT NULL, at REAL NOT NULL)",
+    "CREATE INDEX autonomy_sim_levels_project ON autonomy_sim_levels(project_id, id)",
 )
 DAY = 86400
 DEFAULT_DAYS = 14
@@ -256,6 +262,51 @@ class ProjectAutonomy:
             " owner_event, recovery_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (project_id, action, actor, at, until, reason, event, number),
         )
+
+    # --- simulated-chamber authority level (D-sim-ai-setpoint-autonomy) ------------------------
+
+    def configured_sim_level(self, project_id: str) -> AuthorityLevel:
+        """The project's configured simulated-chamber level (defaults to L2 per decision)."""
+        try:
+            row = self.db.one(
+                "SELECT level FROM autonomy_sim_levels WHERE project_id = ?"
+                " ORDER BY id DESC LIMIT 1",
+                (project_id,),
+            )
+            if row is None:
+                return DEFAULT_SIM_AUTHORITY_LEVEL
+            return AuthorityLevel(str(row["level"]))
+        except (sqlite3.Error, *UNREADABLE):
+            return AuthorityLevel.L0
+
+    def sim_level(self, project_id: str) -> AuthorityLevel:
+        """Effective simulated-chamber authority level now.
+
+        Autonomy switch being ON is a necessary condition (D-sim-ai-setpoint-autonomy rule 9):
+        when the switch is off or unsure, effective level is always L0.
+        """
+        if not self.is_on(project_id):
+            return AuthorityLevel.L0
+        return self.configured_sim_level(project_id)
+
+    def set_sim_level(
+        self, project_id: str, actor: Actor, level: AuthorityLevel | str
+    ) -> AuthorityLevel:
+        """Set a project's simulated-chamber authority level (L0/L1/L2 only; L3 is forbidden).
+
+        Only the project's signed-in owner may change it. Appends to ``autonomy_sim_levels``.
+        """
+        require_operator(actor, self.clock.now())
+        hidden = lambda: denials.unknown("project", project_id)  # noqa: E731
+        self.access.require_project(actor, project_id, hidden)
+        parsed = parse_authority_level(level)
+        now = self.clock.now()
+        with self.db.transaction():
+            self.db.execute(
+                "INSERT INTO autonomy_sim_levels(project_id, level, actor, at) VALUES (?, ?, ?, ?)",
+                (project_id, parsed.value, actor.id, now),
+            )
+        return parsed
 
 
 def _begun(row: Any) -> dict[str, Any]:

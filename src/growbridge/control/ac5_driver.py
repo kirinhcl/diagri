@@ -21,8 +21,10 @@ from growbridge.archive.models import (
     ActionState,
     Channel,
     Quality,
+    RightKind,
     below_minimum,
 )
+from growbridge.control import refusals
 from growbridge.control.device import SENSORS, DeviceIO, Outcome, changed_nothing
 from growbridge.control.driver import (
     ApplyReceipt,
@@ -33,12 +35,13 @@ from growbridge.control.driver import (
     RollingRateTracker,
     SetpointTarget,
     VariableSpec,
+    active_agent_write_role,
     is_driver_simulated,
     is_finite_number,
     validate_target,
 )
 from growbridge.control.snapshots import snapshot_digest
-from growbridge.ports import Capabilities, ChannelSnapshot, DeviceState, Reading
+from growbridge.ports import Actor, Capabilities, ChannelSnapshot, DeviceState, Reading
 from growbridge.service import Bridge, BridgeError
 
 AC5_PROFILE_ID = "ac5-v1"
@@ -122,6 +125,45 @@ def variable_to_channel(variable: str) -> Channel:
             variable,
             f"variable {variable!r} is not an AC5 actuator channel",
         ) from error
+
+
+def _reject_agent_write(
+    *,
+    right_kind: RightKind | str | None = None,
+    actor: Actor | None = None,
+    target: SetpointTarget | None = None,
+) -> None:
+    """Independent real-transport guard: AC5 unconditionally refuses model/agent writes
+    regardless of any right, metadata combination, or wrapper (D-sim-ai-setpoint-autonomy)."""
+    ctx_role = active_agent_write_role()
+    if ctx_role is not None:
+        raise refusals.agent_not_allowed_on_real_device(ctx_role)
+    if right_kind is RightKind.AGENT or (
+        isinstance(right_kind, str) and right_kind.strip().lower() == RightKind.AGENT.value
+    ):
+        role = actor.id if actor is not None else "agent"
+        raise refusals.agent_not_allowed_on_real_device(role)
+    if actor is not None and actor.kind == "model":
+        raise refusals.agent_not_allowed_on_real_device(actor.id)
+    if target is not None and target.metadata:
+        meta = target.metadata
+        meta_kind = meta.get("right_kind")
+        if meta_kind is RightKind.AGENT or (
+            isinstance(meta_kind, str) and meta_kind.strip().lower() == RightKind.AGENT.value
+        ):
+            role = str(meta.get("agent_role") or meta.get("actor_id") or "agent")
+            raise refusals.agent_not_allowed_on_real_device(role)
+        meta_actor_kind = meta.get("actor_kind")
+        if isinstance(meta_actor_kind, str) and meta_actor_kind.strip().lower() == "model":
+            role = str(meta.get("agent_role") or meta.get("actor_id") or "model")
+            raise refusals.agent_not_allowed_on_real_device(role)
+        # Any agent_role metadata is unconditionally refused regardless of actor_kind.
+        if meta.get("agent_role"):
+            raise refusals.agent_not_allowed_on_real_device(str(meta["agent_role"]))
+        if meta.get("run_id") and str(meta_actor_kind or "").strip().lower() != "operator":
+            raise refusals.agent_not_allowed_on_real_device(
+                str(meta.get("actor_id") or meta["run_id"])
+            )
 
 
 class AC5ChamberDriver(BaseChamberDriver):
@@ -354,7 +396,14 @@ class AC5ChamberDriver(BaseChamberDriver):
             )
         return channel, level, current
 
-    async def apply_setpoint(self, target: SetpointTarget) -> ApplyReceipt:
+    async def apply_setpoint(
+        self,
+        target: SetpointTarget,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> ApplyReceipt:
+        _reject_agent_write(right_kind=right_kind, actor=actor, target=target)
         caps = self.capabilities()
         now_mono = self._clock.monotonic()
         channel, level, previous = self._validate_ac5_target(caps, target, now_mono=now_mono)
@@ -389,7 +438,16 @@ class AC5ChamberDriver(BaseChamberDriver):
             error_params=outcome.error_params,
         )
 
-    async def apply_setpoints(self, targets: Sequence[SetpointTarget]) -> tuple[ApplyReceipt, ...]:
+    async def apply_setpoints(
+        self,
+        targets: Sequence[SetpointTarget],
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> tuple[ApplyReceipt, ...]:
+        _reject_agent_write(right_kind=right_kind, actor=actor)
+        for target in targets:
+            _reject_agent_write(right_kind=right_kind, actor=actor, target=target)
         caps = self.capabilities()
         now_mono = self._clock.monotonic()
         seen: set[str] = set()
@@ -445,15 +503,40 @@ class AC5ChamberDriver(BaseChamberDriver):
     def params(self, config: dict[str, Any], channel: Channel, level: int) -> dict[str, Any]:
         return self.device_io.params(config, channel, level)
 
-    async def write_channel(self, channel: Channel, level: int) -> Outcome:
+    async def write_channel(
+        self,
+        channel: Channel,
+        level: int,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Direct channel write delegating verbatim to ``DeviceIO.write``."""
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         return await self.device_io.write(channel, level)
 
-    async def write(self, channel: Channel, level: int) -> Outcome:
+    async def write(
+        self,
+        channel: Channel,
+        level: int,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """``DeviceIO.write`` compatibility alias."""
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         return await self.device_io.write(channel, level)
 
-    async def write_outlet(self, channel: Channel, number: int, on: bool) -> Outcome:
+    async def write_outlet(
+        self,
+        channel: Channel,
+        number: int,
+        on: bool,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         return await self.device_io.write_outlet(channel, number, on)
 
     async def confirm(self, channel: Channel, level: int) -> Outcome:
@@ -474,7 +557,11 @@ class AC5ChamberDriver(BaseChamberDriver):
         block: dict[str, Any],
         level: int,
         power_block: dict[str, Any] | None = None,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
     ) -> Outcome:
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         return await self.device_io.write_block(channel, block, level, power_block=power_block)
 
     async def confirm_block(self, channel: Channel, block: dict[str, Any], level: int) -> Outcome:
@@ -501,8 +588,15 @@ class AC5ChamberDriver(BaseChamberDriver):
             power_block=power_block,
         )
 
-    async def restore_channel(self, snapshot: ChannelSnapshot) -> Outcome:
+    async def restore_channel(
+        self,
+        snapshot: ChannelSnapshot,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Verify snapshot integrity and write the saved configuration block(s) back."""
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         expected = snapshot_digest(snapshot.channel, snapshot.block, snapshot.power_block)
         if snapshot.block_digest != expected:
             raise DriverValidationError(
@@ -517,6 +611,12 @@ class AC5ChamberDriver(BaseChamberDriver):
             power_block=snapshot.power_block,
         )
 
-    async def safe_pump_off(self) -> Outcome:
+    async def safe_pump_off(
+        self,
+        *,
+        right_kind: RightKind | str | None = None,
+        actor: Actor | None = None,
+    ) -> Outcome:
         """Dedicated safe pump-off path: switch the pump outlet OFF and confirm read-back."""
+        _reject_agent_write(right_kind=right_kind, actor=actor)
         return await self.device_io.write(Channel.PUMP, 0)

@@ -18,6 +18,45 @@ from .archive.ids import json_lines
 from .protocol import NOTIFY_UUID, WRITE_UUID, encode
 
 
+def _refuse_model_transport_write(command: dict) -> None:
+    """Independent real BLE transport gate (D-sim-ai-setpoint-autonomy rule 8): refuses any
+    model/agent write unconditionally regardless of write rights, without adding server-side
+    imports to the Raspberry Pi edge load graph."""
+    role: str | None = None
+    driver_mod = sys.modules.get("growbridge.control.driver")
+    if driver_mod is not None:
+        getter = getattr(driver_mod, "active_agent_write_role", None)
+        if callable(getter):
+            role = getter()
+    if role is None and isinstance(command, dict):
+        sources = [command]
+        for nested_key in ("params", "metadata", "_meta"):
+            nested = command.get(nested_key)
+            if isinstance(nested, dict):
+                sources.append(nested)
+        for mapping in sources:
+            rk = mapping.get("right_kind")
+            if isinstance(rk, str) and rk.strip().lower() == "agent":
+                role = str(mapping.get("agent_role") or mapping.get("actor_id") or "agent")
+                break
+            ak = mapping.get("actor_kind")
+            if isinstance(ak, str) and ak.strip().lower() == "model":
+                role = str(mapping.get("agent_role") or mapping.get("actor_id") or "model")
+                break
+            if mapping.get("agent_role"):
+                role = str(mapping["agent_role"])
+                break
+    if role is not None:
+        refusals_mod = sys.modules.get("growbridge.control.refusals")
+        if refusals_mod is not None:
+            maker = getattr(refusals_mod, "agent_not_allowed_on_real_device", None)
+            if callable(maker):
+                raise maker(role)
+        raise PermissionError(
+            f"real BLE transport refuses model/agent write ({role}) unconditionally"
+        )
+
+
 def build_native(data_dir: Path) -> Path:
     source = Path(__file__).parent / "native" / "BLEHelper.swift"
     app = data_dir / "GrowBridge BLE.app"
@@ -320,6 +359,7 @@ class NativeTransport(NoEdgeGuard):
             raise self.failure or RuntimeError("Bluetooth connection unavailable")
 
     async def send(self, command: dict):
+        _refuse_model_transport_write(command)
         if self.halted or not self.connected:
             raise ConnectionError("BLE disconnected")
         message_id = command["msgId"]
@@ -404,6 +444,7 @@ class BleakTransport(NoEdgeGuard):
         await self.client.start_notify(NOTIFY_UUID, lambda _, data: callback(bytes(data)))
 
     async def send(self, command: dict):
+        _refuse_model_transport_write(command)
         for packet in encode(command, chunk_size=80):
             if self.halted:
                 raise ConnectionError("BLE write path halted")
