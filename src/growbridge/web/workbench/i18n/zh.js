@@ -10,6 +10,7 @@ import guide from "./guide.zh.js";
 import messages from "./messages.zh.js";
 import stages from "./stages.zh.js";
 import vocab from "./vocab.zh.js";
+import workspace from "./workspace.zh.js";
 
 export default {
   ...codes,
@@ -24,6 +25,7 @@ export default {
   ...stages,
   ...admin,
   ...autonomy,
+  ...workspace,
   "app.title": "DiAGRI 工作台",
   "app.subtitle": "工作台",
   "common.hello": "你好，{name}",

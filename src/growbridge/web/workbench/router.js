@@ -1,5 +1,5 @@
 // Hash routes of the console.
-const FLAT = ["login", "environment", "projects", "alerts", "evidence", "rulebook", "compute", "safety", "greenhouses", "admin", "catalog"];
+const FLAT = ["login", "workspace", "environment", "projects", "alerts", "evidence", "rulebook", "compute", "safety", "greenhouses", "admin", "catalog"];
 const WITH_ID = new Map([
   ["projects", ["project", "projectId"]],
   ["rounds", ["round", "roundId"]],
@@ -30,7 +30,7 @@ const GUIDE_CHANGING = "1";
 const guideParams = (page, query) => (page === "guide" && new URLSearchParams(query).get("change") === GUIDE_CHANGING ? { change: GUIDE_CHANGING } : {});
 
 // Every page a signed-in operator can open; the sign-in page is separate.
-export const PAGES = new Set(["inbox", "environment", "projects", "project", "round", "stage", "alerts", "evidence", "rulebook", "compute", "safety", "greenhouses", "admin", "guide", "catalog"]);
+export const PAGES = new Set(["inbox", "workspace", "environment", "projects", "project", "round", "stage", "alerts", "evidence", "rulebook", "compute", "safety", "greenhouses", "admin", "guide", "catalog"]);
 
 export function parseHash(hash) {
   const [path, query = ""] = String(hash || "").replace(/^#/, "").split("?");
@@ -40,6 +40,10 @@ export function parseHash(hash) {
   if (parts.length === 1 && head === "alerts") {
     const focus = new URLSearchParams(query).get("focus");
     return { page: head, params: focus ? { focus } : {} };
+  }
+  if (parts.length === 1 && head === "workspace") {
+    const projectId = new URLSearchParams(query).get("project");
+    return { page: head, params: projectId ? { projectId } : {} };
   }
   if (parts.length === 1 && head === "evidence") return { page: head, params: evidenceParams(query) };
   if (parts.length === 1 && FLAT.includes(head)) return { page: head, params: {} };
@@ -60,6 +64,7 @@ export function homeFor(me) {
 export function hrefFor(page, params = {}) {
   if (page === "inbox") return "#/";
   if (page === "alerts" && params.focus) return `#/alerts?focus=${encodeURIComponent(params.focus)}`;
+  if (page === "workspace" && params.projectId) return `#/workspace?project=${encodeURIComponent(params.projectId)}`;
   if (page === "evidence") return evidenceHref(params);
   if (FLAT.includes(page)) return `#/${page}`;
   if (page === "guide" && params.change) return `#/guide/${encodeURIComponent(params.sessionId)}?change=${GUIDE_CHANGING}`;

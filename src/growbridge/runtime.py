@@ -96,6 +96,7 @@ from growbridge.sim.fixtures import TIMEZONE, make_protocol, make_safety, treate
 from growbridge.transport import make_transport
 from growbridge.workbench.api import create_workbench
 from growbridge.workbench.auth import Operators
+from growbridge.workbench.events import WorkbenchEventStore
 from growbridge.workflow.autonomy import build_autonomy
 from growbridge.workflow.idle import IdleCare
 from growbridge.workflow.service import WorkflowService
@@ -251,6 +252,7 @@ class Runtime:
     access_parts: AccessParts | None = None  # multi-user locks and rules; None when off
     notes: DeviceNotes | None = None  # notes people write about the device (memory)
     guide: GuideStore | None = None  # the record of guided protocol setups
+    events: WorkbenchEventStore | None = None  # migrated during assembly, before startup
     pre_run_copies: bool = False  # set only by the dev workbench: copy the data before a traced run
 
     # --- life cycle ----------------------------------------------------------------------------
@@ -322,6 +324,7 @@ class Runtime:
         more = (self.book, self.tasks, self.budget, self.runner, self.holdout, self.compute)
         extra = {"conversation": self.conversation, **workbench_access(self.access_parts)}
         extra["notes"] = self.notes
+        extra["events"] = self.events
         extra["guide"] = (
             guide_services(self.guide, self.settings, self.budget, client) if self.guide else None
         )
@@ -652,6 +655,7 @@ def build_runtime(
         holdout=HoldoutRegistry(dbs["agents"], clock, outcomes, lambda: flow.catalog),
         sandbox=sandbox,
         operators=operators,
+        events=WorkbenchEventStore(dbs["workflow"], clock),
         compute=build_compute(
             compute_backend,
             dbs["compute"],

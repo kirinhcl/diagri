@@ -90,11 +90,28 @@ const GUIDE_MEASURES = { step: "measures", options: [GUIDE_OPTION("canopy_area_g
 const GUIDE_SCALE = { step: "scale", options: [GUIDE_OPTION("series", "连续轮次", "Run in series", { layout: "series" })], defaults: { randomization_seed: 1234567890, experimental_unit: "tent" } };
 const GUIDE_KEPT_VARIABLE = { "guide-session.json": guideSession({ measures: "needs_review" }), "guide-options-measures.json": GUIDE_MEASURES };
 const GUIDE_TEN_DIGIT_SEED = { "guide-session.json": guideSession({}), "guide-options-scale.json": GUIDE_SCALE };
+const WORKSPACE_AGENTS = {
+  "agents.json": {
+    project_id: PROJECT.project_id,
+    project_name: "dev light stage",
+    team_spec: "classic-5",
+    harness: { name: "builtin", mode: "single_queue", autonomy_enabled: false, autonomy_switch_on: false, autonomy_level: "L0", switchable: false },
+    budget: { calls_left: 18, cost_left: 4.5, used_calls: 2, used_cost: 0.5, max_calls: 20, max_cost: 5.0 },
+    chambers: [{ device_id: "SIMULATED", greenhouse_id: "gh-01", name: "Greenhouse 1", stage_id: FIXTURES["stage.json"].stage_id, stage_state: "running", control_mode: "stage", has_agent_write_right: false, latest: { timestamp: 1796594600, age_seconds: 12, sensors: { temperature_c: 23.4, humidity_percent: 62, vpd_kpa: 1.05, ppfd_umol_m2_s: 320 } } }],
+    agents: [
+      { role: "orchestrator", is_lead: true, enabled: true, state: "working", queue_position: null, current_task: { task_id: "task_1", question: "Track seedling growth", state: "in_progress", started_at: 1796594500, deadline: null }, started_at: 1796594500, budget_used: { used_calls: 2, used_cost: 0.5, max_calls: 20, max_cost: 5.0 }, chambers: ["SIMULATED"], has_agent_write_right: false, holds_chamber_right: false, recent_actions: [], pending: { out_of_scope_actions: 0, protocol_deviations: 0, questions: 0, attention_tasks: 0, review_tasks: 0, total: 0 }, task_counts: { in_progress: 1, waiting: 0, done: 0, needs_attention: 0, needs_review: 0 }, last_activity_at: 1796594500 },
+      { role: "planner", is_lead: false, enabled: true, state: "idle", queue_position: null, current_task: null, started_at: null, budget_used: { used_calls: 2, used_cost: 0.5, max_calls: 20, max_cost: 5.0 }, chambers: [], has_agent_write_right: false, holds_chamber_right: false, recent_actions: [], pending: { out_of_scope_actions: 0, protocol_deviations: 0, questions: 0, attention_tasks: 0, review_tasks: 0, total: 0 }, task_counts: { in_progress: 0, waiting: 0, done: 0, needs_attention: 0, needs_review: 0 }, last_activity_at: null },
+      { role: "climate", is_lead: false, enabled: false, state: "off", queue_position: null, current_task: null, started_at: null, budget_used: null, chambers: ["SIMULATED"], has_agent_write_right: false, holds_chamber_right: true, recent_actions: [], pending: { out_of_scope_actions: 0, protocol_deviations: 0, questions: 0, attention_tasks: 0, review_tasks: 0, total: 0 }, task_counts: { in_progress: 0, waiting: 0, done: 0, needs_attention: 0, needs_review: 0 }, last_activity_at: null },
+    ],
+    generated_at: 1796594612,
+  },
+};
 
 const PAGES_CHECKED = [
   { page: "inbox" },
   { page: "inbox", fixtures: BUSY_INBOX },
   { page: "inbox", fixtures: OLD_INBOX },
+  { page: "workspace", fixtures: WORKSPACE_AGENTS },
   { page: "stage", params: { stageId: FIXTURES["stage.json"].stage_id } },
   { page: "stage", params: { stageId: FIXTURES["stage-pending.json"].stage_id } },
   { page: "stage", params: { stageId: FIXTURES["stage.json"].stage_id }, fixtures: { "stage.json": OLD_STAGE } },

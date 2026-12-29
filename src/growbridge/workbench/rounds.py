@@ -443,6 +443,7 @@ def _model_routes(
     budget: ProjectBudget,
     conversation: ConversationLog | None = None,
     access: Access | None = None,
+    events: Any = None,
 ) -> None:
     """What lets model roles work on a project: its call budget, a goal for the orchestrator and,
     with ``conversation``, the project conversation the goals and the role replies go into."""
@@ -499,6 +500,17 @@ def _model_routes(
             if conversation is not None and not reused:
                 detail = {"operator": actor.id, "round_id": body.round_id}
                 conversation.add(body.project_id, "user", "message", body.goal, stored.id, detail)
+        if events is not None and not reused:
+            events.publish_best_effort(
+                "bot.state",
+                {
+                    "role": stored.owner_role,
+                    "task_id": stored.id,
+                    "state": stored.state.value,
+                    "operator": actor.id,
+                },
+                project_id=body.project_id,
+            )
         return {"task_id": stored.id, "state": stored.state.value, "reused": reused}
 
     if conversation is None:
@@ -525,6 +537,7 @@ def add_round_routes(
     *,
     access: Access | None = None,
     holdout: Any = None,
+    events: Any = None,
 ) -> None:
     """Mount the routes on ``router``. ``operator`` and ``fresh`` are the workbench's operator
     dependencies (session, entry and origin checks; ``fresh`` also asks for a recent
@@ -533,4 +546,6 @@ def add_round_routes(
     _design_routes(router, operator, workflow)
     _steering_routes(router, operator, workflow, archive, access, holdout)
     if tasks is not None and budget is not None:
-        _model_routes(router, operator, fresh, workflow, tasks, budget, conversation, access)
+        _model_routes(
+            router, operator, fresh, workflow, tasks, budget, conversation, access, events
+        )

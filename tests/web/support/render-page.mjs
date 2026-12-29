@@ -38,6 +38,7 @@ const ROUTES = [
   [/^\/inbox$/, () => "inbox.json"],
   [/^\/projects$/, () => "projects.json"],
   [/^\/projects\/[^/]+$/, () => "project.json"],
+  [/^\/projects\/[^/]+\/agents$/, () => "agents.json"],
   [/^\/projects\/[^/]+\/conversation$/, () => "conversation.json"],
   [/^\/holdouts$/, () => "holdouts.json"],
   [/^\/rounds\/([^/]+)$/, ([id], pending) => (id === pending.round ? "round-pending.json" : "round.json")],

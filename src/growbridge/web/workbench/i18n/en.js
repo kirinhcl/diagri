@@ -10,6 +10,7 @@ import guide from "./guide.en.js";
 import messages from "./messages.en.js";
 import stages from "./stages.en.js";
 import vocab from "./vocab.en.js";
+import workspace from "./workspace.en.js";
 
 export default {
   ...codes,
@@ -24,6 +25,7 @@ export default {
   ...stages,
   ...admin,
   ...autonomy,
+  ...workspace,
   "app.title": "DiAGRI Workbench",
   "app.subtitle": "Workbench",
   "common.hello": "Hello, {name}",

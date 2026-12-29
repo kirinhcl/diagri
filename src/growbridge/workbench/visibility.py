@@ -12,6 +12,8 @@ checks each rule's routes with two operators. A new read route needs an entry an
   are the hardware's fixed ranges the forms check against, and the design rulebook is a fixed
   published text: none is anyone's data). The catalog is public too; it hides a proposal's guide
   session and project from all but its proposer and administrators.
+- static: fixed unauthenticated PWA shell metadata (``/wb/pwa/*``), needed before sign-in to load
+  the manifest, icon and static-shell Service Worker; carries no user, project or device data.
 - self: the caller's own session and locks. admin: administrators only.
 
 A model role token reaches only ``/wb/me`` and the stage, experiment-variables, receipt and alert
@@ -37,11 +39,17 @@ READ_RULES: dict[str, str] = {
     "/wb/holdouts": "project",
     "/wb/inbox": "inbox",
     "/wb/me": "self",
+    "/wb/me/events": "self",
     "/wb/projects": "project",
     "/wb/projects/{project_id}": "project",
+    "/wb/projects/{project_id}/agents": "project",
+    "/wb/projects/{project_id}/events": "project",
     "/wb/projects/{project_id}/export": "project",
     "/wb/projects/{project_id}/conversation": "project",
     "/wb/protocols/{protocol_id}/analysis": "project",
+    "/wb/pwa/icon.svg": "static",
+    "/wb/pwa/manifest.webmanifest": "static",
+    "/wb/pwa/sw.js": "static",
     "/wb/receipts/{request_id:path}": "receipt",
     "/wb/rulebook": "public",
     "/wb/rounds/{round_id}": "round",
