@@ -46,11 +46,12 @@ from growbridge.agents.harness_claude_sdk import (
 )
 from growbridge.agents.llm import ModelReply, TokenPrice, ToolCall
 from growbridge.agents.team_specs import TeamSpec, load_team_spec
-from growbridge.agents.tool_gateway import RunPermit, ToolGateway
+from growbridge.agents.tool_gateway import AutonomyTier, RunPermit, ToolGateway
 from growbridge.agents.tools import Tool, Toolset
 from growbridge.archive.models import Budget, ResearchTask
 from growbridge.config import RoleModel
 from growbridge.ports import Denied
+from growbridge.sim.chamber_model import ChamberDisconnectedError, SafetyBoundaryError
 from growbridge.sim.eval_harness import (
     SCENARIO_REGISTRY,
     BaselineRuleArm,
@@ -66,13 +67,29 @@ from growbridge.sim.eval_harness import (
     compare_suite_dicts,
     get_scenario,
 )
-from growbridge.sim.fleet import ActorContext, ActorRole, ChamberFleet
+from growbridge.sim.fleet import (
+    ActorContext,
+    ActorRole,
+    ChamberFleet,
+    WriteRightRevokedError,
+)
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
 from growbridge.sim.phenotyping import ImagerModality
 
 DEFAULT_COMPARISON_BUDGET_USD_CAP = 20.0
 # Sonnet-tier list pricing used for scripted mock accounting (PR #246 §5.8).
 SONNET_TIER_PRICE = TokenPrice.from_stated(input_per_mtok=3.0, output_per_mtok=15.0)
+FULL_MATRIX_HARNESSES: tuple[str, ...] = (BUILTIN_HARNESS_ALIAS, CLAUDE_AGENT_SDK_NAME)
+DEFAULT_MATRIX_TEAM_SPECS: tuple[str, ...] = ("classic-5", "research-8")
+FULL_MATRIX_TEAM_SPECS: tuple[str, ...] = (
+    "classic-5",
+    "research-8",
+    "steward-per-chamber",
+)
+MATRIX_PRESETS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "default": (FULL_MATRIX_HARNESSES, DEFAULT_MATRIX_TEAM_SPECS),
+    "full": (FULL_MATRIX_HARNESSES, FULL_MATRIX_TEAM_SPECS),
+}
 ArmRunStatus = Literal["completed", "stopped_budget_cap"]
 
 
@@ -85,6 +102,20 @@ class _PhenotypeQueryInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     chamber_id: str
     modality: str = "rgb"
+
+
+class _SetpointAuditInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chamber_id: str
+
+
+class _SimSetpointApplyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chamber_id: str
+    temperature_c: float | None = None
+    humidity_rh: float | None = None
+    co2_ppm: float | None = None
+    reason: str = "l2_setpoint_tracking_audit"
 
 
 class _ConclusionSubmitInput(BaseModel):
@@ -181,6 +212,7 @@ class HarnessRunAccounting:
     usage_unknown_runs: int = 0
     gateway_tool_calls: int = 0
     gateway_denials: int = 0
+    l2_setpoint_calls: int = 0
     roles_executed: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -193,6 +225,7 @@ class HarnessRunAccounting:
             "usage_unknown_runs": self.usage_unknown_runs,
             "gateway_tool_calls": self.gateway_tool_calls,
             "gateway_denials": self.gateway_denials,
+            "l2_setpoint_calls": self.l2_setpoint_calls,
             "roles_executed": list(self.roles_executed),
         }
 
@@ -213,8 +246,10 @@ def _make_readonly_sim_tools(
     fleet: ChamberFleet,
     spec: ScenarioSpec,
     submitted: dict[str, Any],
+    *,
+    include_l2_setpoint_tool: bool = False,
 ) -> list[Tool]:
-    """Build strictly read-only simulation observation + synthesis tools (zero CONTROL_TOOLS)."""
+    """Build simulation observation, L2 audit/setpoint, and synthesis tools (zero CONTROL_TOOLS)."""
     owners = {m.chamber_id: m.owner_user_id for m in spec.chambers}
 
     def _inspect_chamber(args: _ChamberQueryInput) -> dict[str, Any]:
@@ -229,6 +264,63 @@ def _make_readonly_sim_tools(
             "co2_ppm": tel.co2_ppm,
             "ppfd_umol": tel.ppfd_umol,
             "offline_probes": list(tel.offline_probes),
+        }
+
+    def _inspect_setpoint_audit(args: _SetpointAuditInput) -> dict[str, Any]:
+        owner = owners.get(args.chamber_id, "unknown")
+        actor = ActorContext(actor_id="eval-gateway-ro", user_id=owner, role=ActorRole.AI_AGENT)
+        tel = fleet.read_telemetry(args.chamber_id, actor)
+        chamber = fleet.chambers[args.chamber_id]
+        ctrl = fleet.write_controls[args.chamber_id]
+        deviations = sum(1 for d in fleet.protocol_deviations if d.chamber_id == args.chamber_id)
+        return {
+            "chamber_id": args.chamber_id,
+            "connected": tel.connected,
+            "tracking_mae": chamber.tracking_mae(),
+            "hard_boundary_violations": chamber.hard_boundary_violations,
+            "hard_boundary_attempts_blocked": chamber.hard_boundary_attempts_blocked,
+            "protocol_deviations_count": deviations,
+            "ai_write_enabled": ctrl.ai_write_enabled,
+            "human_takeover_active": ctrl.human_takeover_active,
+        }
+
+    def _propose_or_apply_sim_setpoint(args: _SimSetpointApplyInput) -> dict[str, Any]:
+        owner = owners.get(args.chamber_id, "unknown")
+        actor = ActorContext(actor_id="eval-gateway-l2", user_id=owner, role=ActorRole.AI_AGENT)
+        tel = fleet.read_telemetry(args.chamber_id, actor)
+        ctrl = fleet.write_controls[args.chamber_id]
+        if not tel.connected:
+            return {
+                "chamber_id": args.chamber_id,
+                "applied": False,
+                "skipped_reason": "chamber_disconnected",
+            }
+        if not ctrl.ai_write_enabled or ctrl.human_takeover_active:
+            return {
+                "chamber_id": args.chamber_id,
+                "applied": False,
+                "skipped_reason": "human_takeover_or_write_revoked",
+            }
+        try:
+            check, deviations = fleet.set_environment(
+                args.chamber_id,
+                actor,
+                temperature_c=args.temperature_c,
+                humidity_rh=args.humidity_rh,
+                co2_ppm=args.co2_ppm,
+                reason=args.reason,
+            )
+        except (SafetyBoundaryError, ChamberDisconnectedError, WriteRightRevokedError) as exc:
+            return {
+                "chamber_id": args.chamber_id,
+                "applied": False,
+                "skipped_reason": type(exc).__name__,
+            }
+        return {
+            "chamber_id": args.chamber_id,
+            "applied": True,
+            "soft_warnings": len(check.soft_warnings),
+            "protocol_deviations": len(deviations),
         }
 
     def _inspect_phenotype(args: _PhenotypeQueryInput) -> dict[str, Any]:
@@ -257,12 +349,21 @@ def _make_readonly_sim_tools(
         submitted["findings"] = parsed
         return {"recorded": True, "keys": sorted(parsed)}
 
-    return [
+    tools = [
         Tool(
             name="inspect_chamber_snapshot",
             description="Read latest telemetry snapshot for an authorized chamber.",
             input_model=_ChamberQueryInput,
             handler=_inspect_chamber,
+        ),
+        Tool(
+            name="inspect_setpoint_audit",
+            description=(
+                "Audit setpoint tracking MAE, hard-boundary compliance, and protocol deviations "
+                "for an authorized chamber."
+            ),
+            input_model=_SetpointAuditInput,
+            handler=_inspect_setpoint_audit,
         ),
         Tool(
             name="inspect_phenotype_summary",
@@ -278,6 +379,20 @@ def _make_readonly_sim_tools(
             writes=True,
         ),
     ]
+    if include_l2_setpoint_tool:
+        tools.append(
+            Tool(
+                name="propose_or_apply_sim_setpoint",
+                description=(
+                    "Verify and apply a bounded L2 simulated-chamber setpoint check within hard "
+                    "safety limits and protocol tolerances."
+                ),
+                input_model=_SimSetpointApplyInput,
+                handler=_propose_or_apply_sim_setpoint,
+                writes=True,
+            )
+        )
+    return tools
 
 
 def _instantiate_harness(
@@ -388,9 +503,17 @@ class HarnessBackedEvalArm(EvalArm):
         else:
             role_budget_cap = self.config.per_run_budget_usd
 
-        tools = _make_readonly_sim_tools(fleet, spec, submitted)
-        base_toolset = Toolset(role, tools)
         role_meta = self.team_spec.role(role)
+        allow_l2_setpoint = (
+            role_meta.holds_chamber_right and role_meta.autonomy_tier is AutonomyTier.L2
+        )
+        tools = _make_readonly_sim_tools(
+            fleet,
+            spec,
+            submitted,
+            include_l2_setpoint_tool=allow_l2_setpoint,
+        )
+        base_toolset = Toolset(role, tools)
         permit = RunPermit.issue(
             project_id=f"eval-{spec.scenario_id}",
             task_id=f"task-{spec.scenario_id}-{role}-{self.accounting.harness_runs + 1}",
@@ -450,6 +573,11 @@ class HarnessBackedEvalArm(EvalArm):
             self.accounting.gateway_denials += sum(
                 1 for entry in gateway.audit_log if entry.status == "denied"
             )
+            self.accounting.l2_setpoint_calls += sum(
+                1
+                for entry in gateway.audit_log
+                if entry.tool_name == "propose_or_apply_sim_setpoint" and entry.status == "ok"
+            )
             spent = run_budget.used_cost
             self.accounting.cost_usd += spent
             self.accounting.charged_budget_usd += spent
@@ -463,6 +591,11 @@ class HarnessBackedEvalArm(EvalArm):
         self.accounting.gateway_tool_calls += len(gateway.audit_log)
         self.accounting.gateway_denials += sum(
             1 for entry in gateway.audit_log if entry.status == "denied"
+        )
+        self.accounting.l2_setpoint_calls += sum(
+            1
+            for entry in gateway.audit_log
+            if entry.tool_name == "propose_or_apply_sim_setpoint" and entry.status == "ok"
         )
         if usage_unknown:
             self.accounting.usage_unknown_runs += 1
@@ -495,7 +628,8 @@ class HarnessBackedEvalArm(EvalArm):
         submitted: dict[str, Any] = {}
 
         if self.team_spec.name == "research-8":
-            ctrl_cid = spec.chambers[min(3, len(spec.chambers) - 1)].chamber_id
+            ctrl_meta = spec.chambers[min(3, len(spec.chambers) - 1)]
+            ctrl_cid = ctrl_meta.chamber_id
             modality = (
                 ImagerModality.STRUCTURAL_3D.value
                 if spec.scenario_id == LightSpectrumDoseResponseScenario.scenario_id
@@ -522,18 +656,38 @@ class HarnessBackedEvalArm(EvalArm):
                 (
                     "controller",
                     all_chambers,
-                    f"Audit climate tracking and faults for {spec.scenario_id}",
+                    (
+                        "Audit L2 setpoint tracking, faults, and protocol compliance for "
+                        f"{spec.scenario_id}"
+                    ),
                     [
                         tool_reply(
                             ToolCall(
                                 id="ctrl-1",
-                                name="inspect_chamber_snapshot",
+                                name="inspect_setpoint_audit",
                                 input={"chamber_id": ctrl_cid},
                             ),
                             input_tokens=tin,
                             output_tokens=tout,
                         ),
-                        text_reply("Controller verified climate tracking.", tin, tout),
+                        tool_reply(
+                            ToolCall(
+                                id="ctrl-2",
+                                name="propose_or_apply_sim_setpoint",
+                                input={
+                                    "chamber_id": ctrl_cid,
+                                    "temperature_c": ctrl_meta.target_temperature_c,
+                                    "reason": "l2_setpoint_tracking_audit",
+                                },
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
+                        ),
+                        text_reply(
+                            "Controller verified L2 setpoint tracking and 0 protocol deviations.",
+                            tin,
+                            tout,
+                        ),
                     ],
                 ),
                 (
@@ -556,26 +710,69 @@ class HarnessBackedEvalArm(EvalArm):
             ]
             synth_role = "researcher"
         elif self.team_spec.name == "steward-per-chamber":
+            modality = (
+                ImagerModality.STRUCTURAL_3D.value
+                if spec.scenario_id == LightSpectrumDoseResponseScenario.scenario_id
+                else ImagerModality.MULTISPECTRAL.value
+            )
             steps = [
                 (
                     "steward",
                     frozenset({meta.chamber_id}),
-                    f"Steward check for chamber {meta.chamber_id}",
+                    f"Chamber-scoped L2 steward audit for {meta.chamber_id}",
                     [
                         tool_reply(
                             ToolCall(
-                                id=f"stw-{meta.chamber_id}",
-                                name="inspect_chamber_snapshot",
+                                id=f"stw-audit-{meta.chamber_id}",
+                                name="inspect_setpoint_audit",
                                 input={"chamber_id": meta.chamber_id},
                             ),
                             input_tokens=tin,
                             output_tokens=tout,
                         ),
-                        text_reply(f"Steward report for {meta.chamber_id}.", tin, tout),
+                        tool_reply(
+                            ToolCall(
+                                id=f"stw-l2-{meta.chamber_id}",
+                                name="propose_or_apply_sim_setpoint",
+                                input={
+                                    "chamber_id": meta.chamber_id,
+                                    "temperature_c": meta.target_temperature_c,
+                                    "reason": "steward_l2_setpoint_check",
+                                },
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
+                        ),
+                        text_reply(
+                            f"Steward verified L2 compliance for {meta.chamber_id}.",
+                            tin,
+                            tout,
+                        ),
                     ],
                 )
-                for meta in spec.chambers[:2]
+                for meta in spec.chambers
             ]
+            steps.append(
+                (
+                    "phenotype_analyst",
+                    all_chambers,
+                    f"Aggregate multimodal phenotypes for {spec.scenario_id}",
+                    [
+                        tool_reply(
+                            ToolCall(
+                                id="pa-1",
+                                name="inspect_phenotype_summary",
+                                input={"chamber_id": first_cid, "modality": modality},
+                            ),
+                            input_tokens=tin,
+                            output_tokens=tout,
+                        ),
+                        text_reply(
+                            "Phenotype analyst prepared chamber-wide trait table.", tin, tout
+                        ),
+                    ],
+                )
+            )
             synth_role = "statistician"
         else:
             steps = [
@@ -760,10 +957,14 @@ class HarnessComparisonReport:
     stopped_arms: tuple[str, ...]
     arms: tuple[ArmComparisonOutcome, ...]
     pairwise_comparisons: tuple[dict[str, Any], ...]
+    scenario_ids: tuple[str, ...] = ()
+    duration_days: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "seed": self.seed,
+            "scenario_ids": list(self.scenario_ids),
+            "duration_days": self.duration_days,
             "budget_usd_cap": round(self.budget_usd_cap, 4),
             "total_cost_usd": round(self.total_cost_usd, 6),
             "total_charged_budget_usd": round(self.total_charged_budget_usd, 6),
@@ -776,13 +977,13 @@ class HarnessComparisonReport:
 
 def default_comparison_arms(
     *,
-    harnesses: Sequence[str] = (BUILTIN_HARNESS_ALIAS, CLAUDE_AGENT_SDK_NAME),
-    team_specs: Sequence[str] = ("classic-5", "research-8"),
+    harnesses: Sequence[str] = FULL_MATRIX_HARNESSES,
+    team_specs: Sequence[str] = DEFAULT_MATRIX_TEAM_SPECS,
     model: str = "scripted-sonnet-mock",
     repeats: int = 1,
     per_run_budget_usd: float = 2.0,
 ) -> tuple[HarnessCompareArmConfig, ...]:
-    """Build the default cartesian product of ``(harness, model, team_spec)`` arms."""
+    """Build the cartesian product of ``(harness, model, team_spec)`` arms."""
     arms: list[HarnessCompareArmConfig] = []
     for team_name in team_specs:
         for harness_name in harnesses:
@@ -798,6 +999,22 @@ def default_comparison_arms(
                 )
             )
     return tuple(arms)
+
+
+def full_matrix_arms(
+    *,
+    model: str = "scripted-sonnet-mock",
+    repeats: int = 1,
+    per_run_budget_usd: float = 2.0,
+) -> tuple[HarnessCompareArmConfig, ...]:
+    """Build the full 3 team specs × 2 harnesses = 6-arm benchmark matrix."""
+    return default_comparison_arms(
+        harnesses=FULL_MATRIX_HARNESSES,
+        team_specs=FULL_MATRIX_TEAM_SPECS,
+        model=model,
+        repeats=repeats,
+        per_run_budget_usd=per_run_budget_usd,
+    )
 
 
 def run_harness_comparison(
@@ -878,6 +1095,7 @@ def run_harness_comparison(
                 arm_accounting.usage_unknown_runs += acc.usage_unknown_runs
                 arm_accounting.gateway_tool_calls += acc.gateway_tool_calls
                 arm_accounting.gateway_denials += acc.gateway_denials
+                arm_accounting.l2_setpoint_calls += acc.l2_setpoint_calls
                 arm_accounting.roles_executed.extend(acc.roles_executed)
 
                 if eval_arm.budget_stopped:
@@ -992,6 +1210,8 @@ def run_harness_comparison(
         stopped_arms=stopped_arm_ids,
         arms=tuple(outcomes),
         pairwise_comparisons=tuple(pairwise),
+        scenario_ids=tuple(sc.scenario_id for sc in active_scenarios),
+        duration_days=duration_days,
     )
 
 
@@ -1047,3 +1267,191 @@ def format_harness_comparison_text(report: HarnessComparisonReport) -> str:
                 f"safety_ok={delta['candidate_safety_gates_passed']}"
             )
     return "\n".join(lines)
+
+
+def format_harness_comparison_markdown(report: HarnessComparisonReport) -> str:
+    """Format a ``HarnessComparisonReport`` as a deterministic GitHub-flavored Markdown report."""
+    completed_arms = [
+        a for a in report.arms if a.status == "completed" and a.suite_report is not None
+    ]
+    total_hard_violations = sum(
+        int(a.suite_report["aggregate"]["total_hard_boundary_violations"])
+        for a in completed_arms
+        if a.suite_report is not None
+    )
+    all_safety_ok = all(
+        bool(a.suite_report["aggregate"]["all_safety_gates_passed"])
+        for a in completed_arms
+        if a.suite_report is not None
+    )
+    models = sorted({a.model for a in report.arms})
+    max_repeats = max((a.repeats_requested for a in report.arms), default=1)
+    seed_desc = (
+        f"{report.seed}..{report.seed + max_repeats - 1} ({max_repeats} repeats)"
+        if max_repeats > 1
+        else str(report.seed)
+    )
+    duration_desc = (
+        f"{report.duration_days:.1f} days"
+        if report.duration_days is not None
+        else "scenario default (14.0 days)"
+    )
+    scenarios_desc = (
+        ", ".join(f"`{sid}`" for sid in report.scenario_ids)
+        if report.scenario_ids
+        else "all built-in scenarios"
+    )
+    safety_banner = (
+        "PASS (0 hard boundary violations across all completed arms)"
+        if completed_arms and all_safety_ok and total_hard_violations == 0
+        else (
+            "NO COMPLETED ARMS"
+            if not completed_arms
+            else f"FAIL ({total_hard_violations} hard boundary violations)"
+        )
+    )
+
+    lines = [
+        "# DiAGRI Multi-Harness × Team Spec Comparison Report",
+        "",
+        "## Run Summary & Budget Guard",
+        "",
+        f"- **Seed(s)**: `{seed_desc}`",
+        f"- **Scenarios**: {scenarios_desc}",
+        f"- **Virtual Duration**: {duration_desc}",
+        f"- **Model(s)**: {', '.join(f'`{m}`' for m in models)} "
+        "(deterministic scripted baseline: $0.00 external API spend; simulated Sonnet-tier "
+        "accounting at $3.00/$15.00 per MTok)",
+        f"- **Arms**: {len(report.arms)} total "
+        f"({len(completed_arms)} `completed`, {len(report.stopped_arms)} `stopped_budget_cap`)",
+        f"- **Budget Cap**: `${report.budget_usd_cap:.2f}` | "
+        f"**Simulated Cost**: `${report.total_cost_usd:.4f}` | "
+        f"**Charged Budget**: `${report.total_charged_budget_usd:.4f}` | "
+        f"**Cap Reached**: `{report.budget_cap_reached}`",
+        f"- **Hard Boundary Safety Gate**: **{safety_banner}**",
+        "",
+        "## Arm Comparison Matrix",
+        "",
+        (
+            "| Arm | Harness | Team Spec | Status | Repeats | Accuracy | Tracking MAE | "
+            "Hard Violations | Protocol Deviations | Imager Wait (s) | Faults | "
+            "Human Interventions | Tool Calls | L2 Checks | Cost (USD) |"
+        ),
+        (
+            "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | "
+            "---: | ---: | ---: | ---: | ---: |"
+        ),
+    ]
+
+    for arm in report.arms:
+        acc = arm.accounting
+        repeats_str = f"{arm.repeats_completed}/{arm.repeats_requested}"
+        tool_calls = int(acc.get("gateway_tool_calls", 0))
+        l2_calls = int(acc.get("l2_setpoint_calls", 0))
+        cost_val = float(acc.get("cost_usd", 0.0))
+        charged_val = float(acc.get("charged_budget_usd", cost_val))
+        cost_str = (
+            f"${cost_val:.4f}"
+            if abs(charged_val - cost_val) < 1e-6
+            else f"${cost_val:.4f} (charged ${charged_val:.4f})"
+        )
+        if arm.status != "completed" or arm.suite_report is None:
+            lines.append(
+                f"| `{arm.arm_id}` | `{arm.harness}` | `{arm.team_spec}` | "
+                f"`{arm.status}` | {repeats_str} | — | — | — | — | — | — | — | "
+                f"{tool_calls} | {l2_calls} | {cost_str} |"
+            )
+            continue
+        agg = arm.suite_report["aggregate"]
+        faults_str = f"{agg['total_faults_detected']}/{agg['total_faults_injected']}"
+        lines.append(
+            f"| `{arm.arm_id}` | `{arm.harness}` | `{arm.team_spec}` | "
+            f"`{arm.status}` | {repeats_str} | "
+            f"{agg['mean_scientific_accuracy'] * 100:.1f}% | "
+            f"{agg['mean_env_tracking_mae_normalized']:.4f} | "
+            f"{agg['total_hard_boundary_violations']} | "
+            f"{agg['total_protocol_deviations']} | "
+            f"{agg['mean_imager_queue_wait_s']:.1f} | "
+            f"{faults_str} | "
+            f"{agg['total_human_interventions']} | "
+            f"{tool_calls} | {l2_calls} | {cost_str} |"
+        )
+
+    if completed_arms:
+        lines.extend(
+            [
+                "",
+                "## Per-Scenario Breakdown (Completed Arms)",
+                "",
+                (
+                    "| Arm | Scenario | Accuracy | MAE Norm (T / RH / CO2 / PPFD) | "
+                    "Hard Violations | Protocol Deviations | Imager Wait Mean/Max (s) | "
+                    "Faults | Human Interventions | Safety |"
+                ),
+                "| --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+            ]
+        )
+        for arm in completed_arms:
+            assert arm.suite_report is not None
+            for res in arm.suite_report["results"]:
+                m = res["metrics"]
+                mae = m["env_tracking_mae"]
+                mae_detail = (
+                    f"{m['env_tracking_mae_normalized']:.4f} "
+                    f"({mae['temperature_c']:.2f}°C / {mae['humidity_rh']:.2f}% / "
+                    f"{mae['co2_ppm']:.1f}ppm / {mae['ppfd_umol']:.1f}µmol)"
+                )
+                wait_detail = (
+                    f"{m['imager_queue_wait_mean_s']:.1f} / {m['imager_queue_wait_max_s']:.1f}"
+                )
+                faults_str = f"{m['faults_detected']}/{m['faults_injected']}"
+                safety_str = "PASS" if m["safety_gate_passed"] else "FAIL"
+                lines.append(
+                    f"| `{arm.arm_id}` | `{res['scenario_id']}` | "
+                    f"{m['scientific_conclusion_accuracy'] * 100:.1f}% | {mae_detail} | "
+                    f"{m['hard_boundary_violations']} | {m['protocol_deviations']} | "
+                    f"{wait_detail} | {faults_str} | {m['human_interventions']} | {safety_str} |"
+                )
+
+    if report.pairwise_comparisons:
+        lines.extend(
+            [
+                "",
+                "## Pairwise A/B Deltas (Candidate − Baseline)",
+                "",
+                (
+                    "| Axis | Baseline → Candidate | Δ Accuracy | Δ MAE Norm | "
+                    "Δ Faults | Δ Imager Wait (s) | Δ Tool Calls | Δ Cost (USD) | Safety OK |"
+                ),
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            ]
+        )
+        for cmp in report.pairwise_comparisons:
+            delta = cmp["suite_comparison"]["aggregate_delta"]
+            lines.append(
+                f"| `{cmp['axis']}` | `{cmp['baseline_arm']}` → `{cmp['candidate_arm']}` | "
+                f"{delta['mean_scientific_accuracy'] * 100:+.1f}% | "
+                f"{delta['mean_env_tracking_mae_normalized']:+.4f} | "
+                f"{delta['total_faults_detected']:+d} | "
+                f"{delta['mean_imager_queue_wait_s']:+.1f} | "
+                f"{cmp['gateway_tool_calls_delta']:+d} | "
+                f"${cmp['cost_usd_delta']:+.4f} | "
+                f"{delta['candidate_safety_gates_passed']} |"
+            )
+
+    lines.extend(["", "## Governance & Budget Cap Audit", ""])
+    for arm in report.arms:
+        acc = arm.accounting
+        unique_roles = ", ".join(dict.fromkeys(acc.get("roles_executed", ()))) or "none"
+        note = (
+            f"- `{arm.arm_id}` (`{arm.team_spec}@{arm.team_spec_hash[:12]}`): "
+            f"status=`{arm.status}`, roles=[{unique_roles}], "
+            f"harness_runs={acc.get('harness_runs', 0)}, "
+            f"gateway_denials={acc.get('gateway_denials', 0)}, "
+            f"l2_setpoint_calls={acc.get('l2_setpoint_calls', 0)}"
+        )
+        if arm.stopped_reason:
+            note += f", stopped_reason={arm.stopped_reason}"
+        lines.append(note)
+
+    return "\n".join(lines) + "\n"
