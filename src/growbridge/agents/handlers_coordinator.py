@@ -12,7 +12,7 @@ import json
 import random
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from growbridge.agents.handlers_common import (
     Deps,
@@ -33,8 +33,20 @@ from growbridge.workflow.states import StageState
 ROLE = "coordinator"
 
 
+def _strip_non_empty(value: str, field_name: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError(f"{field_name} must not be blank or whitespace-only")
+    return trimmed
+
+
 class ProjectChambersInput(ToolInput):
     project_id: str = Field(min_length=1, max_length=128)
+
+    @field_validator("project_id")
+    @classmethod
+    def _non_blank_project(cls, value: str) -> str:
+        return _strip_non_empty(value, "project_id")
 
 
 class AllocationDraftInput(ToolInput):
@@ -47,6 +59,16 @@ class AllocationDraftInput(ToolInput):
     blocks: int = Field(default=1, ge=1, le=32)
     seed: int = Field(default=1, ge=0, le=2_147_483_647)
     notes: str = Field(default="", max_length=1000)
+
+    @field_validator("project_id", "protocol_id")
+    @classmethod
+    def _non_blank_ids(cls, value: str, info: Any) -> str:
+        return _strip_non_empty(value, info.field_name)
+
+    @field_validator("chamber_ids", "treatment_ids")
+    @classmethod
+    def _non_blank_tuple(cls, values: tuple[str, ...], info: Any) -> tuple[str, ...]:
+        return tuple(_strip_non_empty(v, info.field_name) for v in values)
 
 
 def _chamber_summary(deps: Deps, project_id: str, device_id: str) -> dict[str, Any]:
@@ -126,6 +148,13 @@ def build_coordinator_tools(
                 "chamber_ids must not contain duplicate chambers",
                 reason="param_bad_format",
                 params={"field": "chamber_ids"},
+            )
+        if len(set(data.treatment_ids)) != len(data.treatment_ids):
+            raise Denied(
+                "param",
+                "treatment_ids must not contain duplicate treatments",
+                reason="param_bad_format",
+                params={"field": "treatment_ids"},
             )
         for cid in data.chamber_ids:
             require_chamber_project(deps, cid)

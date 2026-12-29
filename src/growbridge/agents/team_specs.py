@@ -69,7 +69,8 @@ KNOWN_WAKE_EVENTS: frozenset[str] = frozenset(
 )
 
 VALID_INSTANCE_PER: frozenset[str] = frozenset({"project", "chamber"})
-VALID_AUTONOMY_TIERS: frozenset[str] = frozenset(tier.value for tier in AutonomyTier)
+# L3 is explicitly excluded under D-sim-ai-setpoint-autonomy (stage controls remain operator-only).
+VALID_AUTONOMY_TIERS: frozenset[str] = frozenset({"L0", "L1", "L2"})
 
 _BUILTIN_PROMPTS: dict[str, SystemPrompt] = {
     "builtin:orchestrator": orchestrator_system,
@@ -410,6 +411,10 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
     delegatable = _parse_bool(raw, "delegatable", False, role_name=role_name)
     include_memory_tools = _parse_bool(raw, "include_memory_tools", True, role_name=role_name)
     holds_chamber_right = _parse_bool(raw, "holds_chamber_right", False, role_name=role_name)
+    if reads_web and holds_chamber_right:
+        raise ValueError(
+            f"role {role_name!r} cannot combine reads_web = true with holds_chamber_right = true"
+        )
     setpoint_tools_present = tools & KNOWN_SETPOINT_TOOLS
     if setpoint_tools_present and not holds_chamber_right:
         raise ValueError(
@@ -460,6 +465,14 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
         margin = float(margin)
 
     raw_tier = raw.get("autonomy_tier", "L0")
+    if isinstance(raw_tier, str) and raw_tier.strip().upper() == "L3":
+        raise Denied(
+            "model_role",
+            f"role {role_name!r} cannot declare autonomy_tier = 'L3': "
+            "L3 stage autonomy is forbidden under D-sim-ai-setpoint-autonomy",
+            reason="model_no_controls",
+            params={"role": role_name},
+        )
     if not isinstance(raw_tier, str) or raw_tier not in VALID_AUTONOMY_TIERS:
         raise ValueError(
             f"role {role_name!r} invalid autonomy_tier {raw_tier!r}; "

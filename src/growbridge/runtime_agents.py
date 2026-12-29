@@ -98,7 +98,8 @@ def _project_chambers_resolver(
 
         return from_authority
     if getattr(getattr(runtime, "workflow", None), "access", None) is not None:
-        return lambda project_id: owner_chambers(runtime.workflow, project_id) or None
+        # Multi-user mode: fail closed (0 held locks returns (), never None).
+        return lambda project_id: owner_chambers(runtime.workflow, project_id)
     return None
 
 

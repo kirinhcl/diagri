@@ -11,7 +11,7 @@ from __future__ import annotations
 import inspect
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from growbridge.agents.handlers_common import (
     Deps,
@@ -38,10 +38,24 @@ Modality = Literal["rgb", "multispectral", "thermal", "structural_3d"]
 MAX_CAPTURES_RETURNED = 100
 
 
+def _strip_non_empty(value: str, field_name: str) -> str:
+    trimmed = value.strip()
+    if not trimmed:
+        raise ValueError(f"{field_name} must not be blank or whitespace-only")
+    return trimmed
+
+
 class ListPhenotypeCapturesInput(ToolInput):
     device_id: str | None = Field(default=None, min_length=1, max_length=128)
     modality: Modality | None = None
     limit: int = Field(default=20, ge=1, le=MAX_CAPTURES_RETURNED)
+
+    @field_validator("device_id")
+    @classmethod
+    def _non_blank_device(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _strip_non_empty(value, "device_id")
 
 
 class RequestPhenotypeCaptureInput(ToolInput):
@@ -52,6 +66,11 @@ class RequestPhenotypeCaptureInput(ToolInput):
         max_length=300,
         description="Why this capture is needed for phenotyping or quality verification.",
     )
+
+    @field_validator("device_id", "reason")
+    @classmethod
+    def _non_blank(cls, value: str, info: Any) -> str:
+        return _strip_non_empty(value, info.field_name)
 
 
 def _record_to_dict(record: Any) -> dict[str, Any]:
@@ -112,6 +131,7 @@ def build_phenotyper_tools(deps: Deps, *, role: str = ROLE) -> list[Tool]:
         else:
             target_chambers = frozenset(_visible_chambers(deps, task.project_id))
 
+        owner_uid = _owner_user_id(deps, task.project_id)
         captures: list[dict[str, Any]] = []
         pending_requests: list[dict[str, Any]] = []
         imagers = deps.imagers
@@ -128,13 +148,17 @@ def build_phenotyper_tools(deps: Deps, *, role: str = ROLE) -> list[Tool]:
                 cid = str(rec_dict.get("chamber_id", ""))
                 if cid not in target_chambers:
                     continue
+                # Isolate historical captures across chamber reassignments by user_id.
+                rec_uid = rec_dict.get("user_id")
+                if rec_uid is not None and str(rec_uid).strip() != owner_uid:
+                    continue
                 if data.modality is not None and _modality_str(rec_dict.get("modality")) != (
                     data.modality
                 ):
                     continue
                 captures.append(rec_dict)
 
-            # Include only THIS project's own pending imaging queue items (never another user's).
+            # Include only THIS user's/project's own pending imaging queue items.
             raw_requests = getattr(imagers, "requests", None)
             if callable(raw_requests):
                 raw_requests = raw_requests()
@@ -149,6 +173,9 @@ def build_phenotyper_tools(deps: Deps, *, role: str = ROLE) -> list[Tool]:
                 cid = str(req_dict.get("chamber_id", ""))
                 status = str(req_dict.get("status", "")).lower()
                 if cid not in target_chambers:
+                    continue
+                req_uid = req_dict.get("user_id")
+                if req_uid is not None and str(req_uid).strip() != owner_uid:
                     continue
                 if status not in ("queued", "warming_up", "capturing"):
                     continue

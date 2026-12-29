@@ -571,7 +571,11 @@ class Dispatcher:
         task: ResearchTask,
         context_data: Mapping[str, Any] | None,
     ) -> frozenset[str] | None:
-        """Resolve chamber allowlist for ``RunPermit`` when multi-chamber scoping is active."""
+        """Resolve authoritative chamber allowlist for ``RunPermit``.
+
+        Model-authored ``chamber:`` refs in ``task.input_refs`` may ONLY narrow an already
+        authoritative ``project_allowed`` set; they can never create or widen a chamber grant.
+        """
         explicit_refs = frozenset(
             ref.removeprefix(CHAMBER_REF).strip()
             for ref in task.input_refs
@@ -582,17 +586,17 @@ class Dispatcher:
             resolved = self.chambers_for_project(task.project_id)
             if resolved is not None:
                 project_allowed = frozenset(str(c) for c in resolved if str(c).strip())
-        elif isinstance(context_data, Mapping) and isinstance(
-            context_data.get("allowed_chambers"), Sequence
-        ):
-            raw = context_data["allowed_chambers"]
-            if not isinstance(raw, str):
+        elif isinstance(context_data, Mapping):
+            raw = context_data.get("allowed_chambers")
+            if raw is None:
+                raw = context_data.get("chambers")
+            if isinstance(raw, Sequence) and not isinstance(raw, str):
                 project_allowed = frozenset(str(c) for c in raw if str(c).strip())
 
-        if explicit_refs and project_allowed is not None:
-            return explicit_refs & project_allowed
+        if project_allowed is None:
+            return None
         if explicit_refs:
-            return explicit_refs
+            return explicit_refs & project_allowed
         return project_allowed
 
     def _autonomy_tier_for(self, role: str) -> AutonomyTier:
@@ -705,6 +709,7 @@ class Dispatcher:
                 budget=None,
                 on_audit=self.on_audit,
                 on_outcome=on_gateway_outcome,
+                ledger=ledger,
             )
             self.last_gateway = gateway
             toolset = gateway

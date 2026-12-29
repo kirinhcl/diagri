@@ -199,6 +199,7 @@ def experiment_project(deps: Deps, experiment_id: str) -> str | None:
 # asyncio task has its own copy, and the tools themselves stay shared (built once per runtime).
 
 _BOUND: ContextVar[str | None] = ContextVar("growbridge_bound_task", default=None)
+_BOUND_PERMIT: ContextVar[Any] = ContextVar("growbridge_bound_permit", default=None)
 
 
 @contextmanager
@@ -212,6 +213,19 @@ def bind_task(task_id: str) -> Iterator[None]:
 
 def bound_task_id() -> str | None:
     return _BOUND.get()
+
+
+@contextmanager
+def bind_permit(permit: Any) -> Iterator[None]:
+    token = _BOUND_PERMIT.set(permit)
+    try:
+        yield
+    finally:
+        _BOUND_PERMIT.reset(token)
+
+
+def bound_permit() -> Any:
+    return _BOUND_PERMIT.get()
 
 
 def bound_task(deps: Deps) -> ResearchTask:
@@ -297,9 +311,10 @@ def project_chambers(deps: Deps, project_id: str) -> tuple[str, ...] | None:
         return tuple(assigned)
     from growbridge.agents.context import owner_chambers
 
-    owned = owner_chambers(deps.workflow, project_id)
-    if owned:
-        return owned
+    access = getattr(deps.workflow, "access", None)
+    if access is not None and getattr(access, "locks", None) is not None:
+        # Multi-user mode: fail closed (empty tuple denies all chambers; never return None).
+        return owner_chambers(deps.workflow, project_id)
     return None
 
 

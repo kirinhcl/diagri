@@ -199,6 +199,10 @@ class RoleRegistry:
                 reason="tool_not_allowed",
                 params={"role": spec.name},
             )
+        if spec.reads_web and "propose_or_apply_sim_setpoint" in spec.tools:
+            raise ValueError(
+                f"role {spec.name!r} cannot combine reads_web=True with setpoint write tools"
+            )
         missing_deliverables = set(spec.deliverables) - spec.tools
         if missing_deliverables:
             raise ValueError(
