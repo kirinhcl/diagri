@@ -1,0 +1,239 @@
+# 8-role autonomous plant-growth research team specification (PR #246 §5.3).
+# Extends classic-5 with controller, phenotyper, and coordinator roles.
+# NOTE: Zero device-write red line — controller tools remain strictly read-only until Track C
+# wires simulated-only setpoint tools; CONTROL_TOOLS remain unreachable across all roles.
+
+[team]
+name = "research-8"
+version = "1.0"
+lead = "orchestrator"
+topology = "specialized-8"
+description = "8-role research team adding climate controller, phenotyper, and cross-chamber coordinator."
+
+[roles.orchestrator]
+title = "Orchestrator"
+description = "Coordinates the 8-role research team and summarizes results for the operator."
+prompt_ref = "builtin:orchestrator"
+is_lead = true
+delegatable = false
+include_memory_tools = true
+autonomy_tier = "L0"
+can_delegate_to = [
+    "planner",
+    "researcher",
+    "literature",
+    "controller",
+    "phenotyper",
+    "coordinator",
+]
+wakes_on = [
+    "user.message",
+    "task.done",
+    "action.out_of_scope",
+    "chamber.takeover",
+]
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "create_research_task",
+    "delegate_task",
+    "get_task_status",
+    "read_artifact",
+    "query_evidence",
+]
+
+[roles.planner]
+title = "Planner"
+description = "Designs experiments and run sheets."
+prompt_ref = "builtin:planner"
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L0"
+wakes_on = ["task.assigned"]
+undelivered_reason = "ended without saving a run sheet draft"
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_device_capabilities",
+    "find_prior_runs",
+    "check_experimental_design",
+    "estimate_sample_size",
+    "validate_run_sheet",
+    "save_plan_draft",
+    "query_evidence",
+]
+[roles.planner.deliverables]
+save_plan_draft = "saved"
+
+[roles.researcher]
+title = "Researcher"
+description = "Analyses frozen data and writes reports."
+prompt_ref = "builtin:researcher"
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L0"
+wakes_on = ["task.assigned"]
+undelivered_reason = "ended without freezing data, computing or publishing a report"
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "inspect_stage_data",
+    "freeze_dataset",
+    "query_evidence",
+    "run_local_analysis",
+    "submit_compute_job",
+    "get_compute_job",
+    "fetch_compute_artifacts",
+    "publish_research_report",
+]
+[roles.researcher.deliverables]
+freeze_dataset = true
+submit_compute_job = true
+fetch_compute_artifacts = true
+publish_research_report = true
+
+[roles.auditor]
+title = "Auditor"
+description = "Independently audits stage execution against the approved plan."
+prompt_ref = "builtin:auditor"
+delegatable = false
+include_memory_tools = true
+autonomy_tier = "L0"
+wakes_on = ["stage.audit_due", "stage.ended"]
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "inspect_stage_data",
+    "get_stage_records",
+    "raise_audit_finding",
+]
+
+[roles.literature]
+title = "Literature"
+description = "Searches papers and handbooks and proposes evidence cards."
+prompt_ref = "builtin:literature"
+delegatable = true
+reads_web = true
+include_memory_tools = true
+autonomy_tier = "L0"
+deadline_margin = 3000.0
+wakes_on = ["task.assigned"]
+undelivered_reason = "ended without proposing an evidence card or reporting that no sources were found"
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "query_evidence",
+    "search_papers",
+    "search_web",
+    "fetch_source",
+    "read_source",
+    "propose_evidence_card",
+    "report_no_sources",
+    "propose_evidence_relation",
+]
+[roles.literature.deliverables]
+propose_evidence_card = true
+report_no_sources = true
+
+[roles.controller]
+title = "Climate & Environment Controller"
+description = "Monitors chamber climate tracking, drift, and alarms; read-only pending Track C setpoint wiring."
+delegatable = true
+include_memory_tools = true
+holds_chamber_right = true
+autonomy_tier = "L2"
+max_parallel = 1
+instance_per = "project"
+wakes_on = [
+    "task.assigned",
+    "chamber.drift",
+    "chamber.alarm",
+    "stage.started",
+]
+system = """
+You are the climate and environment controller role of an automated plant-growth research team.
+
+Duties:
+- Monitor chamber climate trajectories, sensor health, drift, and alarms against the active run sheet.
+- Diagnose tracking error, stuck probes, or link outages and report actionable findings concisely.
+- Never alter experimental treatment designs or bypass safety boundaries.
+- Until simulated setpoint tools are explicitly provisioned on a chamber permit, operate strictly in
+  read-only diagnostic and advisory mode.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "get_device_capabilities",
+    "inspect_stage_data",
+    "query_evidence",
+]
+
+[roles.phenotyper]
+title = "Phenotyper"
+description = "Oversees canopy imaging quality, multimodal phenotype extraction, and trait summaries."
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L1"
+wakes_on = [
+    "task.assigned",
+    "imaging.done",
+]
+system = """
+You are the phenotyping specialist of an automated plant-growth research team.
+
+Duties:
+- Inspect canopy imaging metadata and stage data quality across RGB, multispectral, and 3D traits.
+- Verify coverage, flag missing or degraded captures, and prepare clean trait tables for analysis.
+- Do not draw final confirmatory biological conclusions or modify experimental protocols.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "inspect_stage_data",
+    "freeze_dataset",
+    "run_local_analysis",
+    "query_evidence",
+]
+
+[roles.coordinator]
+title = "Cross-Chamber Coordinator"
+description = "Coordinates multi-chamber allocations, randomization blocks, and shared imager scheduling."
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L1"
+can_delegate_to = [
+    "planner",
+    "controller",
+    "phenotyper",
+]
+wakes_on = [
+    "task.assigned",
+    "allocation.changed",
+    "queue.starved",
+]
+system = """
+You are the cross-chamber coordinator of an automated plant-growth research team.
+
+Duties:
+- Coordinate chamber allocations, experimental blocking, and staggered shared-imager schedules.
+- Resolve resource contention across chambers and delegate focused sub-tasks to planner, controller,
+  or phenotyper roles without creating delegation cycles.
+- Do not communicate directly as the primary user entrypoint or override auditor independence.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "create_research_task",
+    "delegate_task",
+    "get_task_status",
+    "read_artifact",
+    "query_evidence",
+]

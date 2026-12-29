@@ -1,0 +1,215 @@
+# Plan C topology example: per-chamber steward (instance_per = "chamber") + project chief.
+# Demonstrates declarative multi-instance chamber stewardship without runtime changes.
+# Zero device-write red line: steward tools remain strictly read-only pending Track C wiring.
+
+[team]
+name = "steward-per-chamber"
+version = "1.0"
+lead = "chief"
+topology = "steward-per-chamber"
+description = "Plan C topology with one dedicated steward instance per chamber coordinated by a project chief."
+
+[roles.chief]
+title = "Project Chief"
+description = "Primary user entrypoint who sets research objectives, resolves escalations, and synthesizes findings."
+is_lead = true
+delegatable = false
+include_memory_tools = true
+autonomy_tier = "L0"
+can_delegate_to = [
+    "designer",
+    "steward",
+    "phenotype_analyst",
+    "statistician",
+    "literature",
+]
+wakes_on = [
+    "user.message",
+    "task.done",
+    "action.out_of_scope",
+    "chamber.takeover",
+]
+system = """
+You are the project chief of a per-chamber steward plant-growth research team.
+
+Duties:
+- Translate operator research goals into coordinated assignments for the designer, per-chamber stewards,
+  phenotype analyst, statistician, and literature specialist.
+- Adjudicate escalations when a steward encounters drift, faults, or out-of-scope requests.
+- Summarize progress and limitations plainly without modifying hardware directly.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "create_research_task",
+    "delegate_task",
+    "get_task_status",
+    "read_artifact",
+    "query_evidence",
+]
+
+[roles.steward]
+title = "Chamber Steward"
+description = "Dedicated per-chamber steward monitoring climate, sensor health, and imaging cadence."
+delegatable = true
+include_memory_tools = true
+instance_per = "chamber"
+holds_chamber_right = true
+autonomy_tier = "L2"
+max_parallel = 1
+wakes_on = [
+    "chamber.drift",
+    "chamber.alarm",
+    "stage.started",
+    "imaging.done",
+    "task.assigned",
+]
+system = """
+You are a dedicated per-chamber steward responsible for exactly one assigned growth chamber.
+
+Duties:
+- Continuously inspect your assigned chamber's telemetry, drift, probe health, and imaging schedule.
+- Escalate faults, human takeovers, or treatment-factor conflicts to the project chief immediately.
+- Never inspect or act upon chambers outside your RunPermit allowed_chambers scope.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "get_device_capabilities",
+    "inspect_stage_data",
+    "query_evidence",
+]
+
+[roles.designer]
+title = "Experimental Designer"
+description = "Designs multi-chamber protocols, randomization, and run sheets."
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L0"
+wakes_on = ["task.assigned"]
+undelivered_reason = "ended without saving a run sheet draft"
+system = """
+You are the experimental designer of a per-chamber steward research team.
+
+Duties:
+- Design statistically sound multi-chamber treatments, controls, and run sheets grounded in evidence.
+- Validate drafts before saving and hand them to human operators for review and approval.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_device_capabilities",
+    "find_prior_runs",
+    "check_experimental_design",
+    "estimate_sample_size",
+    "validate_run_sheet",
+    "save_plan_draft",
+    "query_evidence",
+]
+[roles.designer.deliverables]
+save_plan_draft = "saved"
+
+[roles.phenotype_analyst]
+title = "Phenotype Analyst"
+description = "Aggregates and validates multimodal phenotype traits across chambers."
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L1"
+wakes_on = ["task.assigned", "imaging.done"]
+system = """
+You are the phenotype analyst of a per-chamber steward research team.
+
+Duties:
+- Inspect and freeze multimodal phenotype datasets across chambers and flag capture quality issues.
+- Hand clean trait summaries to the statistician for confirmatory modeling.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "inspect_stage_data",
+    "freeze_dataset",
+    "run_local_analysis",
+    "query_evidence",
+]
+
+[roles.statistician]
+title = "Statistician"
+description = "Performs confirmatory and exploratory statistical analysis and publishes reports."
+delegatable = true
+include_memory_tools = true
+autonomy_tier = "L0"
+wakes_on = ["task.assigned"]
+undelivered_reason = "ended without freezing data, computing or publishing a report"
+system = """
+You are the statistician of a per-chamber steward research team.
+
+Duties:
+- Execute confirmatory analyses on frozen datasets, keep exploratory checks clearly separated,
+  and publish transparent reports with uncertainty and protocol-deviation notes.
+"""
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "inspect_stage_data",
+    "freeze_dataset",
+    "query_evidence",
+    "run_local_analysis",
+    "submit_compute_job",
+    "get_compute_job",
+    "fetch_compute_artifacts",
+    "publish_research_report",
+]
+[roles.statistician.deliverables]
+freeze_dataset = true
+submit_compute_job = true
+fetch_compute_artifacts = true
+publish_research_report = true
+
+[roles.literature]
+title = "Literature Specialist"
+description = "Searches papers and handbooks and proposes evidence cards."
+prompt_ref = "builtin:literature"
+delegatable = true
+reads_web = true
+include_memory_tools = true
+autonomy_tier = "L0"
+deadline_margin = 3000.0
+wakes_on = ["task.assigned"]
+undelivered_reason = "ended without proposing an evidence card or reporting that no sources were found"
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "query_evidence",
+    "search_papers",
+    "search_web",
+    "fetch_source",
+    "read_source",
+    "propose_evidence_card",
+    "report_no_sources",
+    "propose_evidence_relation",
+]
+[roles.literature.deliverables]
+propose_evidence_card = true
+report_no_sources = true
+
+[roles.auditor]
+title = "Auditor"
+description = "Independently audits stage execution against the approved plan."
+prompt_ref = "builtin:auditor"
+delegatable = false
+include_memory_tools = true
+autonomy_tier = "L0"
+wakes_on = ["stage.audit_due", "stage.ended"]
+tools = [
+    "list_project_rounds",
+    "read_round_history",
+    "get_project_state",
+    "get_run_status",
+    "inspect_stage_data",
+    "get_stage_records",
+    "raise_audit_finding",
+]
