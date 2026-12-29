@@ -12,7 +12,7 @@ from dispatch_helpers import call
 from growbridge.agents.context import project_context
 from growbridge.agents.dispatch import Dispatcher
 from growbridge.agents.handlers import build_role_tools
-from growbridge.agents.handlers_common import bind_task
+from growbridge.agents.handlers_common import bind_permit, bind_task, project_chambers
 from growbridge.agents.memory import build_history
 from growbridge.agents.memory_sources import MemorySources
 from growbridge.agents.role_registry import CONTROL_TOOLS
@@ -21,11 +21,11 @@ from growbridge.agents.team_specs import (
     load_team_spec,
     parse_team_spec_toml,
 )
-from growbridge.agents.tool_gateway import AutonomyTier, GatewayAuditEntry
+from growbridge.agents.tool_gateway import AutonomyTier, GatewayAuditEntry, RunPermit
 from growbridge.agents.tools import build_toolset
 from growbridge.archive.db import Database
 from growbridge.archive.models import AuthorityLevel
-from growbridge.config import RoleModel, Settings
+from growbridge.config import Greenhouse, RoleModel, Settings
 from growbridge.control.ac5_driver import AC5ChamberDriver
 from growbridge.control.agent_authority import (
     AgentAuthorityService,
@@ -35,16 +35,21 @@ from growbridge.control.agent_authority import (
 )
 from growbridge.control.ledger import Ledger as ControlLedger
 from growbridge.observer.device_notes import DeviceNotes
-from growbridge.ports import Actor
+from growbridge.ports import Actor, Denied
+from growbridge.runtime_agents import _project_chambers_resolver
 from growbridge.service import Bridge
 from growbridge.sim.chamber_driver import SimulatedChamberDriver
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.control import FakeControl
 from growbridge.sim.device import SimulatedTransport
+from growbridge.sim.fixtures import make_protocol
 from growbridge.sim.llm import ScriptedClient, text_reply, tool_reply
 from growbridge.sim.phenotyping import ImagerModality, SharedImagerPool, default_shared_imagers
+from growbridge.workflow.access import Access
+from growbridge.workflow.locks import GreenhouseLocks
 from growbridge.workflow.model_actions import ModelActionLedger
-from growbridge.workflow.states import TaskState
+from growbridge.workflow.states import StageState, TaskState
+from growbridge.workflow.store import StageRow
 
 
 @pytest.fixture
@@ -471,3 +476,502 @@ async def test_dispatcher_enforces_tool_gateway_permit_and_audits_calls(sim_env)
         ("read_chamber_setpoints", "denied", "chamber_out_of_scope", 3),
         ("run_pump", "denied", "control_tool_forbidden", 2),
     ]
+
+
+async def test_controller_blocks_deviation_bypass_and_handles_stage_id_and_recovery_check(sim_env):
+    """Adversarial test: model cannot bypass treatment-factor deviation by passing another round
+    or ended stage; passing stage_id without round_id succeeds; RECOVERY_CHECK is authoritative."""
+    env = sim_env["env"]
+    deps = sim_env["deps"]
+    model_actions = sim_env["model_actions"]
+    d1 = sim_env["drivers"]["SIM-01"]
+    r8 = load_team_spec("research-8")
+    reg = r8.to_role_registry()
+    tools = build_role_tools(deps, registry=reg)
+    ctrl_ts = build_toolset("controller", tools["controller"], registry=reg)
+
+    # Create a second round in the same project whose protocol has NO light treatment factor
+    alt_proto = make_protocol(project_id=env.project_id, id="proto-no-light")
+    alt_proto = alt_proto.model_copy(
+        update={
+            "treatments": tuple(t.model_copy(update={"factors": {}}) for t in alt_proto.treatments)
+        }
+    )
+    env.workflow.save_protocol(alt_proto, env.operator)
+    alt_round = env.workflow.create_round(env.project_id, alt_proto.id, env.operator)
+
+    # Register a RUNNING stage on SIM-01 (round A, light factor) and ENDED stage on SIM-02
+    sheet1 = env.sheet(
+        stage_id="stage-sim01-live",
+        experiment_id="exp-sim01-live",
+        id="sheet-1",
+        device_id="SIM-01",
+    )
+    sheet2 = env.sheet(
+        stage_id="stage-sim02-ended",
+        protocol_id=alt_proto.id,
+        experiment_id="exp-sim02-ended",
+        id="sheet-2",
+        device_id="SIM-02",
+    )
+    env.workflow.store.put_run_sheet(sheet1, env.round_id, env.clock.now())
+    env.workflow.store.put_run_sheet(sheet2, alt_round, env.clock.now())
+    env.workflow.store.add_stage(
+        StageRow(
+            stage_id="stage-sim01-live",
+            round_id=env.round_id,
+            project_id=env.project_id,
+            experiment_id="exp-sim01-live",
+            device_id="SIM-01",
+            run_sheet_id="sheet-1",
+            run_sheet_version=1,
+            state=StageState.RUNNING,
+            state_at=env.clock.now(),
+            recovery_number=1,
+        )
+    )
+    env.workflow.store.add_stage(
+        StageRow(
+            stage_id="stage-sim02-ended",
+            round_id=alt_round,
+            project_id=env.project_id,
+            experiment_id="exp-sim02-ended",
+            device_id="SIM-02",
+            run_sheet_id="sheet-2",
+            run_sheet_version=1,
+            state=StageState.ENDED,
+            state_at=env.clock.now(),
+            recovery_number=1,
+        )
+    )
+
+    task = env.task("controller", "ev-dev-bypass")
+    with bind_task(task.id):
+        # 1. Forged round_id (alt_round without light factor) -> REFUSED (not_this_stage)
+        forged_round = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "light.ppfd",
+                "value": 360.0,
+                "reason": "attempt to bypass deviation via alt round",
+                "round_id": alt_round,
+            },
+        )
+        assert forged_round.is_error and "denied (scope)" in forged_round.content
+        assert (await d1.read()).setpoints["light.ppfd"] != pytest.approx(360.0)
+
+        # 2. Forged stage_id (ended stage on SIM-02) -> REFUSED (not_this_stage)
+        forged_stage = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "light.ppfd",
+                "value": 360.0,
+                "reason": "attempt to bypass deviation via ended SIM-02 stage",
+                "stage_id": "stage-sim02-ended",
+            },
+        )
+        assert forged_stage.is_error and "denied (scope)" in forged_stage.content
+
+        # 3. Passing valid stage_id WITHOUT round_id succeeds (no StageRuntime.round_id crash)
+        valid_stage_only = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "light.ppfd",
+                "value": 360.0,
+                "reason": "valid stage-attributed adjustment",
+                "stage_id": "stage-sim01-live",
+            },
+        )
+        assert not valid_stage_only.is_error, valid_stage_only.content
+        payload = json.loads(valid_stage_only.content)
+        assert payload["is_treatment_factor"] is True
+        assert payload["protocol_deviation_id"] is not None
+        assert model_actions.round_conclusion_label(env.round_id) == "exploratory"
+
+        # 4. RECOVERY_CHECK stage is also treated as authoritative active stage
+        env.workflow.store.db.execute(
+            "UPDATE wf_stages SET state = ? WHERE stage_id = ?",
+            (StageState.RECOVERY_CHECK.value, "stage-sim01-live"),
+        )
+        sim_env["clock"].advance(3700)
+        rc_bypass = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "light.ppfd",
+                "value": 380.0,
+                "reason": "attempt bypass during recovery_check",
+                "round_id": alt_round,
+            },
+        )
+        assert rc_bypass.is_error and "denied (scope)" in rc_bypass.content
+
+
+async def test_multi_user_zero_chamber_fail_closed_and_forged_chamber_ref_blocked(tmp_path):
+    """Adversarial test: multi-user owner with 0 locked chambers gets frozenset() (fail-closed),
+    Dispatcher reads 'chambers' from context, and forged chamber: refs cannot grant access."""
+    clock = FakeClock()
+    db = Database(tmp_path / "mu.db")
+    try:
+        env = Env(db, clock, FakeControl(clock), tmp_path / "work", tmp_path / "archive")
+        houses = (
+            Greenhouse(id="gh-1", name="Chamber 1", device_id="SIM-01"),
+            Greenhouse(id="gh-2", name="Chamber 2", device_id="SIM-02"),
+        )
+        locks = GreenhouseLocks(db, clock, houses, env.workflow.store, env.control)
+        access = Access(env.workflow.store, locks, "SIM-01")
+        env.workflow.access = access
+
+        # Project A owned by alice (0 locks!); bob holds gh-2 -> SIM-02
+        alice = Actor(kind="operator", id="alice")
+        proj_a = env.workflow.create_project("Alice 0-chamber project", alice)
+        locks.lock("bob", ["gh-2"])
+
+        class _FakeRuntime:
+            workflow = env.workflow
+
+        resolver = _project_chambers_resolver(_FakeRuntime())
+        assert resolver is not None
+        assert resolver(proj_a) == ()  # NEVER None in multi-user mode!
+
+        deps_no_auth = replace(
+            env.deps, authority=None, chamber_drivers=None, chambers_for_project=None
+        )
+        assert project_chambers(deps_no_auth, proj_a) == ()
+
+        r8 = load_team_spec("research-8")
+        reg = r8.to_role_registry()
+        tools = build_role_tools(deps_no_auth, registry=reg)
+
+        # Alice's coordinator sees 0 chambers (never falls back to control.device_id)
+        t_coord = env.task_in(proj_a, "coordinator", "ev-0ch-coord")
+        coord_ts = build_toolset("coordinator", tools["coordinator"], registry=reg)
+        with bind_task(t_coord.id):
+            listed = await coord_ts.call("list_project_chambers", {"project_id": proj_a})
+            assert not listed.is_error
+            assert json.loads(listed.content)["chambers"] == []
+
+        # Alice's phenotyper cannot access Bob's SIM-02
+        t_pheno = env.task_in(proj_a, "phenotyper", "ev-0ch-pheno")
+        pheno_ts = build_toolset("phenotyper", tools["phenotyper"], registry=reg)
+        with bind_task(t_pheno.id):
+            denied = await pheno_ts.call("list_phenotype_captures", {"device_id": "SIM-02"})
+            assert denied.is_error and "denied (scope)" in denied.content
+
+        # Dispatcher without explicit chambers_for_project reads "chambers" from project_context,
+        # and model-forged chamber:SIM-02 in input_refs CANNOT grant access!
+        forged_task = env.task_in(
+            proj_a, "controller", "ev-forged-ref", input_refs=("chamber:SIM-02",)
+        )
+        disp_mu = Dispatcher(
+            ScriptedClient([text_reply("ok")]),
+            {r: RoleModel() for r in reg.names},
+            tools,
+            env.tasks,
+            env.budget,
+            clock,
+            db,
+            team_spec=r8,
+            chambers_for_project=resolver,
+        )
+        assert disp_mu._allowed_chambers_for(forged_task, None) == frozenset()
+
+        # When chambers_for_project is omitted, Dispatcher reads "chambers" key from context_data
+        disp_ctx = Dispatcher(
+            ScriptedClient([text_reply("ok")]),
+            {r: RoleModel() for r in reg.names},
+            tools,
+            env.tasks,
+            env.budget,
+            clock,
+            db,
+            team_spec=r8,
+        )
+        assert disp_ctx._allowed_chambers_for(forged_task, {"chambers": ["SIM-01"]}) == frozenset()
+        assert disp_ctx._allowed_chambers_for(
+            env.task_in(proj_a, "controller", "ev-normal"), {"chambers": ["SIM-01"]}
+        ) == frozenset({"SIM-01"})
+        # With no authoritative project_allowed, forged chamber: refs cannot create a grant
+        assert disp_ctx._allowed_chambers_for(forged_task, None) is None
+    finally:
+        db.close()
+
+
+async def test_stale_right_rotation_permit_autonomy_tier_and_toml_l3_web_rules(sim_env):
+    """Adversarial test: delegation downgrade/expansion/removal rotates rights immediately,
+    RunPermit.autonomy_tier caps writes, and TOML rejects L3 and reads_web+holds_chamber_right."""
+    env = sim_env["env"]
+    deps = sim_env["deps"]
+    delegations = sim_env["delegations"]
+    r8 = load_team_spec("research-8")
+    reg = r8.to_role_registry()
+    tools = build_role_tools(deps, registry=reg)
+    ctrl_ts = build_toolset("controller", tools["controller"], registry=reg)
+
+    # 1. TOML rejects L3 and reads_web + holds_chamber_right
+    with pytest.raises(Denied) as l3_exc:
+        parse_team_spec_toml(
+            """
+[team]
+name = "bad-l3"
+lead = "lead"
+[roles.lead]
+is_lead = true
+system = "Lead."
+tools = ["get_project_state"]
+[roles.ctrl]
+delegatable = true
+holds_chamber_right = true
+autonomy_tier = "L3"
+system = "Ctrl."
+tools = ["propose_or_apply_sim_setpoint"]
+"""
+        )
+    assert (l3_exc.value.code, l3_exc.value.reason) == ("model_role", "model_no_controls")
+
+    with pytest.raises(ValueError, match="reads_web = true with holds_chamber_right = true"):
+        parse_team_spec_toml(
+            """
+[team]
+name = "bad-web-ctrl"
+lead = "lead"
+[roles.lead]
+is_lead = true
+system = "Lead."
+tools = ["get_project_state"]
+[roles.hybrid]
+delegatable = true
+reads_web = true
+holds_chamber_right = true
+system = "Hybrid."
+tools = ["search_web", "propose_or_apply_sim_setpoint"]
+"""
+        )
+
+    # 2. Run 1 writes under L2; owner downgrades SIM-01 to L1 -> Run 2 rotates right!
+    t1 = env.task("controller", "ev-rot-1")
+    p_l2 = RunPermit.issue(
+        project_id=env.project_id,
+        task_id=t1.id,
+        role="controller",
+        tool_allowlist=ctrl_ts.names,
+        autonomy_tier=AutonomyTier.L2,
+    )
+    with bind_task(t1.id), bind_permit(p_l2):
+        ok1 = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": 25.5,  # out-of-scope under [20, 25], allowed by L2
+                "reason": "L2 warm pulse",
+            },
+        )
+        assert not ok1.is_error, ok1.content
+
+    # Owner downgrades SIM-01 delegation from L2 -> L1
+    delegations[(env.project_id, "SIM-01")] = ChamberDelegation(
+        project_id=env.project_id,
+        device_id="SIM-01",
+        authority_level=AuthorityLevel.L1,
+        soft_bounds={
+            "air.temperature": VariableSoftBound(
+                variable="air.temperature", soft_min=20.0, soft_max=25.0
+            ),
+        },
+    )
+    sim_env["clock"].advance(3700)
+    t2 = env.task("controller", "ev-rot-2")
+    p_l2_new = RunPermit.issue(
+        project_id=env.project_id,
+        task_id=t2.id,
+        role="controller",
+        tool_allowlist=ctrl_ts.names,
+        autonomy_tier=AutonomyTier.L2,
+    )
+    with bind_task(t2.id), bind_permit(p_l2_new):
+        # Out-of-scope write must now be REFUSED under downgraded L1!
+        denied_l1 = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": 25.8,
+                "reason": "must be refused under L1",
+            },
+        )
+        assert denied_l1.is_error and "L1" in denied_l1.content
+
+        # Owner expands L1 scope with air.humidity -> rotates right cleanly without right_held!
+        delegations[(env.project_id, "SIM-01")] = ChamberDelegation(
+            project_id=env.project_id,
+            device_id="SIM-01",
+            authority_level=AuthorityLevel.L1,
+            soft_bounds={
+                "air.temperature": VariableSoftBound(
+                    variable="air.temperature", soft_min=20.0, soft_max=25.0
+                ),
+                "air.humidity": VariableSoftBound(
+                    variable="air.humidity", soft_min=50.0, soft_max=70.0
+                ),
+            },
+        )
+        ok_hum = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.humidity",
+                "value": 62.0,
+                "reason": "expanded L1 scope",
+            },
+        )
+        assert not ok_hum.is_error, ok_hum.content
+
+    # 3. RunPermit.autonomy_tier=L0 refuses writes; L1 caps an L2 delegation down to L1
+    delegations[(env.project_id, "SIM-01")] = ChamberDelegation(
+        project_id=env.project_id,
+        device_id="SIM-01",
+        authority_level=AuthorityLevel.L2,
+        soft_bounds={
+            "air.temperature": VariableSoftBound(
+                variable="air.temperature", soft_min=20.0, soft_max=25.0
+            ),
+        },
+    )
+    p_l0 = RunPermit.issue(
+        project_id=env.project_id,
+        task_id=t2.id,
+        role="controller",
+        tool_allowlist=ctrl_ts.names,
+        autonomy_tier=AutonomyTier.L0,
+    )
+    with bind_task(t2.id), bind_permit(p_l0):
+        refused_l0 = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": 23.0,
+                "reason": "blocked by L0 permit",
+            },
+        )
+        assert refused_l0.is_error and "L0" in refused_l0.content
+
+    p_l1 = RunPermit.issue(
+        project_id=env.project_id,
+        task_id=t2.id,
+        role="controller",
+        tool_allowlist=ctrl_ts.names,
+        autonomy_tier=AutonomyTier.L1,
+    )
+    sim_env["clock"].advance(3700)
+    with bind_task(t2.id), bind_permit(p_l1):
+        capped_l1 = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": 25.6,  # out-of-scope: L2 delegation would allow, L1 permit refuses!
+                "reason": "capped by L1 permit",
+            },
+        )
+        assert capped_l1.is_error and "L1" in capped_l1.content
+
+    # 4. Removing delegation revokes stale right immediately
+    del delegations[(env.project_id, "SIM-01")]
+    with bind_task(t2.id), bind_permit(p_l2_new):
+        refused_empty = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": 22.0,
+                "reason": "delegation was removed",
+            },
+        )
+        assert refused_empty.is_error and "denied (scope)" in refused_empty.content
+    assert sim_env["authority"].active_agent_right("SIM-01") is None
+
+
+async def test_phenotyper_reassignment_isolation_and_handler_input_validation(sim_env):
+    """After chamber reassignment, new owner cannot read previous user's phenotype captures;
+    NaN, blank strings, duplicate treatments, and hard_min are accurately validated."""
+    env = sim_env["env"]
+    deps = sim_env["deps"]
+    imagers = sim_env["imagers"]
+    r8 = load_team_spec("research-8")
+    reg = r8.to_role_registry()
+    tools = build_role_tools(deps, registry=reg)
+
+    # Bob previously captured and queued on SIM-01 before SIM-01 was reassigned to env.project_id
+    imagers.submit_request("SIM-01", "bob-prior-owner", ImagerModality.RGB)
+    chambers_map = {cid: drv.chamber for cid, drv in sim_env["drivers"].items()}
+    sim_env["clock"].advance(300.0)
+    imagers.step(chambers_map.__getitem__, now=sim_env["clock"].now())
+    # Also leave a pending request from bob-prior-owner on SIM-01
+    imagers.submit_request("SIM-01", "bob-prior-owner", ImagerModality.MULTISPECTRAL)
+
+    pheno_ts = build_toolset("phenotyper", tools["phenotyper"], registry=reg)
+    t_pheno = env.task("phenotyper", "ev-reassign")
+    with bind_task(t_pheno.id):
+        res = await pheno_ts.call("list_phenotype_captures", {"device_id": "SIM-01"})
+        assert not res.is_error
+        body = json.loads(res.content)
+        # Prior owner's completed capture and pending request must NOT be visible!
+        assert body["total_captures"] == 0
+        assert body["captures"] == []
+        assert body["pending_requests"] == []
+
+    # Input validation edge cases: NaN, blank reason, duplicate treatment_ids, hard_min
+    ctrl_ts = build_toolset("controller", tools["controller"], registry=reg)
+    t_ctrl = env.task("controller", "ev-val")
+    with bind_task(t_ctrl.id):
+        nan_out = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": float("nan"),
+                "reason": "bad nan",
+            },
+        )
+        assert nan_out.is_error and "invalid input" in nan_out.content
+
+        blank_out = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": 22.0,
+                "reason": "   ",
+            },
+        )
+        assert blank_out.is_error and "invalid input" in blank_out.content
+
+        below_min = await ctrl_ts.call(
+            "propose_or_apply_sim_setpoint",
+            {
+                "device_id": "SIM-01",
+                "variable": "air.temperature",
+                "value": -50.0,
+                "reason": "below hard min",
+            },
+        )
+        assert below_min.is_error and "hard_min" in below_min.content
+
+    coord_ts = build_toolset("coordinator", tools["coordinator"], registry=reg)
+    t_coord = env.task("coordinator", "ev-dup-tr")
+    with bind_task(t_coord.id):
+        dup_tr = await coord_ts.call(
+            "draft_chamber_allocation",
+            {
+                "project_id": env.project_id,
+                "protocol_id": env.protocol.id,
+                "chamber_ids": ["SIM-01", "SIM-02"],
+                "treatment_ids": ["control", "control"],
+            },
+        )
+        assert dup_tr.is_error and "duplicate treatments" in dup_tr.content

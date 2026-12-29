@@ -33,8 +33,12 @@ def test_scheduler_config_validation():
         SchedulerConfig(max_concurrent_global=0)
     with pytest.raises(ValueError, match="reserved_orchestrator_slots"):
         SchedulerConfig(max_concurrent_global=2, reserved_orchestrator_slots=3)
+    with pytest.raises(ValueError, match="reserved_orchestrator_slots"):
+        SchedulerConfig(max_concurrent_global=2, reserved_orchestrator_slots=2)
     with pytest.raises(ValueError, match="user weight"):
         SchedulerConfig(user_weights={"alice": 0.0})
+    with pytest.raises(ValueError, match="effective quantum"):
+        SchedulerConfig(user_weights={"alice": 1e-18})
     with pytest.raises(ValueError, match="role_max_parallel"):
         SchedulerConfig(role_max_parallel={"controller": 0})
 
@@ -231,3 +235,75 @@ async def test_role_max_parallel_and_failure_isolation():
     assert results["p1-c2"] == "ok"
     assert isinstance(results["boom"], RuntimeError)
     assert results["p3-ok"] == "sibling-ok"
+
+
+async def test_run_batch_cancellation_spares_sibling_caller_on_shared_scheduler():
+    """Cancelling one run_batch() must NOT cancel or wipe another concurrent caller's tasks."""
+    scheduler = AgentScheduler(
+        SchedulerConfig(max_concurrent_global=3, reserved_orchestrator_slots=1),
+        owner_resolver=lambda pid: "alice" if pid.startswith("a-") else "bob",
+    )
+    both_started = asyncio.Event()
+    release_bob = asyncio.Event()
+    started: set[str] = set()
+
+    async def runner(task: ResearchTask) -> str:
+        started.add(task.id)
+        if len(started) == 2:
+            both_started.set()
+        if task.id.startswith("a-"):
+            await asyncio.Future()  # wait until cancelled
+        await asyncio.wait_for(release_bob.wait(), timeout=2.0)
+        return f"done:{task.id}"
+
+    batch_a = asyncio.create_task(
+        scheduler.run_batch(
+            [_task("a-1", "a-p1", "controller"), _task("a-2", "a-p1", "controller")],
+            runner,
+        )
+    )
+    batch_b = asyncio.create_task(
+        scheduler.run_batch(
+            [_task("b-1", "b-p1", "controller"), _task("b-2", "b-p2", "controller")],
+            runner,
+        )
+    )
+    await asyncio.wait_for(both_started.wait(), timeout=2.0)
+
+    # Cancel batch A while batch B is still active and has a queued task b-2
+    batch_a.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await batch_a
+
+    # Batch B's running task b-1 and queued task b-2 must complete cleanly!
+    release_bob.set()
+    res_b = await asyncio.wait_for(batch_b, timeout=2.0)
+    assert res_b == {"b-1": "done:b-1", "b-2": "done:b-2"}
+    assert scheduler.queued_total == 0
+    assert scheduler.active_total == 0
+
+
+async def test_cancelled_submit_future_is_purged_without_queue_leak():
+    """Cancelling a queued Future from submit() purges it so queued_total never leaks."""
+    scheduler = AgentScheduler(
+        SchedulerConfig(max_concurrent_global=2, reserved_orchestrator_slots=1),
+    )
+    release = asyncio.Event()
+
+    async def runner(task: ResearchTask) -> str:
+        if task.id == "t1":
+            await asyncio.wait_for(release.wait(), timeout=2.0)
+        return task.id
+
+    f1 = scheduler.submit(_task("t1", "p1", "controller"), runner)
+    f2 = scheduler.submit(_task("t2", "p2", "controller"), runner)
+    assert scheduler.queued_total == 1
+
+    # Cancel queued f2 before t1 finishes
+    f2.cancel()
+    assert scheduler.queued_total == 0
+
+    release.set()
+    assert await f1 == "t1"
+    assert scheduler.queued_total == 0
+    assert scheduler.active_total == 0

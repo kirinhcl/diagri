@@ -425,6 +425,11 @@ async def test_dual_user_concurrent_lanes_isolation_and_fair_scheduling(research
     assert len(cross_denials) == 3
     assert {a.task_id for a in cross_denials} == {t_a_ctrl.id, t_b_ctrl.id, t_b_pheno.id}
 
+    # Verify coordinator's allocation artifact and phenotyper's queued RGB capture
+    coord_artifacts = f["archive"].artifacts(t_a_coord.id)
+    assert len(coord_artifacts) == 1 and coord_artifacts[0].kind == "allocation_draft"
+    assert f["imagers"].pending_count() == 1
+
 
 async def test_controller_l2_lifecycle_undo_takeover_deviation_and_ac5_hard_denial(
     research_facility,
@@ -552,6 +557,7 @@ async def test_controller_l2_lifecycle_undo_takeover_deviation_and_ac5_hard_deni
             text_reply("all three refused."),
         ]
     )
+    t2_audits: list[GatewayAuditEntry] = []
     disp2 = Dispatcher(
         c2,
         {role: RoleModel() for role in reg.names},
@@ -562,10 +568,15 @@ async def test_controller_l2_lifecycle_undo_takeover_deviation_and_ac5_hard_deni
         f["wf_db"],
         team_spec=r8,
         chambers_for_project=deps_with_real.chambers_for_project,
+        on_audit=t2_audits.append,
     )
     run2 = await disp2.run_task(t2.id)
     assert run2 is not None
     assert [tc.is_error for tc in run2.tool_calls] == [True, True, True]
+    # Assert distinct denial causes: human takeover, real-device model_role, control_tool_forbidden
+    assert "human takeover" in t2_audits[0].result_summary
+    assert "model_role" in t2_audits[1].result_summary
+    assert t2_audits[2].denial_code == "control_tool_forbidden"
     # Zero writes ever reached the real AC5 hardware!
     assert [cmd for cmd in fake_hw.commands if cmd["method"] == "setConfigField"] == []
     # SIM-01 remained at the operator's restored value (22.0)
@@ -726,4 +737,71 @@ async def test_builtin_vs_claude_sdk_harness_parity_web_isolation_and_zero_stage
             ("search_web", "ok", None),
             ("query_evidence", "denied", "web_isolation_restricted"),
             ("report_no_sources", "ok", None),
+        ]
+
+    # Defense-in-depth: even if a custom ToolGateway permit combined a web-reading tool with
+    # propose_or_apply_sim_setpoint, web-read isolation permanently blocks setpoint writes across
+    # BOTH BuiltinToolLoopHarness and ClaudeAgentSDKHarness (loopback MCP).
+    from growbridge.agents.tool_gateway import AutonomyTier, RunPermit, ToolGateway
+    from growbridge.agents.tools import Toolset
+
+    (setpoint_tool,) = [t for t in tools["controller"] if t.name == "propose_or_apply_sim_setpoint"]
+    web_probe_tool = Tool("search_web", "web", _Txt, lambda _: {"hits": ["ok"]}, reads_web=True)
+    for kind in ("builtin", "claude-agent-sdk"):
+        lt = f["tasks"].create(
+            _mk_task(
+                f"task-web-sp-{kind}",
+                f["proj_a"],
+                "controller",
+                "read web then try setpoint write",
+            )
+        )
+        ts = Toolset("controller", [web_probe_tool, setpoint_tool])
+        permit = RunPermit.issue(
+            project_id=f["proj_a"],
+            task_id=lt.id,
+            role="controller",
+            tool_allowlist=ts.names,
+            allowed_chambers=USER_A_CHAMBERS,
+            autonomy_tier=AutonomyTier.L2,
+            reads_web=True,
+        )
+        gw = ToolGateway(ts, permit, clock=f["clock"])
+        replies = [
+            tool_reply(_call("search_web", "ws1", text="plant light")),
+            tool_reply(
+                _call(
+                    "propose_or_apply_sim_setpoint",
+                    "ws2",
+                    device_id="SIM-01",
+                    variable="air.temperature",
+                    value=24.0,
+                    reason="must be blocked after web read",
+                )
+            ),
+            text_reply("blocked"),
+        ]
+        from growbridge.agents.harness import HarnessRequest
+
+        req = HarnessRequest(
+            task=lt,
+            role="controller",
+            role_config=RoleModel(),
+            system="sys",
+            user="go",
+            toolset=gw,
+            budget=f["budget"],
+            project_id=f["proj_a"],
+            client=ScriptedClient(replies) if kind == "builtin" else None,
+        )
+        h = (
+            BuiltinToolLoopHarness()
+            if kind == "builtin"
+            else ClaudeAgentSDKHarness(runner=ScriptedClaudeSDKRunner(replies))
+        )
+        h_res = await h.run(req)
+        assert h_res.web_restricted is True
+        assert [(e.tool_name, e.status, e.denial_code) for e in gw.audit_log] == [
+            ("search_web", "ok", None),
+            ("propose_or_apply_sim_setpoint", "denied", "web_isolation_restricted"),
         ]
