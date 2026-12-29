@@ -4,9 +4,9 @@ drafts for review. Nothing here controls a stage or the device."""
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, create_model
 
 from growbridge.agents.handlers_common import (
     MAX_ITEMS,
@@ -21,6 +21,7 @@ from growbridge.agents.handlers_common import (
     require_stage_project,
 )
 from growbridge.agents.handlers_evidence import query_evidence_tool
+from growbridge.agents.role_registry import RoleRegistry, default_role_registry
 from growbridge.agents.run_end import WEB_READING_ROLES
 from growbridge.agents.tools import Tool
 from growbridge.archive.ids import file_digest, new_id
@@ -216,10 +217,66 @@ def _stored(deps: Deps, task: ResearchTask) -> dict:
     }
 
 
-def build_orchestrator_tools(deps: Deps) -> list[Tool]:
-    # the literature agent is named only while the server can run it
-    literature = deps.literature is not None
+_DEFAULT_TARGETS = ("literature", "planner", "researcher")
+
+
+def _delegation_models(
+    targets: tuple[str, ...],
+) -> tuple[type[ToolInput], type[ToolInput]]:
+    """Input models for task creation and delegation scoped to ``targets``."""
+    if targets == _DEFAULT_TARGETS:
+        return CreateTaskInput, DelegateInput
+    if not targets:
+        raise ValueError("delegating role has no delegatable target roles")
+    target_literal: Any = Literal[targets[0]] if len(targets) == 1 else Literal.__getitem__(targets)
+    create_cls = create_model(
+        "CreateTaskInput",
+        __base__=ToolInput,
+        project_id=(str, ...),
+        owner_role=(target_literal, ...),
+        question=(str, ...),
+        trigger_event_id=(str, ...),
+        correlation_id=(str, ...),
+        constraints=(tuple[str, ...], ()),
+        input_refs=(tuple[str, ...], ()),
+        expected_artifacts=(tuple[str, ...], ()),
+        budget=(Budget, DEFAULT_TASK_BUDGET),
+        depends_on=(tuple[str, ...], Field((), max_length=MAX_DEPENDENCIES)),
+    )
+    delegate_cls = create_model(
+        "DelegateInput",
+        __base__=ToolInput,
+        project_id=(str, ...),
+        to_role=(target_literal, ...),
+        goal=(str, ...),
+        budget=(Budget, ...),
+        trigger_event_id=(str, ...),
+        correlation_id=(str, ...),
+        constraints=(tuple[str, ...], ()),
+        evidence_refs=(tuple[str, ...], ()),
+        expected_artifacts=(tuple[str, ...], ()),
+        parent_task_id=(str | None, None),
+        depends_on=(tuple[str, ...], Field((), max_length=MAX_DEPENDENCIES)),
+    )
+    return create_cls, delegate_cls
+
+
+def build_orchestrator_tools(
+    deps: Deps,
+    *,
+    registry: RoleRegistry | None = None,
+    role: str = ROLE,
+) -> list[Tool]:
+    active = registry if registry is not None else default_role_registry()
+    targets = tuple(sorted(active.delegatable_targets(role)))
+    create_input_model, delegate_input_model = _delegation_models(targets)
+    web_reading_roles = active.web_reading_roles
+    # the literature agent is named only while the server can run it and this role can target it
+    literature = deps.literature is not None and "literature" in targets
     roles_note = AGENTS_NOTE + (LITERATURE_NOTE if literature else "")
+    extra_targets = [t for t in targets if t not in _DEFAULT_TARGETS]
+    if extra_targets:
+        roles_note += "; additional roles: " + ", ".join(extra_targets)
     depends_note = DEPENDS_ON_NOTE if literature else PLAIN_DEPENDS_ON_NOTE
 
     def project_state(data: ProjectStateInput) -> dict:
@@ -257,8 +314,9 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             ],
         }
 
-    def create_task(data: CreateTaskInput) -> dict:
+    def create_task(data: Any) -> dict:
         running = require_project(deps, data.project_id)
+        active.validate_delegation(role, data.owner_role)
         _require_literature(deps, data.owner_role)
         task = ResearchTask(
             id=new_id("task"),
@@ -276,10 +334,11 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         )
         return _stored(deps, task)
 
-    def delegate(data: DelegateInput) -> dict:
+    def delegate(data: Any) -> dict:
         running = require_project(deps, data.project_id)
         if data.parent_task_id is not None:
             require_bound(deps, data.parent_task_id)
+        active.validate_delegation(role, data.to_role)
         _require_literature(deps, data.to_role)
         task = ResearchTask(
             id=new_id("task"),
@@ -320,7 +379,7 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
         }
 
     def read_artifact(data: ArtifactInput) -> dict:
-        return _read(deps, data.artifact_id)
+        return _read(deps, data.artifact_id, web_reading_roles=web_reading_roles)
 
     return [
         Tool(
@@ -339,7 +398,7 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             "create_research_task",
             "Create a top-level task, not tied to yours: you are not told when it ends, so "
             "prefer delegate_task. " + roles_note + ". " + NEW_TRIGGER_NOTE + depends_note,
-            CreateTaskInput,
+            create_input_model,
             create_task,
             writes=True,
         ),
@@ -351,7 +410,7 @@ def build_orchestrator_tools(deps: Deps) -> list[Tool]:
             + ". "
             + NEW_TRIGGER_NOTE
             + depends_note,
-            DelegateInput,
+            delegate_input_model,
             delegate,
             writes=True,
         ),
@@ -394,7 +453,12 @@ def _visible_task(deps: Deps, task_id: str) -> ResearchTask:
     )
 
 
-def _own_artifact(deps: Deps, artifact_id: str):
+def _own_artifact(
+    deps: Deps,
+    artifact_id: str,
+    *,
+    web_reading_roles: frozenset[str] = WEB_READING_ROLES,
+):
     """An artifact of a task of the run's project; unknown ids look the same. What a role that
     reads web pages archived (its sources, its no-sources reports) is never read here, wherever
     the file lies: its text is the pages' (design 2026-12-10, §6.5)."""
@@ -409,7 +473,7 @@ def _own_artifact(deps: Deps, artifact_id: str):
         artifact is None
         or owner is None
         or owner.project_id != bound_task(deps).project_id
-        or owner.owner_role in WEB_READING_ROLES
+        or owner.owner_role in web_reading_roles
     ):
         raise Denied(
             "scope",
@@ -420,8 +484,13 @@ def _own_artifact(deps: Deps, artifact_id: str):
     return artifact
 
 
-def _read(deps: Deps, artifact_id: str) -> dict:
-    artifact = _own_artifact(deps, artifact_id)
+def _read(
+    deps: Deps,
+    artifact_id: str,
+    *,
+    web_reading_roles: frozenset[str] = WEB_READING_ROLES,
+) -> dict:
+    artifact = _own_artifact(deps, artifact_id, web_reading_roles=web_reading_roles)
     path = deps.archive.root.joinpath(artifact.path).resolve()
     roots = (deps.work_root.resolve(), deps.archive.root.resolve())
     if not any(path.is_relative_to(root) for root in roots) or not path.is_file():

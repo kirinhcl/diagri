@@ -31,14 +31,25 @@ from growbridge import __version__
 from growbridge.agents.context import task_language
 from growbridge.agents.conversation import ConversationLog, clip_json
 from growbridge.agents.handlers_common import bind_task
+from growbridge.agents.harness import (
+    AgentHarness,
+    BuiltinToolLoopHarness,
+    HarnessRequest,
+)
 from growbridge.agents.literature_summary import literature_summary
 from growbridge.agents.llm import DEFAULT_PRICE, ModelClient, ModelReply, TokenPrice
-from growbridge.agents.loop import AgentRun, run_agent
-from growbridge.agents.roles import LITERATURE, Handoff, system_for
+from growbridge.agents.loop import AgentRun
+from growbridge.agents.role_registry import (
+    LITERATURE_DEADLINE_MARGIN as LITERATURE_DEADLINE_MARGIN,
+)
+from growbridge.agents.role_registry import (
+    RoleRegistry,
+    default_role_registry,
+)
+from growbridge.agents.roles import Handoff
 from growbridge.agents.run_end import (
     DELIVERABLES,
     REPORT_TOOL,
-    WEB_READING_ROLES,
     RunEnd,
     RunInterrupted,
     end_of_denied,
@@ -52,11 +63,11 @@ from growbridge.agents.time_limit import (
     deliverable_exemptions,
 )
 from growbridge.agents.tools import (
-    ROLE_TOOLS,
     PatientToolset,
     Tool,
     ToolOutcome,
     Toolset,
+    WebIsolatingToolset,
     build_toolset,
 )
 from growbridge.agents.trace import PRE_RUN_SUFFIX, RunTrace, git_commit, sha256_json
@@ -80,7 +91,7 @@ STEPS = (
     "trigger_event_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, claimed_at REAL NOT NULL)",
 )
 INTRO = "Your task record (JSON). Do the work it describes with your tools:\n"
-LEAD = "orchestrator"
+LEAD = default_role_registry().lead_role
 HISTORY_KINDS = ("message", "reply")
 HISTORY_ENTRIES = 12
 HISTORY_CHARS = 1500
@@ -133,7 +144,7 @@ class ReplayedRun(Model):
 def role_price(config: RoleModel) -> TokenPrice:
     """What the cost budget is charged per token: the role's own price when it states one."""
     if config.input_per_mtok is None or config.output_per_mtok is None:
-        return DEFAULT_PRICE  # only the default model may leave the price out (config.py)
+        return DEFAULT_PRICE  # only the default model and scripted provider may omit price
     return TokenPrice.from_stated(config.input_per_mtok, config.output_per_mtok)
 
 
@@ -151,14 +162,9 @@ def _watching(handler: Any, reviews: list[bool]) -> Any:
     return watched
 
 
-# A claimed literature task's deadline lies this far past its run cap: the call under way, a
-# restart and slack (design 2026-12-14, dependency wait).
-LITERATURE_DEADLINE_MARGIN = 3000.0
-
-
-def delivered(role: str, outcome: ToolOutcome) -> bool:
+def delivered(role: str, outcome: ToolOutcome, *, registry: RoleRegistry | None = None) -> bool:
     """Whether a tool outcome is a deliverable of ``role``'s run."""
-    wanted = DELIVERABLES.get(role, {})
+    wanted = registry.deliverables_for(role) if registry is not None else DELIVERABLES.get(role, {})
     if outcome.name not in wanted or outcome.is_error:
         return False
     field = wanted[outcome.name]
@@ -197,7 +203,20 @@ def task_message(
     return INTRO + json.dumps(record, ensure_ascii=False, sort_keys=True)
 
 
-def follow_up(task: ResearchTask, state: TaskState, outcome: str) -> ResearchTask:
+def _context_from_message(user: str) -> dict[str, Any] | None:
+    if not user.startswith(INTRO):
+        return None
+    try:
+        payload = json.loads(user[len(INTRO) :])
+    except ValueError:
+        return None
+    context = payload.get("context") if isinstance(payload, dict) else None
+    return context if isinstance(context, dict) else None
+
+
+def follow_up(
+    task: ResearchTask, state: TaskState, outcome: str, *, lead_role: str = LEAD
+) -> ResearchTask:
     """The orchestrator task that picks up after ``task`` ended in ``state``."""
     question = (
         f"The {task.owner_role} task {task.id} has ended: {state.value}. Its goal was: "
@@ -210,7 +229,7 @@ def follow_up(task: ResearchTask, state: TaskState, outcome: str) -> ResearchTas
         id=new_id("task"),
         project_id=task.project_id,
         question=question,
-        owner_role=LEAD,
+        owner_role=lead_role,
         budget=task.budget,
         trigger_event_id=f"followup:{task.id}",
         correlation_id=task.correlation_id,
@@ -240,7 +259,7 @@ def _has_claim(db: Database, trigger_event_id: str) -> bool:
 class Dispatcher:
     def __init__(
         self,
-        client: ModelClient,
+        client: ModelClient | None,
         roles: Mapping[str, RoleModel],
         tools: Mapping[str, Sequence[Tool]],
         tasks: TaskBoard,
@@ -254,6 +273,8 @@ class Dispatcher:
         literature_available: bool = True,  # False: the orchestrator's prompt omits literature
         prepare: Prepare | None = None,  # a run's long reads, off the event loop
         tool_databases: Sequence[Database] = (),  # others the tools write to; see ``_ready``
+        role_registry: RoleRegistry | None = None,
+        harness: AgentHarness | None = None,
     ):
         self.client = client
         self.roles = roles
@@ -269,6 +290,8 @@ class Dispatcher:
         self.literature_available = literature_available
         self.prepare = prepare
         self.tool_databases = tuple(tool_databases)
+        self.role_registry = role_registry if role_registry is not None else default_role_registry()
+        self.harness: AgentHarness = harness if harness is not None else BuiltinToolLoopHarness()
         make_claims_table(db)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
@@ -299,15 +322,24 @@ class Dispatcher:
             trace = self._open_trace(task, user)
             client, wrap = (self.client, _unwrapped)
             if trace is not None:
-                client, wrap = trace.client(self.client), trace.toolset
-            run = await self._run(task, user, reviews, deliveries, client=client, wrap=wrap)
+                client = trace.client(self.client) if self.client is not None else None
+                wrap = trace.toolset
+            run = await self._run(
+                task,
+                user,
+                reviews,
+                deliveries,
+                client=client,
+                wrap=wrap,
+                context_data=_context_from_message(user),
+            )
         except Denied as exc:
             end = end_of_denied(exc)
         except Exception as exc:  # the model or its client failed; nothing else is affected
             log.exception("model run for task %s failed", task.id)
             end = end_of_error(exc)
         else:
-            end = end_of_run(run, task.owner_role, reviews, deliveries)
+            end = end_of_run(run, task.owner_role, reviews, deliveries, registry=self.role_registry)
         self._end_trace(trace, end, run, started)
         await self._finish(task, end)
         return run
@@ -344,7 +376,7 @@ class Dispatcher:
         role = task.owner_role
         config = self.roles.get(role)
         schemas = self.schemas_for(role)
-        system = system_for(role, literature=self.literature_available)
+        system = self.role_registry.system_for(role, literature=self.literature_available)
         seq = self.conversation.last_seq(task.project_id) if self.conversation else None
         return {
             "task_id": task.id,
@@ -420,6 +452,7 @@ class Dispatcher:
                 wrap=wrap,
                 model_calls=model_calls,
                 replaying=True,
+                context_data=_context_from_message(user),
             )
         except RunInterrupted:
             raise
@@ -427,7 +460,10 @@ class Dispatcher:
             return ReplayedRun(user=user, end=end_of_denied(exc))
         except Exception as exc:
             return ReplayedRun(user=user, end=end_of_error(exc))
-        return ReplayedRun(user=user, end=end_of_run(run, task.owner_role, reviews, deliveries))
+        return ReplayedRun(
+            user=user,
+            end=end_of_run(run, task.owner_role, reviews, deliveries, registry=self.role_registry),
+        )
 
     async def _finish(self, task: ResearchTask, end: RunEnd) -> None:
         await self._end(task, end.state, end.reason, end.said, code=end.code, params=end.params)
@@ -438,7 +474,7 @@ class Dispatcher:
             task = self.tasks.get(task_id)
         except Denied:
             return None
-        if task.state is not TaskState.IN_PROGRESS or task.owner_role not in ROLE_TOOLS:
+        if task.state is not TaskState.IN_PROGRESS or task.owner_role not in self.role_registry:
             return None
         return task
 
@@ -472,11 +508,12 @@ class Dispatcher:
         researcher's ruling, 2026-12-14). A task that has a deadline (a retry) keeps it; a task
         claimed by a version without deadlines gets one the next time it is offered."""
         config = self.roles.get(task.owner_role)
-        if task.owner_role != LITERATURE.name or task.deadline is not None:
+        spec = self.role_registry.find(task.owner_role)
+        if spec is None or spec.deadline_margin is None or task.deadline is not None:
             return task
         if config is None or config.max_seconds is None:
             return task
-        at = self.clock.now() + config.max_seconds + LITERATURE_DEADLINE_MARGIN
+        at = self.clock.now() + config.max_seconds + spec.deadline_margin
         return self.tasks.start_deadline(task.id, at)
 
     def claimed(self, task: ResearchTask) -> bool:
@@ -500,10 +537,11 @@ class Dispatcher:
         reviews: list[bool],
         deliveries: list[str],
         *,
-        client: ModelClient,
+        client: ModelClient | None,
         wrap: ToolsetWrap,
         model_calls: int | None = None,
         replaying: bool = False,
+        context_data: Mapping[str, Any] | None = None,
     ) -> AgentRun:
         role = task.owner_role
         config = self.roles.get(role)
@@ -518,50 +556,76 @@ class Dispatcher:
         deadline = self._deadline(config, model_calls, replaying)
         base = self._toolset(role, config, reviews)
         limited = (
-            TimeLimitedToolset(base, deadline, deliverable_exemptions(role, base))
+            TimeLimitedToolset(
+                base,
+                deadline,
+                deliverable_exemptions(role, base, registry=self.role_registry),
+            )
             if deadline is not None
             else base
         )
-        last = _LastTurn(client)
-        # outermost: the time limit is judged, and the trace's clock read, after the wait
-        toolset = PatientToolset(
-            wrap(limited), self._ready, lambda outcome: last.outcomes.append(outcome)
-        )
+        last = _LastTurn(client) if client is not None else None
         ledger = RunLedger()  # what this run searched and read, learnt from its own results
 
+        def on_tool_end(outcome: ToolOutcome) -> None:
+            if last is not None:
+                last.outcomes.append(outcome)
+            # Track RunLedger and verified deliverables at the tool boundary so every harness
+            # (built-in or external) gets server-enforced accounting without trusting self-reports.
+            ledger.record_outcome(outcome)
+            if delivered(role, outcome, registry=self.role_registry):
+                deliveries.append(outcome.name)
+
+        # Latch web isolation around wrap(limited) so external harnesses cannot bypass it even if
+        # they do not manage ``restricted`` themselves, and replay/trace still observe every call.
+        web_guard = WebIsolatingToolset(wrap(limited))
+        # outermost: the time limit is judged, and the trace's clock read, after the wait
+        toolset = PatientToolset(web_guard, self._ready, on_tool_end)
+
         async def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
-            last.taken()
-            ledger.observe(reply, outcomes)
-            deliveries.extend(o.name for o in outcomes if delivered(role, o))
+            if last is not None:
+                last.taken()
             await self._record_turn(task, reply, outcomes)
 
+        request = HarnessRequest(
+            task=task,
+            role=role,
+            role_config=config,
+            system=self.role_registry.system_for(role, literature=self.literature_available),
+            user=user,
+            toolset=toolset,
+            budget=self.budget,
+            project_id=task.project_id,
+            client=last,
+            context=context_data,
+            price=role_price(config),
+            max_turns=config.max_calls,
+            deadline=deadline,
+            out_of_time=self._out_of_time(model_calls, deadline),
+            observe=observe,
+            replaying=replaying,
+        )
         # the tools learn their task and ledger here, never from model output
         with bind_task(task.id), bind_ledger(ledger):
             try:
-                return await run_agent(
-                    last,
-                    config,
-                    system_for(role, literature=self.literature_available),
-                    user,
-                    toolset,
-                    self.budget,
-                    task.project_id,
-                    max_turns=config.max_calls,
-                    price=role_price(config),
-                    observe=observe,
-                    out_of_time=self._out_of_time(model_calls, deadline),
-                )
+                result = await self.harness.run(request)
             except asyncio.CancelledError:
                 self._keep_last_turn(task, last)
                 raise
+        run = result.to_agent_run()
+        if web_guard.restricted and not run.web_restricted:
+            run = run.model_copy(update={"web_restricted": True})
+        return run
 
     async def _ready(self) -> None:
         """Before each tool call: until no other program holds a database that the tools or the
         records after them write to."""
         await until_free(self.db, self.tasks.db, *self.tool_databases)
 
-    def _keep_last_turn(self, task: ResearchTask, last: _LastTurn) -> None:
+    def _keep_last_turn(self, task: ResearchTask, last: _LastTurn | None) -> None:
         """A run is being stopped: the answer that no record holds yet gets one try."""
+        if last is None:
+            return
         reply, outcomes = last.reply, last.outcomes
         if reply is None or self.conversation is None:
             return
@@ -609,12 +673,12 @@ class Dispatcher:
         context_of = context_of or self.context
         context = context_of(task) if context_of is not None else None
         history: list[dict] = []
-        if self.conversation is not None and task.owner_role == LEAD:
+        if self.conversation is not None and self.role_registry.is_lead(task.owner_role):
             entries = self.conversation.recent(
                 task.project_id,
                 HISTORY_KINDS,
                 HISTORY_ENTRIES + 1,
-                skip_roles=tuple(sorted(WEB_READING_ROLES)),  # their words stay with people
+                skip_roles=tuple(sorted(self.role_registry.web_reading_roles)),
             )
             history = [
                 {"role": e.role, "text": e.text[:HISTORY_CHARS]}
@@ -664,7 +728,7 @@ class Dispatcher:
             else tool
             for tool in self.tools.get(role, ())
         ]
-        return build_toolset(role, tools, config.tools)
+        return build_toolset(role, tools, config.tools, registry=self.role_registry)
 
     async def _end(
         self,
@@ -682,8 +746,14 @@ class Dispatcher:
         for a program that holds the task database: the trigger is claimed, so no later run could
         make up for them."""
         after: ResearchTask | None = None
-        if task.owner_role != LEAD and self._delegated_by_lead(task):
-            after = follow_up(task, state, self._outcome(task, state, said, reason))
+        lead = None if self.role_registry.is_lead(task.owner_role) else self._delegating_lead(task)
+        if lead is not None:
+            after = follow_up(
+                task,
+                state,
+                self._outcome(task, state, said, reason),
+                lead_role=lead,
+            )
         detail = checked("chat_end", code, params or {})
 
         def store() -> tuple[bool, str | None]:
@@ -735,7 +805,7 @@ class Dispatcher:
         for a role that reads web pages a summary code wrote; its words and reason never. When
         the archive cannot be read, that summary names the state alone, so the follow-up is still
         written."""
-        if task.owner_role not in WEB_READING_ROLES:
+        if not self.role_registry.is_web_reading(task.owner_role):
             return (said or reason)[:OUTCOME_CHARS]
         try:
             return literature_summary(self.archive, task, state)
@@ -743,13 +813,14 @@ class Dispatcher:
             log.exception("literature summary of task %s counted nothing", task.id)
             return literature_summary(None, task, state)
 
-    def _delegated_by_lead(self, task: ResearchTask) -> bool:
+    def _delegating_lead(self, task: ResearchTask) -> str | None:
         if task.parent_task_id is None:
-            return False
+            return None
         try:
-            return self.tasks.get(task.parent_task_id).owner_role == LEAD
+            parent_role = self.tasks.get(task.parent_task_id).owner_role
         except Denied:
-            return False
+            return None
+        return parent_role if self.role_registry.is_lead(parent_role) else None
 
     def _move(self, task: ResearchTask, state: TaskState, reason: str) -> bool:
         """Move the task from in progress; a task someone else already moved stays where it is."""

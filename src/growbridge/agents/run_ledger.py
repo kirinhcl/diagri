@@ -88,18 +88,23 @@ class RunLedger:
         self._queries: list[str] = []
         self._taken: dict[str, int] = {}
 
+    def record_outcome(self, outcome: ToolOutcome) -> None:
+        """Learn from one tool outcome. An error result, and a result that cannot be read,
+        teach nothing; this never raises."""
+        if outcome.is_error or outcome.name not in (PAPERS_TOOL, WEB_TOOL, FETCH_TOOL):
+            return
+        try:
+            body = json.loads(outcome.content)
+        except ValueError:
+            return
+        if isinstance(body, dict):
+            self._learn(outcome.name, body)
+
     def observe(self, reply: ModelReply, outcomes: Sequence[ToolOutcome]) -> None:
         """Learn from one turn's results (``reply`` is the turn they answer). An error result,
         and a result that cannot be read, teach nothing; this never raises."""
         for outcome in outcomes:
-            if outcome.is_error or outcome.name not in (PAPERS_TOOL, WEB_TOOL, FETCH_TOOL):
-                continue
-            try:
-                body = json.loads(outcome.content)
-            except ValueError:
-                continue
-            if isinstance(body, dict):
-                self._learn(outcome.name, body)
+            self.record_outcome(outcome)
 
     def _learn(self, tool: str, body: dict) -> None:
         if tool == FETCH_TOOL:

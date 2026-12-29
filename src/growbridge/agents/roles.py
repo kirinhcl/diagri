@@ -7,6 +7,7 @@ have none, and talking about them would only invite the model to ask for them.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from growbridge.archive.models import Budget, Model
 
@@ -112,8 +113,10 @@ Duties:
 ORCHESTRATOR = Role(name="orchestrator", system=orchestrator_system(True))
 
 
-def system_for(role: str, *, literature: bool = True) -> str:
+def system_for(role: str, *, literature: bool = True, registry: Any = None) -> str:
     """The system prompt of ``role``; only the orchestrator's depends on ``literature``."""
+    if registry is not None:
+        return registry.system_for(role, literature=literature)
     return orchestrator_system(literature) if role == "orchestrator" else ROLES[role].system
 
 

@@ -15,6 +15,16 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from growbridge.agents.role_registry import (
+    CONTROL_TOOLS as CONTROL_TOOLS,
+)
+from growbridge.agents.role_registry import (
+    ROLE_TOOLS as ROLE_TOOLS,
+)
+from growbridge.agents.role_registry import (
+    RoleRegistry,
+    default_role_registry,
+)
 from growbridge.archive.models import Model
 from growbridge.ports import Denied
 
@@ -23,94 +33,6 @@ log = logging.getLogger(__name__)
 # Long enough for a validation report of a whole run sheet: a clipped one makes the model fix
 # a field or two per turn.
 MAX_ERROR_CHARS = 4000
-
-ROLE_TOOLS: dict[str, frozenset[str]] = {
-    "orchestrator": frozenset(
-        {
-            "list_project_rounds",
-            "read_round_history",
-            "get_project_state",
-            "get_run_status",
-            "create_research_task",
-            "delegate_task",
-            "get_task_status",
-            "read_artifact",
-            "query_evidence",
-        }
-    ),
-    "planner": frozenset(
-        {
-            "list_project_rounds",
-            "read_round_history",
-            "get_device_capabilities",
-            "find_prior_runs",
-            "check_experimental_design",
-            "estimate_sample_size",
-            "validate_run_sheet",
-            "save_plan_draft",
-            "query_evidence",
-        }
-    ),
-    "researcher": frozenset(
-        {
-            "list_project_rounds",
-            "read_round_history",
-            "inspect_stage_data",
-            "freeze_dataset",
-            "query_evidence",
-            "run_local_analysis",
-            "submit_compute_job",
-            "get_compute_job",
-            "fetch_compute_artifacts",
-            "publish_research_report",
-        }
-    ),
-    "auditor": frozenset(
-        {
-            "list_project_rounds",
-            "read_round_history",
-            "get_project_state",
-            "get_run_status",
-            "inspect_stage_data",
-            "get_stage_records",
-            "raise_audit_finding",
-        }
-    ),
-    "literature": frozenset(
-        {
-            "list_project_rounds",
-            "read_round_history",
-            "query_evidence",
-            "search_papers",
-            "search_web",
-            "fetch_source",
-            "read_source",
-            "propose_evidence_card",
-            "report_no_sources",
-            "propose_evidence_relation",
-        }
-    ),
-}
-
-# Stage and device control: never reachable from a model role, whatever the configuration says.
-CONTROL_TOOLS: frozenset[str] = frozenset(
-    {
-        "start_approved_stage",
-        "pause_stage",
-        "resume_stage",
-        "stop_stage",
-        "get_stage_status",
-        "get_action_receipt",
-        "record_manual_measurement",
-        "approve_run_sheet",
-        "approve_stage",
-        "set_light",
-        "set_exhaust",
-        "set_fan",
-        "set_outlet",
-        "run_pump",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -280,6 +202,47 @@ class Toolset:
         return ToolOutcome(name=tool.name, content=_serialise(result))
 
 
+class WebIsolatingToolset:
+    """Stateful web-isolation latch over ``inner``.
+
+    Once any tool with ``reads_web=True`` succeeds (``not outcome.is_error``), ``restricted``
+    latches to ``True`` for the rest of the run: subsequent ``schemas``, ``gate``, and ``call``
+    invocations hide and refuse sandbox and non-quarantined write tools regardless of whether the
+    caller (built-in loop or external harness) tracks ``restricted`` itself.
+    """
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self._restricted = False
+
+    @property
+    def restricted(self) -> bool:
+        return self._restricted
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return self._inner.names
+
+    def schemas(self, restricted: bool = False) -> list[dict]:
+        return self._inner.schemas(restricted or self._restricted)
+
+    def reads_web(self, name: str) -> bool:
+        return self._inner.reads_web(name)
+
+    def external(self, name: str) -> bool:
+        return self._inner.external(name)
+
+    def gate(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome | None:
+        return self._inner.gate(name, raw_input, restricted or self._restricted)
+
+    async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
+        effective = restricted or self._restricted
+        outcome = await self._inner.call(name, raw_input, effective)
+        if self._inner.reads_web(name) and not outcome.is_error:
+            self._restricted = True
+        return outcome
+
+
 class PatientToolset:
     """``inner``, whose calls begin only once ``ready`` returned: a call that could not be recorded
     now waits instead of costing the model a turn. A call that has begun is never repeated.
@@ -318,27 +281,18 @@ class PatientToolset:
         return outcome
 
 
-def build_toolset(role: str, tools: Sequence[Tool], allowed: Sequence[str] = ()) -> Toolset:
+def build_toolset(
+    role: str,
+    tools: Sequence[Tool],
+    allowed: Sequence[str] = (),
+    *,
+    registry: RoleRegistry | None = None,
+) -> Toolset:
     """Select the tools a role may use.
 
     ``allowed`` (the configured tool list; empty means all the role may use) can only narrow the
     role's set. Asking for a control tool or one of another role is ``Denied("model_role")``.
     """
-    role_set = ROLE_TOOLS.get(role)
-    if role_set is None:
-        raise Denied(
-            "model_role",
-            f"{role!r} is not a model role",
-            reason="unknown_role",
-            params={"role": role},
-        )
-    for name in allowed:
-        if name in CONTROL_TOOLS or name not in role_set:
-            raise Denied(
-                "model_role",
-                f"role {role!r} may not use tool {name!r}",
-                reason="tool_not_allowed",
-                params={"role": role},
-            )
-    wanted = set(allowed) if allowed else role_set
+    active = registry if registry is not None else default_role_registry()
+    wanted = active.validate_tools(role, allowed)
     return Toolset(role, [t for t in tools if t.name in wanted and t.name not in CONTROL_TOOLS])
