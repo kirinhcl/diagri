@@ -123,11 +123,21 @@ class _SimpleRunBudget:
         self.used_calls = 0
         self.used_cost = 0.0
 
-    def reserve(self, _project_id: str, calls: int = 1) -> None:
+    def reserve(self, project_id: str, calls: int = 1) -> None:
         if self.used_calls + calls > self.max_calls:
-            raise Denied("budget", "eval run call budget exhausted")
+            raise Denied(
+                "budget",
+                "eval run call budget exhausted",
+                reason="budget_calls_exhausted",
+                params={"project_id": project_id},
+            )
         if self.used_cost >= self.max_cost - 1e-12:
-            raise Denied("budget", "eval run cost budget exhausted")
+            raise Denied(
+                "budget",
+                "eval run cost budget exhausted",
+                reason="budget_cost_exhausted",
+                params={"project_id": project_id},
+            )
         self.used_calls += calls
 
     def charge(self, _project_id: str, cost: float) -> None:
