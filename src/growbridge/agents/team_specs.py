@@ -26,6 +26,7 @@ from growbridge.agents.role_registry import (
     RoleSpec,
     SystemPrompt,
     ToolBuilder,
+    _lazy_builder,
 )
 from growbridge.agents.roles import (
     AUDITOR,
@@ -46,6 +47,9 @@ KNOWN_WEB_READING_TOOLS: frozenset[str] = frozenset(
     {"search_papers", "search_web", "fetch_source", "read_source"}
 )
 
+# Simulated-chamber setpoint write tools: only roles with holds_chamber_right = true may declare.
+KNOWN_SETPOINT_TOOLS: frozenset[str] = frozenset({"propose_or_apply_sim_setpoint"})
+
 KNOWN_WAKE_EVENTS: frozenset[str] = frozenset(
     {
         "user.message",
@@ -65,7 +69,8 @@ KNOWN_WAKE_EVENTS: frozenset[str] = frozenset(
 )
 
 VALID_INSTANCE_PER: frozenset[str] = frozenset({"project", "chamber"})
-VALID_AUTONOMY_TIERS: frozenset[str] = frozenset(tier.value for tier in AutonomyTier)
+# L3 is explicitly excluded under D-sim-ai-setpoint-autonomy (stage controls remain operator-only).
+VALID_AUTONOMY_TIERS: frozenset[str] = frozenset({"L0", "L1", "L2"})
 
 _BUILTIN_PROMPTS: dict[str, SystemPrompt] = {
     "builtin:orchestrator": orchestrator_system,
@@ -77,6 +82,58 @@ _BUILTIN_PROMPTS: dict[str, SystemPrompt] = {
 
 _BUILTIN_TOOL_BUILDERS: dict[str, tuple[frozenset[str], ToolBuilder | None]] = {
     spec.name: (spec.tools, spec.tool_builder) for spec in DEFAULT_ROLE_SPECS
+}
+
+_SPECIALIST_TOOL_BUILDERS: dict[str, tuple[frozenset[str], ToolBuilder]] = {
+    "controller": (
+        frozenset(
+            {
+                "list_project_rounds",
+                "read_round_history",
+                "get_project_state",
+                "get_run_status",
+                "get_device_capabilities",
+                "inspect_stage_data",
+                "query_evidence",
+                "read_chamber_setpoints",
+                "propose_or_apply_sim_setpoint",
+            }
+        ),
+        _lazy_builder("growbridge.agents.handlers_controller", "build_controller_tools"),
+    ),
+    "phenotyper": (
+        frozenset(
+            {
+                "list_project_rounds",
+                "read_round_history",
+                "inspect_stage_data",
+                "freeze_dataset",
+                "run_local_analysis",
+                "query_evidence",
+                "list_phenotype_captures",
+                "request_phenotype_capture",
+            }
+        ),
+        _lazy_builder("growbridge.agents.handlers_phenotyper", "build_phenotyper_tools"),
+    ),
+    "coordinator": (
+        frozenset(
+            {
+                "list_project_rounds",
+                "read_round_history",
+                "get_project_state",
+                "get_run_status",
+                "create_research_task",
+                "delegate_task",
+                "get_task_status",
+                "read_artifact",
+                "query_evidence",
+                "list_project_chambers",
+                "draft_chamber_allocation",
+            }
+        ),
+        _lazy_builder("growbridge.agents.handlers_coordinator", "build_coordinator_tools"),
+    ),
 }
 
 _TEAM_FIELDS = frozenset({"name", "version", "lead", "topology", "description"})
@@ -138,6 +195,25 @@ class TeamRoleSpec:
         builtin = _BUILTIN_TOOL_BUILDERS.get(self.name)
         if builtin is not None and builtin[0] == self.tools:
             tool_builder = builtin[1]
+        else:
+            specialist = _SPECIALIST_TOOL_BUILDERS.get(self.name)
+            if specialist is not None and specialist[0] == self.tools:
+                raw_builder = specialist[1]
+                if self.name == "controller":
+                    holds = self.holds_chamber_right
+
+                    def _bound_controller(
+                        deps: Any,
+                        *,
+                        _raw: ToolBuilder = raw_builder,
+                        _holds: bool = holds,
+                        **kwargs: Any,
+                    ) -> Sequence[Any]:
+                        return _raw(deps, holds_chamber_right=_holds, **kwargs)
+
+                    tool_builder = _bound_controller
+                else:
+                    tool_builder = raw_builder
         return RoleSpec(
             name=self.name,
             tools=self.tools,
@@ -335,6 +411,16 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
     delegatable = _parse_bool(raw, "delegatable", False, role_name=role_name)
     include_memory_tools = _parse_bool(raw, "include_memory_tools", True, role_name=role_name)
     holds_chamber_right = _parse_bool(raw, "holds_chamber_right", False, role_name=role_name)
+    if reads_web and holds_chamber_right:
+        raise ValueError(
+            f"role {role_name!r} cannot combine reads_web = true with holds_chamber_right = true"
+        )
+    setpoint_tools_present = tools & KNOWN_SETPOINT_TOOLS
+    if setpoint_tools_present and not holds_chamber_right:
+        raise ValueError(
+            f"role {role_name!r} declares setpoint tool(s) {sorted(setpoint_tools_present)} "
+            "but does not set holds_chamber_right = true"
+        )
 
     if "can_delegate_to" in raw and "delegates_to" in raw:
         raise ValueError(f"role {role_name!r} cannot specify both can_delegate_to and delegates_to")
@@ -379,6 +465,14 @@ def _parse_role(role_name: str, raw: Mapping[str, Any]) -> TeamRoleSpec:
         margin = float(margin)
 
     raw_tier = raw.get("autonomy_tier", "L0")
+    if isinstance(raw_tier, str) and raw_tier.strip().upper() == "L3":
+        raise Denied(
+            "model_role",
+            f"role {role_name!r} cannot declare autonomy_tier = 'L3': "
+            "L3 stage autonomy is forbidden under D-sim-ai-setpoint-autonomy",
+            reason="model_no_controls",
+            params={"role": role_name},
+        )
     if not isinstance(raw_tier, str) or raw_tier not in VALID_AUTONOMY_TIERS:
         raise ValueError(
             f"role {role_name!r} invalid autonomy_tier {raw_tier!r}; "

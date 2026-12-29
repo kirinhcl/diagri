@@ -113,12 +113,16 @@ def _invalid_input(name: str, detail: str) -> ToolOutcome:
 
 
 def is_gate_refusal(name: str, outcome: ToolOutcome) -> bool:
-    """Whether ``outcome`` is a refusal ``Toolset.gate`` gives for ``name`` (the tool not
-    available, or invalid input): the call never reached the handler."""
+    """Whether ``outcome`` is a refusal ``Toolset.gate`` or ``ToolGateway`` web isolation gives
+    for ``name`` (the tool not available, or invalid input): the call never reached the handler."""
     if not outcome.is_error:
         return False
-    return outcome.content == _unavailable(name).content or outcome.content.startswith(
-        _invalid_input(name, "").content
+    return (
+        outcome.content == _unavailable(name).content
+        or outcome.content.startswith(_invalid_input(name, "").content)
+        or outcome.content.startswith(
+            f"Error: denied (web_isolation_restricted): tool {name!r} is not available"
+        )
     )
 
 

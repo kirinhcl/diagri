@@ -5,19 +5,29 @@ Nothing here is reachable from ``Runtime.tick``: a model is only called when som
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from growbridge.agents.budget import PatientBudget
-from growbridge.agents.context import dependency_context, project_context, task_language
-from growbridge.agents.dispatch import ContextOf, Dispatcher, TraceSettings
+from growbridge.agents.context import (
+    dependency_context,
+    owner_chambers,
+    project_context,
+    task_language,
+)
+from growbridge.agents.dispatch import ChambersOf, ContextOf, Dispatcher, TraceSettings
 from growbridge.agents.handlers import Deps, build_role_tools
 from growbridge.agents.handlers_common import local_time
+from growbridge.agents.harness import AgentHarness
 from growbridge.agents.llm import ModelClient
 from growbridge.agents.memory import HistoryGaps, build_history, read_history_gaps
 from growbridge.agents.memory_sources import MemorySources
+from growbridge.agents.role_registry import RoleRegistry, default_role_registry
+from growbridge.agents.scheduler import AgentScheduler, SchedulerConfig
+from growbridge.agents.team_specs import TeamSpec, load_team_spec
+from growbridge.agents.tool_gateway import AuditCallback
 from growbridge.agents.tools import ROLE_TOOLS, Tool
 from growbridge.agents.trace import TRACE_DIR
 from growbridge.archive.db import is_busy, is_free
@@ -59,8 +69,53 @@ def configured_role(settings: Settings, name: str, default: RoleModel) -> RoleMo
     return RoleModel(**{**default.model_dump(), **configured.model_dump(exclude_unset=True)})
 
 
+def _project_chambers_resolver(
+    runtime: Any,
+    explicit: ChambersOf | None = None,
+    *,
+    authority: Any = None,
+    chamber_drivers: Mapping[str, Any] | None = None,
+) -> ChambersOf | None:
+    if explicit is not None:
+        return explicit
+    auth = authority if authority is not None else getattr(runtime, "agent_authority", None)
+    drivers = (
+        chamber_drivers
+        if chamber_drivers is not None
+        else getattr(runtime, "chamber_drivers", None)
+    )
+    if auth is not None and drivers is not None:
+
+        def from_authority(project_id: str) -> tuple[str, ...]:
+            now = float(runtime.clock.now())
+            return tuple(
+                dev_id
+                for dev_id in drivers
+                if (assignment := auth.assignment_of(dev_id)) is not None
+                and assignment.project_id == project_id
+                and assignment.active_at(now)
+            )
+
+        return from_authority
+    if getattr(getattr(runtime, "workflow", None), "access", None) is not None:
+        # Multi-user mode: fail closed (0 held locks returns (), never None).
+        return lambda project_id: owner_chambers(runtime.workflow, project_id)
+    return None
+
+
 def role_tools(
-    runtime: Any, work_root: Path, *, sources: SourceStore | None = None
+    runtime: Any,
+    work_root: Path,
+    *,
+    sources: SourceStore | None = None,
+    registry: RoleRegistry | None = None,
+    team_spec: TeamSpec | str | None = None,
+    authority: Any = None,
+    model_actions: Any = None,
+    chamber_drivers: Mapping[str, Any] | None = None,
+    chamber_delegations: Mapping[Any, Any] | Callable[[str, str], Any] | None = None,
+    imagers: Any = None,
+    chambers_for_project: ChambersOf | None = None,
 ) -> dict[str, list[Tool]]:
     """Every role's tools on the runtime's services. The literature tools archive what they read
     in ``sources`` (by default the data directory's source store) and reach the web only while
@@ -72,6 +127,39 @@ def role_tools(
         build_backends(settings, runtime.clock, literature_role(settings))
         if settings.literature_search
         else None
+    )
+    resolved_spec: TeamSpec | None = None
+    if isinstance(team_spec, str):
+        resolved_spec = load_team_spec(team_spec)
+    elif team_spec is not None:
+        resolved_spec = team_spec
+    active_registry = (
+        registry
+        if registry is not None
+        else (resolved_spec.to_role_registry() if resolved_spec is not None else None)
+    )
+    eff_authority = (
+        authority if authority is not None else getattr(runtime, "agent_authority", None)
+    )
+    eff_actions = (
+        model_actions if model_actions is not None else getattr(runtime, "model_actions", None)
+    )
+    eff_drivers = (
+        chamber_drivers
+        if chamber_drivers is not None
+        else getattr(runtime, "chamber_drivers", None)
+    )
+    eff_delegations = (
+        chamber_delegations
+        if chamber_delegations is not None
+        else getattr(runtime, "chamber_delegations", None)
+    )
+    eff_imagers = imagers if imagers is not None else getattr(runtime, "imagers", None)
+    eff_chambers = _project_chambers_resolver(
+        runtime,
+        chambers_for_project,
+        authority=eff_authority,
+        chamber_drivers=eff_drivers,
     )
     deps = Deps(
         workflow=runtime.workflow,
@@ -91,12 +179,33 @@ def role_tools(
         sources=sources,
         literature_limits=settings.literature_limits,
         budget=runtime.budget,
+        authority=eff_authority,
+        model_actions=eff_actions,
+        chamber_drivers=eff_drivers,
+        chamber_delegations=eff_delegations,
+        imagers=eff_imagers,
+        chambers_for_project=eff_chambers,
+        team_spec=resolved_spec.spec_id if resolved_spec is not None else "classic-5",
     )
-    return build_role_tools(deps)
+    if active_registry is None:
+        return build_role_tools(deps)
+    return build_role_tools(deps, registry=active_registry)
 
 
-def memory_sources(runtime: Any) -> MemorySources:
+def memory_sources(
+    runtime: Any,
+    *,
+    project_id: str | None = None,
+    chambers: Sequence[str] | None = None,
+) -> MemorySources:
     """What the memory of a model task is computed from."""
+    device_ids: tuple[str, ...] = ()
+    if chambers is not None:
+        device_ids = tuple(dict.fromkeys(str(c) for c in chambers if str(c).strip()))
+    elif project_id is not None:
+        owned = owner_chambers(runtime.workflow, project_id)
+        if owned:
+            device_ids = owned
     return MemorySources(
         workflow=runtime.workflow,
         archive=runtime.archive,
@@ -107,19 +216,44 @@ def memory_sources(runtime: Any) -> MemorySources:
         timezone=runtime.settings.report_timezone,
         device_id=runtime.settings.device,
         multi_user=getattr(runtime, "access_parts", None) is not None,
+        device_ids=device_ids,
     )
 
 
 def make_dispatcher(
     runtime: Any,
-    client: ModelClient,
+    client: ModelClient | None,
     work_root: Path,
     *,
     roles: Mapping[str, RoleModel] | None = None,
     budget: Any = None,
     tracing: bool = True,
     sources: SourceStore | None = None,
+    team_spec: TeamSpec | str | None = None,
+    role_registry: RoleRegistry | None = None,
+    harness: AgentHarness | str | None = None,
+    chambers_for_project: ChambersOf | None = None,
+    on_audit: AuditCallback | None = None,
+    authority: Any = None,
+    model_actions: Any = None,
+    chamber_drivers: Mapping[str, Any] | None = None,
+    chamber_delegations: Mapping[Any, Any] | Callable[[str, str], Any] | None = None,
+    imagers: Any = None,
 ) -> Dispatcher:
+    resolved_spec: TeamSpec | None = None
+    if isinstance(team_spec, str):
+        resolved_spec = load_team_spec(team_spec)
+    elif team_spec is not None:
+        resolved_spec = team_spec
+    active_registry = (
+        role_registry
+        if role_registry is not None
+        else (
+            resolved_spec.to_role_registry()
+            if resolved_spec is not None
+            else default_role_registry()
+        )
+    )
     defaults = {AUDIT_ROLE: RoleModel(max_calls=AUDIT_MAX_CALLS)}
     if roles is None:
         roles = {
@@ -128,25 +262,63 @@ def make_dispatcher(
                 if name == LITERATURE_ROLE
                 else configured_role(runtime.settings, name, defaults.get(name, RoleModel()))
             )
-            for name in ROLE_TOOLS
+            for name in active_registry.names
         }
-    tools = role_tools(runtime, work_root, sources=sources)
+    eff_chambers = _project_chambers_resolver(
+        runtime,
+        chambers_for_project,
+        authority=authority,
+        chamber_drivers=chamber_drivers,
+    )
+    tools = role_tools(
+        runtime,
+        work_root,
+        sources=sources,
+        registry=active_registry,
+        team_spec=resolved_spec,
+        authority=authority,
+        model_actions=model_actions,
+        chamber_drivers=chamber_drivers,
+        chamber_delegations=chamber_delegations,
+        imagers=imagers,
+        chambers_for_project=eff_chambers,
+    )
     budget = budget or PatientBudget(runtime.budget)
     args = (client, roles, tools, runtime.tasks, budget, runtime.clock)
     compute = getattr(runtime, "compute", None)
     timezone = runtime.settings.report_timezone
 
+    def _chambers_of(project_id: str) -> Sequence[str] | None:
+        if eff_chambers is None:
+            return None
+        resolved = eff_chambers(project_id)
+        return None if resolved is None else tuple(resolved)
+
     async def prepare(task: ResearchTask) -> ContextOf:
-        read = await read_history_gaps(memory_sources(runtime), task.project_id)
+        src = memory_sources(
+            runtime, project_id=task.project_id, chambers=_chambers_of(task.project_id)
+        )
+        read = await read_history_gaps(src, task.project_id)
         return lambda claimed: context(claimed, read)
 
     def context(task: ResearchTask, read: HistoryGaps | None = None) -> dict:
         # the language the dispatcher tells the model to write in, so the names match it
         language = task_language(task, runtime.tasks)
-        base = project_context(runtime.workflow, runtime.control, timezone, task, language)
+        chambers = _chambers_of(task.project_id)
+        base = project_context(
+            runtime.workflow,
+            runtime.control,
+            timezone,
+            task,
+            language,
+            chambers=chambers,
+        )
         shown = {item["round_id"] for item in base["rounds"]}
-        sources = replace(memory_sources(runtime), language=language)
-        history = build_history(sources, task.project_id, shown, read)
+        src = replace(
+            memory_sources(runtime, project_id=task.project_id, chambers=chambers),
+            language=language,
+        )
+        history = build_history(src, task.project_id, shown, read)
         out = {**base, "history": history}
         if task.depends_on:
             out["dependencies"] = dependency_context(runtime.tasks, runtime.archive, task)
@@ -163,6 +335,11 @@ def make_dispatcher(
         literature_available=runtime.settings.literature_search,
         prepare=prepare,
         tool_databases=() if compute is None else (compute.db,),
+        role_registry=active_registry,
+        harness=harness,
+        team_spec=resolved_spec,
+        chambers_for_project=eff_chambers,
+        on_audit=on_audit,
     )
 
 
@@ -281,10 +458,59 @@ def _audit_scope(task: ResearchTask) -> tuple[str, str]:
     return ("stage", stage) if stage is not None else ("project", task.project_id)
 
 
-async def run_agents(runtime: Any, dispatcher: Any) -> int:
-    """Run every open task owned by a model role once; returns how many runs finished. While
-    another program holds the roles' records or the task board nothing starts and nothing is
-    reported: the next call looks again."""
+def _scheduler_for(runtime: Any, dispatcher: Any) -> AgentScheduler:
+    """Build a fair per-project/per-user scheduler honoring team-spec ``max_parallel`` caps."""
+    store = getattr(getattr(runtime, "workflow", None), "store", None)
+    owner_fn: Callable[[str], str | None] | None = (
+        store.project_owner if store is not None and hasattr(store, "project_owner") else None
+    )
+    role_caps: dict[str, int] = {}
+    lead_roles = set(SchedulerConfig().lead_roles)
+    team_spec = getattr(dispatcher, "team_spec", None)
+    if team_spec is not None:
+        for role_name, role_spec in team_spec.roles.items():
+            if role_spec.max_parallel is not None:
+                role_caps[role_name] = role_spec.max_parallel
+            if role_spec.is_lead:
+                lead_roles.add(role_name)
+    registry = getattr(dispatcher, "role_registry", None)
+    if registry is not None:
+        lead_roles.update(registry.lead_roles)
+    return AgentScheduler(
+        SchedulerConfig(role_max_parallel=role_caps, lead_roles=frozenset(lead_roles)),
+        owner_resolver=owner_fn,
+    )
+
+
+def _record_task_outcome(runtime: Any, task: ResearchTask, result: Any) -> int:
+    if isinstance(result, Exception):
+        log.exception("agent task %s failed", task.id, exc_info=result)
+        message = f"{task.id}: {type(result).__name__}: {result}"
+        _report_failure(runtime, task, message, failed=True)
+        return 0
+    finished = int(result is not None)
+    state = runtime.tasks.get(task.id).state
+    # whether the run was refused or ended without delivering
+    if state is TaskState.NEEDS_ATTENTION:
+        _report_failure(runtime, task, f"model task {task.id} needs attention", failed=False)
+    elif state is TaskState.DONE and task.owner_role == AUDIT_ROLE:
+        # an audit that finished shows the stage's audits work again
+        runtime.resolve_alert(AUDIT_TASK, _audit_key(task), _audit_scope(task))
+    return finished
+
+
+async def run_agents(
+    runtime: Any,
+    dispatcher: Any,
+    *,
+    scheduler: AgentScheduler | None = None,
+) -> int:
+    """Run every open task owned by a model role once; returns how many runs finished.
+
+    Single-project default runs preserve exact sequential compatibility. When tasks span multiple
+    projects or an ``AgentScheduler`` is provided, projects advance concurrently in isolated
+    ``asyncio.Task`` lanes under per-user Deficit Round-Robin fair scheduling.
+    """
     if not is_free(runtime.budget.db, runtime.tasks.db):
         return 0
     try:
@@ -301,21 +527,29 @@ async def run_agents(runtime: Any, dispatcher: Any) -> int:
     # unread, notified), instead of a count added to the alert they already read. The claim is
     # asked only of a task moved back to in progress.
     close_answered_task_alerts(runtime, AGENT_TASK, lambda task: dispatcher.claimed(task))
+    registry = getattr(dispatcher, "role_registry", None)
+    known_roles = registry.names if registry is not None else ROLE_TOOLS
+    ready = list(runtime.tasks.ready_tasks(known_roles))
+    if not ready:
+        return 0
+
+    active_scheduler = (
+        scheduler if scheduler is not None else getattr(runtime, "agent_scheduler", None)
+    )
+    distinct_projects = {task.project_id for task in ready}
+    if active_scheduler is None and len(distinct_projects) > 1:
+        active_scheduler = _scheduler_for(runtime, dispatcher)
+
+    if active_scheduler is not None:
+        outcomes = await active_scheduler.run_batch(ready, lambda t: dispatcher.run_task(t.id))
+        return sum(_record_task_outcome(runtime, task, outcomes[task.id]) for task in ready)
+
     finished = 0
-    for task in runtime.tasks.ready_tasks(ROLE_TOOLS):
+    for task in ready:
         try:
             run = await dispatcher.run_task(task.id)
         except Exception as error:
-            log.exception("agent task %s failed", task.id)
-            message = f"{task.id}: {type(error).__name__}: {error}"
-            _report_failure(runtime, task, message, failed=True)
+            finished += _record_task_outcome(runtime, task, error)
             continue
-        finished += run is not None
-        state = runtime.tasks.get(task.id).state
-        # whether the run was refused or ended without delivering
-        if state is TaskState.NEEDS_ATTENTION:
-            _report_failure(runtime, task, f"model task {task.id} needs attention", failed=False)
-        elif state is TaskState.DONE and task.owner_role == AUDIT_ROLE:
-            # an audit that finished shows the stage's audits work again
-            runtime.resolve_alert(AUDIT_TASK, _audit_key(task), _audit_scope(task))
+        finished += _record_task_outcome(runtime, task, run)
     return finished

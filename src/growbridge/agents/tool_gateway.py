@@ -33,8 +33,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Literal
 
-from growbridge.agents.handlers_common import bind_task, bound_task_id
+from growbridge.agents.handlers_common import bind_permit, bind_task, bound_task_id
 from growbridge.agents.role_registry import CONTROL_TOOLS
+from growbridge.agents.run_ledger import bind_ledger, current_ledger
 from growbridge.agents.tools import ToolOutcome
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Model
@@ -54,6 +55,7 @@ _CHAMBER_LIST_KEYS = frozenset({"chamber_ids", "chambers", "device_ids"})
 # Orchestrator status queries legitimately inspect delegated child/predecessor task IDs
 # (enforced by handlers_orchestrator._visible_task unless visible_task_ids is explicitly pinned).
 _CHILD_TASK_QUERY_TOOLS = frozenset({"get_task_status"})
+_SETPOINT_WRITE_TOOLS = frozenset({"propose_or_apply_sim_setpoint"})
 
 
 class AutonomyTier(StrEnum):
@@ -284,6 +286,7 @@ class GatewayAuditEntry(Model):
 
 
 AuditCallback = Callable[[GatewayAuditEntry], None]
+OutcomeCallback = Callable[[str, Any, ToolOutcome, float, float], None]
 
 
 def _refusal(name: str, code: str, message: str) -> ToolOutcome:
@@ -305,12 +308,16 @@ class ToolGateway:
         clock: Any = None,
         budget: Any = None,
         on_audit: AuditCallback | None = None,
+        on_outcome: OutcomeCallback | None = None,
+        ledger: Any = None,
     ) -> None:
         self._toolset = toolset
         self.permit = permit
         self._clock = clock if clock is not None else _SYSTEM_CLOCK
         self._budget = budget
         self._on_audit = on_audit
+        self._on_outcome = on_outcome
+        self._ledger = ledger
         self._call_lock = asyncio.Lock()
         self._revoked = False
         self._revoke_reason = ""
@@ -384,8 +391,6 @@ class ToolGateway:
 
     @property
     def names(self) -> tuple[str, ...]:
-        if not self.active:
-            return ()
         return tuple(
             name
             for name in self._toolset.names
@@ -480,13 +485,34 @@ class ToolGateway:
                 _refusal(name, "permit_expired", "run permit deadline has passed"),
             )
 
-        # Step 2: Tool allowlist & CONTROL_TOOLS denial
+        # Step 2: Tool allowlist, CONTROL_TOOLS denial, and permit autonomy_tier enforcement
         if name in CONTROL_TOOLS:
             return (
                 2,
                 "control_tool_forbidden",
                 _refusal(name, "control_tool_forbidden", f"control tool {name!r} is forbidden"),
             )
+        if name in _SETPOINT_WRITE_TOOLS:
+            if self.permit.autonomy_tier is AutonomyTier.L0:
+                return (
+                    2,
+                    "autonomy_tier_l0",
+                    _refusal(
+                        name,
+                        "autonomy_tier_l0",
+                        f"permit autonomy_tier is L0 (suggest-only): {name!r} is not permitted",
+                    ),
+                )
+            if self.permit.autonomy_tier is AutonomyTier.L3:
+                return (
+                    2,
+                    "autonomy_tier_l3_forbidden",
+                    _refusal(
+                        name,
+                        "autonomy_tier_l3_forbidden",
+                        "L3 stage autonomy is forbidden under D-sim-ai-setpoint-autonomy",
+                    ),
+                )
         if name not in self.permit.tool_allowlist:
             return (
                 2,
@@ -571,7 +597,8 @@ class ToolGateway:
                     _refusal(
                         name,
                         "web_isolation_restricted",
-                        f"tool {name!r} is blocked after web content was read in this run",
+                        f"tool {name!r} is not available "
+                        "(blocked after web content was read in this run)",
                     ),
                 )
         gate_error = self._toolset.gate(name, raw_input, restricted=effective_restricted)
@@ -628,10 +655,32 @@ class ToolGateway:
                 log.exception("ToolGateway on_audit callback failed")
         return entry
 
+    def _notify_outcome(
+        self,
+        name: str,
+        raw_input: Any,
+        outcome: ToolOutcome,
+        started_at: float,
+        started_mono: float,
+    ) -> None:
+        if self._on_outcome is None:
+            return
+        try:
+            self._on_outcome(
+                name,
+                raw_input,
+                outcome,
+                started_at,
+                max(0.0, time.perf_counter() - started_mono),
+            )
+        except Exception:
+            log.exception("ToolGateway on_outcome callback failed")
+
     async def call(self, name: str, raw_input: Any, restricted: bool = False) -> ToolOutcome:
         """Execute one tool call through the serialized 7-step gateway pipeline."""
         async with self._call_lock:
             started_mono = time.perf_counter()
+            started_at = float(self._clock.now())
 
             # Steps 1..5: preflight checks
             refused = self._preflight(name, raw_input, restricted)
@@ -646,18 +695,24 @@ class ToolGateway:
                     raw_input=raw_input,
                     outcome=outcome,
                 )
+                self._notify_outcome(name, raw_input, outcome, started_at, started_mono)
                 return outcome
 
-            # Step 6: Execute underlying tool with unconditional server-side task binding
+            # Step 6: Execute underlying tool with server-side task, permit, and ledger binding
             effective_restricted = restricted or self._web_restricted
             self._tool_calls_used += 1
-            ctx = (
+            task_ctx = (
                 bind_task(self.permit.task_id)
                 if self.permit.task_id and bound_task_id() != self.permit.task_id
                 else nullcontext()
             )
+            ledger_ctx = (
+                bind_ledger(self._ledger)
+                if self._ledger is not None and current_ledger() is not self._ledger
+                else nullcontext()
+            )
             try:
-                with ctx:
+                with task_ctx, bind_permit(self.permit), ledger_ctx:
                     outcome = await self._toolset.call(
                         name, raw_input, restricted=effective_restricted
                     )
@@ -683,6 +738,7 @@ class ToolGateway:
                 raw_input=raw_input,
                 outcome=outcome,
             )
+            self._notify_outcome(name, raw_input, outcome, started_at, started_mono)
             return outcome
 
 

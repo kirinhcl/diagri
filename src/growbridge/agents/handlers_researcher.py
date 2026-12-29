@@ -19,6 +19,7 @@ from growbridge.agents.handlers_common import (
     ToolInput,
     clip,
     local_time,
+    require_bound,
     require_round,
     resolve,
     scoped_snapshot,
@@ -94,7 +95,23 @@ class AttemptInput(ToolInput):
     attempt_id: str = Field(pattern=ATTEMPT_ID)
 
 
-async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
+def _role_task(deps: Deps, task_id: str, expected_role: str = ROLE):
+    if expected_role == ROLE:
+        return own_task(deps, task_id)
+    task = require_bound(deps, task_id)
+    if task.owner_role != expected_role:
+        raise Denied(
+            "scope",
+            f"this run does not belong to {expected_role}",
+            reason="wrong_task_kind",
+            params={"task_kind": None},
+        )
+    return task
+
+
+async def _local_analysis(
+    deps: Deps, data: LocalAnalysisInput, *, expected_role: str = ROLE
+) -> dict:
     """Binding and scope checks run on the event loop; hashing and the sandbox are threaded.
 
     ``sandbox.run`` blocks for up to ``MAX_TIMEOUT_SECONDS``, and hashing a large snapshot takes
@@ -102,7 +119,7 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
     running either inline would stop the protection rules and the pump interlock: safety must
     never wait for a model.
     """
-    task = own_task(deps, data.task_id)
+    task = _role_task(deps, data.task_id, expected_role)
     scoped_snapshot(deps, task, data.snapshot_id)  # before anything is mounted or read
     if deps.sandbox is None:
         unavailable("sandbox")
@@ -114,7 +131,7 @@ async def _local_analysis(deps: Deps, data: LocalAnalysisInput) -> dict:
             params={"snapshot_id": data.snapshot_id},
         )
     # again: a holdout may have been registered during the hash
-    scoped_snapshot(deps, own_task(deps, data.task_id), data.snapshot_id)
+    scoped_snapshot(deps, _role_task(deps, data.task_id, expected_role), data.snapshot_id)
     run_id = new_id("local")
     out_dir = deps.work_root / "local" / run_id / "out"
     out_dir.mkdir(parents=True)
@@ -146,9 +163,9 @@ def _listed_files(names: Iterable[str]) -> dict:
     }
 
 
-def _started_stage(deps: Deps, task_id: str, stage_id: str):
+def _started_stage(deps: Deps, task_id: str, stage_id: str, *, expected_role: str = ROLE):
     """The stage, when it belongs to the task's project and has started."""
-    task = own_task(deps, task_id)
+    task = _role_task(deps, task_id, expected_role)
     stage = deps.workflow.stage(stage_id)
     if stage.project_id != task.project_id:  # before anything is read, written or touched
         raise Denied(
@@ -214,8 +231,8 @@ def _manual_summary(deps: Deps, stage) -> dict:
     return {"planned": len(items), "by_kind": counts, "judged": judged, "not_done_in_time": missed}
 
 
-async def _inspect(deps: Deps, data: InspectInput) -> dict:
-    _, stage = _started_stage(deps, data.task_id, data.stage_id)
+async def _inspect(deps: Deps, data: InspectInput, *, expected_role: str = ROLE) -> dict:
+    _, stage = _started_stage(deps, data.task_id, data.stage_id, expected_role=expected_role)
     return await stage_preview(deps, stage)
 
 
@@ -264,9 +281,9 @@ async def stage_preview(deps: Deps, stage) -> dict:
     }
 
 
-def _may_freeze(deps: Deps, data: FreezeInput) -> tuple:
+def _may_freeze(deps: Deps, data: FreezeInput, *, expected_role: str = ROLE) -> tuple:
     """The task and its started stage, when the round given is still in data verification."""
-    task, stage = _started_stage(deps, data.task_id, data.stage_id)
+    task, stage = _started_stage(deps, data.task_id, data.stage_id, expected_role=expected_role)
     if data.round_id is not None:
         require_round(deps, data.round_id, RoundState.DATA_VERIFICATION, task.project_id)
     return task, stage
@@ -291,17 +308,19 @@ async def _advance(
     return await when_free(deps.workflow.db, move, what)
 
 
-async def _freeze(deps: Deps, data: FreezeInput) -> dict:
+async def _freeze(deps: Deps, data: FreezeInput, *, expected_role: str = ROLE) -> dict:
     """The files are written in a thread. ``admit`` checks everything again right before the
     snapshot is registered: a refusal then leaves no snapshot behind. Action records the archive
     lacks are written first; what it still lacks does not stop the freeze, the manifest names it."""
-    _may_freeze(deps, data)
+    _may_freeze(deps, data, expected_role=expected_role)
     await deps.control.catch_up_archive()
-    task, stage = _may_freeze(deps, data)  # again: other coroutines ran meanwhile
+    task, stage = _may_freeze(
+        deps, data, expected_role=expected_role
+    )  # again: other coroutines ran meanwhile
     (archive, experiment_id, *limits), keep = _window(deps, stage)
 
     def admit(directory: Path) -> None:
-        now, _ = _may_freeze(deps, data)
+        now, _ = _may_freeze(deps, data, expected_role=expected_role)
         rows = directory / "measurements.jsonl"
         refuse_holdout_rows(deps.holdout, now.project_id, directory.name, rows)
 

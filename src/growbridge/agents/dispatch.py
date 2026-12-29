@@ -35,6 +35,7 @@ from growbridge.agents.harness import (
     AgentHarness,
     BuiltinToolLoopHarness,
     HarnessRequest,
+    default_harness_registry,
 )
 from growbridge.agents.literature_summary import literature_summary
 from growbridge.agents.llm import DEFAULT_PRICE, ModelClient, ModelReply, TokenPrice
@@ -57,10 +58,17 @@ from growbridge.agents.run_end import (
     end_of_run,
 )
 from growbridge.agents.run_ledger import RunLedger, bind_ledger
+from growbridge.agents.team_specs import TeamSpec, load_team_spec
 from growbridge.agents.time_limit import (
     RunDeadline,
     TimeLimitedToolset,
     deliverable_exemptions,
+)
+from growbridge.agents.tool_gateway import (
+    AuditCallback,
+    AutonomyTier,
+    RunPermit,
+    ToolGateway,
 )
 from growbridge.agents.tools import (
     PatientToolset,
@@ -102,6 +110,8 @@ TASK_REF = "task:"
 ContextOf = Callable[[ResearchTask], dict]
 Prepare = Callable[[ResearchTask], Awaitable[ContextOf]]
 ToolsetWrap = Callable[[Toolset], Toolset]
+ChambersOf = Callable[[str], Sequence[str] | set[str] | frozenset[str] | None]
+CHAMBER_REF = "chamber:"
 
 
 def _unwrapped(toolset: Toolset) -> Toolset:
@@ -274,7 +284,10 @@ class Dispatcher:
         prepare: Prepare | None = None,  # a run's long reads, off the event loop
         tool_databases: Sequence[Database] = (),  # others the tools write to; see ``_ready``
         role_registry: RoleRegistry | None = None,
-        harness: AgentHarness | None = None,
+        harness: AgentHarness | str | None = None,
+        team_spec: TeamSpec | str | None = None,
+        chambers_for_project: ChambersOf | None = None,
+        on_audit: AuditCallback | None = None,
     ):
         self.client = client
         self.roles = roles
@@ -290,8 +303,28 @@ class Dispatcher:
         self.literature_available = literature_available
         self.prepare = prepare
         self.tool_databases = tuple(tool_databases)
-        self.role_registry = role_registry if role_registry is not None else default_role_registry()
-        self.harness: AgentHarness = harness if harness is not None else BuiltinToolLoopHarness()
+        resolved_spec: TeamSpec | None = None
+        if isinstance(team_spec, str):
+            resolved_spec = load_team_spec(team_spec)
+        elif team_spec is not None:
+            resolved_spec = team_spec
+        self.team_spec: TeamSpec | None = resolved_spec
+        if role_registry is not None:
+            self.role_registry = role_registry
+        elif resolved_spec is not None:
+            self.role_registry = resolved_spec.to_role_registry()
+        else:
+            self.role_registry = default_role_registry()
+        if isinstance(harness, str):
+            self.harness: AgentHarness = default_harness_registry().create(harness)
+        elif harness is not None:
+            self.harness = harness
+        else:
+            self.harness = BuiltinToolLoopHarness()
+        self.chambers_for_project = chambers_for_project
+        self.on_audit = on_audit
+        self.last_permit: RunPermit | None = None
+        self.last_gateway: ToolGateway | None = None
         make_claims_table(db)
 
     async def run_task(self, task_id: str) -> AgentRun | None:
@@ -332,6 +365,7 @@ class Dispatcher:
                 client=client,
                 wrap=wrap,
                 context_data=_context_from_message(user),
+                run_trace=trace,
             )
         except Denied as exc:
             end = end_of_denied(exc)
@@ -393,6 +427,8 @@ class Dispatcher:
             "data_dir": str(self.trace.data_dir) if self.trace else None,
             "settings": self.trace.settings if self.trace else None,
             "pre_run_copy": copy,
+            "team_spec": self.team_spec.spec_id if self.team_spec is not None else "classic-5",
+            "harness": self.harness.name,
             "growbridge_version": __version__,
             "git_commit": git_commit(),
             "at": now,
@@ -530,6 +566,65 @@ class Dispatcher:
             )
             return cursor.rowcount == 1
 
+    def _allowed_chambers_for(
+        self,
+        task: ResearchTask,
+        context_data: Mapping[str, Any] | None,
+    ) -> frozenset[str] | None:
+        """Resolve authoritative chamber allowlist for ``RunPermit``.
+
+        Model-authored ``chamber:`` refs in ``task.input_refs`` may ONLY narrow an already
+        authoritative ``project_allowed`` set; they can never create or widen a chamber grant.
+        """
+        explicit_refs = frozenset(
+            ref.removeprefix(CHAMBER_REF).strip()
+            for ref in task.input_refs
+            if ref.startswith(CHAMBER_REF) and ref.removeprefix(CHAMBER_REF).strip()
+        )
+        project_allowed: frozenset[str] | None = None
+        if self.chambers_for_project is not None:
+            resolved = self.chambers_for_project(task.project_id)
+            if resolved is not None:
+                project_allowed = frozenset(str(c) for c in resolved if str(c).strip())
+        elif isinstance(context_data, Mapping):
+            raw = context_data.get("allowed_chambers")
+            if raw is None:
+                raw = context_data.get("chambers")
+            if isinstance(raw, Sequence) and not isinstance(raw, str):
+                project_allowed = frozenset(str(c) for c in raw if str(c).strip())
+
+        if project_allowed is None:
+            return None
+        if explicit_refs:
+            return explicit_refs & project_allowed
+        return project_allowed
+
+    def _autonomy_tier_for(self, role: str) -> AutonomyTier:
+        if self.team_spec is not None and role in self.team_spec.roles:
+            return self.team_spec.role(role).autonomy_tier
+        return AutonomyTier.L0
+
+    def _issue_permit(
+        self,
+        task: ResearchTask,
+        role: str,
+        base: Toolset,
+        *,
+        context_data: Mapping[str, Any] | None,
+    ) -> RunPermit:
+        spec_label = self.team_spec.spec_id if self.team_spec is not None else "classic-5"
+        return RunPermit.issue(
+            project_id=task.project_id,
+            task_id=task.id,
+            role=role,
+            tool_allowlist=base.names,
+            allowed_chambers=self._allowed_chambers_for(task, context_data),
+            autonomy_tier=self._autonomy_tier_for(role),
+            reads_web=self.role_registry.is_web_reading(role),
+            team_spec=spec_label,
+            exempt_from_deadline=deliverable_exemptions(role, base, registry=self.role_registry),
+        )
+
     async def _run(
         self,
         task: ResearchTask,
@@ -542,6 +637,7 @@ class Dispatcher:
         model_calls: int | None = None,
         replaying: bool = False,
         context_data: Mapping[str, Any] | None = None,
+        run_trace: RunTrace | None = None,
     ) -> AgentRun:
         role = task.owner_role
         config = self.roles.get(role)
@@ -576,11 +672,47 @@ class Dispatcher:
             if delivered(role, outcome, registry=self.role_registry):
                 deliveries.append(outcome.name)
 
-        # Latch web isolation around wrap(limited) so external harnesses cannot bypass it even if
-        # they do not manage ``restricted`` themselves, and replay/trace still observe every call.
-        web_guard = WebIsolatingToolset(wrap(limited))
-        # outermost: the time limit is judged, and the trace's clock read, after the wait
-        toolset = PatientToolset(web_guard, self._ready, on_tool_end)
+        gateway: ToolGateway | None = None
+        web_guard: WebIsolatingToolset | None = None
+        permit = self._issue_permit(task, role, base, context_data=context_data)
+        self.last_permit = permit
+        if replaying:
+            # Replay wraps a gateway over ``limited`` so gate refusals match live recordings.
+            replay_gw = ToolGateway(limited, permit, clock=self.clock, budget=None)
+            web_guard = WebIsolatingToolset(wrap(replay_gw))
+            toolset: Any = PatientToolset(web_guard, self._ready, on_tool_end)
+        else:
+
+            def on_gateway_outcome(
+                name: str,
+                raw_input: Any,
+                outcome: ToolOutcome,
+                started_at: float,
+                seconds: float,
+            ) -> None:
+                on_tool_end(outcome)
+                if run_trace is not None:
+                    run_trace.record_tool(
+                        name,
+                        raw_input,
+                        outcome,
+                        external=base.external(name),
+                        at=started_at,
+                        seconds=seconds,
+                    )
+
+            patient_inner = PatientToolset(limited, self._ready, lambda _outcome: None)
+            gateway = ToolGateway(
+                patient_inner,
+                permit,
+                clock=self.clock,
+                budget=None,
+                on_audit=self.on_audit,
+                on_outcome=on_gateway_outcome,
+                ledger=ledger,
+            )
+            self.last_gateway = gateway
+            toolset = gateway
 
         async def observe(reply: ModelReply, outcomes: list[ToolOutcome]) -> None:
             if last is not None:
@@ -612,8 +744,16 @@ class Dispatcher:
             except asyncio.CancelledError:
                 self._keep_last_turn(task, last)
                 raise
+            finally:
+                if gateway is not None:
+                    gateway.close()
         run = result.to_agent_run()
-        if web_guard.restricted and not run.web_restricted:
+        restricted_latched = (
+            gateway.web_restricted
+            if gateway is not None
+            else bool(web_guard and web_guard.restricted)
+        )
+        if restricted_latched and not run.web_restricted:
             run = run.model_copy(update={"web_restricted": True})
         return run
 
@@ -820,7 +960,11 @@ class Dispatcher:
             parent_role = self.tasks.get(task.parent_task_id).owner_role
         except Denied:
             return None
-        return parent_role if self.role_registry.is_lead(parent_role) else None
+        if self.role_registry.is_lead(parent_role) or self.role_registry.can_delegate(
+            parent_role, task.owner_role
+        ):
+            return parent_role
+        return None
 
     def _move(self, task: ResearchTask, state: TaskState, reason: str) -> bool:
         """Move the task from in progress; a task someone else already moved stays where it is."""

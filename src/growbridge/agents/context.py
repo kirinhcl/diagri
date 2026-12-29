@@ -11,7 +11,7 @@ shows for it, in the task's language: the model writes that name for the operato
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from itertools import chain, count
 from typing import Any
 
@@ -145,12 +145,42 @@ def _variables(catalog: Any, protocols: Iterable[Any], language: str) -> dict[st
     return out
 
 
+def owner_chambers(workflow: Any, project_id: str) -> tuple[str, ...]:
+    """Return the chamber ``device_id``s currently locked by ``project_id``'s owner, if any.
+
+    In single-user deployments (where ``workflow.access`` is None), returns an empty tuple so
+    callers fall back to the single ``device_id`` seamlessly.
+    """
+    access = getattr(workflow, "access", None)
+    locks = getattr(access, "locks", None) if access is not None else None
+    store = getattr(workflow, "store", None)
+    if locks is None or store is None:
+        return ()
+    owner = store.project_owner(project_id)
+    if not owner:
+        return ()
+    held_ids = locks.held_by(owner)
+    devices: list[str] = []
+    for gid in held_ids:
+        house = locks.registry.get(gid)
+        if house is not None and house.device_id not in devices:
+            devices.append(house.device_id)
+    return tuple(devices)
+
+
 def project_context(
-    workflow: Any, control: Any, timezone: str, task: ResearchTask, language: str
+    workflow: Any,
+    control: Any,
+    timezone: str,
+    task: ResearchTask,
+    language: str,
+    *,
+    chambers: Sequence[str] | None = None,
 ) -> dict:
     """The context of ``task``: its round first (when it names one), then the newest open ones,
     the protocol version of each listed round and how its variables are recorded, the device id
-    and the site's timezone. Names are written in ``language``, the task's."""
+    (and multi-chamber list when available), and the site's timezone. Names are written in
+    ``language``, the task's."""
     detail = project_detail(workflow.store, task.project_id) or {"rounds": []}
     named = {ref.removeprefix(ROUND_REF) for ref in task.input_refs if ref.startswith(ROUND_REF)}
     rows = [r for r in detail["rounds"] if r["round_id"] in named]
@@ -166,13 +196,21 @@ def project_context(
         protocol = workflow.store.protocol(item["protocol_id"], item["protocol_version"])
         if protocol is not None and key not in found:
             found[key] = protocol
-    return {
+    resolved_chambers = (
+        tuple(dict.fromkeys(str(c) for c in chambers if str(c).strip()))
+        if chambers is not None
+        else owner_chambers(workflow, task.project_id)
+    )
+    out: dict[str, Any] = {
         "device_id": getattr(control, "device_id", None),
         "timezone": timezone,
         "rounds": rounds,
         "protocols": {key: protocol.model_dump(mode="json") for key, protocol in found.items()},
         "variables": _variables(workflow.catalog, found.values(), language),
     }
+    if resolved_chambers:
+        out["chambers"] = list(resolved_chambers)
+    return out
 
 
 def dependency_context(tasks: TaskBoard, archive: Any, task: ResearchTask) -> list[dict[str, Any]]:
