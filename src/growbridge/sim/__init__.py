@@ -1,5 +1,6 @@
 """Simulation engines and fast-forward evaluation harness for DiAGRI growth chambers."""
 
+from growbridge.sim.chamber_driver import SIM_PROFILE_ID, SimulatedChamberDriver
 from growbridge.sim.chamber_model import (
     ChamberDisconnectedError,
     ChamberSafetyLimits,
@@ -69,6 +70,7 @@ __all__ = [
     "ARM_REGISTRY",
     "DEFAULT_CHAMBER_IDS",
     "SCENARIO_REGISTRY",
+    "SIM_PROFILE_ID",
     "ActorContext",
     "ActorRole",
     "ArmStepStats",
@@ -112,6 +114,7 @@ __all__ = [
     "ScenarioRunResult",
     "ScenarioSpec",
     "SharedImagerPool",
+    "SimulatedChamberDriver",
     "SpectrumChannels",
     "SubstrateState",
     "UnsafeProbeArm",
