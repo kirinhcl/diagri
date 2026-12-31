@@ -77,8 +77,8 @@ def greenhouse_rows(
         holder = row["holder"]
         state = "free" if holder is None else ("mine" if holder == actor.id else "taken")
         shown = {"id": row["id"], "name": row["name"], "state": state}
-        # only this greenhouse's device is driven here: the others can be held but not run
-        shown["controlled"] = row["device_id"] == access.local_device
+        # every greenhouse whose device runs as a local DeviceCell is controlled here
+        shown["controlled"] = access.is_local(row["device_id"])
         # when a colleague took their greenhouse is theirs: the holder and administrators see it
         sees_when = state == "mine" or access.is_admin(actor)
         shown["locked_at"] = row["locked_at"] if sees_when else None

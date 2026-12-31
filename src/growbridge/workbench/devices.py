@@ -5,7 +5,7 @@ Every write goes through ``HandControl``: under the caller's hand session, or th
 caller took over. Only the pump-off needs neither (``OperatorPumpOff``).
 ``operator`` refuses model tokens, so a model never reaches these routes."""
 
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from enum import StrEnum
 from typing import Annotated, Any, NamedTuple
 
@@ -58,6 +58,8 @@ class PumpIn(Body):
 
 class PumpOffIn(Body):
     request_id: str = Field(pattern=REQUEST_ID)
+    greenhouse_id: str | None = Field(default=None, min_length=1, max_length=64)
+    device_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class DeviceParts(NamedTuple):
@@ -66,6 +68,15 @@ class DeviceParts(NamedTuple):
     control: ControlPort
     settings: Settings
     pump_off: OperatorPumpOff  # needs neither a hand session nor a takeover
+    control_for: Callable[[str], ControlPort] | None = None
+
+    def control_of(self, device_id: str) -> ControlPort:
+        return self.control if self.control_for is None else self.control_for(device_id)
+
+    def settings_of(self, device_id: str) -> Settings:
+        if device_id in self.settings.device_ids:
+            return self.settings.device_settings(device_id)
+        return self.settings
 
 
 def checked_level(channel: Channel, level: int) -> None:
@@ -141,10 +152,12 @@ async def devices_view(
 ) -> dict[str, Any]:
     house = readable(locks, access, greenhouse_id, actor)
     hand = parts.hand
+    control = parts.control_of(house.device_id)
+    dev_settings = parts.settings_of(house.device_id)
     context, refusal = writable(hand, greenhouse_id, actor)
     state, unread = None, None
-    if house.device_id == access.local_device:  # only this server's device is read
-        state, unread = await device_state(parts.control)
+    if access.is_local(house.device_id):  # only devices driven by a local DeviceCell are read
+        state, unread = await device_state(control)
     session = hand.open_session(house.device_id)
     actions: list[ActionRecord] = []
     if context is not None and context.session_id is not None:
@@ -160,15 +173,15 @@ async def devices_view(
         "stage_id": stage_id,
         "state": None if state is None else state.model_dump(mode="json"),
         "state_error": None if unread is None else denial_detail(unread),
-        "outlets": outlet_rows(parts.control, state),
+        "outlets": outlet_rows(control, state),
         "ranges": {channel.value: list(LEVEL_RANGES[Channel(channel)]) for channel in LevelChannel},
         "min_running_levels": {
             channel.value: level
-            for channel, level in parts.control.capabilities().min_running_levels.items()
+            for channel, level in control.capabilities().min_running_levels.items()
         },
-        "max_pump_seconds": parts.settings.max_pump_seconds,
-        "pump_cooldown_seconds": parts.settings.pump_cooldown_seconds,
-        "protected": sorted(channel.value for channel in hand.protected()),
+        "max_pump_seconds": dev_settings.max_pump_seconds,
+        "pump_cooldown_seconds": dev_settings.pump_cooldown_seconds,
+        "protected": sorted(channel.value for channel in hand.protected_channels(house.device_id)),
         "actions": [record.model_dump(mode="json") for record in actions],
     }
 

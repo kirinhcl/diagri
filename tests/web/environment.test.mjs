@@ -195,6 +195,37 @@ test("the device notes are listed as text, newest first, and a new one is sent",
   assert.equal(reads.length, 2); // listed again after the write
 });
 
+test("environment route and page switch between multiple controlled chambers", async () => {
+  assert.deepEqual(parseHash(hrefFor("environment", { greenhouseId: "gh-02" })), {
+    page: "environment",
+    params: { greenhouseId: "gh-02" },
+  });
+  const multiMe = { ...FIXTURES["me.json"], multi_user: true, role: "user", greenhouses: ["gh-01", "gh-02"] };
+  const multiHouses = {
+    greenhouses: [
+      { id: "gh-01", name: "Chamber 1", state: "mine", controlled: true },
+      { id: "gh-02", name: "Chamber 2", state: "mine", controlled: true },
+      { id: "gh-03", name: "Chamber 3", state: "taken", controlled: true },
+    ],
+  };
+  const { element, ctx } = await renderPage(
+    "environment",
+    { greenhouseId: "gh-02" },
+    { lang: "en", fixtures: { "me.json": multiMe, "greenhouses.json": multiHouses } },
+  );
+  assert.ok(ctx.api.calls.some((c) => c.method === "GET" && c.path.includes("greenhouse_id=gh-02")));
+  const select = descendantsOf(element).find((n) => n.localName === "select");
+  assert.ok(select);
+  // Only the caller's 2 chambers appear in the selector, never the colleague's Chamber 3
+  const opts = [...select.children].map((o) => o.getAttribute("value"));
+  assert.deepEqual(opts, ["gh-01", "gh-02"]);
+  select.value = "gh-01";
+  select.dispatchEvent(new Event("change"));
+  await new Promise((r) => setImmediate(r));
+  assert.ok(ctx.api.calls.some((c) => c.method === "GET" && c.path.includes("greenhouse_id=gh-01")));
+  assert.equal(ctx.hashes.at(-1), "#/environment?greenhouse=gh-01");
+});
+
 test("an empty device note is not sent", async () => {
   const { element, ctx } = await renderPage("environment", {}, { lang: "en" });
   const form = descendantsOf(element).find((el) => el.nodeName === "FORM");

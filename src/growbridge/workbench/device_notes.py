@@ -1,6 +1,7 @@
 """Notes about the device (memory design 2026-11-17, section 5.6): the lock holder of the
 greenhouse and administrators read and write them; models only read them as background."""
 
+from collections.abc import Collection
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
@@ -26,11 +27,18 @@ def add_device_note_routes(
     notes: DeviceNotes | None,
     access: Access | None,
     local_device: str,
+    local_devices: Collection[str] | None = None,
 ) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
+    allowed_devices = (
+        frozenset(local_devices) if local_devices is not None else frozenset((local_device,))
+    )
 
     def check(actor: Actor, device_id: str) -> None:
-        if device_id != local_device:
+        is_local = (
+            access.is_local(device_id) if access is not None else device_id in allowed_devices
+        )
+        if not is_local:
             raise denials.unknown("device", device_id)
         if access is not None and not access.sees_device(actor, device_id):
             raise Denied(

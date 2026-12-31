@@ -205,21 +205,48 @@ function deviceNotes(ctx, deviceId) {
   return { element: section(ctx.t("env.notes"), list, form), show };
 }
 
-async function load(ctx) {
-  return ctx.api.get(`/environment?window=${chosenWindow}&points=${POINTS}`);
+async function load(ctx, target = {}) {
+  let path = `/environment?window=${chosenWindow}&points=${POINTS}`;
+  if (target.greenhouseId) path += `&greenhouse_id=${encodeURIComponent(target.greenhouseId)}`;
+  else if (target.deviceId) path += `&device_id=${encodeURIComponent(target.deviceId)}`;
+  return ctx.api.get(path);
 }
 
-export async function render(ctx) {
+function visibleControlledHouses(me, payload) {
+  const rows = payload && Array.isArray(payload.greenhouses) ? payload.greenhouses : [];
+  const isAdmin = Boolean(me && me.role === "admin");
+  return rows.filter((row) => row.controlled && (isAdmin || row.state === "mine"));
+}
+
+export async function render(ctx, params = {}) {
+  const target = {
+    greenhouseId: params && params.greenhouseId ? String(params.greenhouseId) : "",
+    deviceId: params && params.deviceId ? String(params.deviceId) : "",
+  };
+  let houses = [];
+  if (ctx.me && ctx.me.multi_user) {
+    const ghPayload = await ctx.api.get("/greenhouses").catch(() => null);
+    houses = visibleControlledHouses(ctx.me, ghPayload);
+    if (!target.greenhouseId && !target.deviceId && houses.length > 1) {
+      target.greenhouseId = houses[0].id;
+    }
+  }
   let env;
   try {
-    env = await load(ctx);
+    env = await load(ctx, target);
   } catch (error) {
     if (!isNotLockHolder(error)) throw error;
     return { element: await lockFirst(ctx, ctx.t("nav.environment")) };
   }
+  if (!target.greenhouseId && houses.length > 1) {
+    const devTarget = target.deviceId || (env && env.device_id) || "";
+    const matched = houses.find((house) => house.device_id && house.device_id === devTarget);
+    if (matched) target.greenhouseId = matched.id;
+  }
   const status = h("div");
   const now = h("div");
   const trends = h("div");
+  const notesSlot = h("div");
   const statePillOf = statePillKeeper(ctx.t);
   const draw = () => {
     clear(status).append(statusLine(ctx, env, statePillOf));
@@ -228,26 +255,68 @@ export async function render(ctx) {
     clear(trends).append(trendsView(ctx, env));
     restoreChartFolds(trends, open);
   };
+  let notesDeviceId = "";
+  const mountNotes = async () => {
+    const dev = env.device_id || "";
+    if (dev === notesDeviceId) return;
+    notesDeviceId = dev;
+    clear(notesSlot);
+    if (!dev) return;
+    const notes = deviceNotes(ctx, dev);
+    notesSlot.append(notes.element);
+    await notes.show();
+  };
   const refresh = async () => {
-    env = await load(ctx);
+    env = await load(ctx, target);
     draw();
+    await mountNotes();
   };
   const picker = windowPicker(ctx, async (seconds) => {
     chosenWindow = seconds;
     picker.mark();
     await refresh();
   });
+  let chamberBar = null;
+  if (houses.length > 1) {
+    const select = h(
+      "select",
+      {
+        class: "input env-chamber-select",
+        attrs: { "aria-label": ctx.t("ws.env.chamberLabel") },
+        on: {
+          change: async (event) => {
+            target.greenhouseId = event.target.value;
+            target.deviceId = "";
+            ctx.replaceHash(hrefFor("environment", { greenhouseId: target.greenhouseId }));
+            await refresh();
+          },
+        },
+      },
+      houses.map((house) =>
+        h("option", {
+          attrs: { value: house.id, selected: house.id === target.greenhouseId },
+          text: house.name || house.id,
+        }),
+      ),
+    );
+    chamberBar = h(
+      "div",
+      { class: "env-chamber-bar" },
+      h("label", { text: ctx.t("ws.env.chamberLabel") }),
+      select,
+    );
+  }
   draw();
-  const notes = env.device_id ? deviceNotes(ctx, env.device_id) : null;
-  if (notes) await notes.show();
+  await mountNotes();
   const element = h(
     "div",
     { class: "page environment" },
     pageHead(ctx.t("nav.environment"), ctx.t("env.lead", { seconds: POLL_SECONDS })),
+    chamberBar,
     status,
     section(ctx.t("env.now"), now),
     section(ctx.t("env.trends"), picker.group, trends),
-    notes ? notes.element : null,
+    notesSlot,
   );
   return { element, refresh, pollSeconds: POLL_SECONDS };
 }

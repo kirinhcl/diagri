@@ -11,7 +11,7 @@ does not scan the whole stage window every time.
 import asyncio
 import copy
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import asdict
 from typing import Annotated, Any
 from weakref import WeakValueDictionary
@@ -22,13 +22,18 @@ from growbridge.archive.clock import Clock
 from growbridge.archive.readings import DEFAULT_POINTS, MAX_POINTS, bucketed_samples_in_thread
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
+from growbridge.config import Settings
 from growbridge.export.readiness import export_state
 from growbridge.observer.alerts import Alert, AlertBook, awaits_reading
 from growbridge.observer.device_notes import DeviceNotes
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.autonomy import autonomy_view
 from growbridge.workbench.device_notes import add_device_note_routes
-from growbridge.workbench.environment import add_environment_routes, powered_readings
+from growbridge.workbench.environment import (
+    add_environment_routes,
+    powered_readings,
+    resolve_device_target,
+)
 from growbridge.workbench.rounds import PathId, ProjectBudget
 from growbridge.workbench.rulebook import add_rulebook_routes
 from growbridge.workbench.scope import project_read, stage_read, visible_task
@@ -340,30 +345,48 @@ def add_read_routes(
     access: Access | None = None,
     notes: DeviceNotes | None = None,
     device_id: str = "",
+    local_devices: Collection[str] | None = None,
+    settings: Settings | None = None,
 ) -> None:
+    devices_known = tuple(local_devices) if local_devices is not None else (device_id,)
     _inbox_routes(router, operator, workflow, tasks, alerts, compute, clock, access)
     _project_routes(router, operator, workflow, tasks, budget, access, archive)
     _stage_read_routes(router, operator, workflow, archive, clock, access, control)
     environment = (router, operator, workflow, archive, control, clock, alerts, access)
-    add_environment_routes(*environment, max_pump_seconds=max_pump_seconds, device_id=device_id)
-    add_device_note_routes(router, operator, notes, access, device_id)
+    add_environment_routes(
+        *environment,
+        max_pump_seconds=max_pump_seconds,
+        device_id=device_id,
+        local_devices=devices_known,
+        settings=settings,
+    )
+    add_device_note_routes(router, operator, notes, access, device_id, local_devices=devices_known)
     add_rulebook_routes(router, operator, workflow)
 
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
 
     @router.get("/safety")
-    async def safety(actor: Operator):
-        if access is not None and not access.sees_device(actor, access.local_device):
-            raise Denied(
-                "not_lock_holder",
-                "lock this greenhouse to read its safety limits",
-                reason="local_greenhouse_not_held",
-            )
-        config = control.safety()
+    async def safety(
+        actor: Operator,
+        greenhouse_id: str | None = None,
+        target_device_id: Annotated[str | None, Query(alias="device_id")] = None,
+    ):
+        target, _ = resolve_device_target(
+            actor,
+            access,
+            device_id,
+            devices_known,
+            greenhouse_id=greenhouse_id,
+            device_id=target_device_id,
+            settings=settings,
+            require_lock=True,
+        )
+        dev_control = workflow.control_for(target)
+        config = dev_control.safety()
         return {
             "safety": None if config is None else config.model_dump(mode="json"),
             # also when nothing is in force (after a recovery): a new set must go above it
-            "highest_version": control.highest_safety_version(),
+            "highest_version": dev_control.highest_safety_version(),
         }
 
 
@@ -471,7 +494,8 @@ def _stage_read_routes(
         async def compute() -> dict[str, Any]:
             window = (row.experiment_id, started_at, end, points)
             found = await bucketed_samples_in_thread(archive, *window)
-            outlet = None if control is None else control.capabilities().light_power_outlet
+            dev_control = workflow.control_for(row.device_id) if row.device_id else control
+            outlet = None if dev_control is None else dev_control.capabilities().light_power_outlet
             return powered_readings(found, outlet)
 
         # The key holds all that the window depends on: an answer read while the stage changed

@@ -39,6 +39,8 @@ const ROUTES = [
   [/^\/projects$/, () => "projects.json"],
   [/^\/projects\/[^/]+$/, () => "project.json"],
   [/^\/projects\/[^/]+\/agents$/, () => "agents.json"],
+  [/^\/projects\/[^/]+\/model-actions$/, () => "model-actions.json"],
+  [/^\/projects\/[^/]+\/harness$/, () => "harness.json"],
   [/^\/projects\/[^/]+\/conversation$/, () => "conversation.json"],
   [/^\/holdouts$/, () => "holdouts.json"],
   [/^\/rounds\/([^/]+)$/, ([id], pending) => (id === pending.round ? "round-pending.json" : "round.json")],

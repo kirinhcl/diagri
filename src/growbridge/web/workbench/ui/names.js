@@ -11,8 +11,15 @@ const ROLES = new Set([
   "auditor",
   "literature",
   "climate",
+  "controller",
   "phenotyping",
+  "phenotyper",
   "coordinator",
+  "chief",
+  "steward",
+  "designer",
+  "phenotype_analyst",
+  "statistician",
 ]);
 const QUESTION_CHARS = 60;
 // The ids a row may carry and the catalog key naming each in the technical details.

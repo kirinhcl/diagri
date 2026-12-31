@@ -310,3 +310,27 @@ test("pressing again after no answer came is a new request", async () => {
   assert.match(first, /^[a-zA-Z0-9_-]{8,100}$/);
   assert.ok(second && first !== second);
 });
+
+test("multi-device stage pump-off sends the stage run sheet device_id", async () => {
+  const stage = { ...FIXTURES["stage.json"], state: "running" };
+  const sheet = { ...FIXTURES["run-sheet.json"], run_sheet: { ...FIXTURES["run-sheet.json"].run_sheet, device_id: "SIM-04" } };
+  const me = { ...FIXTURES["me.json"], multi_user: true, multi_device: true };
+  const page = await renderPage(
+    "stage",
+    { stageId: stage.stage_id },
+    {
+      lang: "en",
+      fixtures: { "stage.json": stage, "run-sheet.json": sheet, "me.json": me },
+      answers: { "/pump/off": () => ({ state: "confirmed" }) },
+    },
+  );
+  const btn = descendantsOf(page.element).find((node) => node.localName === "button" && node.textContent === "Switch the pump off");
+  assert.ok(btn);
+  answerNextDialog(true);
+  btn.dispatchEvent(new Event("click"));
+  for (let i = 0; i < 5; i += 1) await settled();
+  resetDialogs();
+  const post = page.ctx.api.calls.find((call) => call.method === "POST" && call.path === "/pump/off");
+  assert.ok(post);
+  assert.equal(post.body.device_id, "SIM-04");
+});

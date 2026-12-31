@@ -59,7 +59,7 @@
 
 ## 工作台路由
 
-工作台是 DiAGRI 模式下操作员使用的 HTTP 接口：`/wb` 下的一组 JSON 路由，由 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `create_workbench` 构建，只在 `auto_research = true` 时挂载。发起和掌控一轮研究的路由在 [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py) 里。操作员控制台是 `/workbench` 下的一个网页，只调用这些路由（见[启用 DiAGRI](Enable-DiAGRI.md)）；`web/workbench/` 之外的 `web/` 文件是桥接控制台。共 92 个路由；打开 `multi_user` 时再多 21 个（见[多用户路由](#多用户路由)），再打开 `autonomy_enabled` 时又多 1 个。[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py)、[`workbench/environment.py`](../../../src/growbridge/workbench/environment.py) 和 [`workbench/rulebook.py`](../../../src/growbridge/workbench/rulebook.py) 里的十个读取路由（`/wb/safety`、`/wb/inbox`、`/wb/projects`、`/wb/projects/{project_id}`、阶段的读数、测量和历史，以及 `/wb/environment`、`/wb/capabilities` 和 `/wb/rulebook`）总是挂载：没有传入的服务，[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) 在待办里直接略过。其中两个告警路由只在传入告警簿时才存在，预算、目标和处置任务的路由（[`workbench/model_tasks.py`](../../../src/growbridge/workbench/model_tasks.py)）只在传入任务板和调用预算时才存在，三个分析路由（[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)）只在传入确认性分析运行器时才存在，两个留出集路由（[`workbench/holdouts.py`](../../../src/growbridge/workbench/holdouts.py)）只在传入留出数据登记时才存在，两个结果导出路由（[`workbench/export.py`](../../../src/growbridge/workbench/export.py)）只在传入档案时才存在，十一个引导路由（[`workbench/guide.py`](../../../src/growbridge/workbench/guide.py) 和 [`workbench/guide_draft.py`](../../../src/growbridge/workbench/guide_draft.py)）只在传入引导记录库时才存在。运行时总是全部都传。
+工作台是 DiAGRI 模式下操作员使用的 HTTP 接口：`/wb` 下的一组 JSON 路由，由 [`workbench/api.py`](../../../src/growbridge/workbench/api.py) 的 `create_workbench` 构建，只在 `auto_research = true` 时挂载。发起和掌控一轮研究的路由在 [`workbench/rounds.py`](../../../src/growbridge/workbench/rounds.py) 里。操作员控制台是 `/workbench` 下的一个网页，只调用这些路由（见[启用 DiAGRI](Enable-DiAGRI.md)）；`web/workbench/` 之外的 `web/` 文件是桥接控制台。共 100 个路由；打开 `multi_user` 时再多 21 个（见[多用户路由](#多用户路由)），再打开 `autonomy_enabled` 时又多 1 个。[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py)、[`workbench/environment.py`](../../../src/growbridge/workbench/environment.py) 和 [`workbench/rulebook.py`](../../../src/growbridge/workbench/rulebook.py) 里的十个读取路由（`/wb/safety`、`/wb/inbox`、`/wb/projects`、`/wb/projects/{project_id}`、阶段的读数、测量和历史，以及 `/wb/environment`、`/wb/capabilities` 和 `/wb/rulebook`）总是挂载：没有传入的服务，[`workbench/reads.py`](../../../src/growbridge/workbench/reads.py) 在待办里直接略过。其中两个告警路由只在传入告警簿时才存在，预算、目标和处置任务的路由（[`workbench/model_tasks.py`](../../../src/growbridge/workbench/model_tasks.py)）只在传入任务板和调用预算时才存在，三个分析路由（[`workbench/analysis.py`](../../../src/growbridge/workbench/analysis.py)）只在传入确认性分析运行器时才存在，两个留出集路由（[`workbench/holdouts.py`](../../../src/growbridge/workbench/holdouts.py)）只在传入留出数据登记时才存在，两个结果导出路由（[`workbench/export.py`](../../../src/growbridge/workbench/export.py)）只在传入档案时才存在，十一个引导路由（[`workbench/guide.py`](../../../src/growbridge/workbench/guide.py) 和 [`workbench/guide_draft.py`](../../../src/growbridge/workbench/guide_draft.py)）只在传入引导记录库时才存在。运行时总是全部都传。
 
 | 调用方 | 凭据 | 检查 |
 | --- | --- | --- |
@@ -88,11 +88,11 @@
 | `POST` | `/wb/drafts/run-sheet` | 操作员、planner 的角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`state`，其他角色的令牌得到 `model_role` |
 | `POST` | `/wb/manual/{channel}` | 操作员 | 局域网、覆盖网络 | 否 | `pump_on_forbidden`、`state`、写入类拒绝码 |
 | `POST` | `/wb/irrigation` | 操作员 | 仅局域网 | 否 | `entry`（不在局域网入口上）、`state`、`cooldown`、写入类拒绝码 |
-| `POST` | `/wb/pump/off` | 操作员（多用户时：温室的持有者或管理员） | 局域网、覆盖网络 | 否 | `not_lock_holder`、`controls_disabled`、`host_unregistered`、`unsettled`（仅在启动未完成时）、`not_connected`、`right_invalid`（排队时被作废）、`request_id_reused` |
+| `POST` | `/wb/pump/off` | 操作员（多用户时：温室的持有者或管理员） | 局域网、覆盖网络 | 否 | `not_lock_holder`、`state`（未知或非本机设备）、`controls_disabled`、`host_unregistered`、`unsettled`（仅在启动未完成时）、`not_connected`、`right_invalid`（排队时被作废）、`request_id_reused` |
 | `POST` | `/wb/stages/{stage_id}/manual-tasks` | 操作员 | 局域网、覆盖网络 | 否 | `scope`（没有这次任务）、`state`（阶段未开始，或离到期还有一小时以上）、`param`（`done_at`） |
 | `POST` | `/wb/stages/{stage_id}/manual-tasks/irrigate` | 操作员 | 仅局域网 | 否 | `entry`（不在局域网入口上）、`scope`（不是计划内浇水）、`state`（阶段不在 `running`、未到期、已过截止时间、已完成，或这次任务已经开过泵）、`cooldown`、写入类拒绝码 |
 | `POST` | `/wb/measurements` | 操作员 | 局域网、覆盖网络 | 否 | `scope`、`param` |
-| `POST` | `/wb/safety/approve` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`host_unregistered`、`state` |
+| `POST` | `/wb/safety/approve` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`not_lock_holder`、`host_unregistered`、`state` |
 | `GET` | `/wb/stages/{stage_id}` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`state`，打开 `multi_user` 时角色令牌得到 `model_role` |
 | `GET` | `/wb/experiments/{experiment_id}/variables` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`、`scope`，打开 `multi_user` 时角色令牌得到 `model_role` |
 | `GET` | `/wb/receipts/{request_id:path}` | 操作员、角色令牌 | 局域网、覆盖网络 | 否 | 只有 `session`、`entry`，打开 `multi_user` 时角色令牌得到 `model_role` |
@@ -126,6 +126,14 @@
 | `GET` | `/wb/projects/{project_id}/conversation` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/projects/{project_id}/agents` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/projects/{project_id}/events` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
+| `GET` | `/wb/projects/{project_id}/model-actions` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
+| `POST` | `/wb/projects/{project_id}/model-actions/{action_id}/review` | 操作员 | 局域网、覆盖网络 | 否 | `state`、`param` |
+| `POST` | `/wb/projects/{project_id}/model-actions/{action_id}/undo` | 操作员 | 局域网、覆盖网络 | 否 | `state`、`not_lock_holder`、`scope`、`unavailable`、`param`、`model_role`（非模拟驱动） |
+| `POST` | `/wb/projects/{project_id}/deviations/{deviation_id}/approve` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
+| `POST` | `/wb/projects/{project_id}/chambers/{device_id}/takeover` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state`、`not_lock_holder` |
+| `POST` | `/wb/projects/{project_id}/chambers/{device_id}/handback` | 操作员 | 局域网、覆盖网络 | 否 | `state`、`not_lock_holder` |
+| `GET` | `/wb/projects/{project_id}/harness` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
+| `POST` | `/wb/projects/{project_id}/harness` | 操作员 | 局域网、覆盖网络 | 否 | `state`、`param`、`model_role`（无条件禁止 L3；非模拟真机禁止 L1/L2） |
 | `POST` | `/wb/tasks/{task_id}/end` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state` |
 | `POST` | `/wb/tasks/{task_id}/retry` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`budget`、`state` |
 | `POST` | `/wb/protocols/{protocol_id}/analysis` | 操作员 | 局域网、覆盖网络 | 是 | `reauth_required`、`state`、`script_hash`、`param` |
@@ -154,12 +162,12 @@
 | `GET` | `/wb/projects/{project_id}` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/projects/{project_id}/export` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/stages/{stage_id}/readings` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
-| `GET` | `/wb/environment` | 操作员 | 局域网、覆盖网络 | 否 | — |
+| `GET` | `/wb/environment` | 操作员 | 局域网、覆盖网络 | 否 | `not_lock_holder`、`state`（未知或非本机设备） |
 | `GET` | `/wb/stages/{stage_id}/measurements` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/stages/{stage_id}/history` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
 | `GET` | `/wb/stages/{stage_id}/manual-tasks` | 操作员 | 局域网、覆盖网络 | 否 | `state` |
-| `GET` | `/wb/safety` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
-| `GET` | `/wb/capabilities` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
+| `GET` | `/wb/safety` | 操作员 | 局域网、覆盖网络 | 否 | `not_lock_holder`、`state`（未知或非本机设备） |
+| `GET` | `/wb/capabilities` | 操作员 | 局域网、覆盖网络 | 否 | `state`（未知或非本机设备） |
 | `GET` | `/wb/rulebook` | 操作员 | 局域网、覆盖网络 | 否 | 无 |
 | `GET` | `/wb/pwa/manifest.webmanifest` | 任何人 | 局域网、覆盖网络 | 否 | 无 |
 | `GET` | `/wb/pwa/sw.js` | 任何人 | 局域网、覆盖网络 | 否 | 无 |
@@ -174,7 +182,7 @@
 | `POST` | `/wb/login` | `name`（1 到 64 个字符）、`secret`（1 到 256） | `operator`、`entry`、`reauth_seconds`，以及会话 Cookie |
 | `POST` | `/wb/logout` | 无 | `{"operator": null}`；Cookie 被删除 |
 | `POST` | `/wb/reauth` | `secret`（1 到 256） | `reauth_seconds` |
-| `GET` | `/wb/me` | 无 | `kind`、`id`、`operator`、`entry`、`reauth_at`、`timezone`（即设置 `report_timezone`，控制台显示时间用的时区） |
+| `GET` | `/wb/me` | 无 | `kind`、`id`、`operator`、`entry`、`reauth_at`、`timezone`（即设置 `report_timezone`，控制台显示时间用的时区）、`multi_device`（本进程管理多个本地设备时为 true） |
 | `GET` | `/wb/me/events` | 可选请求头 `Last-Event-ID`；可选查询参数 `last_event_id`、`include_all`（布尔，默认 `false`）、`follow`（布尔，默认 `true`）、`max_events`（1 到 500）、`heartbeat_seconds`（5 到 120） | 服务器推送事件流（`text/event-stream`），汇总当前操作员可见的跨项目事件（默认仅推送 `needs_you` 事件），带单调递增 `id`、支持 `Last-Event-ID` 断线补发、定期 `: heartbeat` 心跳与持续会话复核 |
 | `POST` | `/wb/stages/{stage_id}/approve` | `expected_digest`（必填，1 到 128 个字符，不接受其他字段）：审阅过的运行单的摘要。当前运行单与它不同时，路由以 `state` 拒绝；缺少请求体或该字段、或带了其他字段时，以 `422` 拒绝 | 这次的 `Approval` |
 | `POST` | `/wb/stages/{stage_id}/start` | 无 | 阶段运行信息 |
@@ -189,9 +197,9 @@
 | `POST` | `/wb/stages/{stage_id}/manual-tasks` | `task_id`、`due_at`（指明哪一次任务，用列表给出的值）、`outcome`（`done` 或 `skipped`）、可选 `done_at`（UTC 秒，默认现在；只用于 `done`，不能晚于现在，也不能早于 `due_at` 一小时以上）、可选 `note`（最长 200）。追加一条记录，以最新的为准。 | 这次任务，格式同列表 |
 | `POST` | `/wb/stages/{stage_id}/manual-tasks/irrigate` | `task_id`、`due_at`、可选 `note`；请求号由这次任务推导（请求体里的 `request_id` 会被忽略），所以重试只返回第一次运行，不会再开一次泵。在阶段写入权下让水泵运行该任务的 `seconds`，阶段继续运行（见[控制与安全模型](Control-and-Safety-Model.md)）；完整且得到确认的运行记为已完成，被截断或没有得到确认的运行记为 `partial`，带 `ran_seconds` 和 `ended_early`。 | `action`（`ActionRecord`，带 `ran_seconds` 和 `ended_early`）和 `task`（这次任务；运行没有到达设备时为 `null`） |
 | `POST` | `/wb/irrigation` | `stage_id`、`request_id`、`seconds`（大于 0，不超过 60，且不超过 `max_pump_seconds`）、可选 `note`（最长 200） | 对应的 `ActionRecord` |
-| `POST` | `/wb/pump/off` | `request_id`：每次按键都用新的，同一个编号只会返回原来的记录。阶段处于任何状态都能关闭本机控制的水泵，不需要写入权（见[控制与安全模型](Control-and-Safety-Model.md)的「水泵」） | 对应的 `ActionRecord` 及其回读：`right_number` 为 0，带 `operator`；有进行中的阶段时带它的 `stage_id` |
+| `POST` | `/wb/pump/off` | `request_id`（每次按键都用新的，同一个编号只会返回原来的记录）；可选 `greenhouse_id` 或 `device_id`，用于在多设备部署中指定目标本地 `DeviceCell`（省略时默认主设备）。阶段处于任何状态都能关闭目标箱的水泵，不需要写入权（见[控制与安全模型](Control-and-Safety-Model.md)的「水泵」） | 对应的 `ActionRecord` 及其回读：`right_number` 为 0，带 `operator`；有进行中的阶段时带它的 `stage_id` |
 | `POST` | `/wb/measurements` | `experiment_id`、`batch`、`plant_id`、`layout_version`、`measured_at`、`position`、`method`、`metric`、`value`、`unit`；可选 `id`、`corrects`；`experiment_id` 必须属于某个已存在的阶段，否则路由以 `scope` 拒绝 | `id` |
-| `POST` | `/wb/safety/approve` | `config`（一个 `SafetyConfig`，含 `frozen` 门槛；不写则用默认值）。`config.version` 必须高于这台设备以前批准过的每一个版本，不论是否仍然生效（即 `GET /wb/safety` 的 `highest_version`；第一次至少为 1），否则路由以 `state` 拒绝（409，原因 `safety_version_not_above`，参数 `version` 和 `current_version`），什么都不保存 | `protection_right` |
+| `POST` | `/wb/safety/approve` | `config`（一个 `SafetyConfig`，含 `frozen` 门槛；不写则用默认值），可选 `greenhouse_id` 或 `device_id` 用于多设备部署中指定目标本地 `DeviceCell`。`config.version` 必须高于该设备以前批准过的每一个版本，不论是否仍然生效（即 `GET /wb/safety` 的 `highest_version`；第一次至少为 1），否则路由以 `state` 拒绝（409，原因 `safety_version_not_above`，参数 `version` 和 `current_version`），什么都不保存 | `protection_right` |
 | `GET` | `/wb/stages/{stage_id}` | 无 | 阶段运行信息；操作员另外得到已存阶段的 `round_id`、`project_id` 和 `state_at`（角色令牌得到的运行信息和以前一样，没有 `round_id`）。操作员还得到 `project_name`、`round_number`、`stage_index`、`phase`、`sheet_number` 和 `attempt`，含义同轮次；找不到时各为 `null` |
 | `GET` | `/wb/receipts/{request_id:path}` | 无 | 对应的 `ActionRecord`。ID 里可以有 `/`（原样或写成 `%2F` 都行）：执行器写入的请求 ID 里含有它的原因，而养护步骤的原因是 `care:<养护 id>/<步骤 id>`。失败、作废或结果不明的写入在英文 `error` 之外还有 `error_code` 和 `error_params`（`receipt` 族的代码）；提前结束的浇水在 `ended_early` 之外还有 `ended_early_code` 和 `ended_early_params`（`task_end` 族）。有代码之前写下的记录两者都没有。 |
 | `GET` | `/wb/alerts` | 无 | `alerts`：未解决的告警。每条在英文 `message` 之外还有 `code`（`alert` 族的消息码；有代码之前存下的告警为 `null`）和 `params`（对象，代码没有参数时为空）。 |
@@ -224,6 +232,14 @@
 | `GET` | `/wb/projects/{project_id}/conversation` | 查询参数 `after`（一个 `seq`，默认 0） | `entries`，从旧到新，最多 500 条：`seq`、`task_id`、`role`（`user` 或某个模型角色）、`kind`（`message`、`reply`、`tool`、`status`）、`text`、`detail`（工具调用时有 `input`、`is_error`、`result`，都会截短；`status` 条目有 `reason`，以及说明任务为何结束的 `code` 和 `params`，有代码之前写下的条目没有这两项）、`at` |
 | `GET` | `/wb/projects/{project_id}/agents` | 无 | 纯代码计算的零 Token Bot 状态卡：`project_id`、`project_name`、`team_spec`、`harness`、`budget`、`chambers`、`agents`（各角色的 `state`、`queue_position`、`current_task`、`started_at`、`budget_used`、`chambers`、`has_agent_write_right`、`recent_actions`、`pending`、`task_counts`、`last_activity_at`）、`latest_event_seq` 与 `generated_at` |
 | `GET` | `/wb/projects/{project_id}/events` | 可选请求头 `Last-Event-ID`；可选查询参数 `last_event_id`、`follow`（布尔，默认 `true`）、`max_events`（1 到 500）、`heartbeat_seconds`（5 到 120） | 该项目的服务器推送事件流（`text/event-stream`），带单调递增 `id`、支持 `Last-Event-ID` 断线补发、`: heartbeat` 心跳以及持续会话与项目权限复核 |
+| `GET` | `/wb/projects/{project_id}/model-actions` | 可选查询参数 `device_id`、`only_pending`（布尔，默认 `false`）、`limit`（1 到 500，默认 100） | 项目 L2 AI 设定值审计记录：`unreviewed_out_of_scope_count`、`max_unreviewed_out_of_scope`（8）、`out_of_scope_paused`、`undo_window_seconds`（1800）、`actions`（每条含 `out_of_scope`、`is_treatment_factor`、`review_state`、`undo_window_until`、`undo_remaining_seconds`、`within_undo_window`、`can_undo`、`can_review`）、`deviations`、`chambers`（`taken_over`、`active_agent_rights`、`simulated`、`can_takeover`）与 `now` |
+| `POST` | `/wb/projects/{project_id}/model-actions/{action_id}/review` | `decision`（`approve` 或 `veto`），可选 `note`（最多 500 字） | 操作员事后审核待审越界 AI 设定值修改；返回更新后的 `action`、`unreviewed_out_of_scope_count` 与 `out_of_scope_paused`，并推送 SSE 事件 |
+| `POST` | `/wb/projects/{project_id}/model-actions/{action_id}/undo` | 可选 `reason`（最多 500 字）、可选 `force`（布尔，默认 `false`） | 经 `ModelActionLedger.undo_action` 执行操作员署名一键撤销（仅模拟箱，记为一条新操作，不改写历史）；返回 `original_action`、`undo_action`、`within_undo_window`、`unreviewed_out_of_scope_count` 与 `out_of_scope_paused`，并推送 `action.reverted` SSE 事件 |
+| `POST` | `/wb/projects/{project_id}/deviations/{deviation_id}/approve` | 可选 `note`（最多 500 字） | 项目所有者批准实验因子协议偏离（`ProtocolDeviation`）；返回 `deviation` 并推送 SSE 事件 |
+| `POST` | `/wb/projects/{project_id}/chambers/{device_id}/takeover` | 可选 `reason`（最多 200 字） | 本地培养箱原子人手接管：同事务撤销有效 `RightKind.AGENT` 写入权、作废待发 AI 写入、排空箱门控，并在存在运行中/暂停阶段时同步接管阶段；推送 `chamber.takeover` SSE 事件，返回 `taken_over`、`revoked_agent_rights` 与 `stage` |
+| `POST` | `/wb/projects/{project_id}/chambers/{device_id}/handback` | 无 | 操作员显式交还模拟箱 AI 写入资格（绝不自动超时恢复）；推送 `chamber.takeover` SSE 事件并返回 `taken_over: false` |
+| `GET` | `/wb/projects/{project_id}/harness` | 无 | 查询项目当前 `TeamSpec`、`Harness`、执行模式 `mode` 与控制档位 `authority_level`，以及 `can_switch`、`available_team_specs`（`classic-5`、`research-8`、`steward-per-chamber`）、`available_harnesses`（`builtin`、`scripted`、`claude-agent-sdk`）与 `available_authority_levels`（项目关联箱均为经校验的模拟驱动时为 `L0`、`L1`、`L2`，否则仅 `L0`） |
+| `POST` | `/wb/projects/{project_id}/harness` | 可选 `team_spec`、`harness`、`authority_level`（`L0`、`L1` 或 `L2`；无条件拒绝 `L3`，非模拟真机禁止开启 `L1`/`L2` 并按 `is_driver_simulated` 严格校验） | 项目所有者切换团队规格、Harness 与模拟箱控制档位；推送 `bot.state` SSE 事件并返回更新后的配置视图 |
 | `POST` | `/wb/tasks/{task_id}/end` | `reason`（去掉首尾空白后 1 到 500 个字符） | `task_id`、`state`（`ended`）。只结束处于 `needs_attention` 的任务，任务记录里留下理由和操作员。其他状态的任务以 `state`（`task_not_needing_attention`）拒绝；同一操作员重复同一请求，得到与第一次相同的回答 |
 | `POST` | `/wb/tasks/{task_id}/retry` | 无 | `task_id`、`state`（`ended`）、`retry_task_id`、`retry_state`（`in_progress`）：原任务结束，新任务提出同一个问题，由模型循环去运行。重复请求得到同一个新任务。项目调用预算用完时以 `budget` 拒绝，其他状态的任务以 `state`（`task_not_needing_attention`）拒绝 |
 | `POST` | `/wb/protocols/{protocol_id}/analysis` | `project_id`（1 到 100）、`script`（文本，1 到 20000 个字符，只编译、从不运行） | `protocol_id`、`version`、`script_sha256`、`frozen_at`、`note`（冻结的脚本不能更正） |
@@ -252,12 +268,12 @@
 | `GET` | `/wb/projects/{project_id}` | 无 | 项目的 `project_id`、`name`、`created_at`、`rounds`（新的在前，每个带 `round_number`）和 `protocols`（每个协议的最新版本，每行有 `protocol_id`、`version`、`created_at`，以及取自协议 `analysis` 的 `primary_endpoint` 和 `method`，协议没写时为 `null`，还有 `check`，即这个版本的设计检查，和 `POST /wb/protocols` 的回答一样）、`budget`（`calls_left`、`cost_left`、`used_calls`、`used_cost`、`max_calls` 和 `max_cost`，没有设置预算时为 `null`；`used_cost` 可以超过 `max_cost`，照实显示）和 `tasks`（最多 100 条；每个任务还带 `waiting_for`，即它还在等的前置任务，每项为 `{task_id, owner_role, state, deadline}`，`deadline` 是 epoch 秒或 `null`；任务不在进行中时为空；找不到任务的编号，其 `owner_role` 和 `state` 为 `null`）。项目不存在时以 `state` 拒绝。每个轮次行还带 `export`（和轮次上的一样），项目带 `export_ready`：至少有一轮能导出时为 true。打开 `autonomy_enabled` 时，项目还带 `autonomy`，即它的自主开关，字段和 `POST /wb/projects/{project_id}/autonomy` 的回答一样（见[多用户路由](#多用户路由)）；没有这项设置时没有这个字段。 |
 | `GET` | `/wb/projects/{project_id}/export` | 查询参数 `lang`，同轮次 | 一个 zip（保存为 `diagri-<项目>.zip`），里面是 `README.md` 和每个能导出的轮次各一个文件夹 `round-<n>/`，每个文件夹的结构和单轮导出一样。README 列出没有放进去的轮次和原因，以及导出人（化名）。拒绝时返回 `state`：没有任何一轮能导出时为 `export_project_not_ready`，超过 `export_max_bytes` 时为 `export_too_large` |
 | `GET` | `/wb/stages/{stage_id}/readings` | 查询参数 `points`（2 到 2000，默认 600） | `samples`（由 `timestamp`、`data`、`quality`、`clock_synced`、`flagged` 组成的列表）、`window`（`start`、`end`、`bucket_seconds`，阶段尚未开始时为 `null`）、`total_samples`、`flagged_total` 和 `downsampled`。每个时间桶保留最新的一条样本；`flagged` 是该桶里质量不是 `ok` 或时钟未同步的样本数。`points` 超出范围时返回 422。 |
-| `GET` | `/wb/environment` | 查询参数 `window`（秒，300 到 604800，默认 21600）、`points`（2 到 1000，默认 360） | 实时环境页的数据，取自档案，不向设备发请求：`now`、`device_id`（本机设备，用于设备日志）、`clock_synced`；`latest` 是最新一条样本（`timestamp`、`age_seconds`、`quality`、`clock_synced`、`experiment_id`、`sensors`，以及 `channels` 里每个通道记录的 `level` 和 `on`），没有样本时为 `null`；`stage` 是当前阶段，包括它的 `project_name`、`round_number`、`stage_index`、`phase`、`sheet_number` 和 `attempt`（找不到时各为 `null`）、它的 `state`、每个通道的 `ownership`，以及仅在阶段处于 `running` 时运行单此刻要求的档位 `expected`（其他状态为 `null`）和 `planned`（时间窗内的计划：`light`、`exhaust`、`fan` 各一个 `[时间, 档位]` 点的列表，窗口起点一个、每次计划变化一个；阶段不在运行时为 `{}`；温度和湿度没有计划值）；没有当前阶段时 `stage` 为 `null`；`sensors`、`level_ranges` 和 `min_running_levels` 取自设备能力；`alerts` 是按严重程度计数的未处理告警；`readings` 是时间窗内的全部样本（不论是否属于阶段），格式和阶段读数相同。 |
+| `GET` | `/wb/environment` | 查询参数 `window`（秒，300 到 604800，默认 21600）、`points`（2 到 1000，默认 360），可选 `greenhouse_id` 或 `device_id` 用于多设备部署中指定目标本地 `DeviceCell` | 实时环境页的数据，取自档案，不向设备发请求：`now`、`device_id`（目标本机设备，用于设备日志）、`clock_synced`；`latest` 是最新一条样本（`timestamp`、`age_seconds`、`quality`、`clock_synced`、`experiment_id`、`sensors`，以及 `channels` 里每个通道记录的 `level` 和 `on`），没有样本时为 `null`；`stage` 是当前阶段，包括它的 `project_name`、`round_number`、`stage_index`、`phase`、`sheet_number` 和 `attempt`（找不到时各为 `null`）、它的 `state`、每个通道的 `ownership`，以及仅在阶段处于 `running` 时运行单此刻要求的档位 `expected`（其他状态为 `null`）和 `planned`（时间窗内的计划：`light`、`exhaust`、`fan` 各一个 `[时间, 档位]` 点的列表，窗口起点一个、每次计划变化一个；阶段不在运行时为 `{}`；温度和湿度没有计划值）；没有当前阶段时 `stage` 为 `null`；`sensors`、`level_ranges` 和 `min_running_levels` 取自设备能力；`alerts` 是按严重程度计数的未处理告警；`readings` 是时间窗内的全部样本（不论是否属于阶段），格式和阶段读数相同。 |
 | `GET` | `/wb/stages/{stage_id}/measurements` | 无 | `measurements`：该阶段所属实验的测量，包含已被更正的 |
 | `GET` | `/wb/stages/{stage_id}/manual-tasks` | 无 | `stage_id`、`stage_state`、`timezone`、`on_time_seconds`、`early_seconds`、`now`，以及 `occurrences`：运行单的人工任务在阶段时间窗内的每一次（`task_id`、`kind`、`due_at`、`make_up_allowed`、`seconds`），带 `status`（`upcoming`、`open`、`done`、`late`、`skipped`、`missed`）和起作用的那条 `record`（没有时为 `null`）；阶段开始前为空 |
 | `GET` | `/wb/stages/{stage_id}/history` | 无 | `history`（阶段的状态变化）和 `interventions`（该实验中属于本阶段的干预） |
-| `GET` | `/wb/safety` | 无 | `safety`：已批准的 `SafetyConfig`（含 `frozen`：每个传感器的 `minutes` 和 `max_gap_seconds`），没有批准过时为 `null`；`highest_version`：这台设备批准过的最高版本，没有生效的配置时（例如恢复之后）也照样给出，第一次批准之前为 `null`。新的批准必须高于它 |
-| `GET` | `/wb/capabilities` | 无 | `level_ranges`（`light`、`exhaust`、`fan`、`pump` 各一个 `[最小, 最大]`）、`min_running_levels`（控制器让某个通道运行的最低档位，来自 `exhaust_min_level`：`{"exhaust": 25}`，没有下限时为 `{}`）、`sensors`（设备上报的每个传感器名及其单位）和 `max_pump_seconds`（水泵一次最长运行时间）。取自设备能力和桥接自己的上限；控制台用它们给表单标出范围，读取失败时从不自己填值 |
+| `GET` | `/wb/safety` | 可选查询参数 `greenhouse_id` 或 `device_id`，用于在多设备部署中指定目标本地 `DeviceCell` | `safety`：已批准的 `SafetyConfig`（含 `frozen`：每个传感器的 `minutes` 和 `max_gap_seconds`），没有批准过时为 `null`；`highest_version`：这台设备批准过的最高版本，没有生效的配置时（例如恢复之后）也照样给出，第一次批准之前为 `null`。新的批准必须高于它 |
+| `GET` | `/wb/capabilities` | 可选查询参数 `greenhouse_id` 或 `device_id`，用于在多设备部署中指定目标本地 `DeviceCell` | `level_ranges`（`light`、`exhaust`、`fan`、`pump` 各一个 `[最小, 最大]`）、`min_running_levels`（控制器让某个通道运行的最低档位，来自 `exhaust_min_level`：`{"exhaust": 25}`，没有下限时为 `{}`）、`sensors`（设备上报的每个传感器名及其单位）和 `max_pump_seconds`（水泵一次最长运行时间）。取自设备能力和桥接自己的上限；控制台用它们给表单标出范围，读取失败时从不自己填值 |
 | `GET` | `/wb/rulebook` | 无 | `version`、`sha256`、`sources`（各含 `id`、`citation`、`url`、`role`）和 `rules`（各含 `id`、`layer`、`enforcement`、`text_en`、`text_zh`、`sources`、`checked_by` 和 `replaced_by`）：检查所依据的设计规则手册。每个操作员读到的都一样；角色令牌以 `model_role` 被拒绝 |
 | `GET` | `/wb/pwa/manifest.webmanifest` | 无 | 固定 Web App 清单（`application/manifest+json`），用于 `/workbench` PWA 外壳，不含任何用户或实验数据 |
 | `GET` | `/wb/pwa/sw.js` | 无 | 最小静态外壳 Service Worker（`application/javascript`，`Service-Worker-Allowed: /workbench`），仅缓存静态外壳资源，绝不缓存任何接口或用户数据 |

@@ -4,15 +4,18 @@ run on a stage the operator took over, and the pump-off, which needs no takeover
 ``operator`` refuses model tokens, so a model never reaches these routes.
 """
 
+from collections.abc import Collection
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from pydantic import Field, StrictInt
 
 from growbridge.archive.models import Channel
+from growbridge.config import Settings
 from growbridge.ports import ActionRequest, Actor, ControlPort, Denied, StageRuntime
 from growbridge.workbench.common import REQUEST_ID, Body
 from growbridge.workbench.devices import PumpOffIn, checked_level, written
+from growbridge.workbench.environment import resolve_device_target
 from growbridge.workbench.scope import stage_write
 from growbridge.workflow.access import Access
 from growbridge.workflow.operator_pump_off import OperatorPumpOff
@@ -75,6 +78,9 @@ def add_device_write_routes(
     control: ControlPort,
     access: Access | None,
     pump_off: OperatorPumpOff,
+    *,
+    settings: Settings | None = None,
+    local_devices: Collection[str] = (),
 ) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
     OnSite = Annotated[Actor, Depends(on_site)]  # noqa: N806
@@ -90,15 +96,29 @@ def add_device_write_routes(
             )
         stage = manual_stage(workflow, access, body.stage_id, actor)
         request = action_request(body, stage, actor, channel, body.level)
-        return (await control.submit(request)).model_dump(mode="json")
+        target_control = workflow.control_for(stage.run_sheet.device_id)
+        return (await target_control.submit(request)).model_dump(mode="json")
 
     @router.post("/irrigation")
     async def irrigation(body: Irrigation, actor: OnSite):
         stage = manual_stage(workflow, access, body.stage_id, actor)
         request = action_request(body, stage, actor, Channel.PUMP, 1)
-        record = await control.irrigate(request, body.seconds)
+        target_control = workflow.control_for(stage.run_sheet.device_id)
+        record = await target_control.irrigate(request, body.seconds)
         return record.model_dump(mode="json")
 
     @router.post("/pump/off")  # any entry, never a re-authentication: it only stops water
     async def switch_pump_off(body: PumpOffIn, actor: Operator):
+        if body.greenhouse_id is not None or body.device_id is not None:
+            target, _ = resolve_device_target(
+                actor,
+                access,
+                pump_off.device_id,
+                local_devices,
+                greenhouse_id=body.greenhouse_id,
+                device_id=body.device_id,
+                settings=settings,
+                require_lock=True,
+            )
+            return await written(pump_off.press(body.request_id, actor, device_id=target))
         return await written(pump_off.press(body.request_id, actor))
