@@ -34,12 +34,14 @@ from pathlib import Path
 import httpx
 import pytest
 
+from growbridge.agents.llm import ModelReply, ToolCall
 from growbridge.api import create_app
-from growbridge.archive.models import ActionState, AuthorityLevel
+from growbridge.archive.models import ActionState, AuthorityLevel, Budget, ResearchTask
 from growbridge.control.driver import SetpointTarget
 from growbridge.control.ledger import FLAG_INTERLOCK
 from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
+from growbridge.runtime_agents import make_dispatcher
 from growbridge.runtime_auto import stop_auto
 from growbridge.sim.dev_six_chamber import (
     DEFAULT_CHAMBER_IDS,
@@ -56,8 +58,8 @@ from growbridge.sim.dev_six_chamber import (
 )
 from growbridge.sim.fleet import ActorContext, ActorRole, PermissionDeniedError
 from growbridge.sim.phenotyping import ImagerModality
-from growbridge.workflow.model_actions import ModelActionLedger
-from growbridge.workflow.states import StageState
+from growbridge.workflow.model_actions import ModelActionLedger, ModelActionState
+from growbridge.workflow.states import StageState, TaskState
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER_SCRIPT = REPO_ROOT / "scripts" / "dev_workbench_6chamber.py"
@@ -559,6 +561,237 @@ async def test_per_chamber_authority_enforces_takeover_interlock_isolation_and_o
             actor=model_actor,
         )
         assert right_ch02.device_id == "CH-02"
+    finally:
+        await wb.stop()
+
+
+async def test_multi_chamber_controller_right_rotation_via_real_dispatcher(tmp_path):
+    """Real research-8 controller tasks rotate rights across CH-01 and CH-03 without collision."""
+    wb = await _start_workbench(tmp_path, name="r1-rotate", port=0, fast_forward=60.0)
+    try:
+        alice = wb.accounts["alice"]
+        bob = wb.accounts["bob"]
+        assert alice.project_id and bob.project_id
+
+        class _ScriptedClient:
+            def __init__(self, turns: list[ModelReply]) -> None:
+                self._turns = list(turns)
+                self.tool_results: list[dict] = []
+
+            async def create(
+                self,
+                *,
+                model: str,
+                system: str,
+                messages,
+                tools,
+                max_tokens: int,
+                effort: str,
+            ) -> ModelReply:
+                for msg in messages:
+                    content = msg.get("content")
+                    if isinstance(content, list):
+                        for block in content:
+                            if isinstance(block, dict) and block.get("type") == "tool_result":
+                                self.tool_results.append(block)
+                return self._turns.pop(0)
+
+        def _setpoint_turns(call_id: str, device_id: str, value: float, reason: str):
+            call = ToolCall(
+                id=call_id,
+                name="propose_or_apply_sim_setpoint",
+                input={
+                    "device_id": device_id,
+                    "variable": "air.temperature",
+                    "value": value,
+                    "reason": reason,
+                },
+            )
+            return [
+                ModelReply(
+                    stop_reason="tool_use",
+                    tool_calls=(call,),
+                    content=[
+                        {"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}
+                    ],
+                ),
+                ModelReply(stop_reason="end_turn", text=f"Applied {device_id}={value}"),
+            ]
+
+        client = _ScriptedClient(
+            [
+                *_setpoint_turns("tc-1", "CH-01", 22.5, "alice initial setpoint"),
+                *_setpoint_turns("tc-2", "CH-03", 21.5, "bob initial setpoint"),
+                *_setpoint_turns("tc-3", "CH-01", 22.8, "alice rotated run setpoint"),
+            ]
+        )
+        dispatcher = make_dispatcher(
+            wb.runtime,
+            client,
+            tmp_path / "work",
+            team_spec=wb.sim.team_spec,
+        )
+
+        def _make_controller_task(task_id: str, project_id: str, trigger_id: str) -> ResearchTask:
+            return wb.runtime.tasks.create(
+                ResearchTask(
+                    id=task_id,
+                    project_id=project_id,
+                    question=f"Adjust simulated chamber setpoint ({task_id})",
+                    owner_role="controller",
+                    budget=Budget(max_calls=8, max_cost=2.0),
+                    trigger_event_id=trigger_id,
+                    correlation_id=f"corr-{task_id}",
+                    state=TaskState.IN_PROGRESS,
+                )
+            )
+
+        # 1. Alice CH-01 first controller run
+        t1 = _make_controller_task("task-ch01-1", alice.project_id, "ev-ch01-1")
+        await dispatcher.run_task(t1.id)
+        r_ch01_v1 = wb.authority.active_agent_right("CH-01")
+        assert r_ch01_v1 is not None
+        assert (await wb.sim.drivers["CH-01"].read()).setpoints["air.temperature"] == pytest.approx(
+            22.5
+        )
+
+        # 2. Bob CH-03 controller run (same per-DB local sequence number, distinct global number)
+        t2 = _make_controller_task("task-ch03-1", bob.project_id, "ev-ch03-1")
+        await dispatcher.run_task(t2.id)
+        r_ch03 = wb.authority.active_agent_right("CH-03")
+        assert r_ch03 is not None
+        assert r_ch03.number != r_ch01_v1.number
+        assert (await wb.sim.drivers["CH-03"].read()).setpoints["air.temperature"] == pytest.approx(
+            21.5
+        )
+
+        # 3. Alice CH-01 second run rotates right via revoke_agent_right(number) without device_id
+        wb.sim.clock.advance(10.0)
+        t3 = _make_controller_task("task-ch01-2", alice.project_id, "ev-ch01-2")
+        await dispatcher.run_task(t3.id)
+
+        assert all(not block.get("is_error") for block in client.tool_results), client.tool_results
+        r_ch01_v2 = wb.authority.active_agent_right("CH-01")
+        assert r_ch01_v2 is not None
+        assert r_ch01_v2.number != r_ch01_v1.number
+        assert r_ch01_v2.number != r_ch03.number
+        old_ch01 = wb.authority.get_agent_right(r_ch01_v1.number)
+        assert old_ch01 is not None and old_ch01.revoked_at is not None
+        # Bob's CH-03 right remains active and untouched
+        still_ch03 = wb.authority.active_agent_right("CH-03")
+        assert still_ch03 is not None and still_ch03.number == r_ch03.number
+        assert (await wb.sim.drivers["CH-01"].read()).setpoints["air.temperature"] == pytest.approx(
+            22.8
+        )
+
+        # 4. Cross-chamber right misuse (CH-01 right number submitted against CH-03) is refused
+        with pytest.raises(Denied) as wrong_chamber:
+            await wb.authority.submit_agent_setpoint(
+                right_number=r_ch01_v2.number,
+                driver=wb.sim.drivers["CH-03"],
+                target=SetpointTarget(
+                    variable="air.temperature", value=21.8, reason="cross-chamber misuse"
+                ),
+                actor=Actor(kind="model", id="controller"),
+            )
+        assert wrong_chamber.value.reason == "right_unknown"
+    finally:
+        await wb.stop()
+
+
+async def test_model_actions_cancelled_error_settles_unknown_via_ledger_adapter(
+    tmp_path, monkeypatch
+):
+    """CancelledError during apply_setpoint or undo settles model_actions to UNKNOWN via .ledger."""
+    wb = await _start_workbench(tmp_path, name="r2-cancel", port=0, fast_forward=60.0)
+    try:
+        bob = wb.accounts["bob"]
+        assert bob.project_id
+        driver = wb.sim.drivers["CH-03"]
+        model_actor = Actor(kind="model", id="controller")
+        bob_actor = Actor(kind="operator", id="bob", reauth_at=wb.sim.clock.now(), role="user")
+
+        right = wb.authority.grant_agent_right(
+            driver=driver,
+            project_id=bob.project_id,
+            agent_role="controller",
+            run_id="run-cancel-test",
+            delegation=wb.delegations[(bob.project_id, "CH-03")],
+            expires_at=wb.sim.clock.now() + 3600.0,
+            role_holds_chamber_right=True,
+            actor=model_actor,
+        )
+
+        # First perform one normal confirmed action so we can also test undo_action CancelledError
+        ok_res = await wb.runtime.model_actions.execute_agent_setpoint(
+            authority=wb.authority,
+            right_number=right.number,
+            driver=driver,
+            target=SetpointTarget(
+                variable="air.temperature", value=21.5, reason="baseline before cancel"
+            ),
+            actor=model_actor,
+            task_id="task-ok",
+            run_id="run-cancel-test",
+            team_spec=wb.sim.team_spec.spec_id,
+        )
+        assert ok_res.action.state is ModelActionState.APPLIED
+
+        # 1. CancelledError during execute_agent_setpoint -> settles UNKNOWN, no pending rows
+        real_apply = driver.apply_setpoint
+
+        async def _cancel_apply(_target):
+            raise asyncio.CancelledError("simulated cancel during apply_setpoint")
+
+        monkeypatch.setattr(driver, "apply_setpoint", _cancel_apply)
+        with pytest.raises(asyncio.CancelledError):
+            await wb.runtime.model_actions.execute_agent_setpoint(
+                authority=wb.authority,
+                right_number=right.number,
+                driver=driver,
+                target=SetpointTarget(
+                    variable="air.temperature", value=21.8, reason="cancelled apply"
+                ),
+                actor=model_actor,
+                task_id="task-cancel-apply",
+                run_id="run-cancel-test",
+                team_spec=wb.sim.team_spec.spec_id,
+            )
+
+        assert wb.runtime.model_actions.pending_actions() == []
+        ch03_actions = [
+            a
+            for a in wb.runtime.model_actions.list_for_project(bob.project_id)
+            if a.device_id == "CH-03"
+        ]
+        cancelled_action = next(a for a in ch03_actions if a.task_id == "task-cancel-apply")
+        assert cancelled_action.state is ModelActionState.UNKNOWN
+        ctrl_row = wb.authority.ledger.agent_write(cancelled_action.control_request_id)
+        assert ctrl_row is not None and ctrl_row.state is ActionState.UNKNOWN
+
+        # Clear unsettled unknown on CH-03 so undo_action can proceed to driver.apply_setpoint
+        wb.authority.settle_unknown_agent_writes("CH-03", bob_actor, note="cleared for undo test")
+
+        # 2. CancelledError during undo_action -> settles undo row to UNKNOWN, no pending rows
+        with pytest.raises(asyncio.CancelledError):
+            await wb.runtime.model_actions.undo_action(
+                action_id=ok_res.action.action_id,
+                authority=wb.authority,
+                driver=driver,
+                actor=bob_actor,
+                reason="cancelled undo",
+            )
+
+        assert wb.runtime.model_actions.pending_actions() == []
+        all_actions = [
+            a
+            for a in wb.runtime.model_actions.list_for_project(bob.project_id)
+            if a.device_id == "CH-03"
+        ]
+        undo_rows = [a for a in all_actions if a.reverts_action_id == ok_res.action.action_id]
+        assert len(undo_rows) == 1
+        assert undo_rows[0].state is ModelActionState.UNKNOWN
+        monkeypatch.setattr(driver, "apply_setpoint", real_apply)
     finally:
         await wb.stop()
 

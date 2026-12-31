@@ -35,7 +35,7 @@ import secrets
 import socket
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -128,6 +128,7 @@ DEFAULT_USER_A_CHAMBERS: tuple[str, ...] = ("CH-01", "CH-02")
 DEFAULT_USER_B_CHAMBERS: tuple[str, ...] = ("CH-03", "CH-04", "CH-05", "CH-06")
 DEFAULT_FAULT_CHAMBERS: tuple[str, ...] = ("CH-02", "CH-05")
 SIM_CLOCK_FILE = "sim_clock.json"
+_RIGHT_NUMBER_STRIDE = 1_000_000
 MIN_DEMO_SECRET_LENGTH = 12
 AUTONOMY_DAYS = 14
 STAGE_DURATION_SECONDS = 14 * 86400
@@ -727,6 +728,43 @@ class _AutonomyCompatProxy:
         return getattr(self._inner, name)
 
 
+class _MultiChamberLedgerAdapter:
+    """Ledger adapter over per-chamber control ledgers matching ``ModelActionLedger``."""
+
+    def __init__(self, services: Mapping[str, AgentAuthorityService]) -> None:
+        self._services = services
+
+    def _ledgers(self) -> tuple[Any, ...]:
+        return tuple(svc.ledger for svc in self._services.values())
+
+    def agent_write(self, request_id: str) -> AgentWriteRecord | None:
+        for ledger in self._ledgers():
+            record = ledger.agent_write(request_id)
+            if record is not None:
+                return record
+        return None
+
+    def agent_write_by_action(self, model_action_id: str) -> AgentWriteRecord | None:
+        for ledger in self._ledgers():
+            record = ledger.agent_write_by_action(model_action_id)
+            if record is not None:
+                return record
+        return None
+
+    def update_agent_write(self, request_id: str, **kwargs: Any) -> None:
+        for ledger in self._ledgers():
+            if ledger.agent_write(request_id) is not None:
+                with ledger.transaction():
+                    ledger.update_agent_write(request_id, **kwargs)
+                return
+
+    @contextlib.contextmanager
+    def transaction(self):
+        # Each chamber has its own SQLite database; ``update_agent_write`` enters the owning
+        # chamber ledger's transaction directly so reconciliation never nests cross-DB locks.
+        yield
+
+
 class MultiChamberAuthorityService:
     """Per-chamber router over isolated ``AgentAuthorityService`` instances (one per cell).
 
@@ -734,6 +772,10 @@ class MultiChamberAuthorityService:
     (``devices/<cid>/control.sqlite3``) and ``PriorityGate``, preventing cross-chamber interlock
     blast radius and ensuring human takeover/manual/hand/test rights on ``CH-02``..``CH-06`` are
     enforced identically to ``CH-01``.
+
+    External agent right numbers are encoded deterministically as
+    ``slot * _RIGHT_NUMBER_STRIDE + local_number`` so ``get_agent_right(number)`` and
+    ``revoke_agent_right(number)`` never collide across chambers even without ``device_id``.
     """
 
     def __init__(
@@ -748,6 +790,18 @@ class MultiChamberAuthorityService:
         self._default_id = (
             default_device_id if default_device_id in self._services else next(iter(self._services))
         )
+        self._device_to_slot: dict[str, int] = {
+            cid: idx for idx, cid in enumerate(self._services, 1)
+        }
+        self._slot_to_device: dict[int, str] = {
+            idx: cid for cid, idx in self._device_to_slot.items()
+        }
+        self._ledger_adapter = _MultiChamberLedgerAdapter(self._services)
+
+    @property
+    def ledger(self) -> _MultiChamberLedgerAdapter:
+        """Multi-chamber ledger adapter compatible with ``ModelActionLedger``."""
+        return self._ledger_adapter
 
     @property
     def services(self) -> Mapping[str, AgentAuthorityService]:
@@ -761,6 +815,30 @@ class MultiChamberAuthorityService:
 
     def _route(self, device_id: str) -> AgentAuthorityService:
         return self._services.get(device_id, self._services[self._default_id])
+
+    def _encode_right_number(self, device_id: str, local_number: int) -> int:
+        slot = self._device_to_slot.get(device_id)
+        if slot is None or local_number <= 0:
+            return local_number
+        return slot * _RIGHT_NUMBER_STRIDE + local_number
+
+    def _decode_right_number(
+        self, number: int, *, device_id: str | None = None
+    ) -> tuple[str | None, int]:
+        if number >= _RIGHT_NUMBER_STRIDE:
+            slot, local = divmod(number, _RIGHT_NUMBER_STRIDE)
+            encoded_device = self._slot_to_device.get(slot)
+            if encoded_device is not None and local > 0:
+                if device_id is not None and encoded_device != device_id:
+                    # Cross-chamber right number: keep raw number so target ledger rejects it.
+                    return device_id, number
+                return encoded_device, local
+        return device_id, number
+
+    def _wrap_right(self, right: AgentWriteRight) -> AgentWriteRight:
+        return right.model_copy(
+            update={"number": self._encode_right_number(right.device_id, right.number)}
+        )
 
     def bind_control_service(self, control_service: Any) -> None:
         self._route(str(control_service.device_id)).bind_control_service(control_service)
@@ -796,7 +874,7 @@ class MultiChamberAuthorityService:
         role_holds_chamber_right: bool = False,
         actor: Actor | None = None,
     ) -> AgentWriteRight:
-        return self._route(driver.driver_id).grant_agent_right(
+        right = self._route(driver.driver_id).grant_agent_right(
             driver=driver,
             project_id=project_id,
             agent_role=agent_role,
@@ -807,16 +885,19 @@ class MultiChamberAuthorityService:
             role_holds_chamber_right=role_holds_chamber_right,
             actor=actor,
         )
+        return self._wrap_right(right)
 
     def get_agent_right(
         self, number: int, *, device_id: str | None = None
     ) -> AgentWriteRight | None:
-        if device_id is not None:
-            return self._route(device_id).get_agent_right(number)
+        target_dev, local_num = self._decode_right_number(number, device_id=device_id)
+        if target_dev is not None:
+            right = self._route(target_dev).get_agent_right(local_num)
+            return None if right is None else self._wrap_right(right)
         matches = [
-            right
+            self._wrap_right(right)
             for svc in self._services.values()
-            if (right := svc.get_agent_right(number)) is not None
+            if (right := svc.get_agent_right(local_num)) is not None
         ]
         if len(matches) == 1:
             return matches[0]
@@ -827,7 +908,8 @@ class MultiChamberAuthorityService:
         return None
 
     def active_agent_right(self, device_id: str) -> AgentWriteRight | None:
-        return self._route(device_id).active_agent_right(device_id)
+        right = self._route(device_id).active_agent_right(device_id)
+        return None if right is None else self._wrap_right(right)
 
     async def revoke_agent_right(
         self,
@@ -837,18 +919,21 @@ class MultiChamberAuthorityService:
         reason: str = "revoked",
         revoked_by: str | None = None,
     ) -> None:
-        if device_id is not None:
-            await self._route(device_id).revoke_agent_right(
-                number, reason=reason, revoked_by=revoked_by
+        target_dev, local_num = self._decode_right_number(number, device_id=device_id)
+        if target_dev is not None:
+            await self._route(target_dev).revoke_agent_right(
+                local_num, reason=reason, revoked_by=revoked_by
             )
             return
-        owners = [svc for svc in self._services.values() if svc.get_agent_right(number) is not None]
+        owners = [
+            svc for svc in self._services.values() if svc.get_agent_right(local_num) is not None
+        ]
         if len(owners) > 1:
             raise ValueError(
                 f"agent right #{number} exists on multiple chambers; pass device_id explicitly"
             )
         if owners:
-            await owners[0].revoke_agent_right(number, reason=reason, revoked_by=revoked_by)
+            await owners[0].revoke_agent_right(local_num, reason=reason, revoked_by=revoked_by)
 
     def evaluate_setpoint(
         self,
@@ -860,14 +945,16 @@ class MultiChamberAuthorityService:
         current_value: float | None,
         inside_gate: bool = False,
     ) -> tuple[AgentWriteRight, AuthorityLevel, bool]:
-        return self._route(driver.driver_id).evaluate_setpoint(
-            right_number=right_number,
+        _, local_num = self._decode_right_number(right_number, device_id=driver.driver_id)
+        right, level, out_of_scope = self._route(driver.driver_id).evaluate_setpoint(
+            right_number=local_num,
             driver=driver,
             target=target,
             actor=actor,
             current_value=current_value,
             inside_gate=inside_gate,
         )
+        return self._wrap_right(right), level, out_of_scope
 
     async def submit_agent_setpoint(
         self,
@@ -880,14 +967,19 @@ class MultiChamberAuthorityService:
         model_action_id: str = "",
         out_of_scope_guard: Callable[[str], None] | None = None,
     ) -> AgentWriteReceipt:
-        return await self._route(driver.driver_id).submit_agent_setpoint(
-            right_number=right_number,
+        _, local_num = self._decode_right_number(right_number, device_id=driver.driver_id)
+        receipt = await self._route(driver.driver_id).submit_agent_setpoint(
+            right_number=local_num,
             driver=driver,
             target=target,
             actor=actor,
             request_id=request_id,
             model_action_id=model_action_id,
             out_of_scope_guard=out_of_scope_guard,
+        )
+        return replace(
+            receipt,
+            right_number=self._encode_right_number(receipt.device_id, receipt.right_number),
         )
 
     async def submit_operator_undo(
@@ -924,7 +1016,8 @@ class MultiChamberAuthorityService:
         *,
         reason: str = "human_takeover",
     ) -> tuple[int, ...]:
-        return await self._route(device_id).human_takeover(device_id, actor, reason=reason)
+        revoked = await self._route(device_id).human_takeover(device_id, actor, reason=reason)
+        return tuple(self._encode_right_number(device_id, num) for num in revoked)
 
     def human_handback(self, device_id: str, actor: Actor) -> None:
         self._route(device_id).human_handback(device_id, actor)
@@ -1038,6 +1131,8 @@ def _wire_l2_authority(
             runtime.clock,
             autonomy_check=autonomy_check,
         )
+        if hasattr(model_actions, "reconcile_pending"):
+            model_actions.reconcile_pending(authority.ledger)
 
     runtime.chamber_drivers = sim.drivers
     runtime.chamber_authorities = dict(per_chamber)
