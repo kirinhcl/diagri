@@ -107,6 +107,7 @@ async def _start_workbench(
     seed: int = 42,
     sensor_noise: bool = True,
     seed_initial_captures: bool = True,
+    seed_demo_actions: bool = True,
 ) -> SixChamberWorkbench:
     config = SixChamberWorkbenchConfig(
         data_dir=tmp_path / name,
@@ -118,6 +119,7 @@ async def _start_workbench(
         seed=seed,
         sensor_noise=sensor_noise,
         seed_initial_captures=seed_initial_captures,
+        seed_demo_actions=seed_demo_actions,
         scrypt_n=FAST_SCRYPT,
     )
     return await assemble_six_chamber_workbench(
@@ -431,7 +433,9 @@ async def test_per_chamber_authority_enforces_takeover_interlock_isolation_and_o
     tmp_path,
 ):
     """Each chamber has its own AgentAuthorityService bound to its own DeviceCell ledger & gate."""
-    wb = await _start_workbench(tmp_path, name="iso", port=0, fast_forward=60.0)
+    wb = await _start_workbench(
+        tmp_path, name="iso", port=0, fast_forward=60.0, seed_demo_actions=False
+    )
     try:
         # Every chamber's authority service uses its own isolated DeviceCell ledger & PriorityGate
         seen_ledgers = set()
@@ -703,7 +707,9 @@ async def test_model_actions_cancelled_error_settles_unknown_via_ledger_adapter(
     tmp_path, monkeypatch
 ):
     """CancelledError during apply_setpoint or undo settles model_actions to UNKNOWN via .ledger."""
-    wb = await _start_workbench(tmp_path, name="r2-cancel", port=0, fast_forward=60.0)
+    wb = await _start_workbench(
+        tmp_path, name="r2-cancel", port=0, fast_forward=60.0, seed_demo_actions=False
+    )
     try:
         bob = wb.accounts["bob"]
         assert bob.project_id
@@ -818,6 +824,16 @@ async def test_reused_data_dir_preserves_existing_accounts_and_projects(tmp_path
     bob_actor = Actor(kind="operator", id="bob", reauth_at=t_after_run1, role="user")
     wb1.runtime.workflow.autonomy.switch(alice_pid, alice_actor, days=14)
     wb1.runtime.workflow.autonomy.switch(bob_pid, bob_actor, days=14)
+    assert len(wb1.runtime.model_actions.list_for_project(alice_pid)) == 2
+    assert len(wb1.runtime.model_actions.list_for_project(bob_pid)) == 2
+    # Persist an operator Harness/TeamSpec switch for Alice to verify reopen preserves it
+    wb1.router.harness_store.update(
+        alice_pid,
+        alice_actor,
+        team_spec="steward-per-chamber",
+        harness="scripted",
+        authority_level="L1",
+    )
     await wb1.stop()
     assert (data_dir / SIM_CLOCK_FILE).is_file()
 
@@ -835,6 +851,22 @@ async def test_reused_data_dir_preserves_existing_accounts_and_projects(tmp_path
         assert wb2.accounts["bob"].project_id == bob_pid
         assert "<existing password in reused data-dir>" in wb2.format_banner()
         assert wb2.sim.clock.now() >= t_after_run1
+        # Demo L2 actions are seeded ONLY on fresh init, never duplicated on reopen
+        assert len(wb2.runtime.model_actions.list_for_project(alice_pid)) == 2
+        assert len(wb2.runtime.model_actions.list_for_project(bob_pid)) == 2
+        # Operator-saved Harness/TeamSpec is preserved for Alice; Bob retains initial config
+        alice_h = wb2.router.harness_store.get(alice_pid)
+        bob_h = wb2.router.harness_store.get(bob_pid)
+        assert (alice_h.team_spec, alice_h.harness, alice_h.authority_level) == (
+            "steward-per-chamber",
+            "scripted",
+            "L1",
+        )
+        assert (bob_h.team_spec, bob_h.harness, bob_h.authority_level) == (
+            "research-8",
+            "builtin",
+            "L2",
+        )
 
         autonomy2 = wb2.runtime.workflow.autonomy
         assert autonomy2.status(alice_pid).state == "on"
@@ -1144,6 +1176,19 @@ def test_cli_live_http_and_signal_clean_shutdown(tmp_path, stop_signal):
             assert sorted(c["device_id"] for c in agents.json()["chambers"]) == list(
                 DEFAULT_USER_A_CHAMBERS
             )
+            harness_resp = client.get(f"/wb/projects/{projects_by_user['alice']}/harness")
+            assert harness_resp.status_code == 200, harness_resp.text
+            h_body = harness_resp.json()
+            assert h_body["current"]["team_spec"] == "research-8"
+            assert h_body["current"]["harness"] == "builtin"
+            assert h_body["current"]["authority_level"] == "L2"
+            assert h_body["available_authority_levels"] == ["L0", "L1", "L2"]
+            assert "L3" not in h_body["available_authority_levels"]
+            ma_resp = client.get(f"/wb/projects/{projects_by_user['alice']}/model-actions")
+            assert ma_resp.status_code == 200, ma_resp.text
+            ma_body = ma_resp.json()
+            assert len(ma_body["actions"]) == 2
+            assert all(c["simulated"] is True for c in ma_body["chambers"])
             cross = client.get(f"/wb/projects/{projects_by_user['bob']}/agents")
             assert cross.status_code == 409
             assert cross.json()["detail"]["reason"] == "record_not_found"
@@ -1163,3 +1208,331 @@ def test_cli_live_http_and_signal_clean_shutdown(tmp_path, stop_signal):
             proc.wait(timeout=5.0)
         if proc.stdout is not None:
             proc.stdout.close()
+
+
+# --- 7. Governance & Harness E2E HTTP regression (PR #260 x PR #261 wiring) ----------------------
+
+
+async def test_governance_and_harness_routes_e2e_undo_takeover_handback_switch_and_isolation(
+    tmp_path,
+):
+    """End-to-end HTTP browser flow for Harness switching, seeded L2 audit actions, one-click
+    operator undo, atomic chamber takeover/handback, and strict Alice(2)/Bob(4) isolation."""
+    wb = await _start_workbench(tmp_path, name="gov-e2e", port=0, fast_forward=60.0)
+    try:
+        alice = wb.accounts["alice"]
+        bob = wb.accounts["bob"]
+        assert alice.project_id and bob.project_id
+
+        transport = httpx.ASGITransport(app=wb.app)
+        base_url = wb.base_url
+        headers = {"origin": base_url, "x-growbridge-ui": "1"}
+
+        async with (
+            httpx.AsyncClient(transport=transport, base_url=base_url) as alice_client,
+            httpx.AsyncClient(transport=transport, base_url=base_url) as bob_client,
+        ):
+            r_a = await alice_client.post(
+                "/wb/login",
+                json={"name": alice.username, "secret": alice.secret},
+                headers=headers,
+            )
+            assert r_a.status_code == 200, r_a.text
+            r_b = await bob_client.post(
+                "/wb/login",
+                json={"name": bob.username, "secret": bob.secret},
+                headers=headers,
+            )
+            assert r_b.status_code == 200, r_b.text
+
+            # 1. Both Alice and Bob see research-8 / builtin / L2 and L0..L2 (never L3) on /harness
+            for client, pid, expected_chambers in (
+                (alice_client, alice.project_id, DEFAULT_USER_A_CHAMBERS),
+                (bob_client, bob.project_id, DEFAULT_USER_B_CHAMBERS),
+            ):
+                h_resp = await client.get(f"/wb/projects/{pid}/harness")
+                assert h_resp.status_code == 200, h_resp.text
+                h_body = h_resp.json()
+                assert h_body["current"]["team_spec"] == "research-8"
+                assert h_body["current"]["harness"] == "builtin"
+                assert h_body["current"]["mode"] == "concurrent_lanes"
+                assert h_body["current"]["authority_level"] == "L2"
+                assert h_body["current"]["autonomy_enabled"] is True
+                assert h_body["current"]["autonomy_switch_on"] is True
+                assert h_body["can_switch"] is True
+                assert h_body["available_authority_levels"] == ["L0", "L1", "L2"]
+                assert "L3" not in h_body["available_authority_levels"]
+
+                # /agents mirrors research-8, L2, and active controller right
+                ag_resp = await client.get(f"/wb/projects/{pid}/agents")
+                assert ag_resp.status_code == 200, ag_resp.text
+                ag_body = ag_resp.json()
+                assert ag_body["team_spec"] == "research-8"
+                assert ag_body["harness"]["name"] == "builtin"
+                assert ag_body["harness"]["autonomy_level"] == "L2"
+                assert ag_body["harness"]["switchable"] is True
+                roles = {card["role"]: card for card in ag_body["agents"]}
+                assert roles["controller"]["enabled"] is True
+                assert roles["controller"]["holds_chamber_right"] is True
+                assert roles["controller"]["has_agent_write_right"] is True
+                assert roles["controller"]["pending"]["out_of_scope_actions"] == 1
+                assert sorted(c["device_id"] for c in ag_body["chambers"]) == list(
+                    expected_chambers
+                )
+
+            # 2. /model-actions returns simulated:true chambers and initial seeded L2 records
+            alice_ma_resp = await alice_client.get(f"/wb/projects/{alice.project_id}/model-actions")
+            assert alice_ma_resp.status_code == 200, alice_ma_resp.text
+            alice_ma = alice_ma_resp.json()
+            assert alice_ma["can_write"] is True
+            assert alice_ma["unreviewed_out_of_scope_count"] == 1
+            assert alice_ma["out_of_scope_paused"] is False
+            alice_gov = {c["device_id"]: c for c in alice_ma["chambers"]}
+            assert set(alice_gov) == set(DEFAULT_USER_A_CHAMBERS)
+            for cid in DEFAULT_USER_A_CHAMBERS:
+                assert alice_gov[cid]["simulated"] is True
+                assert alice_gov[cid]["has_driver"] is True
+                assert alice_gov[cid]["can_takeover"] is True
+                assert alice_gov[cid]["taken_over"] is False
+            ch01_active_rights = alice_gov["CH-01"]["active_agent_rights"]
+            assert len(ch01_active_rights) == 1
+
+            assert len(alice_ma["actions"]) == 2
+            alice_by_var = {a["target_key"]: a for a in alice_ma["actions"]}
+            assert set(alice_by_var) == {"air.temperature", "air.co2"}
+            alice_temp = alice_by_var["air.temperature"]
+            alice_co2 = alice_by_var["air.co2"]
+            assert alice_temp["device_id"] == "CH-01"
+            assert alice_temp["out_of_scope"] is False
+            assert alice_temp["can_undo"] is True
+            assert alice_co2["device_id"] == "CH-01"
+            assert alice_co2["out_of_scope"] is True
+            assert alice_co2["review_state"] == "pending_review"
+            assert alice_co2["within_undo_window"] is True
+            assert alice_co2["can_undo"] is True
+            assert alice_co2["can_review"] is True
+
+            bob_ma_resp = await bob_client.get(f"/wb/projects/{bob.project_id}/model-actions")
+            assert bob_ma_resp.status_code == 200, bob_ma_resp.text
+            bob_ma = bob_ma_resp.json()
+            assert bob_ma["unreviewed_out_of_scope_count"] == 1
+            bob_gov = {c["device_id"]: c for c in bob_ma["chambers"]}
+            assert set(bob_gov) == set(DEFAULT_USER_B_CHAMBERS)
+            for cid in DEFAULT_USER_B_CHAMBERS:
+                assert bob_gov[cid]["simulated"] is True
+                assert bob_gov[cid]["has_driver"] is True
+                assert bob_gov[cid]["can_takeover"] is True
+                assert bob_gov[cid]["taken_over"] is False
+            assert len(bob_gov["CH-03"]["active_agent_rights"]) == 1
+            assert len(bob_ma["actions"]) == 2
+            bob_by_var = {a["target_key"]: a for a in bob_ma["actions"]}
+            assert set(bob_by_var) == {"air.temperature", "air.co2"}
+
+            # 3. One-click operator undo on Alice's out-of-scope CO2 action appends operator-signed
+            #    undo row, marks original reverted, restores CH-01 setpoint, and clears review count
+            undo_resp = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/model-actions/{alice_co2['action_id']}/undo",
+                json={"reason": "revert demo CO2 enrichment"},
+                headers=headers,
+            )
+            assert undo_resp.status_code == 200, undo_resp.text
+            undo_body = undo_resp.json()
+            assert undo_body["original_action"]["review_state"] == "reverted"
+            assert (
+                undo_body["original_action"]["reverted_by_action_id"]
+                == undo_body["undo_action"]["action_id"]
+            )
+            assert undo_body["undo_action"]["kind"] == "undo"
+            assert undo_body["undo_action"]["signed_by_operator"] == "alice"
+            assert undo_body["undo_action"]["reverts_action_id"] == alice_co2["action_id"]
+            assert undo_body["undo_action"]["applied_value"] == pytest.approx(800.0)
+            assert undo_body["unreviewed_out_of_scope_count"] == 0
+            assert (await wb.sim.drivers["CH-01"].read()).setpoints["air.co2"] == pytest.approx(
+                800.0
+            )
+            after_undo = (
+                await alice_client.get(f"/wb/projects/{alice.project_id}/model-actions")
+            ).json()
+            assert len(after_undo["actions"]) == 3
+            assert after_undo["unreviewed_out_of_scope_count"] == 0
+
+            # Bob independently reviews his out-of-scope CO2 edit and undoes his temperature edit
+            bob_rev = await bob_client.post(
+                f"/wb/projects/{bob.project_id}/model-actions/{bob_by_var['air.co2']['action_id']}/review",
+                json={"decision": "approve", "note": "CO2 boost acceptable"},
+                headers=headers,
+            )
+            assert bob_rev.status_code == 200, bob_rev.text
+            assert bob_rev.json()["unreviewed_out_of_scope_count"] == 0
+
+            bob_undo = await bob_client.post(
+                f"/wb/projects/{bob.project_id}/model-actions/{bob_by_var['air.temperature']['action_id']}/undo",
+                json={"reason": "restore CH-03 baseline temp"},
+                headers=headers,
+            )
+            assert bob_undo.status_code == 200, bob_undo.text
+            assert bob_undo.json()["undo_action"]["signed_by_operator"] == "bob"
+            assert (await wb.sim.drivers["CH-03"].read()).setpoints[
+                "air.temperature"
+            ] == pytest.approx(21.0)
+
+            # 4. Atomic human takeover on Alice's CH-01 revokes active AI write right & locks out AI
+            tk_resp = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/chambers/CH-01/takeover",
+                json={"reason": "manual inspection"},
+                headers=headers,
+            )
+            assert tk_resp.status_code == 200, tk_resp.text
+            tk_body = tk_resp.json()
+            assert tk_body["taken_over"] is True
+            assert tk_body["revoked_agent_rights"] == ch01_active_rights
+            assert wb.authority.active_agent_right("CH-01") is None
+            assert wb.authority.is_taken_over("CH-01") is True
+            with pytest.raises(Denied) as locked_out:
+                wb.authority.grant_agent_right(
+                    driver=wb.sim.drivers["CH-01"],
+                    project_id=alice.project_id,
+                    agent_role="controller",
+                    run_id="run-blocked-by-takeover",
+                    delegation=wb.delegations[(alice.project_id, "CH-01")],
+                    expires_at=wb.sim.clock.now() + 3600.0,
+                    role_holds_chamber_right=True,
+                    actor=Actor(kind="model", id="controller"),
+                )
+            assert locked_out.value.reason == "hand_taken"
+            # Bob's CH-03 write right remains active and untouched
+            assert wb.authority.active_agent_right("CH-03") is not None
+            assert wb.authority.is_taken_over("CH-03") is False
+
+            # 5. Explicit human handback clears CH-01 takeover state
+            hb_resp = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/chambers/CH-01/handback",
+                json={},
+                headers=headers,
+            )
+            assert hb_resp.status_code == 200, hb_resp.text
+            assert hb_resp.json()["taken_over"] is False
+            assert wb.authority.is_taken_over("CH-01") is False
+
+            # 6. Harness / TeamSpec / Authority switching on Alice's project (L3 always refused)
+            for team_spec, harness, level, expected_mode in (
+                ("steward-per-chamber", "scripted", "L1", "concurrent_lanes"),
+                ("classic-5", "claude-agent-sdk", "L0", "single_queue"),
+                ("research-8", "builtin", "L2", "concurrent_lanes"),
+            ):
+                sw = await alice_client.post(
+                    f"/wb/projects/{alice.project_id}/harness",
+                    json={
+                        "team_spec": team_spec,
+                        "harness": harness,
+                        "authority_level": level,
+                    },
+                    headers=headers,
+                )
+                assert sw.status_code == 200, sw.text
+                cur = sw.json()["current"]
+                assert (cur["team_spec"], cur["harness"], cur["authority_level"], cur["mode"]) == (
+                    team_spec,
+                    harness,
+                    level,
+                    expected_mode,
+                )
+                assert sw.json()["available_authority_levels"] == ["L0", "L1", "L2"]
+
+            l3_refused = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/harness",
+                json={"authority_level": "L3"},
+                headers=headers,
+            )
+            assert l3_refused.status_code == 403
+            assert l3_refused.json()["detail"]["code"] == "model_role"
+
+            # Bob's Harness config remained untouched throughout Alice's switches
+            bob_h = (await bob_client.get(f"/wb/projects/{bob.project_id}/harness")).json()
+            assert (
+                bob_h["current"]["team_spec"],
+                bob_h["current"]["harness"],
+                bob_h["current"]["authority_level"],
+            ) == ("research-8", "builtin", "L2")
+
+            # 7. Strict cross-user isolation: Alice cannot read or mutate Bob's project or chambers
+            bob_any_action = bob_by_var["air.co2"]["action_id"]
+            cross_checks = [
+                await alice_client.get(f"/wb/projects/{bob.project_id}/harness"),
+                await alice_client.post(
+                    f"/wb/projects/{bob.project_id}/harness",
+                    json={"harness": "scripted"},
+                    headers=headers,
+                ),
+                await alice_client.get(f"/wb/projects/{bob.project_id}/model-actions"),
+                await alice_client.post(
+                    f"/wb/projects/{bob.project_id}/model-actions/{bob_any_action}/undo",
+                    json={"reason": "cross-user undo"},
+                    headers=headers,
+                ),
+                await alice_client.post(
+                    f"/wb/projects/{alice.project_id}/model-actions/{bob_any_action}/undo",
+                    json={"reason": "cross-project action id"},
+                    headers=headers,
+                ),
+                await alice_client.post(
+                    f"/wb/projects/{bob.project_id}/model-actions/{bob_any_action}/review",
+                    json={"decision": "veto"},
+                    headers=headers,
+                ),
+                await alice_client.post(
+                    f"/wb/projects/{bob.project_id}/chambers/CH-03/takeover",
+                    json={},
+                    headers=headers,
+                ),
+                await alice_client.post(
+                    f"/wb/projects/{alice.project_id}/chambers/CH-03/takeover",
+                    json={},
+                    headers=headers,
+                ),
+                await alice_client.post(
+                    f"/wb/projects/{alice.project_id}/chambers/CH-03/handback",
+                    json={},
+                    headers=headers,
+                ),
+            ]
+            for resp in cross_checks:
+                assert resp.status_code in (403, 404, 409), (resp.status_code, resp.text)
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+async def test_initial_harness_config_respects_startup_options(tmp_path):
+    """Startup --team-spec and --harness options seed /wb/projects/{id}/harness accurately."""
+    wb = await _start_workbench(
+        tmp_path,
+        name="custom-harness",
+        harness="scripted",
+        team_spec="steward-per-chamber",
+        seed_initial_captures=False,
+    )
+    try:
+        alice = wb.accounts["alice"]
+        assert alice.project_id
+        transport = httpx.ASGITransport(app=wb.app)
+        headers = {"origin": wb.base_url, "x-growbridge-ui": "1"}
+        async with httpx.AsyncClient(transport=transport, base_url=wb.base_url) as client:
+            login = await client.post(
+                "/wb/login",
+                json={"name": alice.username, "secret": alice.secret},
+                headers=headers,
+            )
+            assert login.status_code == 200
+            h_body = (await client.get(f"/wb/projects/{alice.project_id}/harness")).json()
+            assert h_body["current"]["team_spec"] == "steward-per-chamber"
+            assert h_body["current"]["harness"] == "scripted"
+            assert h_body["current"]["authority_level"] == "L2"
+            assert h_body["available_authority_levels"] == ["L0", "L1", "L2"]
+
+            ma_body = (await client.get(f"/wb/projects/{alice.project_id}/model-actions")).json()
+            assert len(ma_body["actions"]) == 2
+            assert all(a["role"] == "steward" for a in ma_body["actions"])
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()

@@ -232,13 +232,13 @@ def default_l2_soft_bounds() -> dict[str, VariableSoftBound]:
     """Default delegated L2 soft operating bounds for a full-capability simulated chamber."""
     return {
         "air.temperature": VariableSoftBound(
-            variable="air.temperature", soft_min=16.0, soft_max=32.0, max_changes_per_hour=6
+            variable="air.temperature", soft_min=18.0, soft_max=26.0, max_changes_per_hour=6
         ),
         "air.humidity": VariableSoftBound(
             variable="air.humidity", soft_min=45.0, soft_max=75.0, max_changes_per_hour=6
         ),
         "air.co2": VariableSoftBound(
-            variable="air.co2", soft_min=400.0, soft_max=1200.0, max_changes_per_hour=6
+            variable="air.co2", soft_min=400.0, soft_max=980.0, max_changes_per_hour=6
         ),
         "light.ppfd": VariableSoftBound(
             variable="light.ppfd", soft_min=0.0, soft_max=500.0, max_changes_per_hour=6
@@ -424,6 +424,8 @@ def restore_sim_clock(data_dir: Path) -> FakeClock:
                 "SELECT MAX(at) FROM autonomy_sim_levels",
                 "SELECT MAX(created_at) FROM wf_projects",
                 "SELECT MAX(recorded_at) FROM wf_event_arrivals",
+                "SELECT MAX(created_at) FROM model_actions",
+                "SELECT MAX(updated_at) FROM wb_project_harness",
             ),
         ),
         _max_sqlite_timestamp(
@@ -474,6 +476,7 @@ class SixChamberWorkbenchConfig:
     user_b_secret: str | None = field(default=None, repr=False)
     sensor_noise: bool = True
     seed_initial_captures: bool = True
+    seed_demo_actions: bool = True
     scrypt_n: int | None = None
 
     def __post_init__(self) -> None:
@@ -1130,6 +1133,7 @@ def _wire_l2_authority(
             runtime.workflow.db,
             runtime.clock,
             autonomy_check=autonomy_check,
+            access=getattr(runtime.workflow, "access", None),
         )
         if hasattr(model_actions, "reconcile_pending"):
             model_actions.reconcile_pending(authority.ledger)
@@ -1144,6 +1148,169 @@ def _wire_l2_authority(
     if autonomy is not None and not isinstance(autonomy, _AutonomyCompatProxy):
         runtime.workflow.autonomy = _AutonomyCompatProxy(autonomy)
     return authority, delegations, model_actions
+
+
+def _demo_controller_role(team_spec: TeamSpec) -> str:
+    """Pick the configured role that holds chamber setpoint rights (fallback ``controller``)."""
+    for name, role in team_spec.roles.items():
+        if role.holds_chamber_right:
+            return name
+    return "controller"
+
+
+async def _seed_demo_l2_actions(
+    runtime: Any,
+    sim: SixChamberSimulation,
+    accounts: Mapping[str, DemoAccount],
+    authority: MultiChamberAuthorityService,
+    delegations: Mapping[tuple[str, str], ChamberDelegation],
+    model_actions: Any | None,
+) -> None:
+    """Seed realistic L2 simulated-chamber setpoint writes on fresh startup via the real
+    ``ModelActionLedger`` + ``MultiChamberAuthorityService`` pipeline so operators immediately
+    see auditable actions (both in-scope and out-of-scope pending review) ready for one-click
+    undo and atomic chamber takeover in the workbench right inspector."""
+    if model_actions is None or not hasattr(model_actions, "execute_agent_setpoint"):
+        return
+
+    role = _demo_controller_role(sim.team_spec)
+    model_actor = Actor(kind="model", id=role)
+    expires_at = runtime.clock.now() + STAGE_DURATION_SECONDS
+
+    demo_plan: tuple[tuple[str, str, tuple[tuple[str, float, str], ...]], ...] = (
+        (
+            sim.config.user_a,
+            "CH-01",
+            (
+                (
+                    "air.temperature",
+                    22.4,
+                    "Demo L2 routine trim: raise CH-01 canopy temperature +0.4 C to stabilize VPD",
+                ),
+                (
+                    "air.co2",
+                    1020.0,
+                    "Demo L2 out-of-scope enrichment: elevate CH-01 CO2 to 1020 ppm "
+                    "(pending operator review)",
+                ),
+            ),
+        ),
+        (
+            sim.config.user_b,
+            "CH-03",
+            (
+                (
+                    "air.temperature",
+                    21.4,
+                    "Demo L2 routine trim: raise CH-03 canopy temperature +0.4 C "
+                    "for leaf expansion",
+                ),
+                (
+                    "air.co2",
+                    1020.0,
+                    "Demo L2 out-of-scope enrichment: elevate CH-03 CO2 to 1020 ppm "
+                    "(pending operator review)",
+                ),
+            ),
+        ),
+    )
+
+    for username, cid, writes in demo_plan:
+        account = accounts.get(username)
+        if account is None or not account.project_id or cid not in sim.drivers:
+            continue
+        delegation = delegations.get((account.project_id, cid))
+        if delegation is None:
+            continue
+        driver = sim.drivers[cid]
+        run_id = f"demo-seed-{cid.lower()}"
+        right = authority.grant_agent_right(
+            driver=driver,
+            project_id=account.project_id,
+            agent_role=role,
+            run_id=run_id,
+            delegation=delegation,
+            expires_at=expires_at,
+            role_holds_chamber_right=True,
+            actor=model_actor,
+        )
+        stage_id = account.stage_ids.get(cid)
+        stage_row = runtime.workflow.store.find_stage(stage_id) if stage_id else None
+        round_id = None if stage_row is None else stage_row.round_id
+        experiment_id = account.experiment_ids.get(cid)
+        for idx, (variable, value, reason) in enumerate(writes, 1):
+            await model_actions.execute_agent_setpoint(
+                authority=authority,
+                right_number=right.number,
+                driver=driver,
+                target=SetpointTarget(variable=variable, value=value, reason=reason),
+                actor=model_actor,
+                task_id=f"demo-seed-{cid.lower()}-{idx}",
+                run_id=run_id,
+                team_spec=sim.team_spec.spec_id,
+                round_id=round_id,
+                experiment_id=experiment_id,
+                stage_id=stage_id,
+            )
+    sim.sync_all_transports()
+
+
+def _wire_workbench_governance(
+    router: Any,
+    runtime: Any,
+    sim: SixChamberSimulation,
+    accounts: Mapping[str, DemoAccount],
+    authority: MultiChamberAuthorityService,
+    model_actions: Any | None,
+) -> None:
+    """Inject simulated drivers, per-chamber authorities, ``ModelActionLedger``, and initial
+    project Harness/TeamSpec/L2 configuration into the workbench router without importing
+    ``workbench/``."""
+    governance = getattr(router, "governance", None)
+    if governance is not None:
+        explicit_drivers = getattr(governance, "_explicit_drivers", None)
+        if isinstance(explicit_drivers, dict):
+            explicit_drivers.update(sim.drivers)
+        explicit_authorities = getattr(governance, "_explicit_authorities", None)
+        if isinstance(explicit_authorities, dict):
+            explicit_authorities.update({cid: authority for cid in sim.drivers})
+        cached_authorities = getattr(governance, "_cached_authorities", None)
+        if isinstance(cached_authorities, dict):
+            cached_authorities.clear()
+
+    lazy_actions = getattr(router, "model_actions", None)
+    if lazy_actions is not None and model_actions is not None and hasattr(lazy_actions, "_ledger"):
+        lazy_actions._ledger = model_actions
+
+    harness_store = getattr(router, "harness_store", None)
+    if harness_store is not None:
+        available_specs = set(harness_store.available_team_spec_names())
+        initial_spec = sim.team_spec.name if sim.team_spec.name in available_specs else None
+        autonomy = getattr(runtime.workflow, "autonomy", None)
+        for account in accounts.values():
+            if not account.project_id:
+                continue
+            existing = harness_store.get(account.project_id)
+            if existing.updated_at is not None:
+                continue
+            level = (
+                autonomy.sim_level(account.project_id).value
+                if autonomy is not None
+                else AuthorityLevel.L2.value
+            )
+            actor = Actor(
+                kind="operator",
+                id=account.username,
+                reauth_at=runtime.clock.now(),
+                role=account.role,
+            )
+            harness_store.update(
+                account.project_id,
+                actor,
+                team_spec=initial_spec,
+                harness=sim.harness_name,
+                authority_level=level,
+            )
 
 
 def _discover_existing_accounts(
@@ -1311,9 +1478,11 @@ async def prepare_six_chamber_runtime(
     if config.seed_initial_captures:
         sim.queue_demo_captures()
 
-    authority, delegations, _ = _wire_l2_authority(
+    authority, delegations, model_actions = _wire_l2_authority(
         runtime, sim, accounts, model_actions_builder=model_actions_builder
     )
+    if config.seed_demo_actions:
+        await _seed_demo_l2_actions(runtime, sim, accounts, authority, delegations, model_actions)
     persist_sim_clock(Path(config.data_dir), sim.clock)
     return accounts, authority, delegations
 
@@ -1621,6 +1790,15 @@ async def assemble_six_chamber_workbench(
             model_actions_builder=model_actions_builder,
         )
         router = runtime.workbench({})
+        _wire_workbench_governance(
+            router,
+            runtime,
+            sim,
+            accounts,
+            authority,
+            getattr(runtime, "model_actions", None),
+        )
+        persist_sim_clock(Path(config.data_dir), sim.clock)
         app = None
         if app_builder is not None:
             app = app_builder(
