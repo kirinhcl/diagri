@@ -6,7 +6,7 @@ multi-user project/chamber isolation apply: another operator's project is indist
 missing one, and model role tokens are refused.
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -18,11 +18,14 @@ from growbridge.archive.store import Archive
 from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.workbench.environment import latest_reading
 from growbridge.workbench.events import WorkbenchEventStore
+from growbridge.workbench.harness import ProjectHarnessStore
+from growbridge.workbench.model_actions import ChamberGovernance, LazyModelActions
 from growbridge.workbench.rounds import PathId, ProjectBudget
 from growbridge.workbench.scope import project_read
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.locks import GreenhouseLocks
+from growbridge.workflow.model_actions import ModelActionLedger
 from growbridge.workflow.naming import project_name
 from growbridge.workflow.service import WorkflowService
 from growbridge.workflow.states import StageState, TaskState
@@ -44,7 +47,7 @@ EXTENDED_ROLES: tuple[str, ...] = (
     "phenotyping",
     "coordinator",
 )
-CHAMBER_RIGHT_ROLES = frozenset({"climate"})
+CHAMBER_RIGHT_ROLES = frozenset({"climate", "controller", "steward"})
 
 ACTIVE_TASK_STATES = frozenset(
     {
@@ -156,7 +159,9 @@ def _project_stages_by_device(workflow: WorkflowService, project_id: str) -> dic
     return best
 
 
-def _control_mode(stage: StageRow | None) -> str:
+def _control_mode(stage: StageRow | None, *, taken_over: bool = False) -> str:
+    if taken_over:
+        return "manual"
     if stage is None:
         return "idle"
     if stage.state is StageState.MANUAL:
@@ -172,6 +177,43 @@ def _control_mode(stage: StageRow | None) -> str:
     return "idle"
 
 
+def _sample_for_device(
+    workflow: WorkflowService,
+    archive: Archive,
+    clock: Clock,
+    actor: Actor,
+    access: Access | None,
+    device_id: str,
+    *,
+    is_multi: bool,
+) -> dict[str, Any] | None:
+    now = clock.now()
+    caps = workflow.control_for(device_id).capabilities()
+    raw_latest = latest_reading(
+        archive,
+        caps.outlets,
+        now,
+        caps.light_power_outlet,
+        device_id=device_id,
+    )
+    if raw_latest is None and not is_multi:
+        raw_latest = latest_reading(archive, caps.outlets, now, caps.light_power_outlet)
+    if raw_latest is None:
+        return None
+    if access is None or access.is_admin(actor):
+        return raw_latest
+    # Fail closed: require a recorded lock timestamp at or before the sample.
+    locked_at = access.locks.locked_at(device_id)
+    if locked_at is None or raw_latest["timestamp"] < locked_at:
+        return None
+    experiment_id = raw_latest.get("experiment_id")
+    if experiment_id is not None:
+        exp_projects = workflow.store.projects_of_experiment(experiment_id)
+        if not any(access.sees_project(actor, pid) for pid in exp_projects):
+            raw_latest = {**raw_latest, "experiment_id": None}
+    return raw_latest
+
+
 def _visible_chambers(
     workflow: WorkflowService,
     archive: Archive,
@@ -182,9 +224,17 @@ def _visible_chambers(
     access: Access | None,
     locks: GreenhouseLocks | None,
     local_device: str,
-) -> list[dict[str, Any]]:
+    *,
+    local_devices: Collection[str] = (),
+    governance: ChamberGovernance | None = None,
+) -> tuple[list[dict[str, Any]], set[str]]:
     """Chambers associated with this project or held by the caller, strictly access-filtered."""
     stage_by_device = _project_stages_by_device(workflow, project_id)
+    local_set = frozenset(local_devices) if local_devices else frozenset((local_device,))
+    is_multi = len(local_set) > 1
+
+    def _is_local(dev: str) -> bool:
+        return access.is_local(dev) if access is not None else dev in local_set
 
     device_meta: dict[str, dict[str, Any]] = {}
     if locks is not None:
@@ -206,46 +256,43 @@ def _visible_chambers(
     for device_id, meta in device_meta.items():
         if meta["held"] and device_id not in candidate_devices:
             candidate_devices.append(device_id)
-    if not candidate_devices and local_device:
-        if access is None or access.sees_device(actor, local_device):
-            candidate_devices.append(local_device)
-
-    now = clock.now()
-    caps = control.capabilities()
-    local_sample: dict[str, Any] | None = None
-    if local_device in candidate_devices:
-        raw_latest = latest_reading(archive, caps.outlets, now, caps.light_power_outlet)
-        if raw_latest is not None:
-            if access is None or access.is_admin(actor):
-                local_sample = raw_latest
-            else:
-                # Fail closed: require a recorded lock timestamp at or before the sample.
-                locked_at = access.locks.locked_at(local_device)
-                if locked_at is not None and raw_latest["timestamp"] >= locked_at:
-                    experiment_id = raw_latest.get("experiment_id")
-                    if experiment_id is not None:
-                        exp_projects = workflow.store.projects_of_experiment(experiment_id)
-                        if not any(access.sees_project(actor, pid) for pid in exp_projects):
-                            raw_latest = {**raw_latest, "experiment_id": None}
-                    local_sample = raw_latest
+    if not candidate_devices:
+        for dev in sorted(local_set):
+            if dev and (access is None or access.sees_device(actor, dev)):
+                candidate_devices.append(dev)
 
     chambers: list[dict[str, Any]] = []
+    roles_with_right: set[str] = set()
     for device_id in candidate_devices:
         meta = device_meta.get(device_id, {})
         stage = stage_by_device.get(device_id)
+        local = _is_local(device_id)
+        sample = (
+            _sample_for_device(
+                workflow, archive, clock, actor, access, device_id, is_multi=is_multi
+            )
+            if local
+            else None
+        )
+        right = governance.active_agent_right(device_id) if governance is not None else None
+        taken_over = governance.is_taken_over(device_id) if governance is not None else False
+        if right is not None and right.project_id == project_id:
+            roles_with_right.add(right.agent_role)
         chambers.append(
             {
                 "device_id": device_id,
                 "greenhouse_id": meta.get("greenhouse_id"),
                 "name": meta.get("name") or device_id,
+                "controlled": local,
                 "stage_id": None if stage is None else stage.stage_id,
                 "stage_state": None if stage is None else stage.state.value,
-                "control_mode": _control_mode(stage),
-                "has_agent_write_right": False,
-                "latest": local_sample if device_id == local_device else None,
+                "control_mode": _control_mode(stage, taken_over=taken_over),
+                "taken_over": taken_over,
+                "has_agent_write_right": bool(right is not None and right.project_id == project_id),
+                "latest": sample,
             }
         )
-    return chambers
+    return chambers, roles_with_right
 
 
 def _recent_actions_by_role(
@@ -291,6 +338,10 @@ def _task_card_view(task: ResearchTask, started_at: float | None) -> dict[str, A
 def _build_role_card(
     role: str,
     *,
+    is_lead: bool,
+    spec_enabled: bool,
+    holds_chamber_right: bool,
+    has_agent_write_right: bool,
     role_tasks: list[ResearchTask],
     waiting_map: dict[str, tuple[Any, ...]],
     ready_order: dict[str, int],
@@ -299,9 +350,10 @@ def _build_role_card(
     budget_view: dict[str, Any] | None,
     budget_blocked: bool,
     chamber_ids: list[str],
+    out_of_scope_pending: int = 0,
+    unapproved_deviations: int = 0,
 ) -> dict[str, Any]:
-    is_classic = role in CLASSIC_ROLES
-    enabled = is_classic or bool(role_tasks) or bool(recent_actions)
+    enabled = spec_enabled or bool(role_tasks) or bool(recent_actions)
 
     in_progress = [t for t in role_tasks if t.state is TaskState.IN_PROGRESS]
     direct_working = [t for t in role_tasks if t.state in WORKING_DIRECT_STATES]
@@ -364,12 +416,17 @@ def _build_role_card(
     questions_count = attention_count + review_count
 
     role_chambers = (
-        chamber_ids if role in ("orchestrator", "climate", "phenotyping", "coordinator") else []
+        chamber_ids
+        if is_lead
+        or holds_chamber_right
+        or role in ("climate", "controller", "phenotyping", "phenotyper", "coordinator", "steward")
+        else []
     )
+    pending_total = questions_count + out_of_scope_pending + unapproved_deviations
 
     return {
         "role": role,
-        "is_lead": role == "orchestrator",
+        "is_lead": is_lead,
         "enabled": enabled,
         "state": state,
         "queue_position": queue_position,
@@ -388,16 +445,16 @@ def _build_role_card(
             }
         ),
         "chambers": role_chambers,
-        "has_agent_write_right": False,
-        "holds_chamber_right": role in CHAMBER_RIGHT_ROLES,
+        "has_agent_write_right": has_agent_write_right,
+        "holds_chamber_right": holds_chamber_right,
         "recent_actions": recent_actions,
         "pending": {
-            "out_of_scope_actions": 0,
-            "protocol_deviations": 0,
+            "out_of_scope_actions": out_of_scope_pending,
+            "protocol_deviations": unapproved_deviations,
             "questions": questions_count,
             "attention_tasks": attention_count,
             "review_tasks": review_count,
-            "total": questions_count,
+            "total": pending_total,
         },
         "task_counts": {
             "in_progress": len(ready_in_progress) + len(direct_working) + len(remote_queued),
@@ -408,6 +465,26 @@ def _build_role_card(
         },
         "last_activity_at": last_activity_at,
     }
+
+
+def _pending_model_actions_by_role(
+    model_actions: ModelActionLedger | LazyModelActions | None, project_id: str
+) -> tuple[dict[str, int], dict[str, int]]:
+    ledger = (
+        model_actions.existing_or_none()
+        if isinstance(model_actions, LazyModelActions)
+        else model_actions
+    )
+    if ledger is None:
+        return {}, {}
+    out_of_scope: dict[str, int] = {}
+    for item in ledger.unreviewed_out_of_scope(project_id):
+        out_of_scope[item.role] = out_of_scope.get(item.role, 0) + 1
+    deviations: dict[str, int] = {}
+    for dev in ledger.deviations_for_project(project_id):
+        if dev.approved_at is None:
+            deviations[dev.actor_role] = deviations.get(dev.actor_role, 0) + 1
+    return out_of_scope, deviations
 
 
 def compute_project_agents(
@@ -424,7 +501,11 @@ def compute_project_agents(
     access: Access | None = None,
     locks: GreenhouseLocks | None = None,
     local_device: str = "",
+    local_devices: Collection[str] = (),
     events: WorkbenchEventStore | None = None,
+    harness_store: ProjectHarnessStore | None = None,
+    model_actions: ModelActionLedger | LazyModelActions | None = None,
+    governance: ChamberGovernance | None = None,
 ) -> dict[str, Any]:
     """Compute the pure-code status cards payload for ``project_id``."""
     listed = () if tasks is None else tasks.list(project_id)
@@ -445,7 +526,7 @@ def compute_project_agents(
     budget_view = _budget_snapshot(budget, project_id)
     blocked = _budget_blocked(budget, budget_view)
 
-    chambers = _visible_chambers(
+    chambers, roles_with_right = _visible_chambers(
         workflow,
         archive,
         control,
@@ -455,17 +536,45 @@ def compute_project_agents(
         access,
         locks,
         local_device,
+        local_devices=local_devices,
+        governance=governance,
     )
     chamber_ids = [c["device_id"] for c in chambers]
 
-    role_order: list[str] = [*CLASSIC_ROLES, *EXTENDED_ROLES]
+    cfg = None if harness_store is None else harness_store.get(project_id)
+    team_spec_name = "classic-5" if cfg is None else cfg.team_spec
+    harness_name = "builtin" if cfg is None else cfg.harness
+    execution_mode = "single_queue" if cfg is None else cfg.execution_mode
+    authority_level = "L0" if cfg is None else cfg.authority_level
+
+    lead_role = "orchestrator"
+    spec_roles: set[str]
+    spec_chamber_roles: set[str] = set(CHAMBER_RIGHT_ROLES)
+    if team_spec_name == "classic-5" or harness_store is None:
+        role_order: list[str] = [*CLASSIC_ROLES, *EXTENDED_ROLES]
+        spec_roles = set(CLASSIC_ROLES)
+    else:
+        spec = harness_store.load_spec(team_spec_name)
+        lead_role = spec.lead
+        role_order = list(spec.roles)
+        spec_roles = set(spec.roles)
+        spec_chamber_roles |= {
+            name for name, role_spec in spec.roles.items() if role_spec.holds_chamber_right
+        }
+
     for extra in sorted(set(by_role_tasks) | set(recent_by_role)):
         if extra not in role_order:
             role_order.append(extra)
 
+    oos_by_role, dev_by_role = _pending_model_actions_by_role(model_actions, project_id)
+
     cards = [
         _build_role_card(
             role,
+            is_lead=(role == lead_role),
+            spec_enabled=(role in spec_roles),
+            holds_chamber_right=(role in spec_chamber_roles),
+            has_agent_write_right=(role in roles_with_right),
             role_tasks=by_role_tasks.get(role, []),
             waiting_map=waiting_map,
             ready_order=ready_order,
@@ -474,6 +583,8 @@ def compute_project_agents(
             budget_view=budget_view,
             budget_blocked=blocked,
             chamber_ids=chamber_ids,
+            out_of_scope_pending=oos_by_role.get(role, 0),
+            unapproved_deviations=dev_by_role.get(role, 0),
         )
         for role in role_order
     ]
@@ -485,14 +596,14 @@ def compute_project_agents(
     return {
         "project_id": project_id,
         "project_name": project_name(workflow.store, project_id),
-        "team_spec": "classic-5",
+        "team_spec": team_spec_name,
         "harness": {
-            "name": "builtin",
-            "mode": "single_queue",
+            "name": harness_name,
+            "mode": execution_mode,
             "autonomy_enabled": workflow.autonomy is not None,
             "autonomy_switch_on": autonomy_switch_on,
-            "autonomy_level": "L0",
-            "switchable": False,
+            "autonomy_level": authority_level,
+            "switchable": harness_store is not None,
         },
         "budget": budget_view,
         "chambers": chambers,
@@ -516,7 +627,11 @@ def add_agent_status_routes(
     access: Access | None = None,
     locks: GreenhouseLocks | None = None,
     local_device: str = "",
+    local_devices: Collection[str] = (),
     events: WorkbenchEventStore | None = None,
+    harness_store: ProjectHarnessStore | None = None,
+    model_actions: ModelActionLedger | LazyModelActions | None = None,
+    governance: ChamberGovernance | None = None,
 ) -> None:
     """Mount ``GET /wb/projects/{project_id}/agents`` on ``router``."""
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
@@ -540,5 +655,9 @@ def add_agent_status_routes(
             access=access,
             locks=locks,
             local_device=local_device,
+            local_devices=local_devices,
             events=events,
+            harness_store=harness_store,
+            model_actions=model_actions,
+            governance=governance,
         )

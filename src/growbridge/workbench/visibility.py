@@ -45,6 +45,8 @@ READ_RULES: dict[str, str] = {
     "/wb/projects/{project_id}/agents": "project",
     "/wb/projects/{project_id}/events": "project",
     "/wb/projects/{project_id}/export": "project",
+    "/wb/projects/{project_id}/harness": "project",
+    "/wb/projects/{project_id}/model-actions": "project",
     "/wb/projects/{project_id}/conversation": "project",
     "/wb/protocols/{protocol_id}/analysis": "project",
     "/wb/pwa/icon.svg": "static",

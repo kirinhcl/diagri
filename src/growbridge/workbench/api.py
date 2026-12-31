@@ -19,12 +19,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
+from growbridge.agents.harness import HarnessRegistry
 from growbridge.archive.db import is_busy
 from growbridge.archive.ids import new_id
 from growbridge.archive.models import Entry, ManualMeasurement, RunSheet, SafetyConfig
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
+from growbridge.control.agent_authority import AgentAuthorityService
+from growbridge.control.driver import ChamberDriver
 from growbridge.export.service import ExportService, ExportSources, LazyPseudonym
 from growbridge.guide.services import GuideServices
 from growbridge.jsonsafe import json_safe
@@ -58,15 +61,22 @@ from growbridge.workbench.device_writes import (  # noqa: F401  # its bodies sta
     add_device_write_routes,
 )
 from growbridge.workbench.devices import DeviceParts
+from growbridge.workbench.environment import resolve_device_target
 from growbridge.workbench.events import WorkbenchEventStore, add_event_routes
 from growbridge.workbench.evidence import add_evidence_routes
 from growbridge.workbench.evidence_relations import add_evidence_relation_routes
 from growbridge.workbench.export import add_export_routes
 from growbridge.workbench.greenhouses import add_greenhouse_routes
 from growbridge.workbench.guide import add_guide_routes
+from growbridge.workbench.harness import ProjectHarnessStore, add_harness_routes
 from growbridge.workbench.holdouts import add_holdout_routes
 from growbridge.workbench.kept import kept
 from growbridge.workbench.manual_tasks import add_manual_task_routes
+from growbridge.workbench.model_actions import (
+    ChamberGovernance,
+    LazyModelActions,
+    add_model_action_routes,
+)
 from growbridge.workbench.model_tasks import add_model_task_routes
 from growbridge.workbench.pwa import add_pwa_routes
 from growbridge.workbench.reads import add_read_routes
@@ -78,6 +88,7 @@ from growbridge.workflow.access import Access, refuse_role_token
 from growbridge.workflow.device_test import DeviceTests
 from growbridge.workflow.hand_control import HandControl
 from growbridge.workflow.locks import GreenhouseLocks
+from growbridge.workflow.model_actions import ModelActionLedger
 from growbridge.workflow.naming import STAGE_NAME_KEYS, stage_names
 from growbridge.workflow.operator_pump_off import OperatorPumpOff
 from growbridge.workflow.permissions import REAUTH_SECONDS, require_operator
@@ -159,6 +170,8 @@ class MeasurementIn(Body):
 
 class SafetyApproval(Body):
     config: SafetyConfig
+    greenhouse_id: str | None = Field(default=None, min_length=1, max_length=64)
+    device_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 # --- error mapping -----------------------------------------------------------------------------
@@ -271,6 +284,10 @@ class Workbench:
         tests: DeviceTests | None = None,
         hand: HandControl | None = None,
         events: WorkbenchEventStore | None = None,
+        model_actions: ModelActionLedger | None = None,
+        authorities: Mapping[str, AgentAuthorityService] | None = None,
+        drivers: Mapping[str, ChamberDriver] | None = None,
+        harness_registry: HarnessRegistry | None = None,
     ):
         self.access = access  # multi-user rules; None when multi_user is off
         self.locks = locks
@@ -283,6 +300,24 @@ class Workbench:
         self.alerts = alerts
         self.clock = workflow.clock
         self.events = events or WorkbenchEventStore(workflow.store.db, self.clock)
+        self.local_devices = tuple(settings.device_ids)
+        self.model_actions = LazyModelActions(
+            workflow,
+            self.clock,
+            access=access,
+            existing=model_actions,
+        )
+        self.governance = ChamberGovernance(
+            workflow,
+            self.clock,
+            access=access,
+            authorities=authorities,
+            drivers=drivers,
+            local_devices=self.local_devices,
+        )
+        self.harness_store = ProjectHarnessStore(
+            workflow.store.db, self.clock, registry=harness_registry
+        )
         for role, token in role_tokens.items():
             if len(token) < MIN_ROLE_TOKEN_LENGTH:
                 raise ValueError(
@@ -292,12 +327,23 @@ class Workbench:
         self.origins = allowed_origins(settings)
         self.router = APIRouter(prefix="/wb", route_class=GuardedRoute)
         self.router.events = self.events  # type: ignore[attr-defined]
+        self.router.model_actions = self.model_actions  # type: ignore[attr-defined]
+        self.router.governance = self.governance  # type: ignore[attr-defined]
+        self.router.harness_store = self.harness_store  # type: ignore[attr-defined]
         self._dependencies()
         self._session_routes()
         self._stage_routes()
         self._intervention_routes()
         local = str(settings.device)
-        pump_off = OperatorPumpOff(control, workflow.store, self.clock, local, access, hand)
+        pump_off = OperatorPumpOff(
+            control,
+            workflow.store,
+            self.clock,
+            local,
+            access,
+            hand,
+            control_for=workflow.control_for,
+        )
         writes = (self.router, self.operator, self.on_site, workflow, control)
         add_device_write_routes(*writes, access, pump_off)
         self._record_routes()
@@ -312,7 +358,9 @@ class Workbench:
             max_pump_seconds=settings.max_pump_seconds,
             access=access,
             notes=notes,
-            device_id=str(settings.device),
+            device_id=local,
+            local_devices=self.local_devices,
+            settings=settings,
         )
         add_round_routes(
             self.router,
@@ -340,6 +388,29 @@ class Workbench:
             access=access,
             locks=locks,
             local_device=local,
+            local_devices=self.local_devices,
+            events=self.events,
+            harness_store=self.harness_store,
+            model_actions=self.model_actions,
+            governance=self.governance,
+        )
+        add_model_action_routes(
+            self.router,
+            self.operator,
+            self.fresh,
+            workflow,
+            self.model_actions,
+            self.governance,
+            self.clock,
+            access=access,
+            events=self.events,
+        )
+        add_harness_routes(
+            self.router,
+            self.operator,
+            workflow,
+            self.harness_store,
+            access=access,
             events=self.events,
         )
         add_event_routes(
@@ -379,7 +450,14 @@ class Workbench:
         if access is not None and locks is not None:
             devices = None
             if hand is not None:
-                devices = DeviceParts(self.on_site, hand, control, settings, pump_off)
+                devices = DeviceParts(
+                    self.on_site,
+                    hand,
+                    control,
+                    settings,
+                    pump_off,
+                    control_for=workflow.control_for,
+                )
             add_greenhouse_routes(
                 self.router, self.operator, self.fresh, locks, access, self.device_tests, devices
             )
@@ -643,6 +721,11 @@ class Workbench:
         async def takeover(stage_id: str, actor: Fresh):
             order = kept(lambda edge: workflow.takeover(stage_id, actor, edge), "takeover")
             runtime = await order
+            row = workflow.store.find_stage(stage_id)
+            if row is not None and row.device_id and self.governance.is_local(row.device_id):
+                await self.governance.authority_for(row.device_id).human_takeover(
+                    row.device_id, actor, reason="stage_takeover"
+                )
             self._emit_stage_event(
                 "chamber.takeover",
                 stage_id,
@@ -736,9 +819,19 @@ class Workbench:
 
         @router.post("/safety/approve")
         async def approve_safety(body: SafetyApproval, actor: Fresh):
-            self.require_local_lock(actor)
+            target, _ = resolve_device_target(
+                actor,
+                self.access,
+                str(self.settings.device),
+                self.local_devices,
+                greenhouse_id=body.greenhouse_id,
+                device_id=body.device_id,
+                settings=self.settings,
+                require_lock=True,
+            )
             stamp = {"approved_by": actor.id, "approved_at": self.clock.now()}
-            number = self.control.approve_safety(body.config.model_copy(update=stamp), actor.id)
+            dev_control = self.workflow.control_for(target)
+            number = dev_control.approve_safety(body.config.model_copy(update=stamp), actor.id)
             return {"protection_right": number}
 
     def sees_receipt(self, actor: Actor, stage_id: str | None) -> bool:
@@ -800,6 +893,16 @@ class Workbench:
         @router.get("/receipts/{request_id:path}")
         async def receipt(request_id: str, actor: Anyone):
             record = self.control.receipt(request_id)
+            if record is None:
+                seen_controls = {id(self.control)}
+                for dev_id in self.local_devices:
+                    ctrl = self.workflow.control_for(dev_id)
+                    if id(ctrl) in seen_controls:
+                        continue
+                    seen_controls.add(id(ctrl))
+                    record = ctrl.receipt(request_id)
+                    if record is not None:
+                        break
             if record is None or not self.sees_receipt(actor, record.stage_id):
                 return not_found(  # another's receipt answers as an unknown request id
                     Denied(
@@ -865,6 +968,10 @@ def create_workbench(
     tests: DeviceTests | None = None,
     hand: HandControl | None = None,
     events: WorkbenchEventStore | None = None,
+    model_actions: ModelActionLedger | None = None,
+    authorities: Mapping[str, AgentAuthorityService] | None = None,
+    drivers: Mapping[str, ChamberDriver] | None = None,
+    harness_registry: HarnessRegistry | None = None,
 ) -> APIRouter:
     """The ``/wb`` router. ``alerts`` adds the alert list and mark-as-read routes when given;
     ``tasks`` and ``budget`` together add the call budget and research goal routes; ``runner``
@@ -873,5 +980,15 @@ def create_workbench(
     the goal routes) records each goal and adds the project conversation read."""
     args = (workflow, control, archive, operators, settings, role_tokens)
     more = (alerts, tasks, budget, runner, holdout, compute, conversation)
-    users = {"access": access, "locks": locks, "tests": tests, "hand": hand, "events": events}
+    users = {
+        "access": access,
+        "locks": locks,
+        "tests": tests,
+        "hand": hand,
+        "events": events,
+        "model_actions": model_actions,
+        "authorities": authorities,
+        "drivers": drivers,
+        "harness_registry": harness_registry,
+    }
     return Workbench(*args, *more, notes=notes, guide=guide, **users).router

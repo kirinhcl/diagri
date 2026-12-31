@@ -39,6 +39,8 @@ def paths(bench: Bench) -> dict[str, list[str]]:
             f"/wb/projects/{project}/conversation",
             f"/wb/projects/{project}/events?follow=false",
             f"/wb/projects/{project}/export",
+            f"/wb/projects/{project}/harness",
+            f"/wb/projects/{project}/model-actions",
             f"/wb/holdouts?project_id={project}",
             f"/wb/protocols/protocol-1/analysis?project_id={project}",
             "/wb/experiments/experiment-stage-1/variables",
