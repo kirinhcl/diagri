@@ -1,0 +1,1221 @@
+"""Single-process 6-chamber (2+4 multi-user) simulated workbench assembler.
+
+Assembles six full-capability simulated growth chambers (``CH-01``..``CH-06``) inside a single
+process over DiAGRI's multi-device ``DeviceCell`` runtime, wiring:
+
+- Full chamber physics & crop growth (``ChamberFleet`` + ``GrowthChamber``): temperature, relative
+  humidity, derived VPD, CO2, 4-channel LED spectrum & PPFD, irrigation & substrate VWC/EC/pH/pot
+  weight, and sigmoidal crop growth;
+- ``SimulatedChamberDriver`` per chamber + synchronized ``SimulatedTransport`` for ``DeviceCell``
+  bridges and archive ingestion;
+- Shared ``SharedImagerPool`` (RGB, multispectral, thermal, 3D) with fair multi-user queueing;
+- Automatic 2+4 multi-user demo scenario:
+  - User A (default ``alice``): holds ``CH-01``, ``CH-02`` greenhouse locks & dedicated project
+    with simulated-chamber L2 setpoint authority and configurable team spec (``research-8``);
+  - User B (default ``bob``): holds ``CH-03``..``CH-06`` greenhouse locks & dedicated project with
+    simulated-chamber L2 setpoint authority and configurable team spec (``research-8``);
+- Optional deterministic replayable fault script across 2 chambers (``CH-02`` and ``CH-05``);
+- Fast-forward ticking and non-blocking smoke-run status summaries.
+
+Dependency note:
+To preserve DiAGRI's package layering rule (``sim/`` never imports ``runtime.py``, ``api.py``, or
+``workflow/`` other than ``workflow.states``), callers inject ``runtime_builder`` (and optional
+``app_builder`` / ``model_actions_builder``), matching ``runtime_health.run_simulated_stage``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import secrets
+import socket
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from growbridge.agents.harness import (
+    BUILTIN_HARNESS_ALIAS,
+    BUILTIN_HARNESS_NAME,
+    CLAUDE_AGENT_SDK_ALIAS,
+    CLAUDE_AGENT_SDK_NAME,
+    SCRIPTED_HARNESS_NAME,
+    AgentHarness,
+    default_harness_registry,
+)
+from growbridge.agents.team_specs import TeamSpec, load_team_spec
+from growbridge.archive.models import AuthorityLevel, Budget, Channel, RuleAction, SamplingPlan
+from growbridge.config import DeviceConfig, Settings
+from growbridge.control.agent_authority import (
+    AgentAuthorityService,
+    ChamberAssignment,
+    ChamberDelegation,
+    VariableSoftBound,
+)
+from growbridge.ports import Actor
+from growbridge.sim.chamber_driver import SimulatedChamberDriver
+from growbridge.sim.chamber_model import (
+    ChamberSafetyLimits,
+    ChamberSetpoints,
+    ChamberTelemetry,
+    CropParams,
+    FaultEvent,
+    FaultKind,
+    SpectrumChannels,
+    SubstrateState,
+)
+from growbridge.sim.clock import START, FakeClock
+from growbridge.sim.device import SimulatedTransport
+from growbridge.sim.fixtures import (
+    HIGH_LIGHT,
+    light_day,
+    make_protocol,
+    make_run_sheet,
+    make_safety,
+)
+from growbridge.sim.fleet import (
+    DEFAULT_CHAMBER_IDS,
+    ActorContext,
+    ActorRole,
+    ChamberAllocation,
+    ChamberFleet,
+    PhotoperiodSchedule,
+)
+from growbridge.sim.phenotyping import (
+    CaptureRequest,
+    ImagerModality,
+    PhenotypeCaptureRecord,
+)
+from growbridge.workflow.states import StageState
+
+DEFAULT_PORT = 8765
+DEFAULT_FAST_FORWARD = 60.0
+DEFAULT_SEED = 42
+DEFAULT_TEAM_SPEC = "research-8"
+DEFAULT_HARNESS = BUILTIN_HARNESS_ALIAS
+SUPPORTED_HARNESSES: tuple[str, ...] = (
+    BUILTIN_HARNESS_ALIAS,
+    SCRIPTED_HARNESS_NAME,
+    CLAUDE_AGENT_SDK_NAME,
+)
+SUPPORTED_TEAM_SPECS: tuple[str, ...] = (
+    "research-8",
+    "classic-5",
+    "steward-per-chamber",
+)
+HARNESS_ALIASES: Mapping[str, str] = {
+    BUILTIN_HARNESS_ALIAS: BUILTIN_HARNESS_ALIAS,
+    BUILTIN_HARNESS_NAME: BUILTIN_HARNESS_ALIAS,
+    SCRIPTED_HARNESS_NAME: SCRIPTED_HARNESS_NAME,
+    CLAUDE_AGENT_SDK_NAME: CLAUDE_AGENT_SDK_NAME,
+    CLAUDE_AGENT_SDK_ALIAS: CLAUDE_AGENT_SDK_NAME,
+}
+
+DEFAULT_USER_A = "alice"
+DEFAULT_USER_B = "bob"
+DEFAULT_USER_A_CHAMBERS: tuple[str, ...] = ("CH-01", "CH-02")
+DEFAULT_USER_B_CHAMBERS: tuple[str, ...] = ("CH-03", "CH-04", "CH-05", "CH-06")
+DEFAULT_FAULT_CHAMBERS: tuple[str, ...] = ("CH-02", "CH-05")
+MIN_DEMO_SECRET_LENGTH = 12
+AUTONOMY_DAYS = 14
+STAGE_DURATION_SECONDS = 14 * 86400
+MAX_SIM_SUBSTEP_SECONDS = 900.0
+ROUND_LIGHT_LEVELS: tuple[int, ...] = (HIGH_LIGHT, 40, 40, HIGH_LIGHT)
+
+_CHAMBER_PRESETS: Mapping[str, tuple[ChamberSetpoints, float]] = {
+    "CH-01": (
+        ChamberSetpoints(
+            temperature_c=22.0,
+            humidity_rh=60.0,
+            co2_ppm=800.0,
+            ppfd_umol=360.0,
+            spectrum=SpectrumChannels(red=0.52, blue=0.18, far_red=0.05, white=0.25),
+        ),
+        50.0,
+    ),
+    "CH-02": (
+        ChamberSetpoints(
+            temperature_c=23.5,
+            humidity_rh=58.0,
+            co2_ppm=780.0,
+            ppfd_umol=280.0,
+            spectrum=SpectrumChannels(red=0.35, blue=0.32, far_red=0.03, white=0.30),
+        ),
+        47.0,
+    ),
+    "CH-03": (
+        ChamberSetpoints(
+            temperature_c=21.0,
+            humidity_rh=62.0,
+            co2_ppm=850.0,
+            ppfd_umol=340.0,
+            spectrum=SpectrumChannels(red=0.45, blue=0.20, far_red=0.05, white=0.30),
+        ),
+        49.0,
+    ),
+    "CH-04": (
+        ChamberSetpoints(
+            temperature_c=22.5,
+            humidity_rh=64.0,
+            co2_ppm=900.0,
+            ppfd_umol=260.0,
+            spectrum=SpectrumChannels(red=0.42, blue=0.23, far_red=0.05, white=0.30),
+        ),
+        51.0,
+    ),
+    "CH-05": (
+        ChamberSetpoints(
+            temperature_c=24.0,
+            humidity_rh=56.0,
+            co2_ppm=950.0,
+            ppfd_umol=300.0,
+            spectrum=SpectrumChannels(red=0.48, blue=0.16, far_red=0.10, white=0.26),
+        ),
+        46.0,
+    ),
+    "CH-06": (
+        ChamberSetpoints(
+            temperature_c=20.5,
+            humidity_rh=66.0,
+            co2_ppm=760.0,
+            ppfd_umol=400.0,
+            spectrum=SpectrumChannels(red=0.50, blue=0.22, far_red=0.04, white=0.24),
+        ),
+        52.0,
+    ),
+}
+
+
+def generate_runtime_secret() -> str:
+    """Generate a cryptographically random runtime-only demo secret (>= 12 chars)."""
+    return secrets.token_urlsafe(15)
+
+
+def normalize_harness_name(name: str) -> str:
+    """Validate and normalize a harness identifier to its canonical CLI name."""
+    key = name.strip().lower()
+    canonical = HARNESS_ALIASES.get(key)
+    if canonical is None:
+        choices = ", ".join(SUPPORTED_HARNESSES)
+        raise ValueError(f"unsupported harness {name!r}; expected one of: {choices}")
+    return canonical
+
+
+def resolve_harness(name: str) -> tuple[str, AgentHarness]:
+    """Validate ``name`` and instantiate its ``AgentHarness`` from the standard registry."""
+    canonical = normalize_harness_name(name)
+    harness = default_harness_registry().create(canonical)
+    return canonical, harness
+
+
+def resolve_team_spec(name_or_path: str) -> TeamSpec:
+    """Load and validate a built-in team spec or TOML path."""
+    return load_team_spec(name_or_path)
+
+
+def default_l2_soft_bounds() -> dict[str, VariableSoftBound]:
+    """Default delegated L2 soft operating bounds for a full-capability simulated chamber."""
+    return {
+        "air.temperature": VariableSoftBound(
+            variable="air.temperature", soft_min=16.0, soft_max=32.0, max_changes_per_hour=6
+        ),
+        "air.humidity": VariableSoftBound(
+            variable="air.humidity", soft_min=45.0, soft_max=75.0, max_changes_per_hour=6
+        ),
+        "air.co2": VariableSoftBound(
+            variable="air.co2", soft_min=400.0, soft_max=1200.0, max_changes_per_hour=6
+        ),
+        "light.ppfd": VariableSoftBound(
+            variable="light.ppfd", soft_min=0.0, soft_max=500.0, max_changes_per_hour=6
+        ),
+        "light.spectrum.red": VariableSoftBound(
+            variable="light.spectrum.red", soft_min=0.0, soft_max=1.0, max_changes_per_hour=6
+        ),
+        "light.spectrum.blue": VariableSoftBound(
+            variable="light.spectrum.blue", soft_min=0.0, soft_max=1.0, max_changes_per_hour=6
+        ),
+        "light.spectrum.far_red": VariableSoftBound(
+            variable="light.spectrum.far_red", soft_min=0.0, soft_max=1.0, max_changes_per_hour=6
+        ),
+        "light.spectrum.white": VariableSoftBound(
+            variable="light.spectrum.white", soft_min=0.0, soft_max=1.0, max_changes_per_hour=6
+        ),
+        "irrigation.volume_ml": VariableSoftBound(
+            variable="irrigation.volume_ml", soft_min=0.0, soft_max=300.0, max_changes_per_hour=4
+        ),
+    }
+
+
+def deterministic_fault_script(
+    fault_chambers: Sequence[str] = DEFAULT_FAULT_CHAMBERS,
+) -> dict[str, tuple[FaultEvent, ...]]:
+    """Build a deterministic, replayable fault script placed on 2 chambers by default.
+
+    All fault windows start strictly after ``t = 0`` so startup and initial safety checks succeed
+    deterministically before faults appear during fast-forward ticks.
+    """
+    targets = tuple(fault_chambers)
+    if not targets:
+        return {}
+    script: dict[str, tuple[FaultEvent, ...]] = {}
+    first = targets[0]
+    script[first] = (
+        FaultEvent(
+            fault_id=f"fault-{first.lower()}-temp-stuck",
+            kind=FaultKind.SENSOR_STUCK,
+            start_offset_s=120.0,
+            duration_s=600.0,
+            target="temperature_c",
+            description=f"{first} air temperature probe frozen",
+        ),
+        FaultEvent(
+            fault_id=f"fault-{first.lower()}-lamp-degrade",
+            kind=FaultKind.LAMP_DEGRADATION,
+            start_offset_s=300.0,
+            duration_s=1800.0,
+            target="lamp",
+            severity=0.65,
+            description=f"{first} LED array output degraded to 65%",
+        ),
+    )
+    if len(targets) >= 2:
+        second = targets[1]
+        script[second] = (
+            FaultEvent(
+                fault_id=f"fault-{second.lower()}-humi-offline",
+                kind=FaultKind.PROBE_OFFLINE,
+                start_offset_s=180.0,
+                duration_s=600.0,
+                target="humidity_rh",
+                description=f"{second} humidity probe offline",
+            ),
+            FaultEvent(
+                fault_id=f"fault-{second.lower()}-irrigation-fail",
+                kind=FaultKind.IRRIGATION_FAILURE,
+                start_offset_s=240.0,
+                duration_s=1200.0,
+                target="irrigation",
+                severity=0.0,
+                description=f"{second} irrigation valve blocked",
+            ),
+            FaultEvent(
+                fault_id=f"fault-{second.lower()}-link-drop",
+                kind=FaultKind.DISCONNECT_RECONNECT,
+                start_offset_s=420.0,
+                duration_s=180.0,
+                target="link",
+                description=f"{second} controller link drop then auto-reconnect",
+            ),
+        )
+    return script
+
+
+def bind_listen_socket(host: str = "127.0.0.1", port: int = 0) -> tuple[socket.socket, int]:
+    """Bind a TCP listener socket (supporting ``port=0`` ephemeral allocation without TOCTOU)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, port))
+        sock.listen(128)
+        bound_port = int(sock.getsockname()[1])
+    except BaseException:
+        sock.close()
+        raise
+    return sock, bound_port
+
+
+def pick_free_port(host: str = "127.0.0.1") -> int:
+    """Select an available TCP port on ``host`` (used when ``--port 0`` is requested offline)."""
+    sock, bound_port = bind_listen_socket(host, 0)
+    sock.close()
+    return bound_port
+
+
+def is_fresh_data_dir(data_dir: Path) -> bool:
+    """True when ``data_dir`` holds no existing SQLite databases from an earlier run."""
+    return not data_dir.exists() or not any(data_dir.glob("*.sqlite3"))
+
+
+@dataclass
+class DemoAccount:
+    """Runtime demo account and its assigned chambers/project (secret hidden from ``repr``)."""
+
+    username: str
+    secret: str = field(repr=False)
+    role: str = "user"
+    chambers: tuple[str, ...] = ()
+    greenhouses: tuple[str, ...] = ()
+    project_id: str | None = None
+    project_name: str = ""
+    stage_ids: dict[str, str] = field(default_factory=dict)
+    experiment_ids: dict[str, str] = field(default_factory=dict)
+    reused_existing: bool = False
+
+
+@dataclass(frozen=True)
+class SixChamberWorkbenchConfig:
+    """Configuration for the single-process 6-chamber (2+4) local simulated workbench."""
+
+    data_dir: Path
+    port: int = DEFAULT_PORT
+    host: str = "127.0.0.1"
+    fast_forward: float = DEFAULT_FAST_FORWARD
+    faults: bool = False
+    fault_chambers: tuple[str, ...] = DEFAULT_FAULT_CHAMBERS
+    harness: str = DEFAULT_HARNESS
+    team_spec: str = DEFAULT_TEAM_SPEC
+    seed: int = DEFAULT_SEED
+    user_a: str = DEFAULT_USER_A
+    user_b: str = DEFAULT_USER_B
+    user_a_secret: str | None = field(default=None, repr=False)
+    user_b_secret: str | None = field(default=None, repr=False)
+    sensor_noise: bool = True
+    seed_initial_captures: bool = True
+    scrypt_n: int | None = None
+
+    def __post_init__(self) -> None:
+        if not (0 <= self.port <= 65535):
+            raise ValueError(f"port must be 0 or 1024..65535, got {self.port}")
+        if self.port != 0 and self.port < 1024:
+            raise ValueError(f"port must be 0 or 1024..65535, got {self.port}")
+        if not math.isfinite(self.fast_forward) or self.fast_forward <= 0.0:
+            raise ValueError(
+                f"fast_forward must be a finite positive number, got {self.fast_forward}"
+            )
+        normalize_harness_name(self.harness)
+        resolve_team_spec(self.team_spec)
+        if not self.user_a.strip() or not self.user_b.strip() or self.user_a == self.user_b:
+            raise ValueError("user_a and user_b must be distinct non-empty usernames")
+        for label, secret in (
+            ("user_a_secret", self.user_a_secret),
+            ("user_b_secret", self.user_b_secret),
+        ):
+            if secret is not None and len(secret) < MIN_DEMO_SECRET_LENGTH:
+                raise ValueError(
+                    f"{label} must be at least {MIN_DEMO_SECRET_LENGTH} characters long"
+                )
+        unknown_fault_targets = set(self.fault_chambers) - set(DEFAULT_CHAMBER_IDS)
+        if unknown_fault_targets:
+            raise ValueError(f"unknown fault chambers: {', '.join(sorted(unknown_fault_targets))}")
+
+
+def build_six_chamber_settings(
+    config: SixChamberWorkbenchConfig,
+    *,
+    resolved_port: int | None = None,
+) -> Settings:
+    """Build multi-device ``Settings`` for the 6 simulated chambers (2+4 greenhouse mapping)."""
+    port = (
+        resolved_port
+        if resolved_port is not None
+        else (pick_free_port(config.host) if config.port == 0 else config.port)
+    )
+    chambers = [
+        DeviceConfig(
+            id=cid,
+            kind="simulated",
+            profile="full-climate",
+            name=(
+                f"Chamber {idx:02d} ({config.user_a})"
+                if cid in DEFAULT_USER_A_CHAMBERS
+                else f"Chamber {idx:02d} ({config.user_b})"
+            ),
+            greenhouse_id=f"gh-{idx:02d}",
+        )
+        for idx, cid in enumerate(DEFAULT_CHAMBER_IDS, 1)
+    ]
+    return Settings(
+        token=secrets.token_urlsafe(32),
+        data_dir=Path(config.data_dir),
+        port=port,
+        lan_bind=config.host,
+        lan_port=port,
+        lan_hosts=["localhost", "127.0.0.1"],
+        overlay_hosts=[],
+        controls_enabled=True,
+        auto_research=True,
+        multi_user=True,
+        autonomy_enabled=True,
+        pump_cooldown_seconds=0,
+        max_pump_seconds=30,
+        stale_seconds=120,
+        chambers=chambers,
+    )
+
+
+def sync_transport_from_telemetry(
+    transport: SimulatedTransport,
+    telemetry: ChamberTelemetry,
+) -> None:
+    """Project full ``GrowthChamber`` telemetry onto a ``DeviceCell``'s ``SimulatedTransport``."""
+    sensor_map: Mapping[str, float | None] = {
+        "temp": telemetry.temperature_c,
+        "humi": telemetry.humidity_rh,
+        "co2": telemetry.co2_ppm,
+        "ppfd": telemetry.ppfd_umol,
+        "vpd": telemetry.vpd_kpa,
+        "soil_moisture": telemetry.soil_moisture_vwc_pct,
+        "substrate_ec": telemetry.substrate_ec_ms_cm,
+        "substrate_ph": telemetry.substrate_ph,
+        "pot_weight": telemetry.pot_weight_g,
+    }
+    for key, value in sensor_map.items():
+        transport.set_sensor(key, None if value is None else round(float(value), 3))
+
+
+@dataclass
+class SixChamberSimulation:
+    """In-process 6-chamber physical/biological/phenotyping simulation backing the workbench."""
+
+    config: SixChamberWorkbenchConfig
+    clock: FakeClock
+    fleet: ChamberFleet
+    drivers: dict[str, SimulatedChamberDriver]
+    transports: dict[str, SimulatedTransport]
+    fault_script: dict[str, tuple[FaultEvent, ...]]
+    harness_name: str
+    harness: AgentHarness
+    team_spec: TeamSpec
+    initial_capture_requests: list[CaptureRequest] = field(default_factory=list)
+    completed_captures: list[PhenotypeCaptureRecord] = field(default_factory=list)
+    ticks_executed: int = 0
+
+    @property
+    def imager_pool(self):
+        return self.fleet.imager_pool
+
+    def actor_for(
+        self, user_id: str, *, role: ActorRole = ActorRole.HUMAN_OPERATOR
+    ) -> ActorContext:
+        return ActorContext(actor_id=user_id, user_id=user_id, role=role)
+
+    def sync_all_transports(self) -> dict[str, ChamberTelemetry]:
+        """Read every chamber's current telemetry and project it onto its ``SimulatedTransport``."""
+        readings: dict[str, ChamberTelemetry] = {}
+        for cid, chamber in self.fleet.chambers.items():
+            telemetry = chamber.read_telemetry()
+            readings[cid] = telemetry
+            sync_transport_from_telemetry(self.transports[cid], telemetry)
+        return readings
+
+    def queue_demo_captures(self) -> list[CaptureRequest]:
+        """Submit initial RGB & multispectral capture requests across Alice's & Bob's chambers."""
+        alice = self.actor_for(self.config.user_a, role=ActorRole.AI_AGENT)
+        bob = self.actor_for(self.config.user_b, role=ActorRole.AI_AGENT)
+        queued: list[CaptureRequest] = []
+        for cid in DEFAULT_USER_A_CHAMBERS:
+            queued.append(self.fleet.request_capture(cid, alice, ImagerModality.RGB))
+        for cid in DEFAULT_USER_B_CHAMBERS[:2]:
+            queued.append(self.fleet.request_capture(cid, bob, ImagerModality.RGB))
+        queued.append(self.fleet.request_capture("CH-01", alice, ImagerModality.MULTISPECTRAL))
+        queued.append(self.fleet.request_capture("CH-03", bob, ImagerModality.MULTISPECTRAL))
+        self.initial_capture_requests.extend(queued)
+        return queued
+
+    def advance(self, seconds: float) -> list[PhenotypeCaptureRecord]:
+        """Advance shared clock, 6 chambers, and shared imager pool, then sync transports."""
+        if seconds <= 0.0:
+            self.sync_all_transports()
+            return []
+        step_size = min(seconds, MAX_SIM_SUBSTEP_SECONDS)
+        completed = self.fleet.advance(seconds, step_seconds=step_size)
+        self.completed_captures.extend(completed)
+        self.sync_all_transports()
+        return completed
+
+    def active_faults_by_chamber(self) -> dict[str, list[str]]:
+        elapsed = self.fleet.elapsed_seconds
+        return {
+            cid: [event.fault_id for event in events if event.is_active(elapsed)]
+            for cid, events in self.fault_script.items()
+        }
+
+
+def build_six_chamber_simulation(
+    config: SixChamberWorkbenchConfig,
+    *,
+    clock: FakeClock | None = None,
+) -> SixChamberSimulation:
+    """Create the 6-chamber ``ChamberFleet``, ``SimulatedChamberDriver``s, and transports."""
+    sim_clock = clock if clock is not None else FakeClock(now=START)
+    harness_name, harness = resolve_harness(config.harness)
+    team_spec = resolve_team_spec(config.team_spec)
+    fault_script = deterministic_fault_script(config.fault_chambers) if config.faults else {}
+    photoperiod = PhotoperiodSchedule()
+    allocations: list[ChamberAllocation] = []
+    for idx, cid in enumerate(DEFAULT_CHAMBER_IDS, 1):
+        owner = config.user_a if cid in DEFAULT_USER_A_CHAMBERS else config.user_b
+        exp_id = f"exp-{owner}-{cid.lower()}"
+        setpoints, initial_vwc = _CHAMBER_PRESETS[cid]
+        allocations.append(
+            ChamberAllocation(
+                chamber_id=cid,
+                owner_user_id=owner,
+                experiment_id=exp_id,
+                treatment_id=f"trt-{idx:02d}",
+                protocol_factors={"ppfd_umol": setpoints.ppfd_umol},
+                photoperiod=photoperiod,
+                initial_setpoints=setpoints,
+                crop_params=CropParams(),
+                initial_substrate=SubstrateState(moisture_vwc_pct=initial_vwc),
+                faults=fault_script.get(cid, ()),
+                ai_write_enabled=True,
+            )
+        )
+    fleet = ChamberFleet(
+        tuple(allocations),
+        clock=sim_clock,
+        seed=config.seed,
+        safety_limits=ChamberSafetyLimits(),
+        sensor_noise=config.sensor_noise,
+    )
+    drivers: dict[str, SimulatedChamberDriver] = {}
+    transports: dict[str, SimulatedTransport] = {}
+    for cid, chamber in fleet.chambers.items():
+        drivers[cid] = SimulatedChamberDriver(chamber=chamber)
+        transport = SimulatedTransport()
+        sync_transport_from_telemetry(transport, chamber.read_telemetry())
+        transports[cid] = transport
+
+    return SixChamberSimulation(
+        config=config,
+        clock=sim_clock,
+        fleet=fleet,
+        drivers=drivers,
+        transports=transports,
+        fault_script=fault_script,
+        harness_name=harness_name,
+        harness=harness,
+        team_spec=team_spec,
+    )
+
+
+class _AutonomyStatusCompat:
+    """Compat wrapper adding ``.active`` to ``AutonomyStatus`` for ``agents_status.py`` on main."""
+
+    def __init__(self, status: Any) -> None:
+        self._status = status
+
+    @property
+    def active(self) -> bool:
+        return bool(getattr(self._status, "state", None) == "on")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._status, name)
+
+
+class _AutonomyCompatProxy:
+    """Instance-scoped proxy for ``ProjectAutonomy`` ensuring ``status(pid).active`` works."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def status(self, project_id: str) -> Any:
+        status = self._inner.status(project_id)
+        if hasattr(status, "active"):
+            return status
+        return _AutonomyStatusCompat(status)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _wire_l2_authority(
+    runtime: Any,
+    sim: SixChamberSimulation,
+    accounts: Mapping[str, DemoAccount],
+    model_actions_builder: Callable[..., Any] | None = None,
+) -> tuple[AgentAuthorityService, dict[tuple[str, str], ChamberDelegation], Any]:
+    """Attach simulated-chamber L2 ``AgentAuthorityService``, delegations, and ``imagers``."""
+    autonomy = runtime.workflow.autonomy
+    autonomy_check = (
+        (lambda pid: autonomy.is_on(pid)) if autonomy is not None else (lambda _pid: False)
+    )
+    level_resolver = (
+        (lambda pid: autonomy.sim_level(pid))
+        if autonomy is not None
+        else (lambda _pid: AuthorityLevel.L0)
+    )
+    authority = AgentAuthorityService(
+        runtime.control.ledger,
+        runtime.clock,
+        autonomy_check=autonomy_check,
+        level_resolver=level_resolver,
+    )
+    for cell in runtime.cells.values():
+        authority.bind_control_service(cell.control)
+
+    delegations: dict[tuple[str, str], ChamberDelegation] = {}
+    soft_bounds = default_l2_soft_bounds()
+    now = runtime.clock.now()
+    for account in accounts.values():
+        if not account.project_id:
+            continue
+        for cid in account.chambers:
+            authority.assign_chamber(
+                ChamberAssignment(
+                    device_id=cid,
+                    project_id=account.project_id,
+                    assigned_by=account.username,
+                    assigned_at=now,
+                )
+            )
+            delegations[(account.project_id, cid)] = ChamberDelegation(
+                project_id=account.project_id,
+                device_id=cid,
+                authority_level=AuthorityLevel.L2,
+                soft_bounds=dict(soft_bounds),
+            )
+
+    model_actions = None
+    if model_actions_builder is not None:
+        model_actions = model_actions_builder(
+            runtime.workflow.db,
+            runtime.clock,
+            autonomy_check=autonomy_check,
+        )
+
+    runtime.chamber_drivers = sim.drivers
+    runtime.agent_authority = authority
+    runtime.chamber_delegations = delegations
+    runtime.imagers = sim.imager_pool
+    if model_actions is not None:
+        runtime.model_actions = model_actions
+    if autonomy is not None and not isinstance(autonomy, _AutonomyCompatProxy):
+        runtime.workflow.autonomy = _AutonomyCompatProxy(autonomy)
+    return authority, delegations, model_actions
+
+
+def _discover_existing_accounts(
+    runtime: Any,
+    accounts: dict[str, DemoAccount],
+) -> None:
+    """Populate project/stage IDs when reopening a non-fresh ``--data-dir``."""
+    store = runtime.workflow.store
+    for account in accounts.values():
+        account.reused_existing = True
+        row = store.db.one(
+            "SELECT id, name FROM wf_projects WHERE owner = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (account.username,),
+        )
+        if row is not None:
+            account.project_id = str(row["id"])
+            account.project_name = str(row["name"])
+        for cid in account.chambers:
+            stage = runtime.workflow.active_stage(cid)
+            if stage is not None and stage.project_id == account.project_id:
+                account.stage_ids[cid] = stage.stage_id
+                account.experiment_ids[cid] = stage.experiment_id
+
+
+async def prepare_six_chamber_runtime(
+    runtime: Any,
+    sim: SixChamberSimulation,
+    config: SixChamberWorkbenchConfig,
+    *,
+    fresh: bool,
+    model_actions_builder: Callable[..., Any] | None = None,
+) -> tuple[dict[str, DemoAccount], AgentAuthorityService, dict[tuple[str, str], ChamberDelegation]]:
+    """Register all 6 ``DeviceCell`` write hosts, start runtime, and seed the 2+4 demo scenario."""
+    if config.scrypt_n is not None and hasattr(runtime, "operators"):
+        runtime.operators.scrypt_n = config.scrypt_n
+
+    for cell in runtime.cells.values():
+        cell.bridge.request_timeout = 1.0
+        cell.bridge.readback_interval = 0.02
+        if not cell.control.host_registered():
+            cell.control.register_host()
+
+    await runtime.start()
+
+    secret_a = config.user_a_secret or generate_runtime_secret()
+    secret_b = config.user_b_secret or generate_runtime_secret()
+    accounts: dict[str, DemoAccount] = {
+        config.user_a: DemoAccount(
+            username=config.user_a,
+            secret=secret_a,
+            role="user",
+            chambers=DEFAULT_USER_A_CHAMBERS,
+            greenhouses=("gh-01", "gh-02"),
+            project_name=f"{config.user_a.title()} 2-Chamber Spectrum & VPD Study",
+        ),
+        config.user_b: DemoAccount(
+            username=config.user_b,
+            secret=secret_b,
+            role="user",
+            chambers=DEFAULT_USER_B_CHAMBERS,
+            greenhouses=("gh-03", "gh-04", "gh-05", "gh-06"),
+            project_name=f"{config.user_b.title()} 4-Chamber Multi-Factor Canopy Trial",
+        ),
+    }
+
+    if not fresh:
+        _discover_existing_accounts(runtime, accounts)
+        authority, delegations, _ = _wire_l2_authority(
+            runtime, sim, accounts, model_actions_builder=model_actions_builder
+        )
+        return accounts, authority, delegations
+
+    locks = runtime.access_parts.locks
+    flow = runtime.workflow
+    max_gap = max(600.0, config.fast_forward * 4.0)
+    sampling = SamplingPlan(interval_seconds=20.0, max_gap_seconds=max_gap)
+
+    for account in accounts.values():
+        runtime.operators.add(account.username, account.secret, account.role)
+        locks.lock(account.username, account.greenhouses)
+        actor = Actor(
+            kind="operator",
+            id=account.username,
+            reauth_at=runtime.clock.now(),
+            role=account.role,
+        )
+        for cid in account.chambers:
+            ctrl = runtime.control_for(cid)
+            if ctrl.safety() is None:
+                ctrl.approve_safety(make_safety(), actor.id)
+
+        project_id = flow.create_project(account.project_name, actor)
+        account.project_id = project_id
+        runtime.budget.set(
+            project_id,
+            Budget(max_calls=100 * len(account.chambers), max_cost=20.0),
+        )
+        if flow.autonomy is not None:
+            flow.autonomy.switch(project_id, actor, days=AUTONOMY_DAYS)
+            flow.autonomy.set_sim_level(project_id, actor, AuthorityLevel.L2)
+
+        protocol = make_protocol(id=f"proto-{account.username}", project_id=project_id)
+        flow.save_protocol(protocol, actor)
+
+        for round_idx, cid in enumerate(account.chambers):
+            round_id = flow.create_round(project_id, protocol.id, actor)
+            stage_id = f"stage-{cid.lower()}"
+            exp_id = f"exp-{account.username}-{cid.lower()}"
+            light_level = ROUND_LIGHT_LEVELS[round_idx % len(ROUND_LIGHT_LEVELS)]
+            sheet = make_run_sheet(
+                id=f"sheet-{cid.lower()}",
+                project_id=project_id,
+                experiment_id=exp_id,
+                stage_id=stage_id,
+                device_id=cid,
+                protocol_id=protocol.id,
+                protocol_version=protocol.version,
+                duration_seconds=STAGE_DURATION_SECONDS,
+                timed_actions=light_day(light_level),
+                sampling=sampling,
+                end_actions=(RuleAction(channel=Channel.LIGHT, level=0),),
+            )
+            findings = flow.submit_run_sheet(round_id, sheet, Actor(kind="model", id="planner"))
+            blocking = [item.message for item in findings if item.blocking]
+            if blocking:
+                raise RuntimeError(f"seed run sheet for {cid} refused: {'; '.join(blocking)}")
+            flow.approve(stage_id, actor)
+            await flow.start_stage(stage_id, actor)
+            account.stage_ids[cid] = stage_id
+            account.experiment_ids[cid] = exp_id
+
+        if runtime.events is not None:
+            runtime.events.publish(
+                "bot.state",
+                {
+                    "team_spec": sim.team_spec.spec_id,
+                    "harness": sim.harness_name,
+                    "autonomy_level": AuthorityLevel.L2.value,
+                    "chambers": list(account.chambers),
+                    "owner": account.username,
+                },
+                project_id=project_id,
+                device_id=account.chambers[0],
+                needs_you=False,
+            )
+            runtime.events.publish(
+                "action.needs_review",
+                {
+                    "summary": (
+                        f"{account.username} 6-chamber demo ready "
+                        f"({len(account.chambers)} chambers, L2 enabled)"
+                    ),
+                    "owner": account.username,
+                    "chambers": list(account.chambers),
+                },
+                project_id=project_id,
+                device_id=account.chambers[0],
+                needs_you=True,
+            )
+
+    if config.seed_initial_captures:
+        sim.queue_demo_captures()
+
+    authority, delegations, _ = _wire_l2_authority(
+        runtime, sim, accounts, model_actions_builder=model_actions_builder
+    )
+    return accounts, authority, delegations
+
+
+@dataclass
+class SixChamberWorkbench:
+    """Running single-process 6-chamber simulated workbench with lifecycle and tick helpers."""
+
+    config: SixChamberWorkbenchConfig
+    settings: Settings
+    sim: SixChamberSimulation
+    runtime: Any
+    accounts: dict[str, DemoAccount]
+    authority: AgentAuthorityService
+    delegations: dict[tuple[str, str], ChamberDelegation]
+    router: Any
+    app: Any = None
+    _stopped: bool = False
+
+    @property
+    def port(self) -> int:
+        return self.settings.port
+
+    @property
+    def base_url(self) -> str:
+        return f"http://localhost:{self.port}"
+
+    @property
+    def loopback_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def workbench_url(self) -> str:
+        return f"{self.base_url}/workbench"
+
+    @property
+    def workspace_url(self) -> str:
+        return f"{self.base_url}/workbench#/workspace"
+
+    async def step_tick(
+        self,
+        sim_seconds: float | None = None,
+    ) -> list[PhenotypeCaptureRecord]:
+        """Advance 6 chambers by ``sim_seconds`` (default ``fast_forward``), poll, and tick."""
+        dt = self.config.fast_forward if sim_seconds is None else float(sim_seconds)
+        completed = self.sim.advance(dt)
+        for cid, cell in self.runtime.cells.items():
+            chamber = self.sim.fleet.chambers[cid]
+            if not chamber.is_connected():
+                continue
+            if cell.bridge.connected and cell.bridge.identity:
+                try:
+                    await cell.bridge.request("getDevSta")
+                except Exception:
+                    pass
+        await self.runtime.tick()
+        await self.runtime.settle()
+        self.sim.ticks_executed += 1
+        return completed
+
+    async def smoke_run(
+        self,
+        ticks: int,
+        *,
+        sim_seconds_per_tick: float | None = None,
+    ) -> dict[str, Any]:
+        """Execute ``ticks`` fast-forward ticks non-blockingly and return a full status summary."""
+        if ticks < 0:
+            raise ValueError(f"ticks must be >= 0, got {ticks}")
+        for _ in range(ticks):
+            await self.step_tick(sim_seconds=sim_seconds_per_tick)
+        return self.summary()
+
+    async def stop(self) -> None:
+        """Stop runtime cleanly, releasing all 6 ``DeviceCell`` bridges, locks, and databases."""
+        if self._stopped:
+            return
+        self._stopped = True
+        await self.runtime.stop()
+
+    def summary(self) -> dict[str, Any]:
+        """Structured snapshot of all 6 chambers, 2+4 accounts, L2 authority, imagers & faults."""
+        chambers_out: dict[str, dict[str, Any]] = {}
+        active_faults = self.sim.active_faults_by_chamber()
+        for cid in DEFAULT_CHAMBER_IDS:
+            chamber = self.sim.fleet.chambers[cid]
+            alloc = self.sim.fleet.allocations[cid]
+            tel = chamber.read_telemetry()
+            stage = self.runtime.workflow.active_stage(cid)
+            exp_id = stage.experiment_id if stage is not None else alloc.experiment_id
+            sample_count = len(self.runtime.archive.samples(exp_id))
+            chambers_out[cid] = {
+                "owner": alloc.owner_user_id,
+                "greenhouse_id": self.settings.device_config(cid).greenhouse_id,
+                "stage_id": None if stage is None else stage.stage_id,
+                "stage_state": (
+                    None
+                    if stage is None
+                    else (
+                        stage.state.value
+                        if isinstance(stage.state, StageState)
+                        else str(stage.state)
+                    )
+                ),
+                "experiment_id": exp_id,
+                "archived_samples": sample_count,
+                "connected": tel.connected,
+                "temperature_c": tel.temperature_c,
+                "humidity_rh": tel.humidity_rh,
+                "vpd_kpa": tel.vpd_kpa,
+                "co2_ppm": tel.co2_ppm,
+                "ppfd_umol": tel.ppfd_umol,
+                "soil_moisture_vwc_pct": tel.soil_moisture_vwc_pct,
+                "pot_weight_g": tel.pot_weight_g,
+                "offline_probes": list(tel.offline_probes),
+                "crop_dry_weight_g": round(chamber.crop.dry_weight_g, 4),
+                "crop_leaf_area_cm2": round(chamber.crop.leaf_area_cm2, 2),
+                "crop_canopy_cover_pct": round(chamber.crop.canopy_cover_pct, 2),
+                "active_faults": active_faults.get(cid, []),
+                "configured_faults": [f.fault_id for f in self.sim.fault_script.get(cid, ())],
+                "is_simulated": self.sim.drivers[cid].capabilities().is_simulated,
+            }
+
+        autonomy = self.runtime.workflow.autonomy
+        users_out: dict[str, dict[str, Any]] = {}
+        for username, account in self.accounts.items():
+            pid = account.project_id
+            sim_level = (
+                autonomy.sim_level(pid).value
+                if autonomy is not None and pid is not None
+                else AuthorityLevel.L0.value
+            )
+            autonomy_on = bool(autonomy.is_on(pid)) if autonomy is not None and pid else False
+            users_out[username] = {
+                "chambers": list(account.chambers),
+                "greenhouses": list(account.greenhouses),
+                "project_id": pid,
+                "project_name": account.project_name,
+                "autonomy_on": autonomy_on,
+                "sim_authority_level": sim_level,
+                "stage_ids": dict(account.stage_ids),
+            }
+
+        return {
+            "port": self.port,
+            "workbench_url": self.workbench_url,
+            "workspace_url": self.workspace_url,
+            "data_dir": str(self.settings.data_dir),
+            "device_cell_count": len(self.runtime.cells),
+            "device_ids": list(self.runtime.device_ids()),
+            "ticks_executed": self.sim.ticks_executed,
+            "elapsed_sim_seconds": round(self.sim.fleet.elapsed_seconds, 2),
+            "fast_forward": self.config.fast_forward,
+            "seed": self.config.seed,
+            "harness": self.sim.harness_name,
+            "team_spec": {
+                "id": self.sim.team_spec.spec_id,
+                "hash": self.sim.team_spec.spec_hash,
+                "roles": sorted(self.sim.team_spec.roles),
+            },
+            "faults_enabled": self.config.faults,
+            "fault_chambers": list(self.sim.fault_script),
+            "users": users_out,
+            "chambers": chambers_out,
+            "imagers": self.sim.imager_pool.stats(),
+            "completed_captures": len(self.sim.completed_captures),
+        }
+
+    def format_banner(self) -> str:
+        """Human-readable startup banner with URLs, 2+4 credentials, harness/spec & faults."""
+        roles_csv = ", ".join(sorted(self.sim.team_spec.roles))
+        device_csv = ", ".join(self.runtime.device_ids())
+        lines = [
+            "========================================================================",
+            " DiAGRI Local 6-Chamber (2+4) Simulated Multi-Bot Workbench",
+            "========================================================================",
+            f" Workbench UI     : {self.workbench_url}",
+            f" 3-Column Bot UI  : {self.workspace_url}",
+            f" Loopback URL     : {self.loopback_url}/workbench",
+            f" Data Directory   : {self.settings.data_dir}",
+            f" Device Cells     : {len(self.runtime.cells)} ({device_csv})",
+            (
+                f" Team Spec        : {self.sim.team_spec.spec_id} "
+                f"({len(self.sim.team_spec.roles)} roles: {roles_csv})"
+            ),
+            f" Agent Harness    : {self.sim.harness_name}",
+            f" Fast-Forward     : {self.config.fast_forward:g}x (sim seconds per tick)",
+            f" Seed             : {self.config.seed}",
+        ]
+        if self.config.faults:
+            fault_desc = ", ".join(
+                f"{cid}[{len(events)}]" for cid, events in self.sim.fault_script.items()
+            )
+            lines.append(f" Fault Script     : ENABLED ({fault_desc})")
+        else:
+            lines.append(" Fault Script     : disabled (pass --faults to inject 2-chamber faults)")
+        lines.append("------------------------------------------------------------------------")
+        lines.append(" Demo Accounts (runtime-generated credentials; never committed):")
+        for username, account in self.accounts.items():
+            cred_note = (
+                "<existing password in reused data-dir>"
+                if account.reused_existing
+                else account.secret
+            )
+            ws_link = (
+                f"{self.workspace_url}?project={account.project_id}"
+                if account.project_id
+                else self.workspace_url
+            )
+            lines.append(
+                f"   - {username:<8} | chambers ({len(account.chambers)}): "
+                f"{', '.join(account.chambers)} | L2=ON | project={account.project_id}"
+            )
+            lines.append(f"     password : {cred_note}")
+            lines.append(f"     workspace: {ws_link}")
+        lines.append("========================================================================")
+        return "\n".join(lines)
+
+
+def format_smoke_summary(summary: Mapping[str, Any]) -> str:
+    """Format a compact 6-chamber status summary for ``--check-only`` / ``--smoke-ticks``."""
+    lines = [
+        (
+            f"6-Chamber Smoke Summary | ticks={summary['ticks_executed']} | "
+            f"elapsed={summary['elapsed_sim_seconds']:.0f}s | "
+            f"fast_forward={summary['fast_forward']:g}x | "
+            f"harness={summary['harness']} | team={summary['team_spec']['id']} | "
+            f"faults={'on' if summary['faults_enabled'] else 'off'}"
+        ),
+        (
+            "Chamber | Owner | State   | Temp  | RH    | VPD  | CO2  | PPFD | "
+            "VWC  | DryWt(g) | Samples | Faults"
+        ),
+        (
+            "--------+-------+---------+-------+-------+------+------+------+-"
+            "-----+----------+---------+-------"
+        ),
+    ]
+    for cid, info in summary["chambers"].items():
+        temp = "OFF " if info["temperature_c"] is None else f"{info['temperature_c']:5.1f}"
+        humi = "OFF " if info["humidity_rh"] is None else f"{info['humidity_rh']:5.1f}"
+        vpd = "OFF " if info["vpd_kpa"] is None else f"{info['vpd_kpa']:4.2f}"
+        co2 = "OFF " if info["co2_ppm"] is None else f"{info['co2_ppm']:4.0f}"
+        ppfd = "OFF " if info["ppfd_umol"] is None else f"{info['ppfd_umol']:4.0f}"
+        vwc = (
+            "OFF "
+            if info["soil_moisture_vwc_pct"] is None
+            else f"{info['soil_moisture_vwc_pct']:4.1f}"
+        )
+        faults = ",".join(info["active_faults"]) if info["active_faults"] else "-"
+        state = str(info["stage_state"] or "idle")
+        lines.append(
+            f"{cid:<7} | {info['owner']:<5} | {state:<7} | {temp:>5} | {humi:>5} | "
+            f"{vpd:>4} | {co2:>4} | {ppfd:>4} | {vwc:>4} | {info['crop_dry_weight_g']:>8.4f} | "
+            f"{info['archived_samples']:>7} | {faults}"
+        )
+    imagers = summary["imagers"]
+    lines.append(
+        f"Imagers: completed={imagers['completed']}/{imagers['total_requests']} "
+        f"pending={imagers['pending']} contention={imagers['contention_events']}"
+    )
+    return "\n".join(lines)
+
+
+async def assemble_six_chamber_workbench(
+    config: SixChamberWorkbenchConfig,
+    *,
+    runtime_builder: Callable[..., Any],
+    app_builder: Callable[..., Any] | None = None,
+    model_actions_builder: Callable[..., Any] | None = None,
+    resolved_port: int | None = None,
+    clock: FakeClock | None = None,
+    on_shutdown: Callable[[], Any] | None = None,
+) -> SixChamberWorkbench:
+    """Assemble and start the complete single-process 6-chamber simulated workbench.
+
+    ``runtime_builder`` must match ``growbridge.runtime.build_runtime``; ``app_builder`` (when
+    given) must match ``growbridge.api.create_app``.
+    """
+    fresh = is_fresh_data_dir(Path(config.data_dir))
+    settings = build_six_chamber_settings(config, resolved_port=resolved_port)
+    sim = build_six_chamber_simulation(config, clock=clock)
+    runtime = runtime_builder(
+        settings,
+        lambda cfg: sim.transports[cfg.device],
+        sim.clock,
+        channels={},
+        drivers=sim.drivers,
+    )
+    try:
+        accounts, authority, delegations = await prepare_six_chamber_runtime(
+            runtime,
+            sim,
+            config,
+            fresh=fresh,
+            model_actions_builder=model_actions_builder,
+        )
+        router = runtime.workbench({})
+        app = None
+        if app_builder is not None:
+            app = app_builder(
+                settings,
+                bridge=runtime.bridge,
+                workbench=router,
+                on_shutdown=on_shutdown,
+            )
+    except BaseException:
+        await runtime.stop()
+        raise
+    return SixChamberWorkbench(
+        config=config,
+        settings=settings,
+        sim=sim,
+        runtime=runtime,
+        accounts=accounts,
+        authority=authority,
+        delegations=delegations,
+        router=router,
+        app=app,
+    )
+
+
+async def tick_workbench_forever(
+    workbench: SixChamberWorkbench,
+    *,
+    interval_seconds: float = 1.0,
+    sleep: Callable[[float], Any] = asyncio.sleep,
+) -> None:
+    """Background fast-forward loop driving all 6 chambers, shared imagers, and runtime ticks."""
+    while True:
+        await workbench.step_tick()
+        await sleep(interval_seconds)
+
+
+__all__ = [
+    "DEFAULT_CHAMBER_IDS",
+    "DEFAULT_FAST_FORWARD",
+    "DEFAULT_FAULT_CHAMBERS",
+    "DEFAULT_HARNESS",
+    "DEFAULT_PORT",
+    "DEFAULT_SEED",
+    "DEFAULT_TEAM_SPEC",
+    "DEFAULT_USER_A",
+    "DEFAULT_USER_A_CHAMBERS",
+    "DEFAULT_USER_B",
+    "DEFAULT_USER_B_CHAMBERS",
+    "SUPPORTED_HARNESSES",
+    "SUPPORTED_TEAM_SPECS",
+    "DemoAccount",
+    "SixChamberSimulation",
+    "SixChamberWorkbench",
+    "SixChamberWorkbenchConfig",
+    "assemble_six_chamber_workbench",
+    "bind_listen_socket",
+    "build_six_chamber_settings",
+    "build_six_chamber_simulation",
+    "default_l2_soft_bounds",
+    "deterministic_fault_script",
+    "format_smoke_summary",
+    "generate_runtime_secret",
+    "is_fresh_data_dir",
+    "normalize_harness_name",
+    "pick_free_port",
+    "prepare_six_chamber_runtime",
+    "resolve_harness",
+    "resolve_team_spec",
+    "sync_transport_from_telemetry",
+    "tick_workbench_forever",
+]
