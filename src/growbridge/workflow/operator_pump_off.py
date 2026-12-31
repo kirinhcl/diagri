@@ -11,6 +11,7 @@ neither; and the stage that is under way. Failing to find that out never holds t
 """
 
 import logging
+from collections.abc import Callable
 from typing import NamedTuple
 
 from growbridge.archive.clock import Clock
@@ -38,21 +39,30 @@ class OperatorPumpOff:
         control: ControlPort,
         store: WorkflowStore,
         clock: Clock,
-        device_id: str,  # the device this installation drives
+        device_id: str,  # the primary device this installation drives
         access: Access | None,  # None with one operator
         hand: HandControl | None,
+        *,
+        control_for: Callable[[str], ControlPort] | None = None,
     ):
         self.control, self.store, self.clock = control, store, clock
         self.device_id, self.access, self.hand = device_id, access, hand
+        self._control_for = control_for
 
-    async def press(self, request_id: str, actor: Actor) -> ActionRecord:
-        """Switch this installation's pump off."""
+    def _control(self, device_id: str) -> ControlPort:
+        return self.control if self._control_for is None else self._control_for(device_id)
+
+    async def press(
+        self, request_id: str, actor: Actor, device_id: str | None = None
+    ) -> ActionRecord:
+        """Switch this installation's pump off (on ``device_id`` when given, else primary)."""
         require_operator(actor, self.clock.now())
-        if self.access is not None and not self.access.sees_device(actor, self.device_id):
+        target = self.device_id if device_id is None else device_id
+        if self.access is not None and not self.access.sees_device(actor, target):
             raise Denied(
                 "not_lock_holder", "lock this greenhouse first", reason="local_greenhouse_not_held"
             )
-        return await self._send(request_id, actor)
+        return await self._send(request_id, actor, target)
 
     async def press_in(self, greenhouse_id: str, request_id: str, actor: Actor) -> ActionRecord:
         """The same for a greenhouse named by its id (several operators only)."""
@@ -61,13 +71,14 @@ class OperatorPumpOff:
         house = self.access.locks.greenhouse(greenhouse_id)
         if not self.access.sees_device(actor, house.device_id):
             raise device_test_denials.not_held(greenhouse_id)
-        if house.device_id != self.device_id:
+        if not self.access.is_local(house.device_id):
             raise hand_denials.not_local(greenhouse_id)
-        return await self._send(request_id, actor)
+        return await self._send(request_id, actor, house.device_id)
 
-    async def _send(self, request_id: str, actor: Actor) -> ActionRecord:
-        context = self._context(actor)
+    async def _send(self, request_id: str, actor: Actor, device_id: str) -> ActionRecord:
+        context = self._context(actor, device_id)
         stage = context.stage
+        control = self._control(device_id)
         request = PumpOffRequest(
             request_id=request_id,
             operator=actor.id,
@@ -77,16 +88,16 @@ class OperatorPumpOff:
         )
         linked = self._link(context.session, request_id)
         try:
-            return await self.control.operator_pump_off(request)
+            return await control.operator_pump_off(request)
         except Denied:
             if linked:
-                self._unlink(context.session, request_id)
+                self._unlink(context.session, request_id, control)
             raise
 
     # --- what goes with it: each failure is logged and leaves it out ---------------------------
 
-    def _context(self, actor: Actor) -> _Context:
-        stage, session = self._stage(), self._session(actor)
+    def _context(self, actor: Actor, device_id: str) -> _Context:
+        stage, session = self._stage(device_id), self._session(actor, device_id)
         if session is not None:
             return _Context(f"hand:{session.session_id}", stage, session)
         taken_over = stage is not None and stage.state is StageState.MANUAL
@@ -94,19 +105,19 @@ class OperatorPumpOff:
             return _Context("manual", stage, None)
         return _Context("operator", stage, None)
 
-    def _stage(self) -> StageRow | None:
+    def _stage(self, device_id: str) -> StageRow | None:
         try:
-            stage = self.store.last_started_on(self.device_id)
+            stage = self.store.last_started_on(device_id)
         except Exception:
             log.exception("the pump goes off without naming its stage: it could not be read")
             return None
         return None if stage is None or stage.state in STAGE_TERMINAL else stage
 
-    def _session(self, actor: Actor) -> HandSession | None:
+    def _session(self, actor: Actor, device_id: str) -> HandSession | None:
         if self.hand is None:
             return None
         try:
-            session = self.hand.open_session(self.device_id)
+            session = self.hand.open_session(device_id)
         except Exception:
             log.exception("the pump goes off without naming a hand session: none could be read")
             return None
@@ -122,13 +133,16 @@ class OperatorPumpOff:
             log.exception("the pump goes off without being listed in its hand session")
             return False
 
-    def _unlink(self, session: HandSession | None, request_id: str) -> None:
+    def _unlink(
+        self, session: HandSession | None, request_id: str, control: ControlPort | None = None
+    ) -> None:
         """A refused one leaves the list, unless it was recorded (voided while it waited). A record
         of another write under this request id is not the session's."""
         if session is None or self.hand is None:
             return
         try:
-            stored = self.control.receipt(request_id)
+            target = self.control if control is None else control
+            stored = target.receipt(request_id)
             if stored is None or stored.trigger != f"hand:{session.session_id}":
                 self.hand.unlink(session.session_id, request_id)
         except Exception:

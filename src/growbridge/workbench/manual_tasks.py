@@ -227,7 +227,10 @@ def add_manual_task_routes(
         _due(item, now)
         _check_irrigation(archive, stage, item, now)
         note = body.note.strip()
-        run = await run_planned_irrigation(control, archive, stage, item, actor.id, clock, note)
+        target_control = workflow.control_for(stage.run_sheet.device_id)
+        run = await run_planned_irrigation(
+            target_control, archive, stage, item, actor.id, clock, note
+        )
         task = None
         if run.record is not None:
             task = _current(archive, stage, item, run.record.recorded_at)

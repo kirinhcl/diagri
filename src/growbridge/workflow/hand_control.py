@@ -103,6 +103,10 @@ class HandControl:
     def _protected(self, device_id: str) -> frozenset[Channel]:
         return self.protected() if self.protected_for is None else self.protected_for(device_id)
 
+    def protected_channels(self, device_id: str) -> frozenset[Channel]:
+        """Protected channels currently held by a protection rule on ``device_id``."""
+        return self._protected(device_id)
+
     # --- reading -------------------------------------------------------------------------------
 
     def open_session(self, device_id: str) -> HandSession | None:

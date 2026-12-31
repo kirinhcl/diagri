@@ -444,6 +444,8 @@ class DeviceTests:
         house = self.locks.greenhouse(greenhouse_id)
         if self.locks.holder_of_device(house.device_id) != actor.id:
             raise denials.not_held(greenhouse_id)
+        if not self.access.is_local(house.device_id):
+            raise denials.not_local(greenhouse_id)
         record = self.record(test_id)
         if record is None or record.greenhouse_id != greenhouse_id:
             raise workflow_denials.record_not_found("device_test", test_id, "no such device test")

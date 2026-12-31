@@ -90,13 +90,15 @@ def add_device_write_routes(
             )
         stage = manual_stage(workflow, access, body.stage_id, actor)
         request = action_request(body, stage, actor, channel, body.level)
-        return (await control.submit(request)).model_dump(mode="json")
+        target_control = workflow.control_for(stage.run_sheet.device_id)
+        return (await target_control.submit(request)).model_dump(mode="json")
 
     @router.post("/irrigation")
     async def irrigation(body: Irrigation, actor: OnSite):
         stage = manual_stage(workflow, access, body.stage_id, actor)
         request = action_request(body, stage, actor, Channel.PUMP, 1)
-        record = await control.irrigate(request, body.seconds)
+        target_control = workflow.control_for(stage.run_sheet.device_id)
+        record = await target_control.irrigate(request, body.seconds)
         return record.model_dump(mode="json")
 
     @router.post("/pump/off")  # any entry, never a re-authentication: it only stops water
