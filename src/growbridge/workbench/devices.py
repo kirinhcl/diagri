@@ -58,6 +58,8 @@ class PumpIn(Body):
 
 class PumpOffIn(Body):
     request_id: str = Field(pattern=REQUEST_ID)
+    greenhouse_id: str | None = Field(default=None, min_length=1, max_length=64)
+    device_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class DeviceParts(NamedTuple):

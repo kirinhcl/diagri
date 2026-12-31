@@ -12,17 +12,16 @@ from collections.abc import Mapping
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from growbridge import __version__
 from growbridge.agents.conversation import ConversationLog
 from growbridge.agents.harness import HarnessRegistry
 from growbridge.archive.db import is_busy
-from growbridge.archive.ids import new_id
-from growbridge.archive.models import Entry, ManualMeasurement, RunSheet, SafetyConfig
+from growbridge.archive.models import Entry
 from growbridge.archive.store import Archive
 from growbridge.compute.service import ComputeService
 from growbridge.config import Settings
@@ -33,13 +32,11 @@ from growbridge.guide.services import GuideServices
 from growbridge.jsonsafe import json_safe
 from growbridge.literature.store import SOURCES_DIR, SourceStore
 from growbridge.observer.alerts import AlertBook
-from growbridge.observer.device_notes import NOTE_MAX, DeviceNotes
-from growbridge.planning.rule_links import tagged_json
-from growbridge.ports import Actor, ControlPort, Denied, StageRuntime
+from growbridge.observer.device_notes import DeviceNotes
+from growbridge.ports import Actor, ControlPort, Denied
 from growbridge.research.analysis import ConfirmatoryRunner
 from growbridge.research.holdout import HoldoutRegistry
 from growbridge.vocab import Variable
-from growbridge.vocab.checks import check_measurement
 from growbridge.workbench.admin import add_admin_routes
 from growbridge.workbench.agents_status import add_agent_status_routes
 from growbridge.workbench.analysis import add_analysis_routes
@@ -52,7 +49,7 @@ from growbridge.workbench.auth import (
 )
 from growbridge.workbench.autonomy import add_autonomy_routes
 from growbridge.workbench.catalog import add_catalog_routes
-from growbridge.workbench.common import Body, SecretBody, rejected
+from growbridge.workbench.common import SecretBody
 from growbridge.workbench.compute import add_compute_routes
 from growbridge.workbench.device_writes import (  # noqa: F401  # its bodies stay importable here
     MAX_IRRIGATION_SECONDS,
@@ -61,28 +58,36 @@ from growbridge.workbench.device_writes import (  # noqa: F401  # its bodies sta
     add_device_write_routes,
 )
 from growbridge.workbench.devices import DeviceParts
-from growbridge.workbench.environment import resolve_device_target
 from growbridge.workbench.events import WorkbenchEventStore, add_event_routes
 from growbridge.workbench.evidence import add_evidence_routes
 from growbridge.workbench.evidence_relations import add_evidence_relation_routes
 from growbridge.workbench.export import add_export_routes
+from growbridge.workbench.governance_routes import build_governance_parts, mount_governance_routes
 from growbridge.workbench.greenhouses import add_greenhouse_routes
 from growbridge.workbench.guide import add_guide_routes
-from growbridge.workbench.harness import ProjectHarnessStore, add_harness_routes
 from growbridge.workbench.holdouts import add_holdout_routes
-from growbridge.workbench.kept import kept
 from growbridge.workbench.manual_tasks import add_manual_task_routes
-from growbridge.workbench.model_actions import (
-    ChamberGovernance,
-    LazyModelActions,
-    add_model_action_routes,
-)
 from growbridge.workbench.model_tasks import add_model_task_routes
 from growbridge.workbench.pwa import add_pwa_routes
 from growbridge.workbench.reads import add_read_routes
+from growbridge.workbench.records import (
+    add_alert_routes,
+    add_record_routes,
+    experiment_scope,
+)
 from growbridge.workbench.round_cards import add_round_card_routes
 from growbridge.workbench.rounds import ProjectBudget, add_round_routes
-from growbridge.workbench.scope import project_read, project_write, stage_read
+from growbridge.workbench.scope import project_read, stage_read
+from growbridge.workbench.stage_routes import (  # noqa: F401  # re-exported for tests
+    Approve,
+    Draft,
+    Handback,
+    Note,
+    Pause,
+    Resume,
+    add_stage_routes,
+    runtime_json,
+)
 from growbridge.workflow import denials
 from growbridge.workflow.access import Access, refuse_role_token
 from growbridge.workflow.device_test import DeviceTests
@@ -122,58 +127,6 @@ class Reauth(SecretBody):
     secret: str = Field(min_length=1, max_length=256)
 
 
-class Approve(Body):
-    """The digest of the run sheet that was reviewed. Required, and no other field is accepted: a
-    misnamed field must not silently approve whatever sheet is current."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-
-    expected_digest: str = Field(min_length=1, max_length=128)
-
-
-class Pause(Body):
-    reason: str = Field(default="operator request", max_length=200)
-
-
-class Handback(Body):
-    accept_as_intervention: bool = False
-    renew_approval: bool = False  # go on with the run sheet after a capability change
-
-
-class Resume(Body):
-    renew_approval: bool = False  # go on with the run sheet after a capability change
-
-
-class Note(Body):
-    note: str = Field(min_length=1, max_length=500)
-
-
-class Draft(Body):
-    round_id: str = Field(min_length=1, max_length=100)
-    run_sheet: RunSheet
-
-
-class MeasurementIn(Body):
-    id: str | None = Field(default=None, min_length=1, max_length=100)
-    experiment_id: str = Field(min_length=1, max_length=100)
-    batch: str = Field(min_length=1, max_length=100)
-    plant_id: str = Field(min_length=1, max_length=100)
-    layout_version: str = Field(min_length=1, max_length=100)
-    measured_at: float
-    position: str = Field(max_length=100)
-    method: str = Field(min_length=1, max_length=100)
-    metric: str = Field(min_length=1, max_length=100)
-    value: float
-    unit: str = Field(min_length=1, max_length=40)
-    corrects: str | None = Field(default=None, max_length=100)
-
-
-class SafetyApproval(Body):
-    config: SafetyConfig
-    greenhouse_id: str | None = Field(default=None, min_length=1, max_length=64)
-    device_id: str | None = Field(default=None, min_length=1, max_length=100)
-
-
 # --- error mapping -----------------------------------------------------------------------------
 
 
@@ -194,15 +147,6 @@ def refusal(error: Denied, status: int | None = None) -> JSONResponse:
 def not_found(error: Denied) -> JSONResponse:
     """The same body as ``refusal``, answered 404. Return it; raising ``error`` would be a 409."""
     return refusal(error, 404)
-
-
-def measurement_not_accepted(error: ValueError) -> HTTPException:
-    """A measurement the record model or the archive refuses; the reason is in ``detail``."""
-    return rejected(
-        "the measurement was not accepted",
-        reason="measurement_rejected",
-        params={"detail": str(error)},
-    )
 
 
 def database_locked() -> Denied:
@@ -236,10 +180,6 @@ class GuardedRoute(APIRoute):
                 return refusal(database_locked())
 
         return guarded
-
-
-def runtime_json(runtime: StageRuntime) -> dict:
-    return runtime.model_dump(mode="json", exclude={"run_sheet"})
 
 
 VARIABLE_FIELDS = ("id", "label_en", "label_zh", "unit", "method", "min", "max", "deprecated")
@@ -301,23 +241,19 @@ class Workbench:
         self.clock = workflow.clock
         self.events = events or WorkbenchEventStore(workflow.store.db, self.clock)
         self.local_devices = tuple(settings.device_ids)
-        self.model_actions = LazyModelActions(
+        gov_parts = build_governance_parts(
             workflow,
             self.clock,
+            self.local_devices,
             access=access,
-            existing=model_actions,
-        )
-        self.governance = ChamberGovernance(
-            workflow,
-            self.clock,
-            access=access,
+            model_actions=model_actions,
             authorities=authorities,
             drivers=drivers,
-            local_devices=self.local_devices,
+            harness_registry=harness_registry,
         )
-        self.harness_store = ProjectHarnessStore(
-            workflow.store.db, self.clock, registry=harness_registry
-        )
+        self.model_actions = gov_parts.model_actions
+        self.governance = gov_parts.governance
+        self.harness_store = gov_parts.harness_store
         for role, token in role_tokens.items():
             if len(token) < MIN_ROLE_TOKEN_LENGTH:
                 raise ValueError(
@@ -327,13 +263,18 @@ class Workbench:
         self.origins = allowed_origins(settings)
         self.router = APIRouter(prefix="/wb", route_class=GuardedRoute)
         self.router.events = self.events  # type: ignore[attr-defined]
-        self.router.model_actions = self.model_actions  # type: ignore[attr-defined]
-        self.router.governance = self.governance  # type: ignore[attr-defined]
-        self.router.harness_store = self.harness_store  # type: ignore[attr-defined]
         self._dependencies()
         self._session_routes()
-        self._stage_routes()
-        self._intervention_routes()
+        add_stage_routes(
+            self.router,
+            self.anyone,
+            self.operator,
+            self.fresh,
+            workflow,
+            self.events,
+            self.governance,
+            access=access,
+        )
         local = str(settings.device)
         pump_off = OperatorPumpOff(
             control,
@@ -343,10 +284,27 @@ class Workbench:
             access,
             hand,
             control_for=workflow.control_for,
+            local_devices=self.local_devices,
         )
         writes = (self.router, self.operator, self.on_site, workflow, control)
-        add_device_write_routes(*writes, access, pump_off)
-        self._record_routes()
+        add_device_write_routes(
+            *writes,
+            access,
+            pump_off,
+            settings=settings,
+            local_devices=self.local_devices,
+        )
+        add_record_routes(
+            self.router,
+            self.operator,
+            self.fresh,
+            workflow,
+            archive,
+            self.clock,
+            settings,
+            self.local_devices,
+            access=access,
+        )
         self._read_routes()
         reads = (self.router, self.operator, workflow, archive, control, self.clock)
         add_read_routes(
@@ -394,22 +352,14 @@ class Workbench:
             model_actions=self.model_actions,
             governance=self.governance,
         )
-        add_model_action_routes(
+        mount_governance_routes(
             self.router,
             self.operator,
             self.fresh,
             workflow,
-            self.model_actions,
-            self.governance,
+            gov_parts,
             self.clock,
-            access=access,
-            events=self.events,
-        )
-        add_harness_routes(
-            self.router,
-            self.operator,
-            workflow,
-            self.harness_store,
+            settings,
             access=access,
             events=self.events,
         )
@@ -628,211 +578,10 @@ class Workbench:
                 "reauth_at": actor.reauth_at,
                 "timezone": self.settings.report_timezone,
                 "multi_user": self.access is not None,
+                "multi_device": len(self.local_devices) > 1,
                 "role": actor.role,
                 "greenhouses": [] if self.locks is None else list(self.locks.held_by(actor.id)),
             }
-
-    def _emit_stage_event(
-        self,
-        event_type: str,
-        stage_id: str,
-        payload: dict[str, Any],
-        *,
-        needs_you: bool = False,
-    ) -> None:
-        row = self.workflow.store.find_stage(stage_id)
-        project_id = None if row is None else row.project_id
-        device_id = None if row is None else row.device_id
-        self.events.publish_best_effort(
-            event_type,
-            {"stage_id": stage_id, **payload},
-            project_id=project_id,
-            device_id=device_id,
-            needs_you=needs_you,
-        )
-
-    # --- stages --------------------------------------------------------------------------------
-
-    def _stage_routes(self) -> None:
-        router, workflow = self.router, self.workflow
-        Operator = Annotated[Actor, Depends(self.operator)]  # noqa: N806
-        Fresh = Annotated[Actor, Depends(self.fresh)]  # noqa: N806
-
-        @router.post("/stages/{stage_id}/approve")
-        async def approve(stage_id: str, actor: Fresh, body: Approve):
-            approval = workflow.approve(stage_id, actor, body.expected_digest)
-            self._emit_stage_event(
-                "chamber.state", stage_id, {"action": "approved", "operator": actor.id}
-            )
-            return approval.model_dump(mode="json")
-
-        @router.post("/stages/{stage_id}/start")
-        async def start(stage_id: str, actor: Operator):
-            runtime = await workflow.start_stage(stage_id, actor)
-            self._emit_stage_event(
-                "chamber.state",
-                stage_id,
-                {"action": "started", "state": runtime.state.value, "operator": actor.id},
-            )
-            return runtime_json(runtime)
-
-        @router.post("/stages/{stage_id}/pause")
-        async def pause(stage_id: str, actor: Operator, body: Pause | None = None):
-            reason = body.reason if body else Pause().reason
-            order = kept(lambda _: workflow.pause_stage(stage_id, actor, reason), "pause")
-            runtime = await order
-            self._emit_stage_event(
-                "chamber.state",
-                stage_id,
-                {"action": "paused", "state": runtime.state.value, "operator": actor.id},
-                needs_you=True,
-            )
-            return runtime_json(runtime)
-
-        @router.post("/stages/{stage_id}/resume")
-        async def resume(stage_id: str, actor: Fresh, body: Resume | None = None):
-            renew = body.renew_approval if body else False
-            runtime = await workflow.resume_stage(stage_id, actor, renew)
-            self._emit_stage_event(
-                "chamber.state",
-                stage_id,
-                {"action": "resumed", "state": runtime.state.value, "operator": actor.id},
-            )
-            return runtime_json(runtime)
-
-        @router.post("/stages/{stage_id}/stop")
-        async def stop(stage_id: str, actor: Operator):
-            order = kept(lambda _: workflow.stop_stage(stage_id, actor), "stop")
-            runtime = await order
-            self._emit_stage_event(
-                "chamber.state",
-                stage_id,
-                {"action": "stopped", "state": runtime.state.value, "operator": actor.id},
-                needs_you=True,
-            )
-            return runtime_json(runtime)
-
-    def _intervention_routes(self) -> None:
-        router, workflow = self.router, self.workflow
-        Operator = Annotated[Actor, Depends(self.operator)]  # noqa: N806
-        Fresh = Annotated[Actor, Depends(self.fresh)]  # noqa: N806
-
-        @router.post("/stages/{stage_id}/takeover")
-        async def takeover(stage_id: str, actor: Fresh):
-            order = kept(lambda edge: workflow.takeover(stage_id, actor, edge), "takeover")
-            runtime = await order
-            row = workflow.store.find_stage(stage_id)
-            if row is not None and row.device_id and self.governance.is_local(row.device_id):
-                await self.governance.authority_for(row.device_id).human_takeover(
-                    row.device_id, actor, reason="stage_takeover"
-                )
-            self._emit_stage_event(
-                "chamber.takeover",
-                stage_id,
-                {"action": "takeover", "state": runtime.state.value, "operator": actor.id},
-                needs_you=True,
-            )
-            return runtime_json(runtime)
-
-        @router.post("/stages/{stage_id}/handback")
-        async def handback(stage_id: str, actor: Operator, body: Handback | None = None):
-            accept = body.accept_as_intervention if body else False
-            renew = body.renew_approval if body else False
-            runtime, differences = await workflow.handback(stage_id, actor, accept, renew)
-            self._emit_stage_event(
-                "chamber.takeover",
-                stage_id,
-                {"action": "handback", "state": runtime.state.value, "operator": actor.id},
-            )
-            return {
-                "stage": runtime_json(runtime),
-                "differences": [item.model_dump(mode="json") for item in differences],
-            }
-
-        @router.post("/stages/{stage_id}/onsite-check")
-        async def onsite_check(stage_id: str, body: Note, actor: Operator):
-            args = (stage_id, actor, body.note)
-            check = kept(lambda edge: workflow.record_onsite_check(*args, edge), "on-site check")
-            return runtime_json(await check)
-
-        @router.post("/drafts/run-sheet")
-        async def draft(body: Draft, actor: Annotated[Actor, Depends(self.anyone)]):
-            if self.access is not None and actor.kind == "model":
-                # a role token is bound to no task: models draft only through their tools
-                raise Denied(
-                    "model_role",
-                    "model roles file run sheets through their tools",
-                    reason="model_drafts_through_tools",
-                )
-            findings = workflow.submit_run_sheet(body.round_id, body.run_sheet, actor)
-            return {
-                "stage_id": body.run_sheet.stage_id,
-                "findings": tagged_json(findings, workflow.rulebook),
-            }
-
-    # --- records -------------------------------------------------------------------------------
-
-    def experiment_scope(self, actor: Actor, experiment_id: str, check) -> None:
-        """Refuses an experiment no stage runs (every measurement must trace to a project), and
-        one of a project ``check`` (``project_read`` or ``project_write``) keeps from the caller:
-        another's experiment answers exactly as one that does not exist."""
-        projects = self.workflow.store.projects_of_experiment(experiment_id)
-        unknown = Denied(
-            "scope",
-            "a measurement belongs to an experiment of an existing stage",
-            reason="not_this_stage",
-            params={"experiment_id": experiment_id},
-        )
-        if not projects:
-            raise unknown
-        for project_id in projects:
-            check(self.access, actor, project_id, lambda: unknown)
-
-    def _record_routes(self) -> None:
-        router = self.router
-        Operator = Annotated[Actor, Depends(self.operator)]  # noqa: N806
-        Fresh = Annotated[Actor, Depends(self.fresh)]  # noqa: N806
-
-        @router.post("/measurements")
-        async def measurement(body: MeasurementIn, actor: Operator):
-            self.experiment_scope(actor, body.experiment_id, project_write)
-            fields = body.model_dump(exclude={"id"})
-            try:
-                record = ManualMeasurement(
-                    id=body.id or new_id("measurement"), operator=actor.id, **fields
-                )
-            except ValueError as error:
-                raise measurement_not_accepted(error) from error
-            declared = self.workflow.store.declared_variables(body.experiment_id)
-            problems = check_measurement(record, self.workflow.catalog, declared)
-            if problems:
-                raise rejected(
-                    "; ".join(problems),
-                    reason="measurement_variable_refused",
-                    params={"experiment_id": body.experiment_id},
-                )
-            try:
-                self.archive.add_measurement(record)
-            except ValueError as error:
-                raise measurement_not_accepted(error) from error
-            return {"id": record.id}
-
-        @router.post("/safety/approve")
-        async def approve_safety(body: SafetyApproval, actor: Fresh):
-            target, _ = resolve_device_target(
-                actor,
-                self.access,
-                str(self.settings.device),
-                self.local_devices,
-                greenhouse_id=body.greenhouse_id,
-                device_id=body.device_id,
-                settings=self.settings,
-                require_lock=True,
-            )
-            stamp = {"approved_by": actor.id, "approved_at": self.clock.now()}
-            dev_control = self.workflow.control_for(target)
-            number = dev_control.approve_safety(body.config.model_copy(update=stamp), actor.id)
-            return {"protection_right": number}
 
     def sees_receipt(self, actor: Actor, stage_id: str | None) -> bool:
         """A receipt is its stage's; one of no stage is the administrators'."""
@@ -840,16 +589,6 @@ class Workbench:
         if access is None or actor.kind != "operator" or access.is_admin(actor):
             return True
         return stage_id is not None and access.sees_stage(actor, stage_id)
-
-    def require_local_lock(self, actor: Actor) -> None:
-        """The safety limits are the local device's: its lock holder or an administrator."""
-        access = self.access
-        if access is None or access.is_admin(actor):
-            return
-        if access.locks.holder_of_device(self.settings.device) != actor.id:
-            raise Denied(
-                "not_lock_holder", "lock this greenhouse first", reason="local_greenhouse_not_held"
-            )
 
     # --- reads ---------------------------------------------------------------------------------
 
@@ -880,7 +619,7 @@ class Workbench:
         async def variables(experiment_id: str, actor: Anyone):
             """The variables a measurement of this experiment may name, as the entry form offers:
             the declared manual ones (a declared sensor or factor variable is always refused)."""
-            self.experiment_scope(actor, experiment_id, project_read)
+            experiment_scope(self.workflow, self.access, actor, experiment_id, project_read)
             declared = self.workflow.store.declared_variables(experiment_id)
             entries = (self.workflow.catalog.get(name) for name in sorted(declared))
             manual = [entry for entry in entries if entry is not None and entry.kind == "manual"]
@@ -892,18 +631,21 @@ class Workbench:
         # ``path``: a care write's request id holds ``<care id>/<step id>`` (executor/engine.py)
         @router.get("/receipts/{request_id:path}")
         async def receipt(request_id: str, actor: Anyone):
-            record = self.control.receipt(request_id)
+            record = None
+            seen_controls: set[int] = set()
+            controls = (
+                self.control,
+                *(self.workflow.control_for(dev_id) for dev_id in self.local_devices),
+            )
+            for ctrl in controls:
+                if id(ctrl) in seen_controls:
+                    continue
+                seen_controls.add(id(ctrl))
+                candidate = ctrl.receipt(request_id)
+                if candidate is not None and self.sees_receipt(actor, candidate.stage_id):
+                    record = candidate
+                    break
             if record is None:
-                seen_controls = {id(self.control)}
-                for dev_id in self.local_devices:
-                    ctrl = self.workflow.control_for(dev_id)
-                    if id(ctrl) in seen_controls:
-                        continue
-                    seen_controls.add(id(ctrl))
-                    record = ctrl.receipt(request_id)
-                    if record is not None:
-                        break
-            if record is None or not self.sees_receipt(actor, record.stage_id):
                 return not_found(  # another's receipt answers as an unknown request id
                     Denied(
                         "state",
@@ -915,36 +657,9 @@ class Workbench:
             return record.model_dump(mode="json")
 
         if self.alerts is not None:
-            self._alert_routes()
-
-    def _alert_routes(self) -> None:
-        router, book = self.router, self.alerts
-        assert book is not None
-
-        @router.get("/alerts")
-        async def alerts(actor: Annotated[Actor, Depends(self.reader)]):
-            shown = [
-                a for a in book.open() if self.access is None or self.access.sees_alert(actor, a)
-            ]
-            return {"alerts": [item.model_dump(mode="json") for item in shown]}
-
-        @router.post("/alerts/{event_id}/read")
-        async def mark_read(
-            event_id: str,
-            actor: Annotated[Actor, Depends(self.operator)],
-            body: ReadInput | None = None,
-        ):
-            if self.access is not None and not self.access.sees_alert(actor, book.get(event_id)):
-                raise denials.unknown("alert", event_id)  # as AlertBook.get answers a missing one
-            book.mark_read(event_id, actor, note=None if body is None else body.note)
-            return {"event_id": event_id}
-
-
-class ReadInput(BaseModel):
-    """Marking an alert read; the optional note says why it happened or what was done."""
-
-    model_config = ConfigDict(extra="forbid")
-    note: str | None = Field(default=None, max_length=NOTE_MAX)
+            add_alert_routes(
+                self.router, self.reader, self.operator, self.alerts, access=self.access
+            )
 
 
 def create_workbench(

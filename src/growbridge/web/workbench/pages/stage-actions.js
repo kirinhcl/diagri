@@ -367,7 +367,10 @@ function pumpOffGroup(env) {
     if (!(await confirmAction(ctx.t, ask))) return;
     button.disabled = true;
     const show = env.log.follow(manualHeading(ctx, "pump", 0), [h("p", { text: ctx.t("devices.pump.sending") })]);
-    const sent = ctx.api.post("/pump/off", { request_id: newRequestId() }, { action: label });
+    const body = { request_id: newRequestId() };
+    const stageDevice = env.review && env.review.run_sheet && env.review.run_sheet.device_id;
+    if (stageDevice && ctx.me && (ctx.me.multi_user || ctx.me.multi_device)) body.device_id = stageDevice;
+    const sent = ctx.api.post("/pump/off", body, { action: label });
     const answered = sent.then((record) => ({ record }), (error) => ({ error })).then((outcome) => show(pumpOffLines(ctx, outcome)));
     try {
       await answeredOrOverdue(answered);

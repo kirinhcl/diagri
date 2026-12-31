@@ -10,6 +10,7 @@ import { hrefFor } from "../router.js";
 import { clear, h } from "../ui/dom.js";
 import { deviceName, roleLabel } from "../ui/names.js";
 import { errorBox, keyValues, note, showErrors, techDetails, timeText } from "../ui/section.js";
+import { statePill } from "../ui/status.js";
 import { describe, inboxTarget, normalizeInbox } from "./inbox.js";
 
 const array = (value) => (Array.isArray(value) ? value : []);
@@ -32,10 +33,89 @@ function varLabel(ctx, variable) {
   return labelOr(ctx.t, "ws.audit.var", KNOWN_VARS.has(variable) ? variable : "other");
 }
 
-function chamberLabel(ctx, chamber) {
+export function chamberLabel(ctx, chamber) {
   if (!chamber) return ctx.t("common.unknown");
   if (chamber.name && chamber.name !== chamber.device_id) return chamber.name;
   return deviceName(ctx.t, chamber.device_id);
+}
+
+function sensorValue(sensors, keys) {
+  if (!sensors || typeof sensors !== "object") return null;
+  for (const key of keys) {
+    const val = sensors[key];
+    if (typeof val === "number" && Number.isFinite(val)) return val;
+  }
+  return null;
+}
+
+function formatMetric(value, decimals, suffix, lang) {
+  if (value === null || value === undefined) return "—";
+  return `${formatNumber(value, decimals, lang)}${suffix}`;
+}
+
+export function chamberMetrics(ctx, chamber, liveEnv = null) {
+  const sensors = (liveEnv && liveEnv.latest && liveEnv.latest.sensors) || (chamber && chamber.latest ? chamber.latest.sensors : null);
+  return [
+    { label: ctx.t("ws.chamber.temp"), value: formatMetric(sensorValue(sensors, ["temperature_c", "temperature", "air_temperature_c", "temp"]), 1, " °C", ctx.lang) },
+    { label: ctx.t("ws.chamber.rh"), value: formatMetric(sensorValue(sensors, ["humidity_percent", "humidity", "rh_percent", "humi"]), 0, " %", ctx.lang) },
+    { label: ctx.t("ws.chamber.vpd"), value: formatMetric(sensorValue(sensors, ["vpd_kpa", "vpd"]), 2, " kPa", ctx.lang) },
+    { label: ctx.t("ws.chamber.ppfd"), value: formatMetric(sensorValue(sensors, ["ppfd_umol_m2_s", "ppfd"]), 0, " µmol", ctx.lang) },
+    { label: ctx.t("ws.chamber.co2"), value: formatMetric(sensorValue(sensors, ["co2_ppm", "co2"]), 0, " ppm", ctx.lang) },
+    { label: ctx.t("ws.chamber.soil"), value: formatMetric(sensorValue(sensors, ["soil_temperature_c", "soil_temp", "tempSoil"]), 1, " °C", ctx.lang) },
+  ];
+}
+
+export function renderChamberPane(ctx, chamber, liveEnv) {
+  const metrics = chamberMetrics(ctx, chamber, liveEnv);
+  const modeKey = chamber.taken_over ? "manual" : chamber.control_mode || "idle";
+  const modeLabel = chamber.taken_over ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", modeKey);
+  const latest = (liveEnv && liveEnv.latest) || chamber.latest;
+  const freshness =
+    latest && typeof latest.age_seconds === "number"
+      ? ctx.t("ws.chamber.freshness", { age: formatAge(ctx.t, latest.age_seconds) })
+      : ctx.t("ws.chamber.noReading");
+  const envParams = chamber.greenhouse_id
+    ? { greenhouseId: chamber.greenhouse_id }
+    : chamber.device_id
+      ? { deviceId: chamber.device_id }
+      : {};
+  const stageId = (liveEnv && liveEnv.stage && liveEnv.stage.stage_id) || chamber.stage_id;
+  const stageState = (liveEnv && liveEnv.stage && liveEnv.stage.state) || chamber.stage_state;
+  const links = h(
+    "div",
+    { class: "ws-chamber-links" },
+    h("a", { class: "button button-quiet", attrs: { href: hrefFor("environment", envParams) }, text: ctx.t("ws.chamber.openEnv") }),
+    stageId
+      ? h("a", { class: "button button-primary", attrs: { href: hrefFor("stage", { stageId }) }, text: ctx.t("ws.chamber.openStage") })
+      : null,
+  );
+  const details = techDetails(ctx.t, [
+    [ctx.t("stage.review.device"), chamber.device_id],
+    ...(stageId ? [[ctx.t("tech.id.stage_id"), stageId]] : []),
+  ]);
+  return h(
+    "section",
+    { class: "ws-pane ws-center-inner" },
+    h(
+      "header",
+      { class: "ws-pane-head" },
+      h("div", {}, h("h2", { text: chamberLabel(ctx, chamber) }), h("p", { class: "ws-pane-sub", text: freshness })),
+      h("span", { class: ["ws-mode-tag", `ws-mode-${modeKey}`], text: modeLabel }),
+    ),
+    h(
+      "div",
+      { class: "ws-card" },
+      h("h3", { text: ctx.t("ws.chamber.title") }),
+      h(
+        "div",
+        { class: "ws-sensor-grid" },
+        metrics.map((m) => h("div", { class: "ws-sensor-tile" }, h("span", { class: "ws-sensor-label", text: m.label }), h("strong", { class: "num ws-sensor-val", text: m.value }))),
+      ),
+      stageState ? h("p", { class: "ws-stage-line" }, statePill(ctx.t, stageState)) : null,
+      links,
+      details,
+    ),
+  );
 }
 
 function formatNum(value, lang) {
@@ -414,6 +494,8 @@ export function createInspector(ctx, state, actions) {
       listEl = note(ctx.t("ws.audit.empty"));
     }
 
+    const auditData = state.modelActionsData;
+    const canWriteAudit = auditData && typeof auditData.can_write === "boolean" ? auditData.can_write : true;
     const deviationsEl = deviations.length
       ? h(
           "div",
@@ -429,21 +511,23 @@ export function createInspector(ctx, state, actions) {
                 { class: "ws-audit-item" },
                 h("p", { class: "ws-audit-delta", text: `${varLabel(ctx, dev.variable)} → ${formatNum(dev.new_value, ctx.lang)}` }),
                 h("p", { class: "ws-audit-summary", text: dev.reason }),
-                h("button", {
-                  class: "button button-quiet ws-revert-btn",
-                  attrs: { type: "button", "data-approve-deviation": dev.deviation_id },
-                  text: ctx.t("ws.audit.approveDeviation"),
-                  on: {
-                    click: async () => {
-                      auditErrBox.hidden = true;
-                      try {
-                        await actions.approveDeviation(dev.deviation_id);
-                      } catch (error) {
-                        showErrors(auditErrBox, error, ctx);
-                      }
-                    },
-                  },
-                }),
+                canWriteAudit
+                  ? h("button", {
+                      class: "button button-quiet ws-revert-btn",
+                      attrs: { type: "button", "data-approve-deviation": dev.deviation_id },
+                      text: ctx.t("ws.audit.approveDeviation"),
+                      on: {
+                        click: async () => {
+                          auditErrBox.hidden = true;
+                          try {
+                            await actions.approveDeviation(dev.deviation_id);
+                          } catch (error) {
+                            showErrors(auditErrBox, error, ctx);
+                          }
+                        },
+                      },
+                    })
+                  : null,
               ),
             ),
           ),

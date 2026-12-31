@@ -6,30 +6,22 @@
 //              chamber telemetry view.
 // Right pane: Needs-you pending decisions, setpoint change audit/revert placeholder, and
 //             harness/team status.
-import { formatAge, formatMoney, formatNumber } from "../format.js";
+import { formatMoney, formatNumber } from "../format.js";
 import { labelOr } from "../i18n.js";
 import { hrefFor } from "../router.js";
 import { createEventStream } from "../sse.js";
 import { clear, h } from "../ui/dom.js";
 import { deviceName, displayName, roleLabel } from "../ui/names.js";
 import { keyValues, note, techDetails, timeText } from "../ui/section.js";
-import { statePill } from "../ui/status.js";
 import { conversationSection } from "./conversation.js";
 import { inboxCounts, normalizeInbox } from "./inbox.js";
-import { createInspector } from "./workspace-governance.js";
+import { chamberLabel, chamberMetrics, createInspector, renderChamberPane } from "./workspace-governance.js";
 
 const FALLBACK_POLL_MS = 8000;
 const MAX_AUDIT_EVENTS = 25;
 const MAX_CONVERSATION_ENTRIES = 500;
 
 const array = (value) => (Array.isArray(value) ? value : []);
-
-function chamberLabel(ctx, chamber) {
-  if (!chamber) return ctx.t("common.unknown");
-  const name = chamber.name;
-  if (name && name !== chamber.device_id) return name;
-  return deviceName(ctx.t, chamber.device_id);
-}
 
 function botStateText(ctx, agent) {
   if (!agent) return ctx.t("ws.bot.state.idle");
@@ -44,32 +36,6 @@ function botStateText(ctx, agent) {
 function botDotClass(state) {
   const known = new Set(["working", "queued", "waiting", "idle", "interrupted", "off"]);
   return `ws-dot ws-dot-${known.has(state) ? state : "idle"}`;
-}
-
-function sensorValue(sensors, keys) {
-  if (!sensors || typeof sensors !== "object") return null;
-  for (const key of keys) {
-    const val = sensors[key];
-    if (typeof val === "number" && Number.isFinite(val)) return val;
-  }
-  return null;
-}
-
-function formatMetric(value, decimals, suffix, lang) {
-  if (value === null || value === undefined) return "—";
-  return `${formatNumber(value, decimals, lang)}${suffix}`;
-}
-
-function chamberMetrics(ctx, chamber, liveEnv = null) {
-  const sensors = (liveEnv && liveEnv.latest && liveEnv.latest.sensors) || (chamber && chamber.latest ? chamber.latest.sensors : null);
-  return [
-    { label: ctx.t("ws.chamber.temp"), value: formatMetric(sensorValue(sensors, ["temperature_c", "temperature", "air_temperature_c", "temp"]), 1, " °C", ctx.lang) },
-    { label: ctx.t("ws.chamber.rh"), value: formatMetric(sensorValue(sensors, ["humidity_percent", "humidity", "rh_percent", "humi"]), 0, " %", ctx.lang) },
-    { label: ctx.t("ws.chamber.vpd"), value: formatMetric(sensorValue(sensors, ["vpd_kpa", "vpd"]), 2, " kPa", ctx.lang) },
-    { label: ctx.t("ws.chamber.ppfd"), value: formatMetric(sensorValue(sensors, ["ppfd_umol_m2_s", "ppfd"]), 0, " µmol", ctx.lang) },
-    { label: ctx.t("ws.chamber.co2"), value: formatMetric(sensorValue(sensors, ["co2_ppm", "co2"]), 0, " ppm", ctx.lang) },
-    { label: ctx.t("ws.chamber.soil"), value: formatMetric(sensorValue(sensors, ["soil_temperature_c", "soil_temp", "tempSoil"]), 1, " °C", ctx.lang) },
-  ];
 }
 
 function connBadgeView(ctx, status) {
@@ -304,63 +270,6 @@ function renderBotPane(ctx, state, agent, actions) {
     statusCard,
     h("div", { class: "ws-card" }, h("h3", { text: ctx.t("ws.bot.feedTitle") }), feed),
     handoffCard,
-  );
-}
-
-function renderChamberPane(ctx, chamber, liveEnv) {
-  const metrics = chamberMetrics(ctx, chamber, liveEnv);
-  const modeKey = chamber.taken_over ? "manual" : chamber.control_mode || "idle";
-  const modeLabel = chamber.taken_over ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", modeKey);
-  const latest = (liveEnv && liveEnv.latest) || chamber.latest;
-  const freshness =
-    latest && typeof latest.age_seconds === "number"
-      ? ctx.t("ws.chamber.freshness", { age: formatAge(ctx.t, latest.age_seconds) })
-      : ctx.t("ws.chamber.noReading");
-
-  const envParams = chamber.greenhouse_id
-    ? { greenhouseId: chamber.greenhouse_id }
-    : chamber.device_id
-      ? { deviceId: chamber.device_id }
-      : {};
-  const stageId = (liveEnv && liveEnv.stage && liveEnv.stage.stage_id) || chamber.stage_id;
-  const stageState = (liveEnv && liveEnv.stage && liveEnv.stage.state) || chamber.stage_state;
-
-  const links = h(
-    "div",
-    { class: "ws-chamber-links" },
-    h("a", { class: "button button-quiet", attrs: { href: hrefFor("environment", envParams) }, text: ctx.t("ws.chamber.openEnv") }),
-    stageId
-      ? h("a", { class: "button button-primary", attrs: { href: hrefFor("stage", { stageId }) }, text: ctx.t("ws.chamber.openStage") })
-      : null,
-  );
-
-  const details = techDetails(ctx.t, [
-    [ctx.t("stage.review.device"), chamber.device_id],
-    ...(stageId ? [[ctx.t("tech.id.stage_id"), stageId]] : []),
-  ]);
-
-  return h(
-    "section",
-    { class: "ws-pane ws-center-inner" },
-    h(
-      "header",
-      { class: "ws-pane-head" },
-      h("div", {}, h("h2", { text: chamberLabel(ctx, chamber) }), h("p", { class: "ws-pane-sub", text: freshness })),
-      h("span", { class: ["ws-mode-tag", `ws-mode-${modeKey}`], text: modeLabel }),
-    ),
-    h(
-      "div",
-      { class: "ws-card" },
-      h("h3", { text: ctx.t("ws.chamber.title") }),
-      h(
-        "div",
-        { class: "ws-sensor-grid" },
-        metrics.map((m) => h("div", { class: "ws-sensor-tile" }, h("span", { class: "ws-sensor-label", text: m.label }), h("strong", { class: "num ws-sensor-val", text: m.value }))),
-      ),
-      stageState ? h("p", { class: "ws-stage-line" }, statePill(ctx.t, stageState)) : null,
-      links,
-      details,
-    ),
   );
 }
 
@@ -688,6 +597,15 @@ export async function render(ctx, params = {}) {
     if (disposed || state.selectedProjectId !== projectId) return;
     state.projectDetail = detail;
     state.agentsData = agents;
+    const loadedAgents = array(agents && agents.agents);
+    const leadAgent = loadedAgents.find((a) => a.is_lead);
+    if (
+      leadAgent &&
+      state.selection.kind === "bot" &&
+      !loadedAgents.some((a) => a.role === state.selection.id)
+    ) {
+      state.selection = { kind: "bot", id: leadAgent.role };
+    }
     state.modelActionsData = modelActions;
     state.harnessData = harness;
     state.inboxData = inbox;

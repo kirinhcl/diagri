@@ -468,7 +468,10 @@ def _build_role_card(
 
 
 def _pending_model_actions_by_role(
-    model_actions: ModelActionLedger | LazyModelActions | None, project_id: str
+    model_actions: ModelActionLedger | LazyModelActions | None,
+    project_id: str,
+    actor: Actor,
+    access: Access | None,
 ) -> tuple[dict[str, int], dict[str, int]]:
     ledger = (
         model_actions.existing_or_none()
@@ -477,12 +480,17 @@ def _pending_model_actions_by_role(
     )
     if ledger is None:
         return {}, {}
+    restrict = access is not None and not access.is_admin(actor)
     out_of_scope: dict[str, int] = {}
     for item in ledger.unreviewed_out_of_scope(project_id):
+        if restrict and item.device_id and not access.sees_device(actor, item.device_id):
+            continue
         out_of_scope[item.role] = out_of_scope.get(item.role, 0) + 1
     deviations: dict[str, int] = {}
     for dev in ledger.deviations_for_project(project_id):
         if dev.approved_at is None:
+            if restrict and not access.sees_device(actor, dev.device_id):
+                continue
             deviations[dev.actor_role] = deviations.get(dev.actor_role, 0) + 1
     return out_of_scope, deviations
 
@@ -566,7 +574,9 @@ def compute_project_agents(
         if extra not in role_order:
             role_order.append(extra)
 
-    oos_by_role, dev_by_role = _pending_model_actions_by_role(model_actions, project_id)
+    oos_by_role, dev_by_role = _pending_model_actions_by_role(
+        model_actions, project_id, actor, access
+    )
 
     cards = [
         _build_role_card(

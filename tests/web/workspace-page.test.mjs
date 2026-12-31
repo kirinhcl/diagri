@@ -527,3 +527,70 @@ test("workspace multi-chamber switching, L2 audit/undo/takeover, and Harness swi
     }
   }
 });
+
+test("workspace hides approve-deviation for read-only admin and highlights chief lead on steward-per-chamber", async () => {
+  const baseAgents = AGENTS_FIXTURE["agents.json"];
+  const agents = {
+    ...baseAgents,
+    team_spec: "steward-per-chamber",
+    agents: [
+      { ...baseAgents.agents[0], role: "chief", is_lead: true },
+      ...baseAgents.agents.slice(1),
+    ],
+  };
+  const { element, cleanup } = await renderPage(
+    "workspace",
+    { projectId: "project_189c5bff02eb40099b5399d16d55fbcb" },
+    {
+      lang: "en",
+      fixtures: {
+        "agents.json": agents,
+        "model-actions.json": {
+          project_id: "project_189c5bff02eb40099b5399d16d55fbcb",
+          can_write: false,
+          unreviewed_out_of_scope_count: 0,
+          max_unreviewed_out_of_scope: 8,
+          out_of_scope_paused: false,
+          undo_window_seconds: 1800,
+          actions: [],
+          deviations: [
+            {
+              deviation_id: "pdev_ro",
+              variable: "light.ppfd",
+              new_value: 280,
+              reason: "Exploratory tweak",
+              approved_at: null,
+            },
+          ],
+          chambers: [],
+          now: 1794821434,
+        },
+        "harness.json": {
+          project_id: "project_189c5bff02eb40099b5399d16d55fbcb",
+          current: {
+            team_spec: "steward-per-chamber",
+            harness: "builtin",
+            mode: "concurrent_lanes",
+            authority_level: "L0",
+            autonomy_switch_on: false,
+          },
+          can_switch: false,
+          available_team_specs: [{ name: "classic-5" }, { name: "steward-per-chamber" }],
+          available_harnesses: [{ name: "builtin" }],
+          available_authority_levels: ["L0"],
+        },
+      },
+    },
+  );
+  try {
+    const devButtons = findAll(element, (n) => n.getAttribute && n.getAttribute("data-approve-deviation"));
+    assert.equal(devButtons.length, 0, "Read-only view must not render approve-deviation button");
+    const activeLead = findAll(
+      element,
+      (n) => n.localName === "button" && (n.getAttribute("class") || "").includes("ws-bot-lead") && n.getAttribute("aria-pressed") === "true",
+    );
+    assert.equal(activeLead.length, 1, "Chief lead button should be marked active on steward-per-chamber");
+  } finally {
+    if (typeof cleanup === "function") cleanup();
+  }
+});

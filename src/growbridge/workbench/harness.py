@@ -32,10 +32,14 @@ from growbridge.agents.team_specs import (
 )
 from growbridge.archive.clock import Clock
 from growbridge.archive.db import Database
+from growbridge.config import Settings
+from growbridge.control import refusals
 from growbridge.control.agent_authority import parse_authority_level
+from growbridge.control.driver import is_driver_simulated
 from growbridge.ports import Actor, Denied
 from growbridge.workbench.common import Body
 from growbridge.workbench.events import WorkbenchEventStore
+from growbridge.workbench.model_actions import ChamberGovernance
 from growbridge.workbench.rounds import PathId
 from growbridge.workbench.scope import project_read, project_write
 from growbridge.workflow import denials
@@ -257,12 +261,100 @@ class ProjectHarnessStore:
         return self.get(project_id)
 
 
+def _project_target_devices(
+    workflow: WorkflowService,
+    project_id: str,
+    actor: Actor,
+    access: Access | None,
+    governance: ChamberGovernance | None,
+    settings: Settings | None,
+) -> tuple[str, ...]:
+    """Devices associated with ``project_id`` (stages, explicit assignments, else owner's locks
+    or local deployment devices)."""
+    devices: list[str] = []
+    for row in workflow.store.db.query(
+        "SELECT DISTINCT device_id FROM wf_stages WHERE project_id = ?",
+        (project_id,),
+    ):
+        dev = str(row["device_id"] or "")
+        if dev and dev not in devices:
+            devices.append(dev)
+    local_ids = (
+        tuple(settings.device_ids)
+        if settings is not None
+        else (tuple(sorted(governance.local_devices)) if governance is not None else ())
+    )
+    if governance is not None:
+        for dev in local_ids:
+            try:
+                assignment = governance.authority_for(dev).assignment_of(dev)
+            except Exception:
+                assignment = None
+            if (
+                assignment is not None
+                and assignment.project_id == project_id
+                and dev not in devices
+            ):
+                devices.append(dev)
+    if not devices:
+        if access is not None:
+            owner = workflow.store.project_owner(project_id) or actor.id
+            for row in access.locks.overview():
+                dev = row["device_id"]
+                if row["holder"] == owner and access.is_local(dev) and dev not in devices:
+                    devices.append(dev)
+        else:
+            for dev in local_ids:
+                if dev not in devices:
+                    devices.append(dev)
+    return tuple(devices)
+
+
+def _is_verified_simulated_device(
+    device_id: str,
+    governance: ChamberGovernance | None,
+    settings: Settings | None,
+) -> bool:
+    """Fail-closed check: only a local device with a birth-time-verified simulated driver
+    (and ``kind == "simulated"`` in config when settings are provided) may enable L1/L2."""
+    if governance is None or not governance.is_local(device_id):
+        return False
+    if settings is not None:
+        try:
+            spec = settings.device_config(device_id)
+        except KeyError:
+            return False
+        if spec.kind != "simulated":
+            return False
+    driver = governance.driver_for(device_id)
+    if driver is None or not is_driver_simulated(driver):
+        return False
+    return driver.capabilities().is_simulated is True
+
+
+def _project_allows_sim_authority(
+    workflow: WorkflowService,
+    project_id: str,
+    actor: Actor,
+    access: Access | None,
+    governance: ChamberGovernance | None,
+    settings: Settings | None,
+) -> bool:
+    targets = _project_target_devices(workflow, project_id, actor, access, governance, settings)
+    return bool(targets) and all(
+        _is_verified_simulated_device(dev, governance, settings) for dev in targets
+    )
+
+
 def harness_view(
     store: ProjectHarnessStore,
     workflow: WorkflowService,
     project_id: str,
     actor: Actor,
     access: Access | None,
+    *,
+    settings: Settings | None = None,
+    governance: ChamberGovernance | None = None,
 ) -> dict[str, Any]:
     cfg = store.get(project_id)
     spec = store.load_spec(cfg.team_spec)
@@ -270,6 +362,9 @@ def harness_view(
     if workflow.autonomy is not None:
         autonomy_switch_on = bool(workflow.autonomy.status(project_id).active)
     can_switch = access is None or workflow.store.project_owner(project_id) == actor.id
+    sim_eligible = _project_allows_sim_authority(
+        workflow, project_id, actor, access, governance, settings
+    )
     return {
         "project_id": project_id,
         "current": {
@@ -286,7 +381,7 @@ def harness_view(
         "can_switch": can_switch,
         "available_team_specs": store.available_team_specs(),
         "available_harnesses": store.available_harnesses(),
-        "available_authority_levels": list(AUTHORITY_LEVELS),
+        "available_authority_levels": list(AUTHORITY_LEVELS) if sim_eligible else ["L0"],
     }
 
 
@@ -296,6 +391,8 @@ def add_harness_routes(
     workflow: WorkflowService,
     store: ProjectHarnessStore,
     *,
+    settings: Settings | None = None,
+    governance: ChamberGovernance | None = None,
     access: Access | None = None,
     events: WorkbenchEventStore | None = None,
 ) -> None:
@@ -308,7 +405,9 @@ def add_harness_routes(
         project_read(access, actor, project_id, lambda: unknown)
         if not workflow.store.has_project(project_id):
             raise unknown
-        return harness_view(store, workflow, project_id, actor, access)
+        return harness_view(
+            store, workflow, project_id, actor, access, settings=settings, governance=governance
+        )
 
     @router.post("/projects/{project_id}/harness")
     async def update_harness(project_id: PathId, body: HarnessUpdateIn, actor: Operator):
@@ -316,6 +415,12 @@ def add_harness_routes(
         project_write(access, actor, project_id, lambda: unknown)
         if not workflow.store.has_project(project_id):
             raise unknown
+        if body.authority_level is not None:
+            requested = parse_authority_level(body.authority_level).value
+            if requested != "L0" and not _project_allows_sim_authority(
+                workflow, project_id, actor, access, governance, settings
+            ):
+                raise refusals.agent_not_allowed_on_real_device(requested)
         updated = store.update(
             project_id,
             actor,
@@ -335,4 +440,6 @@ def add_harness_routes(
                 },
                 project_id=project_id,
             )
-        return harness_view(store, workflow, project_id, actor, access)
+        return harness_view(
+            store, workflow, project_id, actor, access, settings=settings, governance=governance
+        )

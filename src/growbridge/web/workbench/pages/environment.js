@@ -238,6 +238,11 @@ export async function render(ctx, params = {}) {
     if (!isNotLockHolder(error)) throw error;
     return { element: await lockFirst(ctx, ctx.t("nav.environment")) };
   }
+  if (!target.greenhouseId && houses.length > 1) {
+    const devTarget = target.deviceId || (env && env.device_id) || "";
+    const matched = houses.find((house) => house.device_id && house.device_id === devTarget);
+    if (matched) target.greenhouseId = matched.id;
+  }
   const status = h("div");
   const now = h("div");
   const trends = h("div");

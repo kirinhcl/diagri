@@ -11,13 +11,13 @@ neither; and the stage that is under way. Failing to find that out never holds t
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import NamedTuple
 
 from growbridge.archive.clock import Clock
 from growbridge.archive.models import ActionRecord
 from growbridge.ports import Actor, ControlPort, Denied, PumpOffRequest
-from growbridge.workflow import device_test_denials, hand_denials
+from growbridge.workflow import denials, device_test_denials, hand_denials
 from growbridge.workflow.access import Access
 from growbridge.workflow.hand_control import HandControl, HandSession
 from growbridge.workflow.permissions import require_operator
@@ -44,10 +44,12 @@ class OperatorPumpOff:
         hand: HandControl | None,
         *,
         control_for: Callable[[str], ControlPort] | None = None,
+        local_devices: Collection[str] = (),
     ):
         self.control, self.store, self.clock = control, store, clock
         self.device_id, self.access, self.hand = device_id, access, hand
         self._control_for = control_for
+        self._local_devices: frozenset[str] = frozenset(local_devices)
 
     def _control(self, device_id: str) -> ControlPort:
         return self.control if self._control_for is None else self._control_for(device_id)
@@ -58,10 +60,17 @@ class OperatorPumpOff:
         """Switch this installation's pump off (on ``device_id`` when given, else primary)."""
         require_operator(actor, self.clock.now())
         target = self.device_id if device_id is None else device_id
-        if self.access is not None and not self.access.sees_device(actor, target):
-            raise Denied(
-                "not_lock_holder", "lock this greenhouse first", reason="local_greenhouse_not_held"
-            )
+        if self.access is not None:
+            if not self.access.sees_device(actor, target):
+                raise Denied(
+                    "not_lock_holder",
+                    "lock this greenhouse first",
+                    reason="local_greenhouse_not_held",
+                )
+            if not self.access.is_local(target):
+                raise hand_denials.not_local(target)
+        elif self._local_devices and target not in self._local_devices:
+            raise denials.unknown("device", target)
         return await self._send(request_id, actor, target)
 
     async def press_in(self, greenhouse_id: str, request_id: str, actor: Actor) -> ActionRecord:

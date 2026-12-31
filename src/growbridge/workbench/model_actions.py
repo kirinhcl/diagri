@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import Field
 
 from growbridge.archive.clock import Clock
-from growbridge.control.agent_authority import AgentAuthorityService
+from growbridge.control.agent_authority import AgentAuthorityService, ChamberAssignment
 from growbridge.control.driver import ChamberDriver, DriverValidationError, is_driver_simulated
 from growbridge.control.ledger import Ledger
 from growbridge.ports import Actor, Denied
@@ -92,6 +92,16 @@ class ChamberGovernance:
         driver = getattr(ctrl, "driver", None)
         return driver if driver is not None else None
 
+    def _active_assignment(self, device_id: str) -> ChamberAssignment | None:
+        active = self.workflow.active_stage(device_id)
+        if active is None:
+            return None
+        return ChamberAssignment(
+            device_id=device_id,
+            project_id=active.project_id,
+            assigned_at=active.started_at or 0.0,
+        )
+
     def authority_for(self, device_id: str) -> AgentAuthorityService:
         if device_id in self._explicit_authorities:
             return self._explicit_authorities[device_id]
@@ -106,18 +116,13 @@ class ChamberGovernance:
                 self._fallback_ledger = Ledger(self.workflow.db)
             ledger = self._fallback_ledger
 
-        def _owner_check(actor: Actor, project_id: str) -> None:
-            if self.access is not None:
-                self.access.require_project(
-                    actor, project_id, lambda: denials.unknown("project", project_id)
-                )
-
         service = AgentAuthorityService(
             ledger,
             self.clock,
             autonomy_check=self.workflow.autonomy_on,
+            chamber_assignment=self._active_assignment,
             gate_provider=(lambda _dev, g=gate: g) if gate is not None else None,
-            project_owner_check=_owner_check,
+            project_owner_check=None,
         )
         self._cached_authorities[device_id] = service
         return service
@@ -336,6 +341,13 @@ def add_model_action_routes(
                 reason="local_greenhouse_not_held",
             )
 
+    def _require_chamber_project(
+        authority: AgentAuthorityService, device_id: str, project_id: str
+    ) -> None:
+        assignment = authority.assignment_of(device_id)
+        if assignment is not None and assignment.project_id != project_id:
+            raise denials.unknown("device", device_id)
+
     @router.get("/projects/{project_id}/model-actions")
     async def list_model_actions(
         project_id: PathId,
@@ -354,6 +366,7 @@ def add_model_action_routes(
         if ledger is None:
             return {
                 "project_id": project_id,
+                "can_write": can_write,
                 "unreviewed_out_of_scope_count": 0,
                 "max_unreviewed_out_of_scope": MAX_UNREVIEWED_OUT_OF_SCOPE,
                 "out_of_scope_paused": False,
@@ -387,6 +400,7 @@ def add_model_action_routes(
         unreviewed = ledger.unreviewed_out_of_scope_count(project_id)
         return {
             "project_id": project_id,
+            "can_write": can_write,
             "unreviewed_out_of_scope_count": unreviewed,
             "max_unreviewed_out_of_scope": ledger.max_unreviewed_out_of_scope,
             "out_of_scope_paused": unreviewed >= ledger.max_unreviewed_out_of_scope,
@@ -553,8 +567,9 @@ def add_model_action_routes(
         existing = ledger.get_deviation(deviation_id)
         if existing is None or existing.project_id != project_id:
             raise denials.unknown("protocol_deviation", deviation_id)
+        was_approved = existing.approved_at is not None
         updated = ledger.approve_deviation(deviation_id, actor, note=body.note)
-        if events is not None:
+        if events is not None and not was_approved:
             events.publish_best_effort(
                 "action.applied",
                 {
@@ -579,6 +594,7 @@ def add_model_action_routes(
         _require_chamber_lock(actor, device_id)
         reason = body.reason if body is not None else ChamberTakeoverIn().reason
         authority = governance.authority_for(device_id)
+        _require_chamber_project(authority, device_id, project_id)
         revoked = await kept(
             lambda _: authority.human_takeover(device_id, actor, reason=reason),
             "chamber human takeover",
@@ -623,6 +639,7 @@ def add_model_action_routes(
         _require_owner_project(actor, project_id)
         _require_chamber_lock(actor, device_id)
         authority = governance.authority_for(device_id)
+        _require_chamber_project(authority, device_id, project_id)
         authority.human_handback(device_id, actor)
         if events is not None:
             events.publish_best_effort(

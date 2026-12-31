@@ -269,7 +269,7 @@ class HandControl:
         note: str,
         actor: Actor,
     ) -> ActionRecord:
-        house = self.locks.greenhouse(greenhouse_id)
+        house = self.check_house(greenhouse_id, actor)
         control = self._control(house.device_id)
         capabilities = control.capabilities()
         role = switchable(capabilities, number)
