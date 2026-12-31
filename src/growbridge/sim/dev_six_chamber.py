@@ -26,9 +26,14 @@ To preserve DiAGRI's package layering rule (``sim/`` never imports ``runtime.py`
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
+import logging
 import math
+import os
 import secrets
 import socket
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,11 +53,17 @@ from growbridge.archive.models import AuthorityLevel, Budget, Channel, RuleActio
 from growbridge.config import DeviceConfig, Settings
 from growbridge.control.agent_authority import (
     AgentAuthorityService,
+    AgentWriteReceipt,
+    AgentWriteRight,
     ChamberAssignment,
     ChamberDelegation,
+    OperatorUndoDispatch,
     VariableSoftBound,
 )
-from growbridge.ports import Actor
+from growbridge.control.driver import ApplyReceipt, ChamberDriver, SetpointTarget
+from growbridge.control.ledger import AgentWriteRecord
+from growbridge.control.priority_gate import PriorityGate
+from growbridge.ports import Actor, Denied
 from growbridge.sim.chamber_driver import SimulatedChamberDriver
 from growbridge.sim.chamber_model import (
     ChamberSafetyLimits,
@@ -116,11 +127,14 @@ DEFAULT_USER_B = "bob"
 DEFAULT_USER_A_CHAMBERS: tuple[str, ...] = ("CH-01", "CH-02")
 DEFAULT_USER_B_CHAMBERS: tuple[str, ...] = ("CH-03", "CH-04", "CH-05", "CH-06")
 DEFAULT_FAULT_CHAMBERS: tuple[str, ...] = ("CH-02", "CH-05")
+SIM_CLOCK_FILE = "sim_clock.json"
 MIN_DEMO_SECRET_LENGTH = 12
 AUTONOMY_DAYS = 14
 STAGE_DURATION_SECONDS = 14 * 86400
 MAX_SIM_SUBSTEP_SECONDS = 900.0
 ROUND_LIGHT_LEVELS: tuple[int, ...] = (HIGH_LIGHT, 40, 40, HIGH_LIGHT)
+
+log = logging.getLogger(__name__)
 
 _CHAMBER_PRESETS: Mapping[str, tuple[ChamberSetpoints, float]] = {
     "CH-01": (
@@ -336,6 +350,94 @@ def is_fresh_data_dir(data_dir: Path) -> bool:
     return not data_dir.exists() or not any(data_dir.glob("*.sqlite3"))
 
 
+def persist_sim_clock(data_dir: Path, clock: FakeClock) -> None:
+    """Atomically save ``FakeClock`` state into ``data_dir/sim_clock.json`` for safe restart."""
+    data_dir = Path(data_dir)
+    if not data_dir.exists():
+        return
+    payload = json.dumps(
+        {"wall": float(clock.now()), "mono": float(clock.monotonic())},
+        sort_keys=True,
+    )
+    target = data_dir / SIM_CLOCK_FILE
+    tmp_path = data_dir / f".{SIM_CLOCK_FILE}.{os.getpid()}.tmp"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.replace(tmp_path, target)
+    except OSError:
+        log.warning("could not persist simulation clock to %s", target, exc_info=True)
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+
+
+def _max_sqlite_timestamp(db_path: Path, queries: Sequence[str]) -> float:
+    if not db_path.is_file():
+        return 0.0
+    latest = 0.0
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+            for sql in queries:
+                try:
+                    row = conn.execute(sql).fetchone()
+                except sqlite3.Error:
+                    continue
+                if row and row[0] is not None:
+                    value = float(row[0])
+                    if math.isfinite(value) and value > latest:
+                        latest = value
+    except sqlite3.Error:
+        return latest
+    return latest
+
+
+def restore_sim_clock(data_dir: Path) -> FakeClock:
+    """Restore ``FakeClock`` when reopening a persisted ``--data-dir`` so time never steps back.
+
+    Reads ``sim_clock.json`` if present and also scans ``workflow.sqlite3`` / ``archive.sqlite3``
+    timestamps as a crash-safe fallback so ``ProjectAutonomy`` never revokes L2 with
+    ``clock_changed`` and restarted runs never write timestamps earlier than prior runs.
+    """
+    data_dir = Path(data_dir)
+    wall = START
+    mono = 1000.0
+    marker = data_dir / SIM_CLOCK_FILE
+    if marker.is_file():
+        try:
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+            saved_wall = float(saved.get("wall", START))
+            saved_mono = float(saved.get("mono", 1000.0))
+            if math.isfinite(saved_wall) and saved_wall > wall:
+                wall = saved_wall
+            if math.isfinite(saved_mono) and saved_mono > mono:
+                mono = saved_mono
+        except (OSError, ValueError, TypeError):
+            log.warning("ignoring unreadable sim clock marker %s", marker)
+
+    db_latest = max(
+        _max_sqlite_timestamp(
+            data_dir / "workflow.sqlite3",
+            (
+                "SELECT MAX(at) FROM autonomy_switches",
+                "SELECT MAX(at) FROM autonomy_sim_levels",
+                "SELECT MAX(created_at) FROM wf_projects",
+                "SELECT MAX(recorded_at) FROM wf_event_arrivals",
+            ),
+        ),
+        _max_sqlite_timestamp(
+            data_dir / "archive.sqlite3",
+            ("SELECT MAX(at) FROM samples",),
+        ),
+    )
+    if db_latest > wall:
+        wall = db_latest
+    mono = max(mono, 1000.0 + max(0.0, wall - START))
+    restored = FakeClock(now=wall)
+    restored.mono = mono
+    return restored
+
+
 @dataclass
 class DemoAccount:
     """Runtime demo account and its assigned chambers/project (secret hidden from ``repr``)."""
@@ -537,7 +639,12 @@ def build_six_chamber_simulation(
     clock: FakeClock | None = None,
 ) -> SixChamberSimulation:
     """Create the 6-chamber ``ChamberFleet``, ``SimulatedChamberDriver``s, and transports."""
-    sim_clock = clock if clock is not None else FakeClock(now=START)
+    if clock is not None:
+        sim_clock = clock
+    elif is_fresh_data_dir(Path(config.data_dir)):
+        sim_clock = FakeClock(now=START)
+    else:
+        sim_clock = restore_sim_clock(Path(config.data_dir))
     harness_name, harness = resolve_harness(config.harness)
     team_spec = resolve_team_spec(config.team_spec)
     fault_script = deterministic_fault_script(config.fault_chambers) if config.faults else {}
@@ -620,13 +727,261 @@ class _AutonomyCompatProxy:
         return getattr(self._inner, name)
 
 
+class MultiChamberAuthorityService:
+    """Per-chamber router over isolated ``AgentAuthorityService`` instances (one per cell).
+
+    Each chamber's ``AgentAuthorityService`` is bound directly to its own ``DeviceCell`` ledger
+    (``devices/<cid>/control.sqlite3``) and ``PriorityGate``, preventing cross-chamber interlock
+    blast radius and ensuring human takeover/manual/hand/test rights on ``CH-02``..``CH-06`` are
+    enforced identically to ``CH-01``.
+    """
+
+    def __init__(
+        self,
+        services: Mapping[str, AgentAuthorityService],
+        *,
+        default_device_id: str | None = None,
+    ) -> None:
+        if not services:
+            raise ValueError("MultiChamberAuthorityService requires at least one chamber service")
+        self._services: dict[str, AgentAuthorityService] = dict(services)
+        self._default_id = (
+            default_device_id if default_device_id in self._services else next(iter(self._services))
+        )
+
+    @property
+    def services(self) -> Mapping[str, AgentAuthorityService]:
+        return dict(self._services)
+
+    def for_device(self, device_id: str) -> AgentAuthorityService:
+        """Return the dedicated ``AgentAuthorityService`` for ``device_id``."""
+        if device_id not in self._services:
+            raise KeyError(f"unknown chamber authority service {device_id!r}")
+        return self._services[device_id]
+
+    def _route(self, device_id: str) -> AgentAuthorityService:
+        return self._services.get(device_id, self._services[self._default_id])
+
+    def bind_control_service(self, control_service: Any) -> None:
+        self._route(str(control_service.device_id)).bind_control_service(control_service)
+
+    def assign_chamber(self, assignment: ChamberAssignment) -> None:
+        self._route(assignment.device_id).assign_chamber(assignment)
+
+    def unassign_chamber(self, device_id: str) -> None:
+        self._route(device_id).unassign_chamber(device_id)
+
+    def assignment_of(self, device_id: str) -> ChamberAssignment | None:
+        return self._route(device_id).assignment_of(device_id)
+
+    def gate_for(self, device_id: str) -> PriorityGate:
+        return self._route(device_id).gate_for(device_id)
+
+    def set_protection_active(self, device_id: str, variable: str, active: bool = True) -> None:
+        self._route(device_id).set_protection_active(device_id, variable, active=active)
+
+    def protected_variables(self, device_id: str) -> frozenset[str]:
+        return self._route(device_id).protected_variables(device_id)
+
+    def grant_agent_right(
+        self,
+        *,
+        driver: ChamberDriver,
+        project_id: str,
+        agent_role: str,
+        run_id: str,
+        delegation: ChamberDelegation,
+        expires_at: float,
+        variables: Sequence[str] | None = None,
+        role_holds_chamber_right: bool = False,
+        actor: Actor | None = None,
+    ) -> AgentWriteRight:
+        return self._route(driver.driver_id).grant_agent_right(
+            driver=driver,
+            project_id=project_id,
+            agent_role=agent_role,
+            run_id=run_id,
+            delegation=delegation,
+            expires_at=expires_at,
+            variables=variables,
+            role_holds_chamber_right=role_holds_chamber_right,
+            actor=actor,
+        )
+
+    def get_agent_right(
+        self, number: int, *, device_id: str | None = None
+    ) -> AgentWriteRight | None:
+        if device_id is not None:
+            return self._route(device_id).get_agent_right(number)
+        matches = [
+            right
+            for svc in self._services.values()
+            if (right := svc.get_agent_right(number)) is not None
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError(
+                f"agent right #{number} exists on multiple chambers; pass device_id explicitly"
+            )
+        return None
+
+    def active_agent_right(self, device_id: str) -> AgentWriteRight | None:
+        return self._route(device_id).active_agent_right(device_id)
+
+    async def revoke_agent_right(
+        self,
+        number: int,
+        *,
+        device_id: str | None = None,
+        reason: str = "revoked",
+        revoked_by: str | None = None,
+    ) -> None:
+        if device_id is not None:
+            await self._route(device_id).revoke_agent_right(
+                number, reason=reason, revoked_by=revoked_by
+            )
+            return
+        owners = [svc for svc in self._services.values() if svc.get_agent_right(number) is not None]
+        if len(owners) > 1:
+            raise ValueError(
+                f"agent right #{number} exists on multiple chambers; pass device_id explicitly"
+            )
+        if owners:
+            await owners[0].revoke_agent_right(number, reason=reason, revoked_by=revoked_by)
+
+    def evaluate_setpoint(
+        self,
+        *,
+        right_number: int,
+        driver: ChamberDriver,
+        target: SetpointTarget,
+        actor: Actor,
+        current_value: float | None,
+        inside_gate: bool = False,
+    ) -> tuple[AgentWriteRight, AuthorityLevel, bool]:
+        return self._route(driver.driver_id).evaluate_setpoint(
+            right_number=right_number,
+            driver=driver,
+            target=target,
+            actor=actor,
+            current_value=current_value,
+            inside_gate=inside_gate,
+        )
+
+    async def submit_agent_setpoint(
+        self,
+        *,
+        right_number: int,
+        driver: ChamberDriver,
+        target: SetpointTarget,
+        actor: Actor,
+        request_id: str | None = None,
+        model_action_id: str = "",
+        out_of_scope_guard: Callable[[str], None] | None = None,
+    ) -> AgentWriteReceipt:
+        return await self._route(driver.driver_id).submit_agent_setpoint(
+            right_number=right_number,
+            driver=driver,
+            target=target,
+            actor=actor,
+            request_id=request_id,
+            model_action_id=model_action_id,
+            out_of_scope_guard=out_of_scope_guard,
+        )
+
+    async def submit_operator_undo(
+        self,
+        *,
+        driver: ChamberDriver,
+        project_id: str,
+        variable: str,
+        target_value: float,
+        expected_current: float | None,
+        actor: Actor,
+        reason: str,
+        request_id: str,
+        model_action_id: str,
+        force: bool = False,
+    ) -> OperatorUndoDispatch:
+        return await self._route(driver.driver_id).submit_operator_undo(
+            driver=driver,
+            project_id=project_id,
+            variable=variable,
+            target_value=target_value,
+            expected_current=expected_current,
+            actor=actor,
+            reason=reason,
+            request_id=request_id,
+            model_action_id=model_action_id,
+            force=force,
+        )
+
+    async def human_takeover(
+        self,
+        device_id: str,
+        actor: Actor,
+        *,
+        reason: str = "human_takeover",
+    ) -> tuple[int, ...]:
+        return await self._route(device_id).human_takeover(device_id, actor, reason=reason)
+
+    def human_handback(self, device_id: str, actor: Actor) -> None:
+        self._route(device_id).human_handback(device_id, actor)
+
+    def settle_unknown_agent_writes(
+        self, device_id: str, actor: Actor, *, note: str = ""
+    ) -> list[AgentWriteRecord]:
+        return self._route(device_id).settle_unknown_agent_writes(device_id, actor, note=note)
+
+    def is_taken_over(self, device_id: str) -> bool:
+        return self._route(device_id).is_taken_over(device_id)
+
+    async def apply_protection_write(
+        self,
+        driver: ChamberDriver,
+        target: SetpointTarget,
+        *,
+        hold_protection: bool = True,
+    ) -> ApplyReceipt:
+        return await self._route(driver.driver_id).apply_protection_write(
+            driver, target, hold_protection=hold_protection
+        )
+
+    def reconcile_startup(self) -> list[AgentWriteRecord]:
+        settled: list[AgentWriteRecord] = []
+        for svc in self._services.values():
+            settled.extend(svc.reconcile_startup())
+        return settled
+
+
+def _build_project_owner_check(runtime: Any) -> Callable[[Actor, str], None] | None:
+    """Enforce multi-user project ownership on chamber handback / unknown-write settlement."""
+    access = getattr(runtime.workflow, "access", None)
+    if access is None:
+        return None
+
+    def _check(actor: Actor, project_id: str) -> None:
+        def _hidden() -> Denied:
+            return Denied(
+                "state",
+                f"unknown project {project_id}",
+                reason="record_not_found",
+                params={"record_kind": "project", "record_id": project_id},
+            )
+
+        access.require_project(actor, project_id, _hidden)
+
+    return _check
+
+
 def _wire_l2_authority(
     runtime: Any,
     sim: SixChamberSimulation,
     accounts: Mapping[str, DemoAccount],
     model_actions_builder: Callable[..., Any] | None = None,
-) -> tuple[AgentAuthorityService, dict[tuple[str, str], ChamberDelegation], Any]:
-    """Attach simulated-chamber L2 ``AgentAuthorityService``, delegations, and ``imagers``."""
+) -> tuple[MultiChamberAuthorityService, dict[tuple[str, str], ChamberDelegation], Any]:
+    """Attach per-chamber L2 ``AgentAuthorityService`` instances, delegations, and ``imagers``."""
     autonomy = runtime.workflow.autonomy
     autonomy_check = (
         (lambda pid: autonomy.is_on(pid)) if autonomy is not None else (lambda _pid: False)
@@ -636,14 +991,21 @@ def _wire_l2_authority(
         if autonomy is not None
         else (lambda _pid: AuthorityLevel.L0)
     )
-    authority = AgentAuthorityService(
-        runtime.control.ledger,
-        runtime.clock,
-        autonomy_check=autonomy_check,
-        level_resolver=level_resolver,
-    )
-    for cell in runtime.cells.values():
-        authority.bind_control_service(cell.control)
+    owner_check = _build_project_owner_check(runtime)
+
+    per_chamber: dict[str, AgentAuthorityService] = {}
+    for cid, cell in runtime.cells.items():
+        svc = AgentAuthorityService(
+            cell.control.ledger,
+            runtime.clock,
+            autonomy_check=autonomy_check,
+            level_resolver=level_resolver,
+            project_owner_check=owner_check,
+        )
+        svc.bind_control_service(cell.control)
+        per_chamber[cid] = svc
+
+    authority = MultiChamberAuthorityService(per_chamber)
 
     delegations: dict[tuple[str, str], ChamberDelegation] = {}
     soft_bounds = default_l2_soft_bounds()
@@ -667,6 +1029,8 @@ def _wire_l2_authority(
                 soft_bounds=dict(soft_bounds),
             )
 
+    authority.reconcile_startup()
+
     model_actions = None
     if model_actions_builder is not None:
         model_actions = model_actions_builder(
@@ -676,6 +1040,7 @@ def _wire_l2_authority(
         )
 
     runtime.chamber_drivers = sim.drivers
+    runtime.chamber_authorities = dict(per_chamber)
     runtime.agent_authority = authority
     runtime.chamber_delegations = delegations
     runtime.imagers = sim.imager_pool
@@ -716,7 +1081,9 @@ async def prepare_six_chamber_runtime(
     *,
     fresh: bool,
     model_actions_builder: Callable[..., Any] | None = None,
-) -> tuple[dict[str, DemoAccount], AgentAuthorityService, dict[tuple[str, str], ChamberDelegation]]:
+) -> tuple[
+    dict[str, DemoAccount], MultiChamberAuthorityService, dict[tuple[str, str], ChamberDelegation]
+]:
     """Register all 6 ``DeviceCell`` write hosts, start runtime, and seed the 2+4 demo scenario."""
     if config.scrypt_n is not None and hasattr(runtime, "operators"):
         runtime.operators.scrypt_n = config.scrypt_n
@@ -755,6 +1122,7 @@ async def prepare_six_chamber_runtime(
         authority, delegations, _ = _wire_l2_authority(
             runtime, sim, accounts, model_actions_builder=model_actions_builder
         )
+        persist_sim_clock(Path(config.data_dir), sim.clock)
         return accounts, authority, delegations
 
     locks = runtime.access_parts.locks
@@ -851,6 +1219,7 @@ async def prepare_six_chamber_runtime(
     authority, delegations, _ = _wire_l2_authority(
         runtime, sim, accounts, model_actions_builder=model_actions_builder
     )
+    persist_sim_clock(Path(config.data_dir), sim.clock)
     return accounts, authority, delegations
 
 
@@ -863,11 +1232,18 @@ class SixChamberWorkbench:
     sim: SixChamberSimulation
     runtime: Any
     accounts: dict[str, DemoAccount]
-    authority: AgentAuthorityService
+    authority: MultiChamberAuthorityService
     delegations: dict[tuple[str, str], ChamberDelegation]
     router: Any
     app: Any = None
     _stopped: bool = False
+
+    @property
+    def authorities(self) -> Mapping[str, AgentAuthorityService]:
+        return self.authority.services
+
+    def authority_for(self, device_id: str) -> AgentAuthorityService:
+        return self.authority.for_device(device_id)
 
     @property
     def port(self) -> int:
@@ -908,6 +1284,7 @@ class SixChamberWorkbench:
         await self.runtime.tick()
         await self.runtime.settle()
         self.sim.ticks_executed += 1
+        persist_sim_clock(Path(self.settings.data_dir), self.sim.clock)
         return completed
 
     async def smoke_run(
@@ -928,6 +1305,7 @@ class SixChamberWorkbench:
         if self._stopped:
             return
         self._stopped = True
+        persist_sim_clock(Path(self.settings.data_dir), self.sim.clock)
         await self.runtime.stop()
 
     def summary(self) -> dict[str, Any]:
@@ -1180,7 +1558,10 @@ async def tick_workbench_forever(
 ) -> None:
     """Background fast-forward loop driving all 6 chambers, shared imagers, and runtime ticks."""
     while True:
-        await workbench.step_tick()
+        try:
+            await workbench.step_tick()
+        except Exception:
+            log.exception("six-chamber background tick failed")
         await sleep(interval_seconds)
 
 
@@ -1196,9 +1577,11 @@ __all__ = [
     "DEFAULT_USER_A_CHAMBERS",
     "DEFAULT_USER_B",
     "DEFAULT_USER_B_CHAMBERS",
+    "SIM_CLOCK_FILE",
     "SUPPORTED_HARNESSES",
     "SUPPORTED_TEAM_SPECS",
     "DemoAccount",
+    "MultiChamberAuthorityService",
     "SixChamberSimulation",
     "SixChamberWorkbench",
     "SixChamberWorkbenchConfig",
@@ -1212,10 +1595,12 @@ __all__ = [
     "generate_runtime_secret",
     "is_fresh_data_dir",
     "normalize_harness_name",
+    "persist_sim_clock",
     "pick_free_port",
     "prepare_six_chamber_runtime",
     "resolve_harness",
     "resolve_team_spec",
+    "restore_sim_clock",
     "sync_transport_from_telemetry",
     "tick_workbench_forever",
 ]

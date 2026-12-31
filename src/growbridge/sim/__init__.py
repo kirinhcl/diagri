@@ -22,6 +22,7 @@ from growbridge.sim.chamber_model import (
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.dev_six_chamber import (
     DemoAccount,
+    MultiChamberAuthorityService,
     SixChamberSimulation,
     SixChamberWorkbench,
     SixChamberWorkbenchConfig,
@@ -30,6 +31,8 @@ from growbridge.sim.dev_six_chamber import (
     build_six_chamber_simulation,
     deterministic_fault_script,
     format_smoke_summary,
+    persist_sim_clock,
+    restore_sim_clock,
 )
 from growbridge.sim.eval_harness import (
     ARM_REGISTRY,
@@ -115,6 +118,7 @@ __all__ = [
     "ImagerModality",
     "ImagerSpec",
     "LightSpectrumDoseResponseScenario",
+    "MultiChamberAuthorityService",
     "PermissionDeniedError",
     "PhenotypeCaptureRecord",
     "PhotoperiodSchedule",
@@ -145,4 +149,6 @@ __all__ = [
     "format_smoke_summary",
     "get_arm",
     "get_scenario",
+    "persist_sim_clock",
+    "restore_sim_clock",
 ]

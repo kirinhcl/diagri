@@ -17,7 +17,9 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import gc
+import importlib.util
 import json
 import os
 import re
@@ -33,7 +35,10 @@ import httpx
 import pytest
 
 from growbridge.api import create_app
-from growbridge.archive.models import AuthorityLevel
+from growbridge.archive.models import ActionState, AuthorityLevel
+from growbridge.control.driver import SetpointTarget
+from growbridge.control.ledger import FLAG_INTERLOCK
+from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
 from growbridge.runtime_auto import stop_auto
 from growbridge.sim.dev_six_chamber import (
@@ -41,6 +46,7 @@ from growbridge.sim.dev_six_chamber import (
     DEFAULT_FAULT_CHAMBERS,
     DEFAULT_USER_A_CHAMBERS,
     DEFAULT_USER_B_CHAMBERS,
+    SIM_CLOCK_FILE,
     SUPPORTED_HARNESSES,
     SUPPORTED_TEAM_SPECS,
     SixChamberWorkbench,
@@ -419,9 +425,149 @@ async def test_supported_harnesses_and_team_specs_assemble_cleanly(tmp_path, har
         await wb.stop()
 
 
+async def test_per_chamber_authority_enforces_takeover_interlock_isolation_and_owner_check(
+    tmp_path,
+):
+    """Each chamber has its own AgentAuthorityService bound to its own DeviceCell ledger & gate."""
+    wb = await _start_workbench(tmp_path, name="iso", port=0, fast_forward=60.0)
+    try:
+        # Every chamber's authority service uses its own isolated DeviceCell ledger & PriorityGate
+        seen_ledgers = set()
+        for cid in DEFAULT_CHAMBER_IDS:
+            svc = wb.authority_for(cid)
+            cell = wb.runtime.cell(cid)
+            assert svc.ledger is cell.control.ledger
+            assert svc.gate_for(cid) is cell.control.gate
+            seen_ledgers.add(id(svc.ledger))
+        assert len(seen_ledgers) == 6
+
+        alice = wb.accounts["alice"]
+        bob = wb.accounts["bob"]
+        assert alice.project_id and bob.project_id
+        now = wb.sim.clock.now()
+        alice_actor = Actor(kind="operator", id="alice", reauth_at=now, role="user")
+        bob_actor = Actor(kind="operator", id="bob", reauth_at=now, role="user")
+        model_actor = Actor(kind="model", id="controller")
+
+        # 1. Cross-user project_owner_check: Alice cannot settle/handback Bob's CH-03
+        with pytest.raises(Denied) as cross_settle:
+            wb.authority.settle_unknown_agent_writes("CH-03", alice_actor)
+        assert cross_settle.value.reason == "record_not_found"
+
+        with pytest.raises(Denied) as cross_handback:
+            wb.authority.human_handback("CH-03", alice_actor)
+        assert cross_handback.value.reason == "record_not_found"
+
+        # Bob owns CH-03's project and can settle his own chamber
+        assert wb.authority.settle_unknown_agent_writes("CH-03", bob_actor) == []
+
+        # 2. Grant L2 agent rights on CH-01 (Alice) and CH-03 (Bob)
+        right_ch01 = wb.authority.grant_agent_right(
+            driver=wb.sim.drivers["CH-01"],
+            project_id=alice.project_id,
+            agent_role="controller",
+            run_id="run-ch01",
+            delegation=wb.delegations[(alice.project_id, "CH-01")],
+            expires_at=now + 3600.0,
+            role_holds_chamber_right=True,
+            actor=model_actor,
+        )
+        right_ch03 = wb.authority.grant_agent_right(
+            driver=wb.sim.drivers["CH-03"],
+            project_id=bob.project_id,
+            agent_role="controller",
+            run_id="run-ch03",
+            delegation=wb.delegations[(bob.project_id, "CH-03")],
+            expires_at=now + 3600.0,
+            role_holds_chamber_right=True,
+            actor=model_actor,
+        )
+
+        # 3. Interlock on CH-03 blocks CH-03 ONLY; Alice's CH-01 still succeeds
+        wb.runtime.cell("CH-03").control.ledger.set_flag(FLAG_INTERLOCK, True)
+        with pytest.raises(Denied) as ch03_interlocked:
+            await wb.authority.submit_agent_setpoint(
+                right_number=right_ch03.number,
+                driver=wb.sim.drivers["CH-03"],
+                target=SetpointTarget(
+                    variable="air.temperature", value=21.5, reason="test ch03 interlock"
+                ),
+                actor=model_actor,
+            )
+        assert ch03_interlocked.value.reason == "pump_unconfirmed"
+
+        ch01_ok = await wb.authority.submit_agent_setpoint(
+            right_number=right_ch01.number,
+            driver=wb.sim.drivers["CH-01"],
+            target=SetpointTarget(
+                variable="air.temperature", value=22.5, reason="ch01 unaffected by ch03"
+            ),
+            actor=model_actor,
+        )
+        assert ch01_ok.state is ActionState.CONFIRMED
+
+        # 4. Interlock on Alice's CH-01 blocks CH-01 ONLY; Bob's CH-03 still succeeds
+        wb.runtime.cell("CH-03").control.ledger.set_flag(FLAG_INTERLOCK, False)
+        wb.runtime.cell("CH-01").control.ledger.set_flag(FLAG_INTERLOCK, True)
+        with pytest.raises(Denied) as ch01_interlocked:
+            await wb.authority.submit_agent_setpoint(
+                right_number=right_ch01.number,
+                driver=wb.sim.drivers["CH-01"],
+                target=SetpointTarget(
+                    variable="air.temperature", value=22.2, reason="test ch01 interlock"
+                ),
+                actor=model_actor,
+            )
+        assert ch01_interlocked.value.reason == "pump_unconfirmed"
+
+        ch03_ok = await wb.authority.submit_agent_setpoint(
+            right_number=right_ch03.number,
+            driver=wb.sim.drivers["CH-03"],
+            target=SetpointTarget(
+                variable="air.temperature", value=21.5, reason="ch03 unaffected by ch01"
+            ),
+            actor=model_actor,
+        )
+        assert ch03_ok.state is ActionState.CONFIRMED
+        wb.runtime.cell("CH-01").control.ledger.set_flag(FLAG_INTERLOCK, False)
+
+        # 5. Human takeover on CH-03 (workflow.takeover writes RightKind.MANUAL to CH-03 ledger)
+        #    blocks new agent rights on CH-03 while CH-02 remains unaffected
+        await wb.authority.revoke_agent_right(right_ch03.number, device_id="CH-03")
+        await wb.runtime.workflow.takeover("stage-ch-03", bob_actor)
+        with pytest.raises(Denied) as ch03_taken:
+            wb.authority.grant_agent_right(
+                driver=wb.sim.drivers["CH-03"],
+                project_id=bob.project_id,
+                agent_role="controller",
+                run_id="run-ch03-after-takeover",
+                delegation=wb.delegations[(bob.project_id, "CH-03")],
+                expires_at=now + 3600.0,
+                role_holds_chamber_right=True,
+                actor=model_actor,
+            )
+        assert ch03_taken.value.reason == "hand_taken"
+
+        right_ch02 = wb.authority.grant_agent_right(
+            driver=wb.sim.drivers["CH-02"],
+            project_id=alice.project_id,
+            agent_role="controller",
+            run_id="run-ch02-unaffected",
+            delegation=wb.delegations[(alice.project_id, "CH-02")],
+            expires_at=now + 3600.0,
+            role_holds_chamber_right=True,
+            actor=model_actor,
+        )
+        assert right_ch02.device_id == "CH-02"
+    finally:
+        await wb.stop()
+
+
 async def test_reused_data_dir_preserves_existing_accounts_and_projects(tmp_path):
     data_dir = tmp_path / "persistent"
-    cfg = SixChamberWorkbenchConfig(data_dir=data_dir, port=0, scrypt_n=FAST_SCRYPT)
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=data_dir, port=0, fast_forward=60.0, scrypt_n=FAST_SCRYPT
+    )
     wb1 = await assemble_six_chamber_workbench(
         cfg,
         runtime_builder=build_runtime,
@@ -430,11 +576,19 @@ async def test_reused_data_dir_preserves_existing_accounts_and_projects(tmp_path
     )
     alice_pid = wb1.accounts["alice"].project_id
     bob_pid = wb1.accounts["bob"].project_id
-    await wb1.smoke_run(1)
-    await stop_auto(wb1.runtime)
-    await wb1.stop()
+    assert alice_pid and bob_pid
 
-    # Reopen same data_dir: must reuse projects & not print a fake fresh password
+    # Advance > CLOCK_TOLERANCE_SECONDS (300s) and renew autonomy so clock rollback would revoke it
+    await wb1.smoke_run(10)
+    t_after_run1 = wb1.sim.clock.now()
+    alice_actor = Actor(kind="operator", id="alice", reauth_at=t_after_run1, role="user")
+    bob_actor = Actor(kind="operator", id="bob", reauth_at=t_after_run1, role="user")
+    wb1.runtime.workflow.autonomy.switch(alice_pid, alice_actor, days=14)
+    wb1.runtime.workflow.autonomy.switch(bob_pid, bob_actor, days=14)
+    await wb1.stop()
+    assert (data_dir / SIM_CLOCK_FILE).is_file()
+
+    # Reopen same data_dir: restores FakeClock, keeps L2 autonomy active, recovers stages
     wb2 = await assemble_six_chamber_workbench(
         cfg,
         runtime_builder=build_runtime,
@@ -447,9 +601,98 @@ async def test_reused_data_dir_preserves_existing_accounts_and_projects(tmp_path
         assert wb2.accounts["alice"].project_id == alice_pid
         assert wb2.accounts["bob"].project_id == bob_pid
         assert "<existing password in reused data-dir>" in wb2.format_banner()
+        assert wb2.sim.clock.now() >= t_after_run1
+
+        autonomy2 = wb2.runtime.workflow.autonomy
+        assert autonomy2.status(alice_pid).state == "on"
+        assert autonomy2.status(alice_pid).end_reason is None
+        assert autonomy2.status(bob_pid).state == "on"
+        assert autonomy2.status(bob_pid).end_reason is None
+        assert autonomy2.sim_level(alice_pid) is AuthorityLevel.L2
+        assert autonomy2.sim_level(bob_pid) is AuthorityLevel.L2
+
+        summary2 = await wb2.smoke_run(2)
+        t_after_run2 = wb2.sim.clock.now()
+        assert t_after_run2 > t_after_run1
+        assert autonomy2.is_on(alice_pid) is True
+        assert autonomy2.is_on(bob_pid) is True
+        assert summary2["users"]["alice"]["sim_authority_level"] == "L2"
+        assert summary2["users"]["bob"]["sim_authority_level"] == "L2"
+        for cid in DEFAULT_CHAMBER_IDS:
+            assert summary2["chambers"][cid]["stage_state"] == "running"
+            samples = wb2.runtime.archive.samples(summary2["chambers"][cid]["experiment_id"])
+            assert samples[-1].received_at >= t_after_run1
     finally:
-        await stop_auto(wb2.runtime)
         await wb2.stop()
+
+    # Crash fallback: deleting sim_clock.json still recovers clock from SQLite timestamps
+    (data_dir / SIM_CLOCK_FILE).unlink()
+    wb3 = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+    )
+    try:
+        assert wb3.sim.clock.now() >= t_after_run2
+        assert wb3.runtime.workflow.autonomy.is_on(alice_pid) is True
+        assert wb3.runtime.workflow.autonomy.is_on(bob_pid) is True
+        assert wb3.runtime.workflow.autonomy.sim_level(alice_pid) is AuthorityLevel.L2
+        assert wb3.runtime.workflow.autonomy.sim_level(bob_pid) is AuthorityLevel.L2
+    finally:
+        await wb3.stop()
+
+
+async def test_launcher_shutdown_guards_stop_auto_failure_and_closed_loop(tmp_path, monkeypatch):
+    """stop_auto exceptions never skip workbench.stop(), and closed loop in handle_exit is safe."""
+    spec = importlib.util.spec_from_file_location("dev_workbench_6chamber", LAUNCHER_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+
+    captured_wb: list[SixChamberWorkbench] = []
+    real_build = launcher.build_workbench
+
+    async def _capturing_build(*args, **kwargs):
+        wb = await real_build(*args, **kwargs)
+        captured_wb.append(wb)
+        return wb
+
+    async def _failing_stop_auto(_runtime):
+        raise RuntimeError("injected stop_auto failure")
+
+    monkeypatch.setattr(launcher, "build_workbench", _capturing_build)
+    monkeypatch.setattr(launcher, "stop_auto", _failing_stop_auto)
+
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "stop-guard", port=0, fast_forward=60.0, scrypt_n=FAST_SCRYPT
+    )
+    summary = await launcher.run_smoke(cfg, ticks=1, emit_json=True)
+    assert summary["ticks_executed"] == 1
+    assert len(captured_wb) == 1
+    wb = captured_wb[0]
+    assert wb.runtime.stopped is True
+    for db in wb.runtime.databases:
+        with pytest.raises(sqlite3.ProgrammingError):
+            db.query("SELECT 1")
+
+    # Closed event loop in _GracefulServer.handle_exit does not raise RuntimeError
+    import uvicorn
+
+    async def _noop_app(_scope, _receive, _send):
+        return None
+
+    called: list[str] = []
+    server = launcher._make_graceful_server(
+        uvicorn.Config(_noop_app, host="127.0.0.1", port=0),
+        on_stop=lambda: called.append("stopped"),
+    )
+    closed_loop = asyncio.new_event_loop()
+    closed_loop.close()
+    server.stop_loop = closed_loop
+    server.handle_exit(signal.SIGINT, None)
+    assert server.should_exit is True
+    assert called == []
 
 
 def test_config_validation_rejects_invalid_inputs(tmp_path):

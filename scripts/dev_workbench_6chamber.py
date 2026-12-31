@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import signal
 import sys
@@ -55,6 +56,8 @@ ALICE_SECRET_ENV = "GROWBRIDGE_DEV_ALICE_SECRET"
 BOB_SECRET_ENV = "GROWBRIDGE_DEV_BOB_SECRET"
 DEFAULT_CHECK_TICKS = 5
 GRACEFUL_SHUTDOWN_SECONDS = 5
+
+log = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -180,8 +183,12 @@ async def run_smoke(
     try:
         summary = await workbench.smoke_run(ticks)
     finally:
-        await stop_auto(workbench.runtime)
-        await workbench.stop()
+        try:
+            await stop_auto(workbench.runtime)
+        except Exception:
+            log.exception("stop_auto failed during smoke shutdown")
+        finally:
+            await workbench.stop()
 
     if emit_json:
         print(json.dumps(summary, indent=2, ensure_ascii=False))
@@ -219,8 +226,10 @@ def _make_graceful_server(uv_config: Any, on_stop: Callable[[], None] | None = N
                     signal.signal(sig, handler)
 
         def handle_exit(self, sig: int, frame: Any) -> None:
-            if on_stop is not None and self.stop_loop is not None:
-                self.stop_loop.call_soon_threadsafe(on_stop)
+            loop = self.stop_loop
+            if on_stop is not None and loop is not None and not loop.is_closed():
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(on_stop)
             super().handle_exit(sig, frame)
 
     return _GracefulServer(uv_config)
@@ -265,14 +274,20 @@ async def serve_workbench(
         server = _make_graceful_server(uv_config, on_stop=close_for_stop)
         await server.serve(sockets=[sock])
     finally:
-        if ticker is not None:
-            ticker.cancel()
-            await asyncio.gather(ticker, return_exceptions=True)
-        if sock.fileno() != -1:
-            sock.close()
-        if workbench is not None:
-            await stop_auto(workbench.runtime)
-            await workbench.stop()
+        try:
+            if ticker is not None:
+                ticker.cancel()
+                await asyncio.gather(ticker, return_exceptions=True)
+            if sock.fileno() != -1:
+                sock.close()
+        finally:
+            if workbench is not None:
+                try:
+                    await stop_auto(workbench.runtime)
+                except Exception:
+                    log.exception("stop_auto failed during workbench shutdown")
+                finally:
+                    await workbench.stop()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
