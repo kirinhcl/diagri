@@ -15,7 +15,8 @@ import { deviceName, displayName, roleLabel } from "../ui/names.js";
 import { keyValues, note, techDetails, timeText } from "../ui/section.js";
 import { statePill } from "../ui/status.js";
 import { conversationSection } from "./conversation.js";
-import { describe, inboxCounts, inboxTarget, normalizeInbox } from "./inbox.js";
+import { inboxCounts, normalizeInbox } from "./inbox.js";
+import { createInspector } from "./workspace-governance.js";
 
 const FALLBACK_POLL_MS = 8000;
 const MAX_AUDIT_EVENTS = 25;
@@ -59,15 +60,15 @@ function formatMetric(value, decimals, suffix, lang) {
   return `${formatNumber(value, decimals, lang)}${suffix}`;
 }
 
-function chamberMetrics(ctx, chamber) {
-  const sensors = chamber && chamber.latest ? chamber.latest.sensors : null;
+function chamberMetrics(ctx, chamber, liveEnv = null) {
+  const sensors = (liveEnv && liveEnv.latest && liveEnv.latest.sensors) || (chamber && chamber.latest ? chamber.latest.sensors : null);
   return [
-    { label: ctx.t("ws.chamber.temp"), value: formatMetric(sensorValue(sensors, ["temperature_c", "temperature", "air_temperature_c"]), 1, " °C", ctx.lang) },
-    { label: ctx.t("ws.chamber.rh"), value: formatMetric(sensorValue(sensors, ["humidity_percent", "humidity", "rh_percent"]), 0, " %", ctx.lang) },
+    { label: ctx.t("ws.chamber.temp"), value: formatMetric(sensorValue(sensors, ["temperature_c", "temperature", "air_temperature_c", "temp"]), 1, " °C", ctx.lang) },
+    { label: ctx.t("ws.chamber.rh"), value: formatMetric(sensorValue(sensors, ["humidity_percent", "humidity", "rh_percent", "humi"]), 0, " %", ctx.lang) },
     { label: ctx.t("ws.chamber.vpd"), value: formatMetric(sensorValue(sensors, ["vpd_kpa", "vpd"]), 2, " kPa", ctx.lang) },
     { label: ctx.t("ws.chamber.ppfd"), value: formatMetric(sensorValue(sensors, ["ppfd_umol_m2_s", "ppfd"]), 0, " µmol", ctx.lang) },
     { label: ctx.t("ws.chamber.co2"), value: formatMetric(sensorValue(sensors, ["co2_ppm", "co2"]), 0, " ppm", ctx.lang) },
-    { label: ctx.t("ws.chamber.soil"), value: formatMetric(sensorValue(sensors, ["soil_temperature_c", "soil_temp"]), 1, " °C", ctx.lang) },
+    { label: ctx.t("ws.chamber.soil"), value: formatMetric(sensorValue(sensors, ["soil_temperature_c", "soil_temp", "tempSoil"]), 1, " °C", ctx.lang) },
   ];
 }
 
@@ -131,8 +132,9 @@ function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot
         { class: "ws-chamber-list" },
         chambers.map((chamber) => {
           const active = state.selection.kind === "chamber" && state.selection.id === chamber.device_id;
-          const metrics = chamberMetrics(ctx, chamber).slice(0, 4);
-          const modeLabel = labelOr(ctx.t, "ws.chamber.mode", chamber.control_mode || "idle");
+          const liveEnv = state.chamberEnvByDevice.get(chamber.device_id) || null;
+          const metrics = chamberMetrics(ctx, chamber, liveEnv).slice(0, 4);
+          const modeLabel = chamber.taken_over ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", chamber.control_mode || "idle");
           return h(
             "li",
             {},
@@ -141,13 +143,13 @@ function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot
               {
                 class: ["ws-chamber-card", active ? "ws-item-active" : ""],
                 attrs: { type: "button", "aria-pressed": active ? "true" : "false" },
-                on: { click: () => actions.select({ kind: "chamber", id: chamber.device_id }) },
+                on: { click: () => actions.select({ kind: "chamber", id: chamber.device_id, greenhouseId: chamber.greenhouse_id || null }) },
               },
               h(
                 "span",
                 { class: "ws-chamber-head" },
                 h("strong", { text: chamberLabel(ctx, chamber) }),
-                h("span", { class: ["ws-mode-tag", `ws-mode-${chamber.control_mode || "idle"}`], text: modeLabel }),
+                h("span", { class: ["ws-mode-tag", `ws-mode-${chamber.taken_over ? "manual" : chamber.control_mode || "idle"}`], text: modeLabel }),
               ),
               h(
                 "span",
@@ -167,6 +169,7 @@ function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot
 function updateOrchestratorHeader(ctx, state, actions, { orchHeadSlot, orchOverviewSlot }) {
   const { projectDetail, agentsData, inboxData } = state;
   const agents = array(agentsData && agentsData.agents);
+  const lead = agents.find((a) => a.is_lead) || { role: "orchestrator" };
   const activeCount = agents.filter((a) => a.state === "working" || a.state === "queued").length;
   const inboxItems = normalizeInbox(inboxData).items.filter((item) => !item.project_id || item.project_id === state.selectedProjectId);
   const roundsCount = array(projectDetail && projectDetail.rounds).length;
@@ -174,7 +177,7 @@ function updateOrchestratorHeader(ctx, state, actions, { orchHeadSlot, orchOverv
 
   clear(orchHeadSlot);
   orchHeadSlot.append(
-    h("div", {}, h("h2", { text: roleLabel(ctx.t, "orchestrator") }), h("p", { class: "ws-pane-sub", text: displayName(ctx, "project", projectDetail) })),
+    h("div", {}, h("h2", { text: roleLabel(ctx.t, lead.role) }), h("p", { class: "ws-pane-sub", text: displayName(ctx, "project", projectDetail) })),
     projectDetail
       ? h("a", { class: "button button-quiet", attrs: { href: hrefFor("project", { projectId: projectDetail.project_id }) }, text: ctx.t("ws.orch.openProject") })
       : null,
@@ -277,6 +280,7 @@ function renderBotPane(ctx, state, agent, actions) {
     recentList,
   );
 
+  const lead = array(state.agentsData && state.agentsData.agents).find((a) => a.is_lead);
   const boundaryNote = agent.state === "off" ? ctx.t("ws.bot.offNote") : ctx.t("ws.bot.handoffNote");
   const handoffCard = h(
     "div",
@@ -287,7 +291,7 @@ function renderBotPane(ctx, state, agent, actions) {
       {
         class: "button button-primary",
         attrs: { type: "button" },
-        on: { click: () => actions.select({ kind: "bot", id: "orchestrator" }) },
+        on: { click: () => actions.select({ kind: "bot", id: lead ? lead.role : "orchestrator" }) },
       },
       ctx.t("ws.bot.openOrchestrator"),
     ),
@@ -303,26 +307,36 @@ function renderBotPane(ctx, state, agent, actions) {
   );
 }
 
-function renderChamberPane(ctx, chamber) {
-  const metrics = chamberMetrics(ctx, chamber);
-  const modeLabel = labelOr(ctx.t, "ws.chamber.mode", chamber.control_mode || "idle");
+function renderChamberPane(ctx, chamber, liveEnv) {
+  const metrics = chamberMetrics(ctx, chamber, liveEnv);
+  const modeKey = chamber.taken_over ? "manual" : chamber.control_mode || "idle";
+  const modeLabel = chamber.taken_over ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", modeKey);
+  const latest = (liveEnv && liveEnv.latest) || chamber.latest;
   const freshness =
-    chamber.latest && typeof chamber.latest.age_seconds === "number"
-      ? ctx.t("ws.chamber.freshness", { age: formatAge(ctx.t, chamber.latest.age_seconds) })
+    latest && typeof latest.age_seconds === "number"
+      ? ctx.t("ws.chamber.freshness", { age: formatAge(ctx.t, latest.age_seconds) })
       : ctx.t("ws.chamber.noReading");
+
+  const envParams = chamber.greenhouse_id
+    ? { greenhouseId: chamber.greenhouse_id }
+    : chamber.device_id
+      ? { deviceId: chamber.device_id }
+      : {};
+  const stageId = (liveEnv && liveEnv.stage && liveEnv.stage.stage_id) || chamber.stage_id;
+  const stageState = (liveEnv && liveEnv.stage && liveEnv.stage.state) || chamber.stage_state;
 
   const links = h(
     "div",
     { class: "ws-chamber-links" },
-    h("a", { class: "button button-quiet", attrs: { href: hrefFor("environment") }, text: ctx.t("ws.chamber.openEnv") }),
-    chamber.stage_id
-      ? h("a", { class: "button button-primary", attrs: { href: hrefFor("stage", { stageId: chamber.stage_id }) }, text: ctx.t("ws.chamber.openStage") })
+    h("a", { class: "button button-quiet", attrs: { href: hrefFor("environment", envParams) }, text: ctx.t("ws.chamber.openEnv") }),
+    stageId
+      ? h("a", { class: "button button-primary", attrs: { href: hrefFor("stage", { stageId }) }, text: ctx.t("ws.chamber.openStage") })
       : null,
   );
 
   const details = techDetails(ctx.t, [
     [ctx.t("stage.review.device"), chamber.device_id],
-    ...(chamber.stage_id ? [[ctx.t("tech.id.stage_id"), chamber.stage_id]] : []),
+    ...(stageId ? [[ctx.t("tech.id.stage_id"), stageId]] : []),
   ]);
 
   return h(
@@ -332,7 +346,7 @@ function renderChamberPane(ctx, chamber) {
       "header",
       { class: "ws-pane-head" },
       h("div", {}, h("h2", { text: chamberLabel(ctx, chamber) }), h("p", { class: "ws-pane-sub", text: freshness })),
-      h("span", { class: ["ws-mode-tag", `ws-mode-${chamber.control_mode || "idle"}`], text: modeLabel }),
+      h("span", { class: ["ws-mode-tag", `ws-mode-${modeKey}`], text: modeLabel }),
     ),
     h(
       "div",
@@ -343,130 +357,11 @@ function renderChamberPane(ctx, chamber) {
         { class: "ws-sensor-grid" },
         metrics.map((m) => h("div", { class: "ws-sensor-tile" }, h("span", { class: "ws-sensor-label", text: m.label }), h("strong", { class: "num ws-sensor-val", text: m.value }))),
       ),
-      chamber.stage_state ? h("p", { class: "ws-stage-line" }, statePill(ctx.t, chamber.stage_state)) : null,
+      stageState ? h("p", { class: "ws-stage-line" }, statePill(ctx.t, stageState)) : null,
       links,
       details,
     ),
   );
-}
-
-// --- Right governance & harness inspector --------------------------------------------------------
-
-function updateInspectorContent(ctx, state, slot) {
-  const { rightTab, inboxData, auditEvents, agentsData } = state;
-  const show = (id) => rightTab === "all" || rightTab === id;
-
-  // 1. Needs you
-  const normalized = normalizeInbox(inboxData);
-  const needsItems = normalized.items.slice(0, 8);
-  const needsSection = show("needs")
-    ? h(
-        "section",
-        { class: "ws-card ws-inspector-card" },
-        h(
-          "div",
-          { class: "ws-card-head" },
-          h("h3", { text: ctx.t("ws.needs.title") }),
-          h("span", { class: "ws-badge", text: String(normalized.items.length) }),
-        ),
-        needsItems.length
-          ? h(
-              "ul",
-              { class: "ws-needs-list" },
-              needsItems.map((item) => {
-                const desc = describe(ctx, item);
-                const href = inboxTarget(item);
-                const titleText = typeof desc.title === "string" ? desc.title : desc.plain || labelOr(ctx.t, "inbox.kind", item.kind);
-                const body = h("span", { class: "ws-needs-body" }, h("strong", { text: titleText }), desc.pill);
-                return h("li", {}, href ? h("a", { class: "ws-needs-item", attrs: { href } }, body) : h("div", { class: "ws-needs-item" }, body));
-              }),
-            )
-          : note(ctx.t("ws.needs.empty")),
-        h("p", { class: "ws-card-foot" }, h("a", { class: "text-link", attrs: { href: hrefFor("inbox") }, text: ctx.t("ws.needs.openInbox") })),
-      )
-    : null;
-
-  // 2. Setpoint change audit & revert placeholder
-  const chambers = array(agentsData && agentsData.chambers);
-  const controlStrip = chambers.length
-    ? h(
-        "div",
-        { class: "ws-control-strip" },
-        h("p", { class: "ws-rail-kicker", text: ctx.t("ws.audit.controlStrip") }),
-        h(
-          "ul",
-          { class: "ws-control-list" },
-          chambers.map((c) =>
-            h(
-              "li",
-              { class: "ws-control-row" },
-              h("span", { text: chamberLabel(ctx, c) }),
-              h("span", { class: ["ws-mode-tag", `ws-mode-${c.control_mode || "idle"}`], text: labelOr(ctx.t, "ws.chamber.mode", c.control_mode || "idle") }),
-            ),
-          ),
-        ),
-      )
-    : null;
-
-  const auditList = auditEvents.length
-    ? h(
-        "ul",
-        { class: "ws-audit-list" },
-        auditEvents.map((ev) => {
-          const statusKey = ev.type === "action.reverted" ? "reverted" : ev.type === "action.needs_review" ? "needs_review" : "applied";
-          const statusLabel = labelOr(ctx.t, "ws.audit.status", statusKey);
-          const payload = ev.payload || {};
-          const summary = payload.rationale || payload.summary || statusLabel;
-          return h(
-            "li",
-            { class: "ws-audit-item" },
-            h(
-              "div",
-              { class: "ws-card-head" },
-              h("span", { class: "ws-audit-status", text: statusLabel }),
-              h("span", { class: "ws-action-time", text: timeText(ctx, ev.at) }),
-            ),
-            h("p", { class: "ws-audit-summary", text: String(summary) }),
-            h("button", { class: "button button-quiet ws-revert-btn", attrs: { type: "button", disabled: true }, text: ctx.t("ws.audit.revertPlaceholder") }),
-          );
-        }),
-      )
-    : note(ctx.t("ws.audit.empty"));
-
-  const auditSection = show("audit")
-    ? h(
-        "section",
-        { class: "ws-card ws-inspector-card" },
-        h("h3", { text: ctx.t("ws.audit.title") }),
-        controlStrip,
-        note(ctx.t("ws.audit.placeholder")),
-        auditList,
-      )
-    : null;
-
-  // 3. Harness & team status
-  const harness = (agentsData && agentsData.harness) || {};
-  const teamSpec = (agentsData && agentsData.team_spec) || "classic-5";
-  const harnessRows = [
-    [ctx.t("ws.harness.name"), labelOr(ctx.t, "ws.harness.name", harness.name || "builtin")],
-    [ctx.t("ws.harness.team"), labelOr(ctx.t, "ws.harness.team", teamSpec)],
-    [ctx.t("ws.harness.mode"), labelOr(ctx.t, "ws.harness.mode", harness.mode || "single_queue")],
-    [ctx.t("ws.harness.level"), labelOr(ctx.t, "ws.harness.level", harness.autonomy_level || "L0")],
-    [ctx.t("ws.orch.autonomy"), harness.autonomy_switch_on ? ctx.t("ws.orch.autonomyOn") : ctx.t("ws.orch.autonomyOff")],
-  ];
-
-  const harnessSection = show("harness")
-    ? h(
-        "section",
-        { class: "ws-card ws-inspector-card" },
-        h("h3", { text: ctx.t("ws.harness.title") }),
-        keyValues(harnessRows),
-        note(ctx.t("ws.harness.switchNote")),
-      )
-    : null;
-
-  clear(slot);
-  slot.append(needsSection, auditSection, harnessSection);
 }
 
 // --- Page entry ----------------------------------------------------------------------------------
@@ -496,7 +391,10 @@ export async function render(ctx, params = {}) {
     selectedProjectId: initialProject.project_id,
     projectDetail: null,
     agentsData: null,
+    modelActionsData: null,
+    harnessData: null,
     inboxData: inboxPayload,
+    chamberEnvByDevice: new Map(),
     conversationEntries: [],
     auditEvents: [],
     seenAuditSeqs: new Set(),
@@ -514,11 +412,10 @@ export async function render(ctx, params = {}) {
   let refreshing = false;
   let dirty = false;
 
-  // Persistent DOM scaffold: left switcher, Orchestrator chatHost, and right tab bar stay mounted
-  // across SSE and polling updates so input focus, scroll position, and dropdown state are kept.
+  // Persistent DOM scaffold: left switcher, Orchestrator chatHost, and right inspector/harness form
+  // stay mounted across SSE and polling updates so input focus and dropdown state are preserved.
   const root = h("div", { class: "page workspace-page" });
 
-  // Top strip with persistent buttons and an updatable connection badge slot.
   const connSlot = h("span", { class: "ws-conn-slot" });
   const themeBtn = h("button", {
     class: "button button-quiet",
@@ -587,7 +484,7 @@ export async function render(ctx, params = {}) {
   const detailSlot = h("div", { class: "ws-detail-slot", attrs: { hidden: true } });
   const centerEl = h("div", { class: "ws-center" }, orchPane, detailSlot);
 
-  // Right inspector: persistent tab bar + updatable content slot.
+  // Right inspector: persistent tab bar + persistent governance/harness sections.
   const tabDefs = [
     ["all", ctx.t("ws.right.tabAll")],
     ["needs", ctx.t("ws.right.tabNeeds")],
@@ -609,8 +506,99 @@ export async function render(ctx, params = {}) {
       return btn;
     }),
   );
-  const inspectorSlot = h("div", { class: "ws-inspector-slot" });
-  const rightEl = h("aside", { class: "ws-inspector", attrs: { "aria-label": ctx.t("ws.needs.title") } }, tabBar, inspectorSlot);
+
+  const loadSelectedChamberEnv = async () => {
+    if (state.selection.kind !== "chamber") return;
+    const chamber = array(state.agentsData && state.agentsData.chambers).find((c) => c.device_id === state.selection.id);
+    if (!chamber || chamber.controlled === false) return;
+    const query = chamber.greenhouse_id
+      ? `greenhouse_id=${encodeURIComponent(chamber.greenhouse_id)}`
+      : `device_id=${encodeURIComponent(chamber.device_id)}`;
+    try {
+      const env = await ctx.api.get(`/environment?window=3600&points=60&${query}`);
+      if (!disposed && env && env.device_id) {
+        state.chamberEnvByDevice.set(chamber.device_id, env);
+      }
+    } catch {
+      // Fall back to chamber.latest from /agents when /environment is unavailable.
+    }
+  };
+
+  const actions = {
+    select(next) {
+      state.selection = next;
+      updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+      updateCenterPane();
+      if (next.kind === "chamber") {
+        loadSelectedChamberEnv().then(() => {
+          if (!disposed && state.selection.kind === "chamber" && state.selection.id === next.id) {
+            updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+            updateCenterPane();
+          }
+        });
+      }
+    },
+    setRightTab(tab) {
+      state.rightTab = tab;
+      updateTabs();
+      inspector.update();
+    },
+    async selectProject(projectId) {
+      if (!projectId || projectId === state.selectedProjectId) return;
+      state.selectedProjectId = projectId;
+      state.selection = { kind: "bot", id: "orchestrator" };
+      state.auditEvents = [];
+      state.seenAuditSeqs = new Set();
+      state.chamberEnvByDevice.clear();
+      ctx.replaceHash(hrefFor("workspace", { projectId }));
+      try {
+        await loadProjectData(projectId, { rebuildChat: true });
+        connectStreams();
+      } catch {
+        // Leave connection badge / fallback intact if project switch fails transiently.
+      }
+    },
+    async undoAction(actionId, { force = false } = {}) {
+      const pid = encodeURIComponent(state.selectedProjectId);
+      const aid = encodeURIComponent(actionId);
+      await ctx.api.post(`/projects/${pid}/model-actions/${aid}/undo`, { force }, { action: ctx.t("ws.audit.undo") });
+      await scheduleRefresh();
+    },
+    async reviewAction(actionId, decision) {
+      const pid = encodeURIComponent(state.selectedProjectId);
+      const aid = encodeURIComponent(actionId);
+      const label = decision === "approve" ? ctx.t("ws.audit.approve") : ctx.t("ws.audit.veto");
+      await ctx.api.post(`/projects/${pid}/model-actions/${aid}/review`, { decision }, { action: label });
+      await scheduleRefresh();
+    },
+    async approveDeviation(deviationId) {
+      const pid = encodeURIComponent(state.selectedProjectId);
+      const did = encodeURIComponent(deviationId);
+      await ctx.api.post(`/projects/${pid}/deviations/${did}/approve`, {}, { action: ctx.t("ws.audit.approveDeviation") });
+      await scheduleRefresh();
+    },
+    async chamberTakeover(deviceId) {
+      const pid = encodeURIComponent(state.selectedProjectId);
+      const dev = encodeURIComponent(deviceId);
+      await ctx.api.post(`/projects/${pid}/chambers/${dev}/takeover`, {}, { action: ctx.t("ws.audit.takeover") });
+      await scheduleRefresh();
+    },
+    async chamberHandback(deviceId) {
+      const pid = encodeURIComponent(state.selectedProjectId);
+      const dev = encodeURIComponent(deviceId);
+      await ctx.api.post(`/projects/${pid}/chambers/${dev}/handback`, {}, { action: ctx.t("ws.audit.handback") });
+      await scheduleRefresh();
+    },
+    async updateHarness(payload) {
+      const pid = encodeURIComponent(state.selectedProjectId);
+      const updated = await ctx.api.post(`/projects/${pid}/harness`, payload, { action: ctx.t("ws.harness.apply") });
+      if (updated && updated.current) state.harnessData = updated;
+      await scheduleRefresh();
+    },
+  };
+
+  const inspector = createInspector(ctx, state, actions);
+  const rightEl = h("aside", { class: "ws-inspector", attrs: { "aria-label": ctx.t("ws.needs.title") } }, tabBar, inspector.element);
 
   const grid = h("div", { class: "ws-grid" }, railEl, centerEl, rightEl);
   root.append(topStrip, grid);
@@ -631,7 +619,7 @@ export async function render(ctx, params = {}) {
         orchPane.hidden = true;
         detailSlot.hidden = false;
         clear(detailSlot);
-        detailSlot.append(renderChamberPane(ctx, chamber));
+        detailSlot.append(renderChamberPane(ctx, chamber, state.chamberEnvByDevice.get(chamber.device_id) || null));
         return;
       }
     } else {
@@ -644,7 +632,6 @@ export async function render(ctx, params = {}) {
         return;
       }
     }
-    // Default / Orchestrator: keep orchPane (and its chatHost textarea) continuously attached.
     orchPane.hidden = false;
     detailSlot.hidden = true;
   };
@@ -663,7 +650,7 @@ export async function render(ctx, params = {}) {
     updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
     updateCenterPane();
     updateTabs();
-    updateInspectorContent(ctx, state, inspectorSlot);
+    inspector.update();
   };
 
   const recordEntries = (entries) => {
@@ -691,16 +678,23 @@ export async function render(ctx, params = {}) {
 
   const loadProjectData = async (projectId, { rebuildChat = false } = {}) => {
     const encoded = encodeURIComponent(projectId);
-    const [detail, agents, inbox] = await Promise.all([
+    const [detail, agents, modelActions, harness, inbox] = await Promise.all([
       ctx.api.get(`/projects/${encoded}`),
       ctx.api.get(`/projects/${encoded}/agents`),
+      ctx.api.get(`/projects/${encoded}/model-actions`).catch(() => null),
+      ctx.api.get(`/projects/${encoded}/harness`).catch(() => null),
       ctx.api.get("/inbox").catch(() => ({ items: [], truncated: {} })),
     ]);
     if (disposed || state.selectedProjectId !== projectId) return;
     state.projectDetail = detail;
     state.agentsData = agents;
+    state.modelActionsData = modelActions;
+    state.harnessData = harness;
     state.inboxData = inbox;
     ctx.setCounts(inboxCounts(inbox));
+    if (state.selection.kind === "chamber") {
+      await loadSelectedChamberEnv();
+    }
     if (rebuildChat || !state.chat) {
       await mountChatForProject();
     } else if (state.chat) {
@@ -709,8 +703,6 @@ export async function render(ctx, params = {}) {
     redraw();
   };
 
-  // Safe serialized refresh with a trailing dirty pass so rapid SSE events never lose final state
-  // and transient network/5xx errors never cause unhandled promise rejections.
   const scheduleRefresh = () => {
     if (disposed) return Promise.resolve();
     if (refreshing) {
@@ -750,9 +742,10 @@ export async function render(ctx, params = {}) {
   const connectStreams = () => {
     if (projectStream) projectStream.close();
     if (meStream) meStream.close();
-    const initialSeq = state.agentsData && typeof state.agentsData.latest_event_seq === "number" && state.agentsData.latest_event_seq > 0
-      ? String(state.agentsData.latest_event_seq)
-      : "";
+    const initialSeq =
+      state.agentsData && typeof state.agentsData.latest_event_seq === "number" && state.agentsData.latest_event_seq > 0
+        ? String(state.agentsData.latest_event_seq)
+        : "";
     const projectPath = `/wb/projects/${encodeURIComponent(state.selectedProjectId)}/events`;
     projectStream = createEventStream(projectPath, {
       initialLastEventId: initialSeq,
@@ -789,33 +782,6 @@ export async function render(ctx, params = {}) {
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", onVisibility);
   }
-
-  const actions = {
-    select(next) {
-      state.selection = next;
-      updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
-      updateCenterPane();
-    },
-    setRightTab(tab) {
-      state.rightTab = tab;
-      updateTabs();
-      updateInspectorContent(ctx, state, inspectorSlot);
-    },
-    async selectProject(projectId) {
-      if (!projectId || projectId === state.selectedProjectId) return;
-      state.selectedProjectId = projectId;
-      state.selection = { kind: "bot", id: "orchestrator" };
-      state.auditEvents = [];
-      state.seenAuditSeqs = new Set();
-      ctx.replaceHash(hrefFor("workspace", { projectId }));
-      try {
-        await loadProjectData(projectId, { rebuildChat: true });
-        connectStreams();
-      } catch {
-        // Leave connection badge / fallback intact if project switch fails transiently.
-      }
-    },
-  };
 
   await loadProjectData(state.selectedProjectId, { rebuildChat: true });
   connectStreams();

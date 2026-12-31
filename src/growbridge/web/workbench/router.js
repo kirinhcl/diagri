@@ -45,6 +45,15 @@ export function parseHash(hash) {
     const projectId = new URLSearchParams(query).get("project");
     return { page: head, params: projectId ? { projectId } : {} };
   }
+  if (parts.length === 1 && head === "environment") {
+    const found = new URLSearchParams(query);
+    const greenhouseId = found.get("greenhouse");
+    const deviceId = found.get("device");
+    const envParams = {};
+    if (greenhouseId) envParams.greenhouseId = greenhouseId;
+    if (deviceId) envParams.deviceId = deviceId;
+    return { page: head, params: envParams };
+  }
   if (parts.length === 1 && head === "evidence") return { page: head, params: evidenceParams(query) };
   if (parts.length === 1 && FLAT.includes(head)) return { page: head, params: {} };
   if (parts.length === 2 && WITH_ID.has(head) && id) {
@@ -65,6 +74,11 @@ export function hrefFor(page, params = {}) {
   if (page === "inbox") return "#/";
   if (page === "alerts" && params.focus) return `#/alerts?focus=${encodeURIComponent(params.focus)}`;
   if (page === "workspace" && params.projectId) return `#/workspace?project=${encodeURIComponent(params.projectId)}`;
+  if (page === "environment") {
+    if (params.greenhouseId) return `#/environment?greenhouse=${encodeURIComponent(params.greenhouseId)}`;
+    if (params.deviceId) return `#/environment?device=${encodeURIComponent(params.deviceId)}`;
+    return "#/environment";
+  }
   if (page === "evidence") return evidenceHref(params);
   if (FLAT.includes(page)) return `#/${page}`;
   if (page === "guide" && params.change) return `#/guide/${encodeURIComponent(params.sessionId)}?change=${GUIDE_CHANGING}`;

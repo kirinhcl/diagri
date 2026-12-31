@@ -316,3 +316,214 @@ test("SSE client starts from initialLastEventId when given", () => {
   assert.equal(urls[0], "/wb/projects/p1/events?last_event_id=12");
   stream.close();
 });
+
+test("workspace multi-chamber switching, L2 audit/undo/takeover, and Harness switcher preserve focus and leak nothing", async () => {
+  const { assertNoLeaks, exemptStrings } = await import("./support/leaks.mjs");
+  const multiFixtures = {
+    "agents.json": {
+      ...AGENTS_FIXTURE["agents.json"],
+      team_spec: "research-8",
+      harness: {
+        name: "builtin",
+        mode: "concurrent_lanes",
+        autonomy_enabled: true,
+        autonomy_switch_on: true,
+        autonomy_level: "L2",
+        switchable: true,
+      },
+      chambers: [
+        {
+          device_id: "SIM-01",
+          greenhouse_id: "gh-01",
+          name: "Chamber 1",
+          controlled: true,
+          stage_id: FIXTURES["stage.json"].stage_id,
+          stage_state: "running",
+          control_mode: "stage",
+          taken_over: false,
+          has_agent_write_right: true,
+          latest: { timestamp: 1796594600, age_seconds: 10, sensors: { temp: 22.1, humi: 60 } },
+        },
+        {
+          device_id: "SIM-02",
+          greenhouse_id: "gh-02",
+          name: "Chamber 2",
+          controlled: true,
+          stage_id: null,
+          stage_state: null,
+          control_mode: "idle",
+          taken_over: false,
+          has_agent_write_right: false,
+          latest: { timestamp: 1796594600, age_seconds: 12, sensors: { temp: 24.7, humi: 58 } },
+        },
+      ],
+      agents: [
+        ...AGENTS_FIXTURE["agents.json"].agents.slice(0, 2),
+        {
+          role: "controller",
+          is_lead: false,
+          enabled: true,
+          state: "idle",
+          queue_position: null,
+          current_task: null,
+          started_at: null,
+          budget_used: null,
+          chambers: ["SIM-01", "SIM-02"],
+          has_agent_write_right: true,
+          holds_chamber_right: true,
+          recent_actions: [],
+          pending: { out_of_scope_actions: 1, protocol_deviations: 1, questions: 0, attention_tasks: 0, review_tasks: 0, total: 2 },
+          task_counts: { in_progress: 0, waiting: 0, done: 0, needs_attention: 0, needs_review: 0 },
+          last_activity_at: null,
+        },
+      ],
+    },
+    "model-actions.json": {
+      project_id: PROJECT.project_id,
+      unreviewed_out_of_scope_count: 1,
+      max_unreviewed_out_of_scope: 8,
+      out_of_scope_paused: false,
+      undo_window_seconds: 1800,
+      actions: [
+        {
+          action_id: "mact_1",
+          created_at: 1796594500,
+          project_id: PROJECT.project_id,
+          role: "controller",
+          kind: "setpoint",
+          device_id: "SIM-01",
+          target_key: "air.temperature",
+          previous_value: 22.0,
+          target_value: 25.5,
+          applied_value: 25.5,
+          reason: "Warm up morning ramp",
+          authority_level: "L2",
+          out_of_scope: true,
+          is_treatment_factor: false,
+          state: "applied",
+          review_state: "pending_review",
+          undo_window_until: 1796596300,
+          undo_remaining_seconds: 1500,
+          within_undo_window: true,
+          can_undo: true,
+          can_review: true,
+        },
+      ],
+      deviations: [
+        {
+          deviation_id: "pdev_1",
+          project_id: PROJECT.project_id,
+          device_id: "SIM-01",
+          action_id: "mact_2",
+          variable: "light.ppfd",
+          factor_name: "light.ppfd",
+          previous_value: 200,
+          new_value: 310,
+          reason: "Boost canopy photon flux",
+          actor_role: "controller",
+          created_at: 1796594520,
+          conclusion_label: "exploratory",
+          approved_by: null,
+          approved_at: null,
+        },
+      ],
+      chambers: [
+        { device_id: "SIM-01", taken_over: false, active_agent_rights: [5], has_driver: true, simulated: true, can_takeover: true },
+        { device_id: "SIM-02", taken_over: true, active_agent_rights: [], has_driver: true, simulated: true, can_takeover: true },
+      ],
+      now: 1796594800,
+    },
+    "harness.json": {
+      project_id: PROJECT.project_id,
+      current: {
+        team_spec: "research-8",
+        team_spec_hash: "abc",
+        harness: "builtin",
+        mode: "concurrent_lanes",
+        authority_level: "L2",
+        autonomy_enabled: true,
+        autonomy_switch_on: true,
+      },
+      can_switch: true,
+      available_team_specs: [{ name: "classic-5" }, { name: "research-8" }, { name: "steward-per-chamber" }],
+      available_harnesses: [{ name: "builtin" }, { name: "scripted" }, { name: "claude-agent-sdk" }],
+      available_authority_levels: ["L0", "L1", "L2"],
+    },
+  };
+
+  for (const lang of ["en", "zh"]) {
+    const { element, ctx, refresh, cleanup } = await renderPage("workspace", {}, { lang, fixtures: multiFixtures });
+    try {
+      assertNoLeaks(element, [
+        ...exemptStrings("workspace", { ...FIXTURES, ...multiFixtures }),
+        "Warm up morning ramp",
+        "Boost canopy photon flux",
+      ]);
+      if (lang !== "en") continue;
+
+      const text = visibleText(element);
+      assert.match(text, /1 \/ 8 pending/);
+      assert.match(text, /Air temperature: 22\.0 → 25\.5/);
+      assert.match(text, /One-click undo/);
+      assert.match(text, /Human takeover/);
+      assert.match(text, /Hand back to AI/);
+      assert.match(text, /Approve deviation/);
+
+      // Switch left rail to Chamber 2 -> fetches /environment?window=3600&points=60&greenhouse_id=gh-02
+      const ch2Btn = findAll(element, (n) => n.localName === "button" && visibleText(n).includes("Chamber 2"))[0];
+      assert.ok(ch2Btn);
+      ch2Btn.dispatchEvent(new Event("click"));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(ctx.api.calls.some((c) => c.method === "GET" && c.path.includes("greenhouse_id=gh-02")));
+      const envLinks = findAll(element, (n) => n.localName === "a" && (n.getAttribute("href") || "").includes("greenhouse=gh-02"));
+      assert.equal(envLinks.length, 1);
+
+      // Click One-click undo, Approve, Approve deviation, Human takeover, and Hand back to AI
+      const undoBtn = findAll(element, (n) => n.getAttribute && n.getAttribute("data-undo-action") === "mact_1")[0];
+      undoBtn.dispatchEvent(new Event("click"));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(ctx.api.calls.some((c) => c.method === "POST" && c.path.endsWith("/model-actions/mact_1/undo")));
+
+      const approveBtn = findAll(element, (n) => n.getAttribute && n.getAttribute("data-review-approve") === "mact_1")[0];
+      approveBtn.dispatchEvent(new Event("click"));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(ctx.api.calls.some((c) => c.method === "POST" && c.path.endsWith("/model-actions/mact_1/review") && c.body.decision === "approve"));
+
+      const devBtn = findAll(element, (n) => n.getAttribute && n.getAttribute("data-approve-deviation") === "pdev_1")[0];
+      devBtn.dispatchEvent(new Event("click"));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(ctx.api.calls.some((c) => c.method === "POST" && c.path.endsWith("/deviations/pdev_1/approve")));
+
+      const tkBtn = findAll(element, (n) => n.getAttribute && n.getAttribute("data-takeover-device") === "SIM-01")[0];
+      tkBtn.dispatchEvent(new Event("click"));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(ctx.api.calls.some((c) => c.method === "POST" && c.path.endsWith("/chambers/SIM-01/takeover")));
+
+      const hbBtn = findAll(element, (n) => n.getAttribute && n.getAttribute("data-takeover-device") === "SIM-02")[0];
+      hbBtn.dispatchEvent(new Event("click"));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(ctx.api.calls.some((c) => c.method === "POST" && c.path.endsWith("/chambers/SIM-02/handback")));
+
+      // Persistent Harness select elements stay mounted across refreshes and POST updated config
+      const harnessSelBefore = findAll(element, (n) => n.localName === "select" && (n.getAttribute("class") || "").includes("ws-harness-name-select"))[0];
+      assert.ok(harnessSelBefore);
+      harnessSelBefore.value = "claude-agent-sdk";
+      harnessSelBefore.dispatchEvent(new Event("change"));
+      await refresh();
+      const harnessSelAfter = findAll(element, (n) => n.localName === "select" && (n.getAttribute("class") || "").includes("ws-harness-name-select"))[0];
+      assert.equal(harnessSelAfter, harnessSelBefore, "Harness select must stay mounted across SSE refreshes");
+      assert.equal(harnessSelAfter.value, "claude-agent-sdk", "Unsaved harness selection must survive refresh");
+
+      const harnessForm = findAll(element, (n) => n.localName === "form" && (n.getAttribute("class") || "").includes("ws-harness-form"))[0];
+      harnessForm.dispatchEvent(new Event("submit", { cancelable: true }));
+      await new Promise((r) => setImmediate(r));
+      assert.ok(
+        ctx.api.calls.some(
+          (c) => c.method === "POST" && c.path.endsWith("/harness") && c.body.harness === "claude-agent-sdk",
+        ),
+      );
+    } finally {
+      if (typeof cleanup === "function") cleanup();
+    }
+  }
+});
