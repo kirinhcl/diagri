@@ -64,10 +64,9 @@ export function parseHash(hash) {
   return { page: "not_found", params: {} };
 }
 
-// Where a newly signed-in operator starts: with multi-user and no greenhouse yet, at the greenhouses.
-export function homeFor(me) {
-  const lockless = Boolean(me && me.multi_user) && !(Array.isArray(me.greenhouses) && me.greenhouses.length);
-  return hrefFor(lockless ? "greenhouses" : "inbox");
+// Where a newly signed-in operator starts: directly in the multi-bot workspace.
+export function homeFor() {
+  return hrefFor("workspace");
 }
 
 export function hrefFor(page, params = {}) {

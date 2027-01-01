@@ -21,20 +21,21 @@ const ICONS = {
   greenhouses: ["M3 11l9-7 9 7", "M5 10v10h14V10", "M12 20v-6"],
   catalog: ["M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z", "M5 17a3 3 0 0 1 3-3h11", "M9 8h6"],
   admin: ["M12 12a4 4 0 1 0 0-8a4 4 0 1 0 0 8z", "M4 21c0-4 4-6 8-6s8 2 8 6"],
+  more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
 };
 const NAV = [
-  { page: "inbox", countKey: "inbox" },
-  { page: "workspace" },
-  { page: "environment" },
-  { page: "projects", also: ["project", "round", "stage"] },
-  { page: "alerts", countKey: "alerts" },
-  { page: "evidence" },
-  { page: "catalog" },
-  { page: "rulebook" },
-  { page: "compute" },
-  { page: "safety" },
-  { page: "greenhouses", multiUser: true },
-  { page: "admin", multiUser: true, adminOnly: true },
+  { page: "workspace", group: "primary" },
+  { page: "environment", group: "primary" },
+  { page: "projects", also: ["project", "round", "stage"], group: "primary" },
+  { page: "inbox", countKey: "inbox", group: "primary" },
+  { page: "alerts", countKey: "alerts", group: "secondary" },
+  { page: "greenhouses", multiUser: true, group: "secondary" },
+  { page: "evidence", group: "secondary" },
+  { page: "catalog", group: "secondary" },
+  { page: "rulebook", group: "secondary" },
+  { page: "compute", group: "secondary" },
+  { page: "safety", group: "secondary" },
+  { page: "admin", multiUser: true, adminOnly: true, group: "secondary" },
 ];
 
 // The pages this operator's sidebar lists: greenhouses only with multi-user, administration only for administrators.
@@ -43,6 +44,14 @@ export function navItems(me) {
   const admin = multi && me.role === "admin";
   return NAV.filter((item) => (!item.multiUser || multi) && (!item.adminOnly || admin));
 }
+
+export function navGroups(me) {
+  const items = navItems(me);
+  return {
+    primary: items.filter((item) => item.group === "primary"),
+    secondary: items.filter((item) => item.group === "secondary"),
+  };
+}
 const LANGUAGE_NAMES = { zh: "中文", en: "English" };
 
 function icon(name) {
@@ -50,25 +59,51 @@ function icon(name) {
   return svg("svg", attrs, ICONS[name].map((d) => svg("path", { d })));
 }
 
+function navItemElement(t, item, links, counts) {
+  const countClass = ["wb-count", `wb-count-${item.countKey}`];
+  const count = item.countKey ? h("span", { class: countClass, attrs: { hidden: true } }) : null;
+  if (count) counts.set(item.countKey, count);
+  const link = h(
+    "a",
+    { class: "wb-nav-link", attrs: { href: hrefFor(item.page) } },
+    icon(item.page),
+    h("span", { class: "wb-nav-label", text: t(`nav.${item.page}`) }),
+    count,
+  );
+  links.set(item, link);
+  return h("li", {}, link);
+}
+
 function navigation(t, me) {
   const links = new Map();
   const counts = new Map();
-  const items = navItems(me).map((item) => {
-    const countClass = ["wb-count", `wb-count-${item.countKey}`];
-    const count = item.countKey ? h("span", { class: countClass, attrs: { hidden: true } }) : null;
-    if (count) counts.set(item.countKey, count);
-    const link = h(
-      "a",
-      { class: "wb-nav-link", attrs: { href: hrefFor(item.page) } },
-      icon(item.page),
-      h("span", { class: "wb-nav-label", text: t(`nav.${item.page}`) }),
-      count,
-    );
-    links.set(item, link);
-    return h("li", {}, link);
-  });
-  const nav = h("nav", { class: "wb-nav", attrs: { "aria-label": t("nav.main") } }, h("ul", {}, items));
-  return { nav, links, counts };
+  const { primary, secondary } = navGroups(me);
+  const primaryList = h(
+    "ul",
+    { class: "wb-nav-primary" },
+    primary.map((item) => navItemElement(t, item, links, counts)),
+  );
+  const moreAlertsBadge = h("span", { class: "wb-count wb-count-alerts wb-nav-more-badge", attrs: { hidden: true } });
+  const moreDetails = secondary.length
+    ? h(
+        "details",
+        { class: "wb-nav-more" },
+        h(
+          "summary",
+          { class: "wb-nav-more-summary" },
+          icon("more"),
+          h("span", { class: "wb-nav-label", text: t("nav.more") }),
+          moreAlertsBadge,
+        ),
+        h(
+          "ul",
+          { class: "wb-nav-secondary" },
+          secondary.map((item) => navItemElement(t, item, links, counts)),
+        ),
+      )
+    : null;
+  const nav = h("nav", { class: "wb-nav", attrs: { "aria-label": t("nav.main") } }, primaryList, moreDetails);
+  return { nav, links, counts, moreDetails, moreAlertsBadge, secondaryItems: secondary };
 }
 
 // Shared with the sign-in page, which has no frame but still offers both languages.
@@ -100,7 +135,7 @@ function signOutButton(ctx) {
 
 // The product mark: a link home inside the frame, plain on the sign-in page.
 export function brand(t, tag = "a") {
-  const attrs = tag === "a" ? { href: hrefFor("inbox") } : {};
+  const attrs = tag === "a" ? { href: hrefFor("workspace") } : {};
   return h(
     tag,
     { class: "wb-brand", attrs },
@@ -112,29 +147,35 @@ export function brand(t, tag = "a") {
 export function sidebar(ctx, nav) {
   const entry = ctx.me && ctx.me.entry ? ctx.me.entry : "unknown";
   const zone = (ctx.me && ctx.me.timezone) || "UTC";
+  const entryText = labelOr(ctx.t, "entry", entry);
   return h(
     "aside",
     { class: "wb-sidebar" },
     brand(ctx.t),
     nav,
     h(
-      "div",
+      "details",
       { class: ["wb-entry", `wb-entry-${entry}`] },
-      h("span", { class: "wb-entry-label", text: ctx.t("entry.label") }),
-      h("strong", { text: labelOr(ctx.t, "entry", entry) }),
-      h("span", { class: "wb-entry-note", text: ctx.t("entry.onsiteHint") }),
-      h("span", { class: "wb-entry-label", text: ctx.t("frame.timezone") }),
-      h("strong", { class: "wb-entry-zone", text: zone }),
+      h(
+        "summary",
+        { class: "wb-entry-summary", attrs: { title: `${ctx.t("entry.label")}: ${entryText} · ${ctx.t("frame.timezone")}: ${zone}` } },
+        h("span", { class: "wb-entry-dot", attrs: { "aria-hidden": "true" } }),
+        h("strong", { class: "wb-entry-mode", text: entryText }),
+        h("span", { class: "wb-entry-sep", attrs: { "aria-hidden": "true" }, text: "·" }),
+        h("strong", { class: "wb-entry-zone", text: zone }),
+      ),
+      h("p", { class: "wb-entry-note", text: ctx.t("entry.onsiteHint") }),
     ),
   );
 }
 
-const TABBAR_PAGES = ["inbox", "workspace", "environment", "projects", "alerts"];
+const TABBAR_PAGES = ["workspace", "environment", "projects", "inbox"];
 
 function bottomTabBar(t, me) {
-  const allowed = new Set(navItems(me).map((item) => item.page));
+  const byPage = new Map(navItems(me).map((item) => [item.page, item]));
   const links = new Map();
-  const items = NAV.filter((item) => TABBAR_PAGES.includes(item.page) && allowed.has(item.page)).map((item) => {
+  const items = TABBAR_PAGES.filter((page) => byPage.has(page)).map((page) => {
+    const item = byPage.get(page);
     const link = h(
       "a",
       { class: "wb-tabbar-link", attrs: { href: hrefFor(item.page) } },
@@ -182,7 +223,7 @@ function skipLink(ctx, main) {
 
 // Beyond the contract it also returns setActive(page) and setTheme(theme) for main.js.
 export function shell(ctx) {
-  const { nav, links, counts } = navigation(ctx.t, ctx.me);
+  const { nav, links, counts, moreDetails, moreAlertsBadge, secondaryItems } = navigation(ctx.t, ctx.me);
   const { bar: tabbar, tabLinks } = bottomTabBar(ctx.t, ctx.me);
   const themeControl = themeSwitch(ctx);
   const crumbs = h("ol", {});
@@ -205,13 +246,22 @@ export function shell(ctx) {
       badge.textContent = Number.isFinite(value) && value > 0 ? String(value) : "";
       badge.hidden = !badge.textContent;
     }
+    const alertsCount = values ? values.alerts : null;
+    moreAlertsBadge.textContent = Number.isFinite(alertsCount) && alertsCount > 0 ? String(alertsCount) : "";
+    moreAlertsBadge.hidden = !moreAlertsBadge.textContent;
   };
   const setActive = (page) => {
+    let inSecondary = false;
     for (const [item, link] of [...links, ...tabLinks]) {
       const active = item.page === page || (item.also || []).includes(page);
-      if (active) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
+      if (active) {
+        link.setAttribute("aria-current", "page");
+        if (secondaryItems.includes(item)) inSecondary = true;
+      } else {
+        link.removeAttribute("aria-current");
+      }
     }
+    if (moreDetails && inSecondary) moreDetails.open = true;
   };
   const setTheme = (theme) => {
     if (themeControl && typeof themeControl.syncTheme === "function") themeControl.syncTheme(theme);

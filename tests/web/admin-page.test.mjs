@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { navItems } from "../../src/growbridge/web/workbench/ui/layout.js";
+import { navGroups, navItems, shell } from "../../src/growbridge/web/workbench/ui/layout.js";
 import { homeFor, hrefFor, parseHash } from "../../src/growbridge/web/workbench/router.js";
 import { ApiError } from "../../src/growbridge/web/workbench/api.js";
 import { bindFormContext } from "../../src/growbridge/web/workbench/ui/forms.js";
@@ -40,10 +40,59 @@ test("the new pages round-trip through the router", () => {
   for (const page of ["greenhouses", "admin"]) assert.deepEqual(parseHash(hrefFor(page)), { page, params: {} });
 });
 
-test("a newly signed-in operator without a greenhouse starts at the greenhouses", () => {
-  assert.equal(homeFor({ multi_user: true, greenhouses: [] }), "#/greenhouses");
-  assert.equal(homeFor({ multi_user: true, greenhouses: ["gh-01"] }), "#/");
-  assert.equal(homeFor({ multi_user: false }), "#/");
+test("a newly signed-in operator always starts directly in the workspace", () => {
+  assert.equal(homeFor({ multi_user: true, greenhouses: [] }), "#/workspace");
+  assert.equal(homeFor({ multi_user: true, greenhouses: ["gh-01"] }), "#/workspace");
+  assert.equal(homeFor({ multi_user: false }), "#/workspace");
+  assert.equal(homeFor(null), "#/workspace");
+});
+
+test("navGroups splits navigation into 4 primary pages and collapsible secondary pages with role filtering", () => {
+  const single = navGroups({ multi_user: false, role: "admin" });
+  assert.deepEqual(
+    single.primary.map((item) => item.page),
+    ["workspace", "environment", "projects", "inbox"],
+  );
+  assert.deepEqual(
+    single.secondary.map((item) => item.page),
+    ["alerts", "evidence", "catalog", "rulebook", "compute", "safety"],
+  );
+
+  const user = navGroups({ multi_user: true, role: "user" });
+  assert.deepEqual(
+    user.primary.map((item) => item.page),
+    ["workspace", "environment", "projects", "inbox"],
+  );
+  assert.deepEqual(
+    user.secondary.map((item) => item.page),
+    ["alerts", "greenhouses", "evidence", "catalog", "rulebook", "compute", "safety"],
+  );
+
+  const admin = navGroups({ multi_user: true, role: "admin" });
+  assert.deepEqual(
+    admin.secondary.map((item) => item.page),
+    ["alerts", "greenhouses", "evidence", "catalog", "rulebook", "compute", "safety", "admin"],
+  );
+});
+
+test("the sidebar More drawer auto-expands for secondary pages and mirrors active alert badges", () => {
+  const ctx = testCtx({ lang: "en" });
+  const frame = shell(ctx);
+  const descendants = (node) => [...(node.children || [])].flatMap((child) => [child, ...descendants(child)]);
+  const more = descendants(frame.root).find((el) => (el.getAttribute?.("class") || "").includes("wb-nav-more"));
+  const moreBadge = descendants(more).find((el) => (el.getAttribute?.("class") || "").includes("wb-nav-more-badge"));
+  assert.ok(more && moreBadge);
+  assert.equal(more.open, false);
+  assert.equal(moreBadge.hidden, true);
+
+  frame.setCounts({ inbox: 2, alerts: 5 });
+  assert.equal(moreBadge.hidden, false);
+  assert.equal(moreBadge.textContent, "5");
+
+  frame.setActive("workspace");
+  assert.equal(more.open, false);
+  frame.setActive("safety");
+  assert.equal(more.open, true);
 });
 
 for (const page of ["environment", "safety"]) {

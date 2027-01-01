@@ -638,10 +638,11 @@ export function createInspector(ctx, state, actions) {
   }
 
   function update() {
-    const show = (id) => state.rightTab === "all" || state.rightTab === id;
-    needsCard.hidden = !show("needs");
-    auditCard.hidden = !show("audit");
-    harnessCard.hidden = !show("harness");
+    const tab = state.rightTab || "all";
+    const isOverview = tab === "all" || tab === "overview";
+    needsCard.hidden = !(isOverview || tab === "needs");
+    auditCard.hidden = !(isOverview || tab === "audit");
+    harnessCard.hidden = tab !== "harness";
     renderNeeds();
     renderAudit();
     renderHarness();

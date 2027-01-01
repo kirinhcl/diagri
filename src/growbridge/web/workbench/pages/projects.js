@@ -34,12 +34,36 @@ function columns(ctx) {
 
 function createForm(ctx) {
   const onSubmit = async ({ name }) => {
-    await ctx.api.post("/projects", { name }, { action: ctx.t("projects.create") });
+    const made = await ctx.api.post(
+      "/projects",
+      { name, language: ctx.lang, welcome: true },
+      { action: ctx.t("projects.create") },
+    );
     ctx.notify(ctx.t("projects.madeNotice", { name }), "ok");
-    ctx.reload();
+    if (made && made.project_id) {
+      ctx.navigate(hrefFor("workspace", { projectId: made.project_id }));
+    } else {
+      ctx.navigate(hrefFor("workspace"));
+    }
   };
-  const fields = [{ name: "name", label: ctx.t("projects.newName"), type: "text", required: true }];
-  return simpleForm({ fields, submitLabel: ctx.t("projects.create"), onSubmit, draftKey: "project:new", ctx });
+  const fields = [
+    {
+      name: "name",
+      label: ctx.t("projects.newName"),
+      type: "text",
+      required: true,
+      placeholder: ctx.t("ws.quickstart.placeholder"),
+    },
+  ];
+  const form = simpleForm({
+    fields,
+    submitLabel: ctx.t("projects.quickCreate"),
+    onSubmit,
+    draftKey: "project:new",
+    ctx,
+  });
+  form.classList.add("projects-quick-form");
+  return form;
 }
 
 export async function render(ctx) {
@@ -48,13 +72,20 @@ export async function render(ctx) {
   const list = projects.length
     ? table(columns(ctx), projects, { label: ctx.t("nav.projects") })
     : note(ctx.t("projects.empty"));
+  const advancedGuide = h(
+    "details",
+    { class: "projects-advanced-new edit-fold" },
+    h("summary", { text: ctx.t("projects.advancedGuide") }),
+    note(ctx.t("guide.entry.lead")),
+    guidedNewForm(ctx),
+  );
   const element = h(
     "div",
     { class: "page projects" },
     pageHead(ctx.t("nav.projects"), ctx.t("projects.lead")),
-    section(ctx.t("projects.list"), list),
-    section(ctx.t("guide.entry.title"), note(ctx.t("guide.entry.lead")), guidedNewForm(ctx)),
     section(ctx.t("projects.new"), createForm(ctx)),
+    section(ctx.t("projects.list"), list),
+    advancedGuide,
   );
   return { element };
 }
