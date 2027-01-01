@@ -4,6 +4,7 @@ import { LANGS, labelOr } from "../i18n.js";
 import { hrefFor } from "../router.js";
 import { clear, h, svg } from "./dom.js";
 import { errorLines } from "./forms.js";
+import { themeSwitch } from "./theme.js";
 
 // 24x24 stroke icons; each entry is the list of path data for one icon.
 const ICONS = {
@@ -128,7 +129,26 @@ export function sidebar(ctx, nav) {
   );
 }
 
-function topBar(ctx, crumbs) {
+const TABBAR_PAGES = ["inbox", "workspace", "environment", "projects", "alerts"];
+
+function bottomTabBar(t, me) {
+  const allowed = new Set(navItems(me).map((item) => item.page));
+  const links = new Map();
+  const items = NAV.filter((item) => TABBAR_PAGES.includes(item.page) && allowed.has(item.page)).map((item) => {
+    const link = h(
+      "a",
+      { class: "wb-tabbar-link", attrs: { href: hrefFor(item.page) } },
+      icon(item.page),
+      h("span", { class: "wb-tabbar-label", text: t(`nav.${item.page}`) }),
+    );
+    links.set(item, link);
+    return link;
+  });
+  const bar = h("nav", { class: "wb-tabbar", attrs: { "aria-label": t("nav.tabbar") } }, items);
+  return { bar, tabLinks: links };
+}
+
+function topBar(ctx, crumbs, themeControl) {
   const operator = ctx.me && ctx.me.operator ? ctx.me.operator : "";
   return h(
     "header",
@@ -137,6 +157,7 @@ function topBar(ctx, crumbs) {
     h(
       "div",
       { class: "wb-topbar-tools" },
+      themeControl,
       languageSwitch(ctx),
       h("span", { class: "wb-operator" }, h("span", { class: "sr-only", text: ctx.t("nav.signedInAs") }), operator),
       signOutButton(ctx),
@@ -159,9 +180,11 @@ function skipLink(ctx, main) {
   return h("a", { class: "skip-link", attrs: { href: "#wb-main" }, on: { click: focusMain }, text: ctx.t("nav.skip") });
 }
 
-// Beyond the contract it also returns setActive(page), which main.js uses to mark the current section.
+// Beyond the contract it also returns setActive(page) and setTheme(theme) for main.js.
 export function shell(ctx) {
   const { nav, links, counts } = navigation(ctx.t, ctx.me);
+  const { bar: tabbar, tabLinks } = bottomTabBar(ctx.t, ctx.me);
+  const themeControl = themeSwitch(ctx);
   const crumbs = h("ol", {});
   const main = h("main", { class: "wb-main", attrs: { id: "wb-main", tabindex: "-1" } });
   const root = h(
@@ -169,7 +192,8 @@ export function shell(ctx) {
     { class: "wb-shell" },
     skipLink(ctx, main),
     sidebar(ctx, nav),
-    h("div", { class: "wb-body" }, topBar(ctx, crumbs), main),
+    h("div", { class: "wb-body" }, topBar(ctx, crumbs, themeControl), main),
+    tabbar,
   );
   const setBreadcrumbs = (items) => {
     clear(crumbs);
@@ -183,11 +207,14 @@ export function shell(ctx) {
     }
   };
   const setActive = (page) => {
-    for (const [item, link] of links) {
+    for (const [item, link] of [...links, ...tabLinks]) {
       const active = item.page === page || (item.also || []).includes(page);
       if (active) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
   };
-  return { root, main, setBreadcrumbs, setCounts, setActive };
+  const setTheme = (theme) => {
+    if (themeControl && typeof themeControl.syncTheme === "function") themeControl.syncTheme(theme);
+  };
+  return { root, main, setBreadcrumbs, setCounts, setActive, setTheme };
 }

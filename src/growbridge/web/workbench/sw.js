@@ -3,10 +3,11 @@
 // manifest, icon). NEVER caches any API, experiment, SSE, auth, or user data response,
 // and NEVER queues write requests offline.
 
-const SHELL_CACHE = "diagri-wb-shell-v3";
+const SHELL_CACHE = "diagri-wb-shell-v4";
 const PRECACHE_URLS = [
   "/workbench",
   "/assets/tokens.css",
+  "/assets/workbench/apple-tokens.css",
   "/assets/workbench/workbench.css",
   "/assets/workbench/pages.css",
   "/assets/workbench/main.js",
@@ -51,6 +52,7 @@ const PRECACHE_URLS = [
   "/assets/workbench/router.js",
   "/assets/workbench/sse.js",
   "/assets/workbench/validation.js",
+  "/assets/workbench/ui/chamber-picker.js",
   "/assets/workbench/ui/dialog.js",
   "/assets/workbench/ui/dom.js",
   "/assets/workbench/ui/forms.js",
@@ -59,7 +61,9 @@ const PRECACHE_URLS = [
   "/assets/workbench/ui/problem.js",
   "/assets/workbench/ui/rich-text.js",
   "/assets/workbench/ui/section.js",
+  "/assets/workbench/ui/segmented.js",
   "/assets/workbench/ui/status.js",
+  "/assets/workbench/ui/theme.js",
   "/assets/workbench/pages/alert-text.js",
   "/assets/workbench/pages/compute-stuck.js",
   "/assets/workbench/pages/conversation.js",
