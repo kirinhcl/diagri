@@ -17,7 +17,13 @@ from growbridge.agents.context import (
     project_context,
     task_language,
 )
-from growbridge.agents.dispatch import ChambersOf, ContextOf, Dispatcher, TraceSettings
+from growbridge.agents.dispatch import (
+    ChambersOf,
+    ContextOf,
+    Dispatcher,
+    EventCallback,
+    TraceSettings,
+)
 from growbridge.agents.handlers import Deps, build_role_tools
 from growbridge.agents.handlers_common import local_time
 from growbridge.agents.harness import AgentHarness
@@ -234,6 +240,7 @@ def make_dispatcher(
     harness: AgentHarness | str | None = None,
     chambers_for_project: ChambersOf | None = None,
     on_audit: AuditCallback | None = None,
+    on_event: EventCallback | None = None,
     authority: Any = None,
     model_actions: Any = None,
     chamber_drivers: Mapping[str, Any] | None = None,
@@ -324,6 +331,26 @@ def make_dispatcher(
             out["dependencies"] = dependency_context(runtime.tasks, runtime.archive, task)
         return out
 
+    eff_on_event = on_event
+    if eff_on_event is None:
+        events = getattr(runtime, "events", None)
+        if events is not None and hasattr(events, "publish_best_effort"):
+
+            def _publish_event(
+                event_type: str,
+                payload: dict[str, Any],
+                project_id: str | None,
+                needs_you: bool,
+            ) -> None:
+                events.publish_best_effort(
+                    event_type,
+                    payload,
+                    project_id=project_id,
+                    needs_you=needs_you,
+                )
+
+            eff_on_event = _publish_event
+
     conversation = getattr(runtime, "conversation", None)
     return Dispatcher(
         *args,
@@ -340,6 +367,7 @@ def make_dispatcher(
         team_spec=resolved_spec,
         chambers_for_project=eff_chambers,
         on_audit=on_audit,
+        on_event=eff_on_event,
     )
 
 

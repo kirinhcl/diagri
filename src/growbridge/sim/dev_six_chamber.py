@@ -36,6 +36,7 @@ import os
 import secrets
 import socket
 import sqlite3
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -50,9 +51,10 @@ from growbridge.agents.harness import (
     AgentHarness,
     default_harness_registry,
 )
+from growbridge.agents.llm import AnthropicClient, ModelClient
 from growbridge.agents.team_specs import TeamSpec, load_team_spec
 from growbridge.archive.models import AuthorityLevel, Budget, Channel, RuleAction, SamplingPlan
-from growbridge.config import DeviceConfig, Settings
+from growbridge.config import DeviceConfig, RoleModel, Settings
 from growbridge.control.agent_authority import (
     AgentAuthorityService,
     AgentWriteReceipt,
@@ -94,6 +96,7 @@ from growbridge.sim.fleet import (
     ChamberFleet,
     PhotoperiodSchedule,
 )
+from growbridge.sim.guided_client import GuidedDesignModelClient
 from growbridge.sim.phenotyping import (
     CaptureRequest,
     ImagerModality,
@@ -136,6 +139,19 @@ SUPPORTED_ASSIGNMENTS: tuple[str, ...] = (
     ASSIGNMENT_FREE,
     ASSIGNMENT_TWO_PLUS_FOUR,
 )
+AI_MODE_AUTO = "auto"
+AI_MODE_LOCAL = "local"
+AI_MODE_LIVE = "live"
+DEFAULT_AI_MODE = AI_MODE_AUTO
+SUPPORTED_AI_MODES: tuple[str, ...] = (
+    AI_MODE_AUTO,
+    AI_MODE_LOCAL,
+    AI_MODE_LIVE,
+)
+DEFAULT_LOCAL_AGENT_POLL_SECONDS = 0.5
+DEFAULT_LIVE_AGENT_POLL_SECONDS = 2.0
+_AGENT_BURST_YIELD_SECONDS = 0.05
+_MAX_AGENT_BURST_PASSES = 5
 ASSIGNMENT_ALIASES: Mapping[str, str] = {
     ASSIGNMENT_FREE: ASSIGNMENT_FREE,
     ASSIGNMENT_TWO_PLUS_FOUR: ASSIGNMENT_TWO_PLUS_FOUR,
@@ -230,6 +246,21 @@ def normalize_assignment_mode(mode: str) -> str:
         choices = ", ".join(SUPPORTED_ASSIGNMENTS)
         raise ValueError(f"unsupported assignment mode {mode!r}; expected one of: {choices}")
     return canonical
+
+
+def normalize_ai_mode(mode: str) -> str:
+    """Validate and normalize an AI engine mode (``auto``, ``local``, or ``live``)."""
+    key = mode.strip().lower()
+    if key not in SUPPORTED_AI_MODES:
+        choices = ", ".join(SUPPORTED_AI_MODES)
+        raise ValueError(f"unsupported ai_mode {mode!r}; expected one of: {choices}")
+    return key
+
+
+def load_role_models(path: Path) -> dict[str, RoleModel]:
+    """Load per-role ``RoleModel`` settings from a TOML file (same format as ``dev_workbench``)."""
+    tables = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    return {name: RoleModel(**table) for name, table in tables.items()}
 
 
 def normalize_harness_name(name: str) -> str:
@@ -497,6 +528,10 @@ class SixChamberWorkbenchConfig:
     team_spec: str = DEFAULT_TEAM_SPEC
     seed: int = DEFAULT_SEED
     assignment: str = DEFAULT_ASSIGNMENT
+    ai_mode: str = DEFAULT_AI_MODE
+    roles_path: Path | None = None
+    claude_code: bool = False
+    agent_poll_seconds: float | None = None
     user_a: str = DEFAULT_USER_A
     user_b: str = DEFAULT_USER_B
     user_a_secret: str | None = field(default=None, repr=False)
@@ -524,8 +559,16 @@ class SixChamberWorkbenchConfig:
                 f"fast_forward must be a finite positive number, got {self.fast_forward}"
             )
         normalize_assignment_mode(self.assignment)
+        normalize_ai_mode(self.ai_mode)
         normalize_harness_name(self.harness)
         resolve_team_spec(self.team_spec)
+        if self.agent_poll_seconds is not None and (
+            not math.isfinite(self.agent_poll_seconds) or self.agent_poll_seconds <= 0.0
+        ):
+            raise ValueError(
+                "agent_poll_seconds must be a finite positive number, "
+                f"got {self.agent_poll_seconds}"
+            )
         if not self.user_a.strip() or not self.user_b.strip() or self.user_a == self.user_b:
             raise ValueError("user_a and user_b must be distinct non-empty usernames")
         for label, secret in (
@@ -571,6 +614,7 @@ def build_six_chamber_settings(
         )
         for idx, cid in enumerate(DEFAULT_CHAMBER_IDS, 1)
     ]
+    roles = load_role_models(config.roles_path) if config.roles_path is not None else {}
     return Settings(
         token=secrets.token_urlsafe(32),
         data_dir=Path(config.data_dir),
@@ -587,6 +631,7 @@ def build_six_chamber_settings(
         max_pump_seconds=30,
         stale_seconds=120,
         chambers=chambers,
+        roles=roles,
     )
 
 
@@ -1701,6 +1746,109 @@ async def prepare_six_chamber_runtime(
     return accounts, authority, delegations
 
 
+def _free_chambers_provider(runtime: Any) -> Callable[[], tuple[str, ...]]:
+    """Build a live provider of unlocked chamber IDs for ``GuidedDesignModelClient``."""
+
+    def _read() -> tuple[str, ...]:
+        locks = getattr(getattr(runtime, "access_parts", None), "locks", None)
+        if locks is None:
+            return DEFAULT_CHAMBER_IDS
+        try:
+            rows = locks.overview()
+        except sqlite3.Error:
+            return DEFAULT_CHAMBER_IDS
+        free = tuple(str(row["device_id"]) for row in rows if row.get("holder") is None)
+        return free or DEFAULT_CHAMBER_IDS
+
+    return _read
+
+
+def resolve_six_chamber_ai_client(
+    config: SixChamberWorkbenchConfig,
+    runtime: Any,
+    *,
+    client: ModelClient | None = None,
+    ai_engine_label: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[ModelClient, str, float]:
+    """Select the AI ``ModelClient``, banner label, and agent poll interval for the 6-chamber app.
+
+    - ``local``: always uses ``GuidedDesignModelClient`` (zero API key, 0.5s fast polling);
+    - ``live``: requires an explicit live client (e.g. ``--claude-code``), ``--roles``, or
+      ``ANTHROPIC_API_KEY`` and fails clearly if unavailable;
+    - ``auto`` (default): uses a configured live client / ``AnthropicClient`` when credentials or
+      ``--roles`` are present, otherwise falls back seamlessly to ``GuidedDesignModelClient``.
+    """
+    mode = normalize_ai_mode(config.ai_mode)
+    active_env = os.environ if env is None else env
+    has_roles = config.roles_path is not None
+    has_api_key = bool(active_env.get("ANTHROPIC_API_KEY", "").strip())
+    free_provider = _free_chambers_provider(runtime)
+
+    if mode == AI_MODE_LOCAL:
+        local_client = GuidedDesignModelClient(free_chambers_provider=free_provider)
+        poll = (
+            config.agent_poll_seconds
+            if config.agent_poll_seconds is not None
+            else DEFAULT_LOCAL_AGENT_POLL_SECONDS
+        )
+        return local_client, "local-guided (no API key needed)", poll
+
+    if mode == AI_MODE_LIVE:
+        poll = (
+            config.agent_poll_seconds
+            if config.agent_poll_seconds is not None
+            else DEFAULT_LIVE_AGENT_POLL_SECONDS
+        )
+        if client is not None:
+            return client, ai_engine_label or "live (custom)", poll
+        if not (has_roles or has_api_key or config.claude_code):
+            raise ValueError(
+                "--ai-mode live requires --claude-code, --roles FILE.toml, or ANTHROPIC_API_KEY"
+            )
+        try:
+            live_client = AnthropicClient()
+        except Exception as exc:
+            raise ValueError(f"live AI mode unavailable: {type(exc).__name__}: {exc}") from exc
+        return live_client, ai_engine_label or "live (anthropic)", poll
+
+    # mode == AI_MODE_AUTO
+    if client is not None:
+        is_local = isinstance(client, GuidedDesignModelClient)
+        default_poll = (
+            DEFAULT_LOCAL_AGENT_POLL_SECONDS if is_local else DEFAULT_LIVE_AGENT_POLL_SECONDS
+        )
+        default_label = "local-guided (no API key needed)" if is_local else "live (custom)"
+        poll = config.agent_poll_seconds if config.agent_poll_seconds is not None else default_poll
+        return client, ai_engine_label or default_label, poll
+
+    if has_roles or has_api_key:
+        try:
+            live_client = AnthropicClient()
+        except Exception as exc:
+            log.warning(
+                "live Anthropic client unavailable in auto mode (%s: %s); "
+                "falling back to local guided engine",
+                type(exc).__name__,
+                exc,
+            )
+        else:
+            poll = (
+                config.agent_poll_seconds
+                if config.agent_poll_seconds is not None
+                else DEFAULT_LIVE_AGENT_POLL_SECONDS
+            )
+            return live_client, ai_engine_label or "live (anthropic)", poll
+
+    local_client = GuidedDesignModelClient(free_chambers_provider=free_provider)
+    poll = (
+        config.agent_poll_seconds
+        if config.agent_poll_seconds is not None
+        else DEFAULT_LOCAL_AGENT_POLL_SECONDS
+    )
+    return local_client, "local-guided (no API key needed)", poll
+
+
 @dataclass
 class SixChamberWorkbench:
     """Running single-process 6-chamber simulated workbench with lifecycle and tick helpers."""
@@ -1714,6 +1862,9 @@ class SixChamberWorkbench:
     delegations: DynamicChamberDelegations
     router: Any
     app: Any = None
+    client: ModelClient | None = None
+    ai_engine_label: str = "local-guided (no API key needed)"
+    agent_poll_seconds: float = DEFAULT_LOCAL_AGENT_POLL_SECONDS
     _stopped: bool = False
     _cached_lock_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
@@ -1778,6 +1929,12 @@ class SixChamberWorkbench:
         for _ in range(ticks):
             await self.step_tick(sim_seconds=sim_seconds_per_tick)
         return self.summary()
+
+    async def run_agents_once(self) -> int:
+        """Run one pass of ready agent tasks through the workbench's configured ``ModelClient``."""
+        if self._stopped or self.client is None or getattr(self.runtime, "stopped", False):
+            return 0
+        return int(await self.runtime.run_agents(self.client))
 
     async def stop(self) -> None:
         """Stop runtime cleanly, releasing all 6 ``DeviceCell`` bridges, locks, and databases."""
@@ -1894,6 +2051,8 @@ class SixChamberWorkbench:
             "fast_forward": self.config.fast_forward,
             "seed": self.config.seed,
             "harness": self.sim.harness_name,
+            "ai_mode": normalize_ai_mode(self.config.ai_mode),
+            "ai_engine": self.ai_engine_label,
             "team_spec": {
                 "id": self.sim.team_spec.spec_id,
                 "hash": self.sim.team_spec.spec_hash,
@@ -1958,6 +2117,10 @@ class SixChamberWorkbench:
                     f"({len(self.sim.team_spec.roles)} roles: {roles_csv})"
                 ),
                 f" Agent Harness    : {self.sim.harness_name}",
+                (
+                    f" AI Engine        : {self.ai_engine_label} "
+                    f"(mode={normalize_ai_mode(self.config.ai_mode)})"
+                ),
                 f" Fast-Forward     : {self.config.fast_forward:g}x (sim seconds per tick)",
                 f" Seed             : {self.config.seed}",
             ]
@@ -2055,6 +2218,8 @@ async def assemble_six_chamber_workbench(
     resolved_port: int | None = None,
     clock: FakeClock | None = None,
     on_shutdown: Callable[[], Any] | None = None,
+    client: ModelClient | None = None,
+    ai_engine_label: str | None = None,
 ) -> SixChamberWorkbench:
     """Assemble and start the complete single-process 6-chamber simulated workbench.
 
@@ -2079,7 +2244,13 @@ async def assemble_six_chamber_workbench(
             fresh=fresh,
             model_actions_builder=model_actions_builder,
         )
-        router = runtime.workbench({})
+        resolved_client, resolved_label, poll_seconds = resolve_six_chamber_ai_client(
+            config,
+            runtime,
+            client=client,
+            ai_engine_label=ai_engine_label,
+        )
+        router = runtime.workbench({}, client=resolved_client)
         _wire_workbench_governance(
             router,
             runtime,
@@ -2110,6 +2281,9 @@ async def assemble_six_chamber_workbench(
         delegations=delegations,
         router=router,
         app=app,
+        client=resolved_client,
+        ai_engine_label=resolved_label,
+        agent_poll_seconds=poll_seconds,
     )
 
 
@@ -2128,14 +2302,54 @@ async def tick_workbench_forever(
         await sleep(interval_seconds)
 
 
+async def agents_workbench_forever(
+    workbench: SixChamberWorkbench,
+    *,
+    interval_seconds: float | None = None,
+    sleep: Callable[[float], Any] = asyncio.sleep,
+) -> None:
+    """Background agent consumer loop driving Orchestrator / specialist bots cleanly.
+
+    Uses fast polling in local guided mode (default 0.5s) and immediately drains short multi-bot
+    delegation chains (e.g. Orchestrator -> Planner -> follow-up) so operators see responses within
+    one second. Propagates ``asyncio.CancelledError`` cleanly on shutdown.
+    """
+    poll = (
+        float(interval_seconds)
+        if interval_seconds is not None
+        else float(workbench.agent_poll_seconds)
+    )
+    burst = 0
+    while True:
+        ran = 0
+        try:
+            ran = await workbench.run_agents_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("six-chamber background agent pass failed")
+        if ran > 0 and burst < _MAX_AGENT_BURST_PASSES:
+            burst += 1
+            await sleep(min(_AGENT_BURST_YIELD_SECONDS, poll))
+        else:
+            burst = 0
+            await sleep(poll)
+
+
 __all__ = [
+    "AI_MODE_AUTO",
+    "AI_MODE_LIVE",
+    "AI_MODE_LOCAL",
     "ASSIGNMENT_FREE",
     "ASSIGNMENT_TWO_PLUS_FOUR",
+    "DEFAULT_AI_MODE",
     "DEFAULT_ASSIGNMENT",
     "DEFAULT_CHAMBER_IDS",
     "DEFAULT_FAST_FORWARD",
     "DEFAULT_FAULT_CHAMBERS",
     "DEFAULT_HARNESS",
+    "DEFAULT_LIVE_AGENT_POLL_SECONDS",
+    "DEFAULT_LOCAL_AGENT_POLL_SECONDS",
     "DEFAULT_PORT",
     "DEFAULT_SEED",
     "DEFAULT_TEAM_SPEC",
@@ -2144,6 +2358,7 @@ __all__ = [
     "DEFAULT_USER_B",
     "DEFAULT_USER_B_CHAMBERS",
     "SIM_CLOCK_FILE",
+    "SUPPORTED_AI_MODES",
     "SUPPORTED_ASSIGNMENTS",
     "SUPPORTED_HARNESSES",
     "SUPPORTED_TEAM_SPECS",
@@ -2153,6 +2368,7 @@ __all__ = [
     "SixChamberSimulation",
     "SixChamberWorkbench",
     "SixChamberWorkbenchConfig",
+    "agents_workbench_forever",
     "assemble_six_chamber_workbench",
     "bind_listen_socket",
     "build_six_chamber_settings",
@@ -2162,12 +2378,15 @@ __all__ = [
     "format_smoke_summary",
     "generate_runtime_secret",
     "is_fresh_data_dir",
+    "load_role_models",
+    "normalize_ai_mode",
     "normalize_assignment_mode",
     "normalize_harness_name",
     "persist_sim_clock",
     "pick_free_port",
     "prepare_six_chamber_runtime",
     "resolve_harness",
+    "resolve_six_chamber_ai_client",
     "resolve_team_spec",
     "restore_sim_clock",
     "sync_transport_from_telemetry",

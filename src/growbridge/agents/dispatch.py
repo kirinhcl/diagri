@@ -111,6 +111,7 @@ ContextOf = Callable[[ResearchTask], dict]
 Prepare = Callable[[ResearchTask], Awaitable[ContextOf]]
 ToolsetWrap = Callable[[Toolset], Toolset]
 ChambersOf = Callable[[str], Sequence[str] | set[str] | frozenset[str] | None]
+EventCallback = Callable[[str, dict[str, Any], str | None, bool], Any]
 CHAMBER_REF = "chamber:"
 
 
@@ -288,6 +289,7 @@ class Dispatcher:
         team_spec: TeamSpec | str | None = None,
         chambers_for_project: ChambersOf | None = None,
         on_audit: AuditCallback | None = None,
+        on_event: EventCallback | None = None,
     ):
         self.client = client
         self.roles = roles
@@ -323,6 +325,7 @@ class Dispatcher:
             self.harness = BuiltinToolLoopHarness()
         self.chambers_for_project = chambers_for_project
         self.on_audit = on_audit
+        self.on_event = on_event
         self.last_permit: RunPermit | None = None
         self.last_gateway: ToolGateway | None = None
         make_claims_table(db)
@@ -840,11 +843,40 @@ class Dispatcher:
     def _add(self, task: ResearchTask, kind: Any, text: str, **detail: Any) -> None:
         self.conversation.add(task.project_id, task.owner_role, kind, text, task.id, detail)
 
+    def _emit_event(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        project_id: str | None,
+        *,
+        needs_you: bool = False,
+    ) -> None:
+        """Notify an injected event sink (e.g. workbench SSE) without breaking the model run."""
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event_type, payload, project_id, needs_you)
+        except Exception:
+            log.exception("event callback for %s failed", event_type)
+
     async def _record_turn(
         self, task: ResearchTask, reply: ModelReply, outcomes: list[ToolOutcome]
     ) -> None:
         what = f"an answer of task {task.id} and the records of its {len(outcomes)} tool calls"
         await self._record(task, lambda: self._add_turn(task, reply, outcomes), what)
+        if reply.text.strip() or outcomes:
+            self._emit_event(
+                "bot.state",
+                {
+                    "role": task.owner_role,
+                    "task_id": task.id,
+                    "state": task.state.value,
+                    "final": not reply.tool_calls,
+                    "has_reply": bool(reply.text.strip()),
+                    "tool_count": len(outcomes),
+                },
+                task.project_id,
+            )
 
     def _add_turn(
         self, task: ResearchTask, reply: ModelReply, outcomes: Sequence[ToolOutcome]
@@ -917,6 +949,18 @@ class Dispatcher:
             raise
         if moved:
             await self._record(task, lambda: add(created), told)
+            self._emit_event(
+                "bot.state",
+                {
+                    "role": task.owner_role,
+                    "task_id": task.id,
+                    "state": state.value,
+                    "code": code,
+                    "follow_up_task_id": created,
+                },
+                task.project_id,
+                needs_you=state in (TaskState.NEEDS_ATTENTION, TaskState.NEEDS_REVIEW),
+            )
 
     def _hand_back(self, task: ResearchTask, after: ResearchTask | None) -> str | None:
         """Create the follow-up task; its id, or None when there is none."""
