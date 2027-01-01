@@ -24,7 +24,8 @@ from growbridge.ports import ActionKey, RecordSink
 log = logging.getLogger(__name__)
 
 STEP_SECONDS = 0.1  # how long one step may keep the event loop; it always does one record
-CHECK_ROWS = 1000  # ledger rows read at a time
+CATCH_UP_SECONDS = 0.01  # the same in ``catch_up``: a device command may meet many of its steps
+CHECK_ROWS = 100  # ledger rows read at a time: few, since a step may use only some of them
 ERROR_CHARS = 300
 SENT = 1  # the ``_progress`` of an action whose command may have gone out
 FINAL = 2  # of one that has ended, though how is unknown
@@ -98,14 +99,15 @@ class ActionArchive:
             else:
                 self.refused.pop(record.request_id, None)
 
-    def step(self) -> bool:
-        """Write what waits, then go on with the check of the ledger, for about ``STEP_SECONDS``.
+    def step(self, limit: float | None = None) -> bool:
+        """Write what waits, then go on with the check of the ledger, for about ``limit`` seconds
+        (``STEP_SECONDS`` when None).
         The check only reads, so it goes on while the archive takes nothing: what is missing is
         then known in full. True when there is more to do at once; False when all is done or the
         archive cannot be used now. Raises only when the ledger cannot be read."""
         if self.sink is None:
             return False
-        deadline = self.timer() + STEP_SECONDS
+        deadline = self.timer() + (STEP_SECONDS if limit is None else limit)
         late: list[str] = []
         blocked = False  # a write failed in this step; the next step tries again
         try:
@@ -126,10 +128,14 @@ class ActionArchive:
                 self._note(late)
 
     async def catch_up(self) -> None:
-        """Steps until nothing is left to do, or nothing more can be done now; between two steps
-        the event loop goes on. ``checked`` tells afterwards whether every gap is known."""
-        while self.step():
-            await asyncio.sleep(0)
+        """Steps until nothing is left to do, or nothing more can be done now. A device command
+        needs many turns of the event loop and may meet a step at each, so the steps are short,
+        and after each the loop is free for as long as it took, also on a slow disk. ``checked``
+        tells afterwards whether every gap is known."""
+        began = self.timer()
+        while self.step(CATCH_UP_SECONDS):
+            await asyncio.sleep(self.timer() - began)
+            began = self.timer()
 
     def unarchived(self, experiment_id: str) -> tuple[ActionKey, ...]:
         """The experiment's actions whose present record is known to be missing, by request id."""
