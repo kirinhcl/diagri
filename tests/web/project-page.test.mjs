@@ -71,6 +71,8 @@ test("a new project is announced by its name and opens directly in the workspace
   });
   ctx.navigate = (href) => went.push(href);
   const form = formIn(element, zh["projects.new"]);
+  const nameInput = elements(form, "input").find((node) => node.getAttribute("name") === "name");
+  assert.equal(nameInput.getAttribute("placeholder"), zh["ws.quickstart.placeholder"]);
   await submit(form, { name: "Basil trial" });
   assert.deepEqual(notices, [{ message: "已创建项目 Basil trial。", tone: "ok" }]);
   const post = ctx.api.calls.find((call) => call.method === "POST" && call.path === "/projects");

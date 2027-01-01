@@ -21,6 +21,11 @@ import { chamberLabel, createInspector, renderChamberPane } from "./workspace-go
 const FALLBACK_POLL_MS = 8000;
 const MAX_AUDIT_EVENTS = 25;
 const MAX_CONVERSATION_ENTRIES = 500;
+let pendingFocusProjectId = null;
+
+export function focusWorkspaceChatOnMount(projectId) {
+  pendingFocusProjectId = projectId || null;
+}
 
 const array = (value) => (Array.isArray(value) ? value : []);
 
@@ -219,25 +224,15 @@ function renderBotPane(ctx, state, agent, actions) {
 function quickProjectForm(ctx, { formClass, inputClass, buttonClass, rowClass, hidden = false, onCreated }) {
   const input = h("input", {
     class: ["input", inputClass],
-    attrs: {
-      type: "text",
-      name: "name",
-      required: true,
-      maxlength: "200",
-      placeholder: ctx.t("ws.quickstart.placeholder"),
-      "aria-label": ctx.t("projects.newName"),
-    },
+    attrs: { type: "text", name: "name", required: true, maxlength: "200", placeholder: ctx.t("ws.quickstart.placeholder"), "aria-label": ctx.t("projects.newName") },
   });
-  const submit = h("button", {
-    class: ["button", "button-primary", buttonClass],
-    attrs: { type: "submit" },
-    text: ctx.t("ws.quickstart.start"),
-  });
+  const submit = h("button", { class: ["button", "button-primary", buttonClass], attrs: { type: "submit" }, text: ctx.t("ws.quickstart.start") });
   const errBox = errorBox();
   const body = rowClass ? [h("div", { class: rowClass }, input, submit), errBox] : [h("div", { class: "ws-quickstart-form" }, input, submit), errBox];
   const form = h("form", { class: formClass, attrs: hidden ? { hidden: true } : {} }, ...body);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (submit.disabled) return;
     const name = input.value.trim();
     if (!name) {
       input.focus();
@@ -275,8 +270,12 @@ export async function render(ctx, params = {}) {
       inputClass: "ws-quickstart-input",
       buttonClass: "",
       onCreated: (made) => {
-        if (made && made.project_id) ctx.navigate(hrefFor("workspace", { projectId: made.project_id }));
-        else ctx.reload();
+        if (made && made.project_id) {
+          focusWorkspaceChatOnMount(made.project_id);
+          ctx.navigate(hrefFor("workspace", { projectId: made.project_id }));
+        } else {
+          ctx.reload();
+        }
       },
     });
     const card = h("section", { class: "ws-card ws-quickstart-card" }, h("h1", { text: ctx.t("ws.title") }), note(ctx.t("ws.quickstart.lead")), form);
@@ -357,6 +356,7 @@ export async function render(ctx, params = {}) {
     rowClass: "ws-inline-create-row",
     hidden: true,
     onCreated: async (made, name) => {
+      if (disposed) return;
       closeQuickCreate();
       if (made && made.project_id) {
         const created = { project_id: made.project_id, name };
@@ -485,6 +485,7 @@ export async function render(ctx, params = {}) {
       ctx.replaceHash(hrefFor("workspace", { projectId }));
       try {
         await loadProjectData(projectId, { rebuildChat: true });
+        if (disposed || state.selectedProjectId !== projectId) return;
         connectStreams();
         if (focusChat && state.chat && typeof state.chat.focusInput === "function") {
           state.chat.focusInput();
@@ -717,6 +718,7 @@ export async function render(ctx, params = {}) {
   };
 
   const connectStreams = () => {
+    if (disposed) return;
     if (projectStream) projectStream.close();
     if (meStream) meStream.close();
     const initialSeq =
@@ -762,10 +764,13 @@ export async function render(ctx, params = {}) {
 
   await loadProjectData(state.selectedProjectId, { rebuildChat: true });
   connectStreams();
+  const shouldFocusChat = Boolean(pendingFocusProjectId && pendingFocusProjectId === state.selectedProjectId);
+  if (shouldFocusChat) pendingFocusProjectId = null;
 
   return {
     element: root,
     refresh: scheduleRefresh,
+    onMount: shouldFocusChat ? () => { if (!disposed && state.chat?.focusInput) state.chat.focusInput(); } : undefined,
     cleanup: () => {
       disposed = true;
       if (projectStream) projectStream.close();

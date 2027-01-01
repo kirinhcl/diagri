@@ -798,7 +798,8 @@ a.inbox-item:hover::after { transform: translateX(3px); color: var(--green); }
   }
   .wb-nav { order: 3; width: 100%; }
   .wb-nav ul { display: flex; flex-wrap: wrap; gap: 4px; }
-  .wb-nav-link { min-height: 44px; padding: 8px 12px; }
+  .wb-nav-link,
+  .wb-nav-more-summary { min-height: 44px; padding: 8px 12px; }
   .wb-nav-link[aria-current="page"]::before { display: none; }
   .wb-entry { margin: 0 0 0 auto; padding: 8px 12px; }
   .wb-topbar { padding: 10px 16px; }

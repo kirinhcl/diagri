@@ -617,6 +617,28 @@ test("workspace empty state renders one-step quickstart form and navigates to th
     const post = ctx.api.calls.find((c) => c.method === "POST" && c.path === "/projects");
     assert.deepEqual(post.body, { name: "生菜红蓝光对比", language: "zh", welcome: true });
     assert.deepEqual(went, ["#/workspace?project=project-qs-1"]);
+
+    // Subsequent workspace mount for that new project provides onMount focusing the Orchestrator textarea
+    const wsModule = await import("../../src/growbridge/web/workbench/pages/workspace.js");
+    const { testCtx } = await import("./support/render-page.mjs");
+    const wsCtx = testCtx({
+      lang: "zh",
+      fixtures: {
+        ...AGENTS_FIXTURE,
+        "projects.json": { projects: [{ project_id: "project-qs-1", name: "生菜红蓝光对比" }] },
+      },
+    });
+    const mounted = await wsModule.render(wsCtx, { projectId: "project-qs-1" });
+    try {
+      assert.equal(typeof mounted.onMount, "function");
+      const textarea = findAll(mounted.element, (n) => n.localName === "textarea")[0];
+      let focused = false;
+      textarea.focus = () => { focused = true; };
+      mounted.onMount();
+      assert.equal(focused, true);
+    } finally {
+      if (typeof mounted.cleanup === "function") mounted.cleanup();
+    }
   } finally {
     if (typeof cleanup === "function") cleanup();
   }

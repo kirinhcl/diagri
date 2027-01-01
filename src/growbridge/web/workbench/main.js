@@ -218,6 +218,7 @@ async function showPage(page, params, token) {
   frame.main.removeAttribute("aria-busy");
   clear(frame.main).append(result.element);
   dropDetachedDraftSavers(); // the forms of the page before are gone
+  if (typeof result.onMount === "function") result.onMount();
   // After a move inside the console the clicked link may be gone; put the keyboard at the new content.
   const focusLost = !document.activeElement || document.activeElement === document.body;
   if (!firstView && focusLost) frame.main.focus({ preventScroll: true });

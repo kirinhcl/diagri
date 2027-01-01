@@ -2,6 +2,7 @@
 import { hrefFor } from "../router.js";
 import { h } from "../ui/dom.js";
 import { guidedNewForm } from "./guide-entry.js";
+import { focusWorkspaceChatOnMount } from "./workspace.js";
 import { simpleForm } from "../ui/forms.js";
 import { displayName, nameDetails } from "../ui/names.js";
 import { note, pageHead, section, techDetails, timeText } from "../ui/section.js";
@@ -41,6 +42,7 @@ function createForm(ctx) {
     );
     ctx.notify(ctx.t("projects.madeNotice", { name }), "ok");
     if (made && made.project_id) {
+      focusWorkspaceChatOnMount(made.project_id);
       ctx.navigate(hrefFor("workspace", { projectId: made.project_id }));
     } else {
       ctx.navigate(hrefFor("workspace"));

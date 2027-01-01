@@ -303,6 +303,7 @@ test("Liquid Glass discipline, narrow-screen 44px touch targets, and workbench.h
   assert.doesNotMatch(wbCss, /\.apple-segment-btn::before/);
   const wbNarrow = wbCss.slice(wbCss.indexOf("@media (max-width: 899px)"));
   assert.match(wbNarrow, /\.apple-segment-btn\s*\{[^}]*min-height:\s*44px/);
+  assert.match(wbNarrow, /\.wb-nav-more-summary\s*\{[^}]*min-height:\s*44px/);
   const pagesNarrow = pagesCss.slice(pagesCss.indexOf("@media (max-width: 899px)"));
   assert.match(pagesNarrow, /\.ws-tab\s*\{[^}]*min-height:\s*44px/);
   // Guard Low #2: workbench.html advertises light dark color-scheme before JS runs
