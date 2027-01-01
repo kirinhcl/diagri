@@ -67,6 +67,7 @@ export function createSegmentedControl({ label, name = "", onChange } = {}) {
             type: "button",
             "data-segment-value": item.value,
             "aria-pressed": "false",
+            title: item.label,
           },
           on: {
             click: () => selectValue(item.value, { notify: true }),

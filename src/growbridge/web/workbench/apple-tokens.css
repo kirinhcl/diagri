@@ -120,7 +120,7 @@
   --ink: var(--label);
   --muted: var(--secondary-label);
   --green: var(--accent-text);
-  --green-dark: var(--accent-fill);
+  --green-dark: var(--accent-text);
   --pale: var(--accent-tint);
   --line: var(--separator);
   --paper: var(--bg-cell);
@@ -256,9 +256,38 @@
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
-/* ---------- Increased contrast (Light) ---------- */
-@media (prefers-contrast: more) {
+/* ---------- Increased contrast (Light, automatic) ---------- */
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
+    --bg-grouped: #ececf2;
+    --bg-sub: #f0f0f6;
+    --secondary-label: rgba(28, 28, 30, 0.88);
+    --tertiary-label: rgba(28, 28, 30, 0.84);
+    --placeholder: rgba(28, 28, 30, 0.88);
+    --decorative-label: rgba(28, 28, 30, 0.68);
+    --separator: rgba(60, 60, 67, 0.68);
+    --accent-fill: #124a33;
+    --accent-fill-hover: #0d3826;
+    --accent-text: #10422e;
+    --accent-tint: #d8ece2;
+    --blue-fill: #0051b3;
+    --blue-text: #004299;
+    --red-fill: #a81d17;
+    --red-fill-hover: #8c1611;
+    --red-text: #911912;
+    --red-tint: #fadad8;
+    --orange-fill: #8c3f00;
+    --orange-text: #6e3700;
+    --orange-tint: #fae3c4;
+    --glass-bg: rgba(255, 255, 255, 0.92);
+    --glass-border: rgba(60, 60, 67, 0.48);
+    --glass-outline: rgba(60, 60, 67, 0.56);
+  }
+}
+
+/* ---------- Increased contrast (Light, explicit) ---------- */
+@media (prefers-contrast: more) {
+  :root[data-theme="light"] {
     --bg-grouped: #ececf2;
     --bg-sub: #f0f0f6;
     --secondary-label: rgba(28, 28, 30, 0.88);
@@ -288,6 +317,7 @@
 /* ---------- Increased contrast (Dark, automatic) ---------- */
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --bg-grouped: #000000;
     --bg-cell: #141416;
     --bg-sub: #222226;
     --secondary-label: rgba(242, 242, 247, 0.88);
@@ -318,6 +348,7 @@
 /* ---------- Increased contrast (Dark, explicit) ---------- */
 @media (prefers-contrast: more) {
   :root[data-theme="dark"] {
+    --bg-grouped: #000000;
     --bg-cell: #141416;
     --bg-sub: #222226;
     --secondary-label: rgba(242, 242, 247, 0.88);
@@ -366,7 +397,11 @@
 
 /* ---------- Reduced transparency fallback ---------- */
 @media (prefers-reduced-transparency: reduce) {
-  :root {
+  :root,
+  :root:not([data-theme="light"]),
+  :root:not([data-theme="dark"]),
+  :root[data-theme="light"],
+  :root[data-theme="dark"] {
     --glass-bg: var(--bg-elevated);
   }
 }

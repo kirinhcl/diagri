@@ -746,12 +746,9 @@ a.inbox-item:hover::after { transform: translateX(3px); color: var(--green); }
     min-height: 44px;
   }
   .apple-segment-btn {
-    min-height: 36px;
-  }
-  .apple-segment-btn::before {
-    content: "";
-    position: absolute;
-    inset: -5px -2px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 10px;
   }
   .notice-region {
     bottom: calc(82px + env(safe-area-inset-bottom, 0px));

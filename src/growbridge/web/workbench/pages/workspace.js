@@ -282,7 +282,7 @@ export async function render(ctx, params = {}) {
   let projectStream = null;
   let meStream = null;
   let disposed = false;
-  let refreshing = false;
+  let refreshPromise = null;
   let dirty = false;
 
   // Persistent DOM scaffold: left switcher, Orchestrator chatHost, and right inspector/harness form
@@ -418,6 +418,9 @@ export async function render(ctx, params = {}) {
       } catch {
         // Leave connection badge / fallback intact if project switch fails transiently.
       }
+    },
+    refresh() {
+      return scheduleRefresh();
     },
     async claimChamber(row) {
       await ctx.api.post("/greenhouses/lock", { greenhouse_ids: [row.id] }, { action: ctx.t("ws.chamber.claim") });
@@ -605,12 +608,11 @@ export async function render(ctx, params = {}) {
 
   const scheduleRefresh = () => {
     if (disposed) return Promise.resolve();
-    if (refreshing) {
+    if (refreshPromise) {
       dirty = true;
-      return Promise.resolve();
+      return refreshPromise;
     }
-    refreshing = true;
-    return (async () => {
+    refreshPromise = (async () => {
       try {
         do {
           dirty = false;
@@ -621,9 +623,10 @@ export async function render(ctx, params = {}) {
           }
         } while (dirty && !disposed);
       } finally {
-        refreshing = false;
+        refreshPromise = null;
       }
     })();
+    return refreshPromise;
   };
 
   const handleIncomingEvent = (msg) => {

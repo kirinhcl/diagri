@@ -1412,6 +1412,11 @@ code {
   .ws-sensor-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .ws-tab {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 8px 6px;
+  }
   .ws-chamber-action-btn,
   .ws-revert-btn {
     min-height: 44px;

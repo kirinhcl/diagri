@@ -34,7 +34,10 @@ function buildEntries(agentsChambers, greenhouses) {
   for (const chamber of agentsChambers) {
     const gh = chamber.greenhouse_id ? byGhId.get(chamber.greenhouse_id) || null : null;
     if (gh) seenGh.add(gh.id);
-    mine.push({ kind: "project", chamber, greenhouse: gh });
+    const entry = { kind: "project", chamber, greenhouse: gh };
+    if (gh && gh.state === "free") free.push(entry);
+    else if (gh && gh.state === "taken") taken.push(entry);
+    else mine.push(entry);
   }
 
   for (const row of greenhouses) {
@@ -77,7 +80,12 @@ export function createChamberPicker(ctx, state, actions) {
       await actions.claimChamber(row);
     } catch (error) {
       const taken = takenNamesFromError(error);
-      if (taken.length) showStatus(ctx.t("ws.chamber.takenMeanwhile", { name: row.name }));
+      if (taken.length) {
+        showStatus(ctx.t("ws.chamber.takenMeanwhile", { name: row.name }));
+        if (typeof actions.refresh === "function") {
+          await actions.refresh().catch(() => {});
+        }
+      }
       showErrors(errBox, error, ctx);
     } finally {
       busyIds.delete(row.id);
@@ -114,7 +122,7 @@ export function createChamberPicker(ctx, state, actions) {
     const metrics = chamberMetrics(ctx, chamber, liveEnv).slice(0, 4);
     const modeKey = chamber.taken_over ? "manual" : chamber.control_mode || "idle";
     const modeLabel = chamber.taken_over ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", modeKey);
-    const isMine = Boolean(gh && gh.state === "mine");
+    const ownership = gh && gh.state ? gh.state : "project";
     const busy = Boolean(gh && busyIds.has(gh.id));
 
     const selectBtn = h(
@@ -146,28 +154,65 @@ export function createChamberPicker(ctx, state, actions) {
       ),
     );
 
-    const footer = isMine
-      ? h(
-          "div",
-          { class: "ws-chamber-foot" },
-          h("span", { class: "ws-ownership-pill ws-ownership-mine", text: ctx.t("ws.chamber.ownership.mine") }),
-          h("button", {
-            class: "button button-destructive-quiet ws-chamber-action-btn",
-            attrs: {
-              type: "button",
-              disabled: busy,
-              "data-release-greenhouse": gh.id,
-              "aria-label": `${ctx.t("ws.chamber.release")}: ${gh.name}`,
-            },
-            on: { click: () => onRelease(gh) },
-            text: busy ? ctx.t("ws.chamber.releasing") : ctx.t("ws.chamber.release"),
-          }),
-        )
-      : null;
+    let footer = null;
+    if (ownership === "mine") {
+      footer = h(
+        "div",
+        { class: "ws-chamber-foot" },
+        h("span", { class: "ws-ownership-pill ws-ownership-mine", text: ctx.t("ws.chamber.ownership.mine") }),
+        h("button", {
+          class: "button button-destructive-quiet ws-chamber-action-btn",
+          attrs: {
+            type: "button",
+            disabled: busy,
+            "data-release-greenhouse": gh.id,
+            "aria-label": `${ctx.t("ws.chamber.release")}: ${gh.name}`,
+          },
+          on: { click: () => onRelease(gh) },
+          text: busy ? ctx.t("ws.chamber.releasing") : ctx.t("ws.chamber.release"),
+        }),
+      );
+    } else if (ownership === "free") {
+      footer = h(
+        "div",
+        { class: "ws-chamber-foot" },
+        h("span", { class: "ws-ownership-pill ws-ownership-free", text: ctx.t("ws.chamber.ownership.free") }),
+        h("button", {
+          class: "button button-tinted ws-chamber-action-btn",
+          attrs: {
+            type: "button",
+            disabled: busy,
+            "data-claim-greenhouse": gh.id,
+            "aria-label": `${ctx.t("ws.chamber.claim")}: ${gh.name}`,
+          },
+          on: { click: () => onClaim(gh) },
+          text: busy ? ctx.t("ws.chamber.claiming") : ctx.t("ws.chamber.claim"),
+        }),
+      );
+    } else if (ownership === "taken") {
+      const holderLine =
+        ctx.me && ctx.me.role === "admin" && gh.holder
+          ? h("span", { class: "ws-chamber-holder", text: ctx.t("ws.chamber.holder", { holder: gh.holder }) })
+          : null;
+      footer = h(
+        "div",
+        { class: "ws-chamber-foot" },
+        h("span", { class: "ws-ownership-pill ws-ownership-taken", text: ctx.t("ws.chamber.ownership.taken") }),
+        holderLine,
+      );
+    }
 
     return h(
       "li",
-      { class: ["ws-chamber-item", active ? "ws-chamber-active" : ""], attrs: { "data-chamber-state": isMine ? "mine" : "project" } },
+      {
+        class: [
+          "ws-chamber-item",
+          active ? "ws-chamber-active" : "",
+          ownership === "free" ? "ws-chamber-free" : "",
+          ownership === "taken" ? "ws-chamber-taken" : "",
+        ],
+        attrs: { "data-chamber-state": ownership },
+      },
       selectBtn,
       footer,
     );
