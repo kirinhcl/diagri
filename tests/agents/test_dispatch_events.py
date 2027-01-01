@@ -162,3 +162,90 @@ async def test_make_dispatcher_publishes_to_runtime_events_and_wakes_sse_waiters
     finally:
         runtime.events.unsubscribe(subscription)
         await runtime.stop()
+
+
+async def test_dispatcher_emits_needs_you_when_task_needs_attention(tmp_path):
+    """Tasks ending in NEEDS_ATTENTION emit bot.state with needs_you=True."""
+    runtime, project_id = await _make_runtime(tmp_path)
+    recorded: list[tuple[str, dict, str | None, bool]] = []
+    try:
+        # Planner ends with plain text (no save_plan_draft) -> NEEDS_ATTENTION
+        dispatcher = make_dispatcher(
+            runtime,
+            _OneShotClient("Draft summary without saved run sheet yet."),
+            tmp_path / "work-attn",
+            on_event=lambda etype, payload, pid, needs: recorded.append(
+                (etype, dict(payload), pid, needs)
+            ),
+        )
+        runtime.tasks.create(
+            ResearchTask(
+                id="task_planner_attn",
+                project_id=project_id,
+                question="Draft a plan",
+                owner_role="planner",
+                budget=Budget(max_calls=5, max_cost=1.0),
+                trigger_event_id="plan-attn-1",
+                correlation_id="corr-attn-1",
+                language="en",
+            )
+        )
+        assert await run_agents(runtime, dispatcher) == 1
+        end_events = [item for item in recorded if item[1].get("state") == "needs_attention"]
+        assert len(end_events) == 1
+        assert end_events[0][2] == project_id
+        assert end_events[0][3] is True
+    finally:
+        await runtime.stop()
+
+
+async def test_multi_user_bot_state_events_are_strictly_isolated(tmp_path):
+    """Alice's Dispatcher bot.state SSE events never appear on Bob's event stream."""
+    from growbridge.workbench.events import actor_sees_event
+
+    settings = Settings(
+        device="SIM-01",
+        token="test-token-multi-sse-123456",
+        data_dir=tmp_path / "data-multi",
+        controls_enabled=True,
+        auto_research=True,
+        multi_user=True,
+    )
+    clock = FakeClock()
+    sim = SimulatedTransport()
+    runtime = build_runtime(settings, lambda _: sim, clock, channels={})
+    runtime.control.register_host()
+    await runtime.start()
+    try:
+        alice = Actor(kind="operator", id="alice", reauth_at=clock.now(), role="user")
+        bob = Actor(kind="operator", id="bob", reauth_at=clock.now(), role="user")
+        alice_pid = runtime.workflow.create_project("Alice Study", alice)
+        runtime.workflow.create_project("Bob Study", bob)
+        runtime.budget.set(alice_pid, Budget(max_calls=10, max_cost=5.0))
+
+        before_seq = runtime.events.latest_seq()
+        dispatcher = make_dispatcher(
+            runtime,
+            _OneShotClient("Alice private reply."),
+            tmp_path / "work-multi",
+        )
+        runtime.tasks.create(
+            ResearchTask(
+                id="task_alice_private",
+                project_id=alice_pid,
+                question="Private Alice goal",
+                owner_role="orchestrator",
+                budget=Budget(max_calls=5, max_cost=1.0),
+                trigger_event_id="goal:alice-priv",
+                correlation_id="corr-alice-priv",
+                language="en",
+            )
+        )
+        assert await run_agents(runtime, dispatcher) == 1
+        new_events = runtime.events.after(before_seq)
+        assert new_events
+        access = runtime.workflow.access
+        assert all(actor_sees_event(access, alice, ev) for ev in new_events)
+        assert not any(actor_sees_event(access, bob, ev) for ev in new_events)
+    finally:
+        await runtime.stop()

@@ -134,11 +134,12 @@ def role_tools(
         if settings.literature_search
         else None
     )
+    eff_team_spec = team_spec if team_spec is not None else getattr(runtime, "team_spec", None)
     resolved_spec: TeamSpec | None = None
-    if isinstance(team_spec, str):
-        resolved_spec = load_team_spec(team_spec)
-    elif team_spec is not None:
-        resolved_spec = team_spec
+    if isinstance(eff_team_spec, str):
+        resolved_spec = load_team_spec(eff_team_spec)
+    elif eff_team_spec is not None:
+        resolved_spec = eff_team_spec
     active_registry = (
         registry
         if registry is not None
@@ -247,11 +248,13 @@ def make_dispatcher(
     chamber_delegations: Mapping[Any, Any] | Callable[[str, str], Any] | None = None,
     imagers: Any = None,
 ) -> Dispatcher:
+    eff_team_spec = team_spec if team_spec is not None else getattr(runtime, "team_spec", None)
+    eff_harness = harness if harness is not None else getattr(runtime, "agent_harness", None)
     resolved_spec: TeamSpec | None = None
-    if isinstance(team_spec, str):
-        resolved_spec = load_team_spec(team_spec)
-    elif team_spec is not None:
-        resolved_spec = team_spec
+    if isinstance(eff_team_spec, str):
+        resolved_spec = load_team_spec(eff_team_spec)
+    elif eff_team_spec is not None:
+        resolved_spec = eff_team_spec
     active_registry = (
         role_registry
         if role_registry is not None
@@ -363,7 +366,7 @@ def make_dispatcher(
         prepare=prepare,
         tool_databases=() if compute is None else (compute.db,),
         role_registry=active_registry,
-        harness=harness,
+        harness=eff_harness,
         team_spec=resolved_spec,
         chambers_for_project=eff_chambers,
         on_audit=on_audit,

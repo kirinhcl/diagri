@@ -38,6 +38,7 @@ if _REPO_SRC.is_dir() and str(_REPO_SRC) not in sys.path:
 
 from growbridge.api import create_app  # noqa: E402
 from growbridge.runtime import build_runtime  # noqa: E402
+from growbridge.runtime_agents import run_agents  # noqa: E402
 from growbridge.runtime_auto import before_bridge_closes, stop_auto  # noqa: E402
 from growbridge.sim.dev_six_chamber import (  # noqa: E402
     AI_MODE_LOCAL,
@@ -254,6 +255,7 @@ async def build_workbench(
         runtime_builder=build_runtime,
         app_builder=create_app if build_app else None,
         model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents,
         resolved_port=resolved_port,
         on_shutdown=on_shutdown,
         client=eff_client,

@@ -320,16 +320,18 @@ FACTORS: tuple[FactorSpec, ...] = (
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
-_CHAMBER_ID_RE = re.compile(r"\bCH-0?[1-6]\b", re.IGNORECASE)
+_CHAMBER_ID_RE = re.compile(r"(?<![A-Za-z0-9])CH-0?[1-6](?![A-Za-z0-9])", re.IGNORECASE)
 _CHAMBER_COUNT_RE = re.compile(
     r"(?:([1-6])\s*(?:台|个|间)?\s*(?:培养箱|箱子|生长箱|箱|chambers?|tents?)|"
     r"(?:用|选|开|分配|need|use|with)\s*([1-6])\s*(?:台|个|箱|chambers?))",
     re.IGNORECASE,
 )
 _ZH_NUM_CHAMBER_RE = re.compile(r"([一二两三四五六])\s*(?:台|个|间)?\s*(?:培养箱|箱子|生长箱|箱)")
-_EN_WORD_CHAMBER_RE = re.compile(r"\b(one|two|three|four|five|six)\s+chambers?\b", re.IGNORECASE)
-_DAYS_RE = re.compile(r"(\d{1,3})\s*(?:天|日|days?\b)", re.IGNORECASE)
-_WEEKS_RE = re.compile(r"(\d{1,2})\s*(?:周|星期|weeks?\b)", re.IGNORECASE)
+_EN_WORD_CHAMBER_RE = re.compile(
+    r"(?<![A-Za-z])(one|two|three|four|five|six)\s+chambers?(?![A-Za-z])", re.IGNORECASE
+)
+_DAYS_RE = re.compile(r"(\d{1,3})\s*(?:天|日|days?(?![A-Za-z])|d(?![A-Za-z]))", re.IGNORECASE)
+_WEEKS_RE = re.compile(r"(\d{1,2})\s*(?:周|星期|weeks?(?![A-Za-z])|w(?![A-Za-z]))", re.IGNORECASE)
 _ZH_WEEKS_MAP: Mapping[str, int] = {
     "一周": 7,
     "两周": 14,
@@ -362,7 +364,6 @@ _EN_DIGIT_MAP: Mapping[str, int] = {
 _CONFIRM_ZH = (
     "确认",
     "同意",
-    "可以",
     "没问题",
     "就这样",
     "按这个",
@@ -372,8 +373,9 @@ _CONFIRM_ZH = (
     "开始规划",
     "采纳",
     "确定",
-    "好的",
     "行，按",
+    "好的",
+    "可以",
 )
 _CONFIRM_EN = (
     "confirm",
@@ -390,10 +392,41 @@ _CONFIRM_EN = (
     "let's do it",
     "yes",
 )
+_EDIT_INTENT_ZH = (
+    "改成",
+    "改为",
+    "换成",
+    "调整",
+    "修改",
+    "不过",
+    "但是",
+    "再改",
+    "重新",
+)
+_EDIT_INTENT_EN = (
+    "change",
+    "adjust",
+    "modify",
+    "update",
+    "instead",
+    "but",
+    "however",
+    "actually",
+    "rather",
+    "revise",
+)
+_GRATITUDE_ZH = ("谢谢", "感谢", "多谢", "辛苦了", "收到")
+_GRATITUDE_EN = ("thanks", "thank you", "thx", "appreciate it", "got it")
 _DELEGATE_EXPLICIT_ZH = ("交给规划", "委派", "转给规划", "规划助手")
 _DELEGATE_EXPLICIT_EN = ("delegate", "planner", "hand off", "send to planner")
 _DRAFT_MARKER_ZH = "实验设计方案草稿"
 _DRAFT_MARKER_EN = "Experimental Design Draft"
+_DELEGATED_MARKERS = (
+    "委派给规划助手",
+    "已完成实验设计草案整理",
+    "delegated to the Planner",
+    "Planner bot has finished",
+)
 
 # Patterns matching tests/web/support/leaks.mjs so sanitized text never leaks internals.
 _LEAK_HEX_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])", re.IGNORECASE)
@@ -402,7 +435,15 @@ _LEAK_UUID_RE = re.compile(
 )
 _LEAK_EPOCH_RE = re.compile(r"\b1\d{9}(?:\.\d+)?\b")
 _LEAK_SNAKE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
-_LEAK_JSON_RE = re.compile(r"\{\s*\"[^}]*\}")
+_LEAK_JSON_LEAF_RE = re.compile(r"\{\s*\"[^{}]*\}")
+_LEAK_JSON_UNCLOSED_RE = re.compile(r"\{\s*\"[^\n]*")
+_LEAK_JSON_PREFIX_RE = re.compile(r"\{\s*\"")
+_LEAK_I18N_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?:chat|ws|nav|state|report|stage|round|project|guide|error|inbox|alert|safety|admin|"
+    r"greenhouses|evidence|catalog|rulebook|compute|tech|login|environment|protocol|runsheet)"
+    r"\.[A-Za-z]+(?:\.[A-Za-z_]+)*(?![A-Za-z0-9])"
+)
 
 _NUMBER_UNIT_PPFD_RE = re.compile(r"(\d{2,4})\s*(?:μmol|umol|ppfd)", re.IGNORECASE)
 _PAIR_UNIT_PPFD_RE = re.compile(
@@ -436,9 +477,12 @@ class ParsedDesignState:
     crop: GuidedCropSpec | None
     factors: tuple[FactorSpec, ...]
     duration_days: int | None
-    has_draft_in_history: bool
+    awaiting_confirmation: bool
+    already_delegated: bool
     user_confirmed: bool
     explicit_delegate_request: bool
+    current_has_edits: bool
+    is_gratitude_only: bool
     spectrum_focus: bool
     ppfd_values: tuple[int, ...]
     temp_values: tuple[float, ...]
@@ -446,12 +490,26 @@ class ParsedDesignState:
     rh_values: tuple[int, ...]
 
 
+def _ascii_token_present(token: str, text_lower: str) -> bool:
+    """Match an ASCII keyword even when adjacent to CJK characters (where ``\\b`` fails)."""
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", text_lower))
+
+
 def _sanitize_operator_text(text: str) -> str:
     """Strip internal identifiers or JSON fragments so operator-facing text stays leak-free."""
-    cleaned = _LEAK_JSON_RE.sub("", text)
+    cleaned = text
+    # Strip nested/balanced JSON objects from innermost outward, then any truncated/unclosed JSON.
+    for _ in range(4):
+        next_cleaned = _LEAK_JSON_LEAF_RE.sub("", cleaned)
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
+    cleaned = _LEAK_JSON_UNCLOSED_RE.sub("", cleaned)
+    cleaned = _LEAK_JSON_PREFIX_RE.sub("", cleaned)
     cleaned = _LEAK_UUID_RE.sub("", cleaned)
     cleaned = _LEAK_HEX_RE.sub("", cleaned)
     cleaned = _LEAK_EPOCH_RE.sub("", cleaned)
+    cleaned = _LEAK_I18N_KEY_RE.sub(lambda m: m.group(0).replace(".", " "), cleaned)
     cleaned = _LEAK_SNAKE_RE.sub(lambda m: m.group(0).replace("_", " "), cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     return cleaned.strip()
@@ -489,14 +547,41 @@ def _detect_language(text: str, fallback: str = "en", *, ignore_text: bool = Fal
 
 def _detect_role(system: str, tool_names: set[str]) -> str:
     low = system.lower()
-    if "planning agent" in low or "experimental designer" in low or "save_plan_draft" in tool_names:
+    if tool_names == {"draft"}:
+        return "guide_advisor"
+    if "you are the orchestrator" in low or "you are the project chief" in low:
+        return "orchestrator"
+    if (
+        "you are the planning agent" in low
+        or "you are the experimental designer" in low
+        or "save_plan_draft" in tool_names
+    ):
         return "planner"
-    if "research agent" in low or "statistician" in low or "publish_research_report" in tool_names:
+    if (
+        "you are the research agent" in low
+        or "you are the statistician" in low
+        or "publish_research_report" in tool_names
+    ):
         return "researcher"
-    if "audit agent" in low or "raise_audit_finding" in tool_names:
+    if "you are the audit agent" in low or "raise_audit_finding" in tool_names:
         return "auditor"
-    if "climate and environment controller" in low or "propose_or_apply_sim_setpoint" in tool_names:
+    if (
+        "you are the climate and environment controller" in low
+        or "propose_or_apply_sim_setpoint" in tool_names
+    ):
         return "controller"
+    if (
+        "you are the phenotyping specialist" in low
+        or "you are the phenotype analyst" in low
+        or "request_phenotype_capture" in tool_names
+    ):
+        return "phenotyper"
+    if "you are the cross-chamber coordinator" in low or "draft_chamber_allocation" in tool_names:
+        return "coordinator"
+    if "you are the literature agent" in low or "search_papers" in tool_names:
+        return "literature"
+    if "you are a dedicated per-chamber steward" in low or "chamber steward" in low:
+        return "steward"
     return "orchestrator"
 
 
@@ -567,7 +652,7 @@ def _match_crop(text: str, crops: Sequence[GuidedCropSpec]) -> GuidedCropSpec | 
     for crop in crops:
         for alias in crop.aliases:
             if alias.isascii():
-                if re.search(rf"\b{re.escape(alias)}\b", low):
+                if _ascii_token_present(alias, low):
                     return crop
             elif alias in text:
                 return crop
@@ -580,7 +665,7 @@ def _match_factors(text: str) -> list[FactorSpec]:
     for factor in FACTORS:
         for kw in factor.keywords:
             if kw.isascii():
-                if re.search(rf"\b{re.escape(kw)}\b", low):
+                if _ascii_token_present(kw, low):
                     found.append(factor)
                     break
             elif kw in text or kw in low:
@@ -628,7 +713,7 @@ def _is_confirmation(text: str) -> bool:
     if any(token in text for token in _CONFIRM_ZH):
         return True
     return any(
-        re.search(rf"\b{re.escape(token)}\b", low) if token.isalpha() else token in low
+        _ascii_token_present(token, low) if token.isalpha() else token in low
         for token in _CONFIRM_EN
     )
 
@@ -636,8 +721,68 @@ def _is_confirmation(text: str) -> bool:
 def _is_explicit_delegate(text: str) -> bool:
     low = text.lower()
     return any(t in text for t in _DELEGATE_EXPLICIT_ZH) or any(
-        t in low for t in _DELEGATE_EXPLICIT_EN
+        _ascii_token_present(t, low) if t.isalpha() else t in low for t in _DELEGATE_EXPLICIT_EN
     )
+
+
+def _has_edit_intent(text: str) -> bool:
+    low = text.lower()
+    if any(t in text for t in _EDIT_INTENT_ZH):
+        return True
+    return any(_ascii_token_present(t, low) for t in _EDIT_INTENT_EN)
+
+
+def _is_gratitude(text: str) -> bool:
+    low = text.lower()
+    if any(t in text for t in _GRATITUDE_ZH):
+        return True
+    return any(_ascii_token_present(t, low) if t.isalpha() else t in low for t in _GRATITUDE_EN)
+
+
+def _extract_utterance_numbers(
+    utterance: str,
+) -> tuple[list[int], list[float], list[int], list[int]]:
+    u_ppfd: list[int] = []
+    u_temp: list[float] = []
+    u_co2: list[int] = []
+    u_rh: list[int] = []
+    for first_s, second_s in _PAIR_UNIT_PPFD_RE.findall(utterance):
+        for val_s in (first_s, second_s):
+            val = int(val_s)
+            if 50 <= val <= 1200 and val not in u_ppfd:
+                u_ppfd.append(val)
+    for val_s in _NUMBER_UNIT_PPFD_RE.findall(utterance):
+        val = int(val_s)
+        if 50 <= val <= 1200 and val not in u_ppfd:
+            u_ppfd.append(val)
+    for first_s, second_s in _PAIR_UNIT_TEMP_RE.findall(utterance):
+        for val_s in (first_s, second_s):
+            val = float(val_s)
+            if 8.0 <= val <= 40.0 and val not in u_temp:
+                u_temp.append(val)
+    for val_s in _NUMBER_UNIT_TEMP_RE.findall(utterance):
+        val = float(val_s)
+        if 8.0 <= val <= 40.0 and val not in u_temp:
+            u_temp.append(val)
+    for first_s, second_s in _PAIR_UNIT_CO2_RE.findall(utterance):
+        for val_s in (first_s, second_s):
+            val = int(val_s)
+            if 350 <= val <= 2000 and val not in u_co2:
+                u_co2.append(val)
+    for val_s in _NUMBER_UNIT_CO2_RE.findall(utterance):
+        val = int(val_s)
+        if 350 <= val <= 2000 and val not in u_co2:
+            u_co2.append(val)
+    for first_s, second_s in _PAIR_UNIT_RH_RE.findall(utterance):
+        for val_s in (first_s, second_s):
+            val = int(val_s)
+            if 30 <= val <= 90 and val not in u_rh:
+                u_rh.append(val)
+    for val_s in _NUMBER_UNIT_RH_RE.findall(utterance):
+        val = int(val_s)
+        if 30 <= val <= 90 and val not in u_rh:
+            u_rh.append(val)
+    return u_ppfd, u_temp, u_co2, u_rh
 
 
 def _extract_design_state(
@@ -657,7 +802,8 @@ def _extract_design_state(
     current_goal = str(record.get("goal", "")).strip()
 
     user_texts: list[str] = []
-    has_draft = False
+    awaiting_confirmation = False
+    already_delegated = False
     for entry in history:
         if not isinstance(entry, Mapping):
             continue
@@ -667,8 +813,15 @@ def _extract_design_state(
             continue
         if role == "user":
             user_texts.append(text)
-        elif role == "orchestrator" and (_DRAFT_MARKER_ZH in text or _DRAFT_MARKER_EN in text):
-            has_draft = True
+        elif role == "orchestrator":
+            if _DRAFT_MARKER_ZH in text or _DRAFT_MARKER_EN in text:
+                awaiting_confirmation = True
+            if any(marker in text for marker in _DELEGATED_MARKERS):
+                awaiting_confirmation = False
+                already_delegated = True
+        elif role == "planner":
+            awaiting_confirmation = False
+            already_delegated = True
 
     if current_goal and (not user_texts or user_texts[-1] != current_goal):
         user_texts.append(current_goal)
@@ -688,7 +841,8 @@ def _extract_design_state(
         matched_crop = _match_crop(utterance, crops)
         if matched_crop is not None:
             crop = matched_crop
-        for factor in _match_factors(utterance):
+        u_factors = _match_factors(utterance)
+        for factor in u_factors:
             factors_by_key[factor.key] = factor
         days = _extract_duration_days(utterance)
         if days is not None:
@@ -696,51 +850,50 @@ def _extract_design_state(
         count = _extract_planned_count(utterance)
         if count is not None:
             planned_count = count
+        u_chambers: list[str] = []
         for ch_match in _CHAMBER_ID_RE.findall(utterance):
             norm = _normalize_chamber_id(ch_match)
-            if norm not in explicit_chambers:
-                explicit_chambers.append(norm)
+            if norm not in u_chambers:
+                u_chambers.append(norm)
+        if u_chambers:
+            explicit_chambers = u_chambers
         if any(
             k in utterance.lower()
             for k in ("光谱", "红蓝光", "红光", "蓝光", "远红光", "spectrum", "red", "blue")
         ):
             spectrum_focus = True
-        for first_s, second_s in _PAIR_UNIT_PPFD_RE.findall(utterance):
-            for val_s in (first_s, second_s):
-                val = int(val_s)
-                if 50 <= val <= 1200 and val not in ppfd_values:
-                    ppfd_values.append(val)
-        for val_s in _NUMBER_UNIT_PPFD_RE.findall(utterance):
-            val = int(val_s)
-            if 50 <= val <= 1200 and val not in ppfd_values:
-                ppfd_values.append(val)
-        for first_s, second_s in _PAIR_UNIT_TEMP_RE.findall(utterance):
-            for val_s in (first_s, second_s):
-                val = float(val_s)
-                if 8.0 <= val <= 40.0 and val not in temp_values:
-                    temp_values.append(val)
-        for val_s in _NUMBER_UNIT_TEMP_RE.findall(utterance):
-            val = float(val_s)
-            if 8.0 <= val <= 40.0 and val not in temp_values:
-                temp_values.append(val)
-        for first_s, second_s in _PAIR_UNIT_CO2_RE.findall(utterance):
-            for val_s in (first_s, second_s):
-                val = int(val_s)
-                if 350 <= val <= 2000 and val not in co2_values:
-                    co2_values.append(val)
-        for val_s in _NUMBER_UNIT_CO2_RE.findall(utterance):
-            val = int(val_s)
-            if 350 <= val <= 2000 and val not in co2_values:
-                co2_values.append(val)
-        for first_s, second_s in _PAIR_UNIT_RH_RE.findall(utterance):
-            for val_s in (first_s, second_s):
-                val = int(val_s)
-                if 30 <= val <= 90 and val not in rh_values:
-                    rh_values.append(val)
-        for val_s in _NUMBER_UNIT_RH_RE.findall(utterance):
-            val = int(val_s)
-            if 30 <= val <= 90 and val not in rh_values:
-                rh_values.append(val)
+        u_ppfd, u_temp, u_co2, u_rh = _extract_utterance_numbers(utterance)
+        # Latest-turn override: when the operator provides new values, replace prior ones.
+        if u_ppfd:
+            ppfd_values = u_ppfd
+        if u_temp:
+            temp_values = u_temp
+        if u_co2:
+            co2_values = u_co2
+        if u_rh:
+            rh_values = u_rh
+
+    # Inspect the CURRENT utterance on its own to detect parameter modifications or gratitude.
+    cur_ppfd, cur_temp, cur_co2, cur_rh = _extract_utterance_numbers(current_goal)
+    cur_has_design_payload = bool(
+        _match_crop(current_goal, crops) is not None
+        or _match_factors(current_goal)
+        or _extract_duration_days(current_goal) is not None
+        or _extract_planned_count(current_goal) is not None
+        or _CHAMBER_ID_RE.search(current_goal)
+        or cur_ppfd
+        or cur_temp
+        or cur_co2
+        or cur_rh
+    )
+    current_has_edits = _has_edit_intent(current_goal) or (
+        cur_has_design_payload and (awaiting_confirmation or already_delegated)
+    )
+    explicit_delegate = _is_explicit_delegate(current_goal)
+    gratitude_only = (
+        _is_gratitude(current_goal) and not cur_has_design_payload and not explicit_delegate
+    )
+    user_confirmed = _is_confirmation(current_goal) and not current_has_edits and not gratitude_only
 
     planned_chambers: tuple[str, ...]
     if claimed:
@@ -760,9 +913,12 @@ def _extract_design_state(
         crop=crop,
         factors=tuple(factors_by_key.values()),
         duration_days=duration_days,
-        has_draft_in_history=has_draft,
-        user_confirmed=_is_confirmation(current_goal),
-        explicit_delegate_request=_is_explicit_delegate(current_goal),
+        awaiting_confirmation=awaiting_confirmation,
+        already_delegated=already_delegated,
+        user_confirmed=user_confirmed,
+        explicit_delegate_request=explicit_delegate,
+        current_has_edits=current_has_edits,
+        is_gratitude_only=gratitude_only,
         spectrum_focus=spectrum_focus,
         ppfd_values=tuple(sorted(ppfd_values)),
         temp_values=tuple(sorted(temp_values)),
@@ -951,7 +1107,8 @@ def _render_step1(
     free_chambers: Sequence[str],
     lang: str,
 ) -> str:
-    free_text = _format_chambers(free_chambers or DEFAULT_CHAMBER_IDS, lang)
+    has_free = len(free_chambers) > 0
+    free_text = _format_chambers(free_chambers, lang) if has_free else ""
     if lang == "zh":
         ack_parts: list[str] = []
         if state.crop is not None:
@@ -965,9 +1122,20 @@ def _render_step1(
             if ack_parts
             else "你好！我是实验设计协调助手，可以一步步带你完成多培养箱实验设计。\n\n"
         )
+        if not has_free:
+            return (
+                f"{ack}"
+                "**第一步：选择培养箱**\n"
+                "当前全部培养箱均已被占用，暂无空闲培养箱可认领。\n\n"
+                "你可以：\n"
+                "- 等待其他实验释放培养箱，或联系管理员协调释放；\n"
+                "- 也可以先告诉我计划使用的培养箱数量、作物与研究目标，"
+                "我先为你起草实验设计方案草稿。\n\n"
+                "> 示例回复：「先按 2 台培养箱帮我起草生菜光照强度对比方案，周期 21 天」"
+            )
         return (
             f"{ack}"
-            f"**第一步：选择培养箱**\n"
+            "**第一步：选择培养箱**\n"
             f"当前项目尚未认领培养箱，系统中有空闲培养箱：**{free_text}**。\n\n"
             "你可以用以下任一方式继续：\n"
             "- 直接在左侧「培养箱」列表中点击 **「认领」** 选择要使用的箱子；\n"
@@ -987,6 +1155,17 @@ def _render_step1(
         if ack_parts
         else "Hello! I am your experimental design Orchestrator and can guide you step by step.\n\n"
     )
+    if not has_free:
+        return (
+            f"{ack}"
+            "**Step 1: Select Growth Chambers**\n"
+            "All growth chambers are currently occupied (0 free chambers available).\n\n"
+            "You can either:\n"
+            "- Wait for another experiment to release a chamber or coordinate with an admin, or\n"
+            "- Tell me how many chambers you plan to use along with your crop and factor "
+            "so I can pre-draft your experimental design.\n\n"
+            '> Example reply: "Draft a 2-chamber, 21-day lettuce light intensity comparison."'
+        )
     return (
         f"{ack}"
         "**Step 1: Select Growth Chambers**\n"
@@ -1228,9 +1407,12 @@ def _render_planner_summary(
                 crop=crop,
                 factors=state.factors,
                 duration_days=days,
-                has_draft_in_history=False,
+                awaiting_confirmation=False,
+                already_delegated=False,
                 user_confirmed=False,
                 explicit_delegate_request=False,
+                current_has_edits=False,
+                is_gratitude_only=False,
                 spectrum_focus=state.spectrum_focus,
                 ppfd_values=state.ppfd_values,
                 temp_values=state.temp_values,
@@ -1288,7 +1470,7 @@ def _render_planner_summary(
         else f"- **Groups**: Control vs treatment across {chamber_str}"
     )
     brief_note = (
-        "" if crop is not None else f"\n- **Brief focus**: {_sanitize_operator_text(goal)[:160]}"
+        "" if crop is not None else f"\n- **Brief focus**: {_sanitize_operator_text(goal[:160])}"
     )
     return _sanitize_operator_text(
         "### Experimental Design Draft Summary (Planner)\n\n"
@@ -1380,8 +1562,7 @@ class GuidedDesignModelClient:
     def _free_chambers(self) -> tuple[str, ...]:
         try:
             raw = self._free_chambers_provider()
-            cleaned = tuple(dict.fromkeys(str(c) for c in raw if str(c).strip()))
-            return cleaned or DEFAULT_CHAMBER_IDS
+            return tuple(dict.fromkeys(str(c) for c in raw if str(c).strip()))
         except Exception:
             return DEFAULT_CHAMBER_IDS
 
@@ -1428,11 +1609,72 @@ class GuidedDesignModelClient:
         else:
             lang = _detect_language(goal, fallback=record_lang)
 
+        if role == "guide_advisor":
+            return self._handle_guide_advisor(goal, lang)
         if role == "planner":
             return self._handle_planner(record, tool_names, tool_results, lang)
         if role != "orchestrator":
             return self._handle_other_role(role, lang)
         return self._handle_orchestrator(record, tool_names, tool_results, is_followup, lang)
+
+    def _handle_guide_advisor(self, prompt: str, lang: str) -> ModelReply:
+        """Fulfill the Protocol Guide ``draft`` tool contract if invoked directly."""
+        crop = _match_crop(prompt, self._crops) or self._crops[0]
+        hypothesis = (
+            f"调整环境处理条件将显著影响 {crop.label_zh} 的冠层生长与生物量积累。"
+            if lang == "zh"
+            else (
+                f"Adjusting the target environmental treatment will measurably affect "
+                f"{crop.label_en} canopy growth and biomass accumulation."
+            )
+        )
+        call = ToolCall(
+            id=self._next_call_id("call_draft"),
+            name="draft",
+            input={
+                "hypothesis": hypothesis,
+                "crop": {
+                    "scientific_names": [crop.scientific_name],
+                    "reason": (
+                        f"基于问题内容匹配作物 {crop.label_zh}。"
+                        if lang == "zh"
+                        else f"Matched crop {crop.label_en} from the experiment question."
+                    ),
+                },
+                "treatments": None,
+                "measures": None,
+                "analysis": {
+                    "method": "paired_block",
+                    "target_effect": 0.15,
+                    "exclusion_rules": [],
+                    "reason": (
+                        "采用配对区组比较控制批次间变异。"
+                        if lang == "zh"
+                        else "Use paired blocks to control batch-to-batch variation."
+                    ),
+                },
+                "scale": {
+                    "layout": "tents",
+                    "unit_count": 2,
+                    "stages": ["vegetative"],
+                    "sd": None,
+                    "sd_basis": None,
+                    "reason": (
+                        "先以两箱试运行规模验证效应量与离散度。"
+                        if lang == "zh"
+                        else "Start with a 2-chamber pilot to estimate effect size and variance."
+                    ),
+                },
+            },
+        )
+        return ModelReply(
+            stop_reason="tool_use",
+            text="",
+            tool_calls=(call,),
+            content=[{"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}],
+            input_tokens=110,
+            output_tokens=120,
+        )
 
     def _handle_planner(
         self,
@@ -1550,15 +1792,35 @@ class GuidedDesignModelClient:
         free_chambers = self._free_chambers()
         state = _extract_design_state(record, self._crops, free_chambers)
 
-        # Step 3b: Operator confirmed draft -> delegate to Planner via real delegate_task tool
+        # Polite acknowledgement after delegation already completed -> concise reply, no duplicate
+        if state.already_delegated and state.is_gratitude_only and not state.current_has_edits:
+            ack_text = (
+                "不客气！规划草案已整理好，随时告诉我需要调整的参数或新的实验想法。"
+                if lang == "zh"
+                else (
+                    "You are welcome! Your design draft is ready — let me know anytime "
+                    "if you want to tweak parameters or start another trial."
+                )
+            )
+            safe = _sanitize_operator_text(ack_text)
+            return ModelReply(
+                stop_reason="end_turn",
+                text=safe,
+                content=[{"type": "text", "text": safe}],
+                input_tokens=60,
+                output_tokens=40,
+            )
+
+        # Step 3b: Operator confirmed pending draft (without parameter edits) -> delegate_task
         ready_for_draft = (
             bool(state.planned_chambers) and state.crop is not None and bool(state.factors)
         )
         should_delegate = (
             ready_for_draft
             and "delegate_task" in tool_names
+            and not state.current_has_edits
             and (
-                (state.has_draft_in_history and state.user_confirmed)
+                (state.awaiting_confirmation and state.user_confirmed)
                 or state.explicit_delegate_request
             )
         )

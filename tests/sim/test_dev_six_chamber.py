@@ -34,14 +34,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from growbridge.agents.llm import ModelReply, ToolCall
+from growbridge.agents.llm import ModelReply, OpenAICompatibleClient, ToolCall
 from growbridge.api import create_app
 from growbridge.archive.models import ActionState, AuthorityLevel, Budget, ResearchTask
 from growbridge.control.driver import SetpointTarget
 from growbridge.control.ledger import FLAG_INTERLOCK
 from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
-from growbridge.runtime_agents import make_dispatcher
+from growbridge.runtime_agents import make_dispatcher, run_agents
 from growbridge.runtime_auto import stop_auto
 from growbridge.sim.dev_six_chamber import (
     AI_MODE_AUTO,
@@ -58,9 +58,12 @@ from growbridge.sim.dev_six_chamber import (
     SUPPORTED_TEAM_SPECS,
     SixChamberWorkbench,
     SixChamberWorkbenchConfig,
+    _free_chambers_provider,
     agents_workbench_forever,
     assemble_six_chamber_workbench,
+    build_six_chamber_settings,
     format_smoke_summary,
+    load_role_models,
     resolve_six_chamber_ai_client,
 )
 from growbridge.sim.fleet import ActorContext, ActorRole, PermissionDeniedError
@@ -2414,3 +2417,235 @@ def test_cli_live_guided_orchestrator_replies_within_seconds_and_exits_cleanly(
             proc.wait(timeout=5.0)
         if proc.stdout is not None:
             proc.stdout.close()
+
+
+async def test_local_mode_disables_outbound_network_and_guide_advisor(tmp_path):
+    """--ai-mode local must disable ncbi_lookup, literature_search, roles, and GuideAdvisor."""
+    bad_roles = tmp_path / "roles.toml"
+    bad_roles.write_text('[orchestrator]\nmodel = "claude-opus-5-5"\n', encoding="utf-8")
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "local-offline",
+        port=0,
+        ai_mode=AI_MODE_LOCAL,
+        roles_path=bad_roles,
+        scrypt_n=FAST_SCRYPT,
+    )
+    settings = build_six_chamber_settings(cfg)
+    assert settings.ncbi_lookup is False
+    assert settings.literature_search is False
+    assert settings.roles == {}
+
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents,
+    )
+    try:
+        assert wb.settings.ncbi_lookup is False
+        assert wb.settings.literature_search is False
+        transport = httpx.ASGITransport(app=wb.app)
+        headers = {"origin": wb.base_url, "x-growbridge-ui": "1"}
+        async with httpx.AsyncClient(transport=transport, base_url=wb.base_url) as client:
+            login = await client.post(
+                "/wb/login",
+                json={"name": "alice", "secret": wb.accounts["alice"].secret},
+                headers=headers,
+            )
+            assert login.status_code == 200
+            guide_create = await client.post(
+                "/wb/guide/sessions",
+                json={"project_id": wb.accounts["alice"].project_id},
+                headers=headers,
+            )
+            assert guide_create.status_code == 200, guide_create.text
+            session_id = guide_create.json()["session_id"]
+            guide_get = await client.get(f"/wb/guide/sessions/{session_id}")
+            assert guide_get.status_code == 200, guide_get.text
+            sheet = guide_get.json()["sheet"]
+            # Offline local mode disables both live Protocol Guide LLM advisor and NCBI lookup
+            assert sheet["model"] is False
+            assert sheet["lookup"] is False
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+def test_secret_redaction_in_roles_validation_and_live_client_errors(tmp_path, monkeypatch, caplog):
+    """Accidental secrets in --roles TOML or SDK init exceptions must never leak to stderr/logs."""
+    secret = "sk-ant-SECRET-TOKEN-DO-NOT-ECHO-987654"
+    roles_toml = tmp_path / "bad_roles.toml"
+    roles_toml.write_text(
+        f'[orchestrator]\nmodel = "claude-opus-5-5"\napi_key = "{secret}"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc_info:
+        load_role_models(roles_toml)
+    assert secret not in str(exc_info.value)
+    assert "api_key" in str(exc_info.value)
+
+    def _boom_builder(_provider, **_kwargs):
+        raise RuntimeError(f"upstream rejected credential {secret}")
+
+    monkeypatch.setattr(
+        "growbridge.sim.dev_six_chamber.build_model_client",
+        _boom_builder,
+    )
+    live_cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "redact-live",
+        port=0,
+        ai_mode=AI_MODE_LIVE,
+        scrypt_n=FAST_SCRYPT,
+    )
+    with pytest.raises(ValueError) as live_err:
+        resolve_six_chamber_ai_client(
+            live_cfg,
+            runtime=object(),
+            env={"ANTHROPIC_API_KEY": secret},
+        )
+    assert secret not in str(live_err.value)
+    assert "RuntimeError" in str(live_err.value)
+
+    auto_cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "redact-auto",
+        port=0,
+        ai_mode=AI_MODE_AUTO,
+        scrypt_n=FAST_SCRYPT,
+    )
+    with caplog.at_level("WARNING"):
+        client, label, _poll = resolve_six_chamber_ai_client(
+            auto_cfg,
+            runtime=object(),
+            env={"ANTHROPIC_API_KEY": secret},
+        )
+    assert isinstance(client, GuidedDesignModelClient)
+    assert "local-guided" in label
+    assert secret not in caplog.text
+
+
+def test_provider_dispatch_and_credential_checks(tmp_path):
+    """resolve_six_chamber_ai_client checks provider credentials and supports openai_compatible."""
+    anth_roles = tmp_path / "anth_roles.toml"
+    anth_roles.write_text('[orchestrator]\nprovider = "anthropic"\n', encoding="utf-8")
+
+    # auto mode with roles.toml but NO API key must fall back cleanly to local guided engine
+    auto_no_key = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "auto-nokey",
+        port=0,
+        ai_mode=AI_MODE_AUTO,
+        roles_path=anth_roles,
+        scrypt_n=FAST_SCRYPT,
+    )
+    client, label, _poll = resolve_six_chamber_ai_client(auto_no_key, runtime=object(), env={})
+    assert isinstance(client, GuidedDesignModelClient)
+    assert "local-guided" in label
+
+    # live mode with claude_code=True but client=None must fail loudly (never fall to Anthropic)
+    live_cc = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "live-cc",
+        port=0,
+        ai_mode=AI_MODE_LIVE,
+        claude_code=True,
+        scrypt_n=FAST_SCRYPT,
+    )
+    with pytest.raises(ValueError, match="ClaudeCodeClient"):
+        resolve_six_chamber_ai_client(live_cc, runtime=object(), env={})
+
+    # live mode with openai_compatible roles + OPENAI_API_KEY builds OpenAICompatibleClient
+    oai_roles = tmp_path / "oai_roles.toml"
+    oai_roles.write_text(
+        '[orchestrator]\nprovider = "openai_compatible"\nmodel = "gpt-4o-mini"\n'
+        "input_per_mtok = 0.15\noutput_per_mtok = 0.6\n",
+        encoding="utf-8",
+    )
+    live_oai = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "live-oai",
+        port=0,
+        ai_mode=AI_MODE_LIVE,
+        roles_path=oai_roles,
+        scrypt_n=FAST_SCRYPT,
+    )
+    oai_client, oai_label, _oai_poll = resolve_six_chamber_ai_client(
+        live_oai,
+        runtime=object(),
+        env={"OPENAI_API_KEY": "sk-test-openai-key"},
+    )
+    assert isinstance(oai_client, OpenAICompatibleClient)
+    assert oai_label == "live (openai_compatible)"
+
+
+async def test_run_agents_once_preserves_team_spec_harness_and_free_chamber_zero(tmp_path):
+    """run_agents_once preserves research-8 (consuming controller tasks) and scripted harness,
+    caches Dispatcher, and reports 0 free chambers honestly when all 6 are occupied."""
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "preserve-spec",
+        port=0,
+        assignment=ASSIGNMENT_TWO_PLUS_FOUR,
+        harness="scripted",
+        team_spec="research-8",
+        ai_mode=AI_MODE_LOCAL,
+        seed_initial_captures=False,
+        seed_demo_actions=False,
+        scrypt_n=FAST_SCRYPT,
+    )
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents,
+    )
+    try:
+        # All 6 chambers are locked in 2+4 mode -> free_chambers_provider MUST return ()
+        assert _free_chambers_provider(wb.runtime)() == ()
+
+        # Cached dispatcher uses research-8 + ScriptedHarness
+        d1 = wb._dispatcher_for()
+        d2 = wb._dispatcher_for()
+        assert d1 is d2
+        assert d1.team_spec is not None and d1.team_spec.name == "research-8"
+        assert d1.harness.name == "scripted"
+        assert "controller" in d1.role_registry.names
+
+        # A controller task (not present in classic-5) is consumed by run_agents_once()
+        alice_pid = wb.accounts["alice"].project_id
+        assert alice_pid
+        ctrl_task = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_ctrl_r8",
+                project_id=alice_pid,
+                question="Check CH-01 climate tracking",
+                owner_role="controller",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="ev-ctrl-r8",
+                correlation_id="corr-ctrl-r8",
+                state=TaskState.IN_PROGRESS,
+            )
+        )
+        assert await wb.run_agents_once() == 1
+        assert wb.runtime.tasks.get(ctrl_task.id).state is TaskState.DONE
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+async def test_agents_workbench_forever_recovers_after_transient_error():
+    """agents_workbench_forever logs transient exceptions and keeps consuming on the next pass."""
+    calls = 0
+
+    class _FlakyWorkbench:
+        agent_poll_seconds = 0.01
+
+        async def run_agents_once(self) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("transient sqlite busy")
+            if calls >= 3:
+                raise asyncio.CancelledError()
+            return 1
+
+    with pytest.raises(asyncio.CancelledError):
+        await agents_workbench_forever(_FlakyWorkbench(), interval_seconds=0.001)
+    assert calls == 3

@@ -42,6 +42,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from growbridge.agents.harness import (
     BUILTIN_HARNESS_ALIAS,
     BUILTIN_HARNESS_NAME,
@@ -51,7 +53,7 @@ from growbridge.agents.harness import (
     AgentHarness,
     default_harness_registry,
 )
-from growbridge.agents.llm import AnthropicClient, ModelClient
+from growbridge.agents.llm import ModelClient, build_model_client
 from growbridge.agents.team_specs import TeamSpec, load_team_spec
 from growbridge.archive.models import AuthorityLevel, Budget, Channel, RuleAction, SamplingPlan
 from growbridge.config import DeviceConfig, RoleModel, Settings
@@ -258,9 +260,26 @@ def normalize_ai_mode(mode: str) -> str:
 
 
 def load_role_models(path: Path) -> dict[str, RoleModel]:
-    """Load per-role ``RoleModel`` settings from a TOML file (same format as ``dev_workbench``)."""
+    """Load per-role ``RoleModel`` settings from a TOML file (same format as ``dev_workbench``).
+
+    Sanitizes Pydantic validation errors so accidental secret fields (e.g. ``api_key``) in a
+    TOML file are never echoed into exception strings or stderr.
+    """
     tables = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    return {name: RoleModel(**table) for name, table in tables.items()}
+    roles: dict[str, RoleModel] = {}
+    for name, table in tables.items():
+        if not isinstance(table, Mapping):
+            raise ValueError(f"invalid role configuration for {name!r}: expected a table") from None
+        try:
+            roles[name] = RoleModel(**table)
+        except ValidationError as exc:
+            details = "; ".join(
+                f"{'.'.join(str(part) for part in err.get('loc', ())) or '<root>'}: "
+                f"{err.get('msg', 'invalid')} ({err.get('type', 'validation_error')})"
+                for err in exc.errors(include_url=False, include_input=False)
+            )
+            raise ValueError(f"invalid role configuration for {name!r}: {details}") from None
+    return roles
 
 
 def normalize_harness_name(name: str) -> str:
@@ -614,7 +633,12 @@ def build_six_chamber_settings(
         )
         for idx, cid in enumerate(DEFAULT_CHAMBER_IDS, 1)
     ]
-    roles = load_role_models(config.roles_path) if config.roles_path is not None else {}
+    is_local_ai = normalize_ai_mode(config.ai_mode) == AI_MODE_LOCAL
+    roles = (
+        {}
+        if is_local_ai
+        else (load_role_models(config.roles_path) if config.roles_path is not None else {})
+    )
     return Settings(
         token=secrets.token_urlsafe(32),
         data_dir=Path(config.data_dir),
@@ -632,6 +656,8 @@ def build_six_chamber_settings(
         stale_seconds=120,
         chambers=chambers,
         roles=roles,
+        ncbi_lookup=not is_local_ai,
+        literature_search=not is_local_ai,
     )
 
 
@@ -1747,7 +1773,11 @@ async def prepare_six_chamber_runtime(
 
 
 def _free_chambers_provider(runtime: Any) -> Callable[[], tuple[str, ...]]:
-    """Build a live provider of unlocked chamber IDs for ``GuidedDesignModelClient``."""
+    """Build a live provider of unlocked chamber IDs for ``GuidedDesignModelClient``.
+
+    Returns an empty tuple ``()`` when all chambers are genuinely occupied (never fabricating
+    free chambers); falls back to ``DEFAULT_CHAMBER_IDS`` only if locks are unavailable.
+    """
 
     def _read() -> tuple[str, ...]:
         locks = getattr(getattr(runtime, "access_parts", None), "locks", None)
@@ -1757,10 +1787,37 @@ def _free_chambers_provider(runtime: Any) -> Callable[[], tuple[str, ...]]:
             rows = locks.overview()
         except sqlite3.Error:
             return DEFAULT_CHAMBER_IDS
-        free = tuple(str(row["device_id"]) for row in rows if row.get("holder") is None)
-        return free or DEFAULT_CHAMBER_IDS
+        return tuple(str(row["device_id"]) for row in rows if row.get("holder") is None)
 
     return _read
+
+
+def _configured_live_provider(roles: Mapping[str, RoleModel]) -> str:
+    """Resolve the model provider configured in ``roles`` (defaulting to ``anthropic``)."""
+    if not roles:
+        return "anthropic"
+    if "orchestrator" in roles:
+        return str(roles["orchestrator"].provider)
+    first = next(iter(roles.values()))
+    return str(first.provider)
+
+
+def _has_provider_credentials(provider: str, env: Mapping[str, str]) -> bool:
+    """Return True when the environment supplies credentials or endpoint for ``provider``."""
+    if provider == "anthropic":
+        return bool(
+            env.get("ANTHROPIC_API_KEY", "").strip()
+            or env.get("ANTHROPIC_AUTH_TOKEN", "").strip()
+            or env.get("ANTHROPIC_BASE_URL", "").strip()
+        )
+    if provider == "openai_compatible":
+        return bool(
+            env.get("GROWBRIDGE_OPENAI_API_KEY", "").strip()
+            or env.get("OPENAI_API_KEY", "").strip()
+            or env.get("GROWBRIDGE_OPENAI_BASE_URL", "").strip()
+            or env.get("OPENAI_BASE_URL", "").strip()
+        )
+    return False
 
 
 def resolve_six_chamber_ai_client(
@@ -1774,15 +1831,13 @@ def resolve_six_chamber_ai_client(
     """Select the AI ``ModelClient``, banner label, and agent poll interval for the 6-chamber app.
 
     - ``local``: always uses ``GuidedDesignModelClient`` (zero API key, 0.5s fast polling);
-    - ``live``: requires an explicit live client (e.g. ``--claude-code``), ``--roles``, or
-      ``ANTHROPIC_API_KEY`` and fails clearly if unavailable;
-    - ``auto`` (default): uses a configured live client / ``AnthropicClient`` when credentials or
-      ``--roles`` are present, otherwise falls back seamlessly to ``GuidedDesignModelClient``.
+    - ``live``: requires an explicit live client (e.g. ``--claude-code``) or valid provider
+      credentials/endpoint in the environment, failing cleanly without echoing secrets;
+    - ``auto`` (default): uses a configured live client / provider when credentials are present,
+      otherwise falls back seamlessly to ``GuidedDesignModelClient``.
     """
     mode = normalize_ai_mode(config.ai_mode)
     active_env = os.environ if env is None else env
-    has_roles = config.roles_path is not None
-    has_api_key = bool(active_env.get("ANTHROPIC_API_KEY", "").strip())
     free_provider = _free_chambers_provider(runtime)
 
     if mode == AI_MODE_LOCAL:
@@ -1794,6 +1849,12 @@ def resolve_six_chamber_ai_client(
         )
         return local_client, "local-guided (no API key needed)", poll
 
+    roles = getattr(getattr(runtime, "settings", None), "roles", None) or {}
+    if not roles and config.roles_path is not None:
+        roles = load_role_models(config.roles_path)
+    provider = _configured_live_provider(roles)
+    has_creds = _has_provider_credentials(provider, active_env)
+
     if mode == AI_MODE_LIVE:
         poll = (
             config.agent_poll_seconds
@@ -1802,15 +1863,24 @@ def resolve_six_chamber_ai_client(
         )
         if client is not None:
             return client, ai_engine_label or "live (custom)", poll
-        if not (has_roles or has_api_key or config.claude_code):
+        if config.claude_code:
             raise ValueError(
-                "--ai-mode live requires --claude-code, --roles FILE.toml, or ANTHROPIC_API_KEY"
+                "--ai-mode live with --claude-code requires passing a ClaudeCodeClient instance"
+            )
+        if provider in ("claude_code", "scripted"):
+            raise ValueError(
+                f"--ai-mode live with provider {provider!r} requires passing an explicit client"
+            )
+        if not has_creds:
+            raise ValueError(
+                "--ai-mode live requires --claude-code or configured provider credentials "
+                "(e.g. ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL or OPENAI_API_KEY / OPENAI_BASE_URL)"
             )
         try:
-            live_client = AnthropicClient()
+            live_client = build_model_client(provider)
         except Exception as exc:
-            raise ValueError(f"live AI mode unavailable: {type(exc).__name__}: {exc}") from exc
-        return live_client, ai_engine_label or "live (anthropic)", poll
+            raise ValueError(f"live AI mode unavailable ({type(exc).__name__})") from None
+        return live_client, ai_engine_label or f"live ({provider})", poll
 
     # mode == AI_MODE_AUTO
     if client is not None:
@@ -1822,15 +1892,14 @@ def resolve_six_chamber_ai_client(
         poll = config.agent_poll_seconds if config.agent_poll_seconds is not None else default_poll
         return client, ai_engine_label or default_label, poll
 
-    if has_roles or has_api_key:
+    if has_creds and provider not in ("claude_code", "scripted"):
         try:
-            live_client = AnthropicClient()
+            live_client = build_model_client(provider)
         except Exception as exc:
             log.warning(
-                "live Anthropic client unavailable in auto mode (%s: %s); "
+                "live model client unavailable in auto mode (%s); "
                 "falling back to local guided engine",
                 type(exc).__name__,
-                exc,
             )
         else:
             poll = (
@@ -1838,7 +1907,7 @@ def resolve_six_chamber_ai_client(
                 if config.agent_poll_seconds is not None
                 else DEFAULT_LIVE_AGENT_POLL_SECONDS
             )
-            return live_client, ai_engine_label or "live (anthropic)", poll
+            return live_client, ai_engine_label or f"live ({provider})", poll
 
     local_client = GuidedDesignModelClient(free_chambers_provider=free_provider)
     poll = (
@@ -1865,6 +1934,8 @@ class SixChamberWorkbench:
     client: ModelClient | None = None
     ai_engine_label: str = "local-guided (no API key needed)"
     agent_poll_seconds: float = DEFAULT_LOCAL_AGENT_POLL_SECONDS
+    agents_runner: Callable[..., Any] | None = field(default=None, repr=False)
+    _dispatcher_cache: dict[tuple[str, str], Any] = field(default_factory=dict, repr=False)
     _stopped: bool = False
     _cached_lock_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
@@ -1930,11 +2001,116 @@ class SixChamberWorkbench:
             await self.step_tick(sim_seconds=sim_seconds_per_tick)
         return self.summary()
 
+    def _dispatcher_for(
+        self,
+        *,
+        team_spec: TeamSpec | None = None,
+        harness_name: str | None = None,
+    ) -> Any:
+        """Return a cached ``Dispatcher`` wired to ``team_spec`` and ``harness_name``."""
+        eff_spec = team_spec if team_spec is not None else self.sim.team_spec
+        eff_harness_name = harness_name if harness_name is not None else self.sim.harness_name
+        cache_key = (eff_spec.spec_id, eff_harness_name)
+        cached = self._dispatcher_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        eff_harness = (
+            self.sim.harness
+            if eff_harness_name == self.sim.harness_name
+            else resolve_harness(eff_harness_name)[1]
+        )
+        prev_spec = getattr(self.runtime, "team_spec", None)
+        prev_harness = getattr(self.runtime, "agent_harness", None)
+        try:
+            self.runtime.team_spec = eff_spec
+            self.runtime.agent_harness = eff_harness
+            built = self.runtime.dispatcher(self.client)
+        finally:
+            self.runtime.team_spec = prev_spec
+            self.runtime.agent_harness = prev_harness
+        self._dispatcher_cache[cache_key] = built
+        return built
+
     async def run_agents_once(self) -> int:
-        """Run one pass of ready agent tasks through the workbench's configured ``ModelClient``."""
+        """Run one pass of ready agent tasks preserving ``team_spec`` and ``harness``.
+
+        Honors both startup ``--team-spec`` / ``--harness`` and per-project overrides saved in
+        ``router.harness_store`` without rebuilding ``Dispatcher`` on every idle poll.
+        """
         if self._stopped or self.client is None or getattr(self.runtime, "stopped", False):
             return 0
-        return int(await self.runtime.run_agents(self.client))
+        self.runtime.team_spec = self.sim.team_spec
+        self.runtime.agent_harness = self.sim.harness
+        default_dispatcher = self._dispatcher_for()
+
+        # Resolve per-project harness_store overrides for projects that currently have ready tasks.
+        dispatchers_to_run: list[Any] = []
+        harness_store = getattr(self.router, "harness_store", None)
+        if harness_store is not None:
+            seen_keys: set[tuple[str, str]] = set()
+            all_known_roles: set[str] = set(default_dispatcher.role_registry.names)
+            for spec_name in harness_store.available_team_spec_names():
+                with contextlib.suppress(FileNotFoundError, ValueError):
+                    all_known_roles.update(resolve_team_spec(spec_name).role_names)
+            open_tasks = self.runtime.tasks.open_tasks(all_known_roles)
+            for task in open_tasks:
+                cfg = harness_store.get(task.project_id)
+                spec_name = cfg.team_spec or self.sim.team_spec.name
+                harness_name = cfg.harness or self.sim.harness_name
+                try:
+                    spec = (
+                        self.sim.team_spec
+                        if spec_name == self.sim.team_spec.name
+                        else resolve_team_spec(spec_name)
+                    )
+                except (FileNotFoundError, ValueError):
+                    spec = self.sim.team_spec
+                if task.owner_role not in spec.roles:
+                    continue
+                key = (spec.spec_id, harness_name)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    dispatchers_to_run.append(
+                        self._dispatcher_for(team_spec=spec, harness_name=harness_name)
+                    )
+        if not dispatchers_to_run:
+            dispatchers_to_run = [default_dispatcher]
+
+        if self.agents_runner is not None:
+            total = 0
+            for disp in dispatchers_to_run:
+                total += int(await self.agents_runner(self.runtime, disp))
+            return total
+
+        # Fast-path idle check avoids rebuilding Dispatcher/SourceStore on every 0.5s tick when
+        # no tasks are queued and no stages are due for a daily/end audit.
+        known_roles = tuple(
+            dict.fromkeys(role for disp in dispatchers_to_run for role in disp.role_registry.names)
+        )
+        if not self.runtime.tasks.ready_tasks(known_roles):
+            active_stages = (
+                self.runtime.workflow.active_stages(include_released=True)
+                if hasattr(self.runtime.workflow, "active_stages")
+                else ()
+            )
+            now = self.runtime.clock.now()
+            audit_due = any(
+                stage.state in (StageState.ENDED, StageState.STOPPED)
+                or (
+                    stage.state is StageState.RUNNING
+                    and stage.started_at is not None
+                    and (now - stage.started_at) >= 86400.0
+                )
+                for stage in active_stages
+            )
+            if not audit_due:
+                return 0
+        total = 0
+        for disp in dispatchers_to_run:
+            self.runtime.team_spec = disp.team_spec or self.sim.team_spec
+            self.runtime.agent_harness = disp.harness
+            total += int(await self.runtime.run_agents(self.client))
+        return total
 
     async def stop(self) -> None:
         """Stop runtime cleanly, releasing all 6 ``DeviceCell`` bridges, locks, and databases."""
@@ -2215,6 +2391,7 @@ async def assemble_six_chamber_workbench(
     runtime_builder: Callable[..., Any],
     app_builder: Callable[..., Any] | None = None,
     model_actions_builder: Callable[..., Any] | None = None,
+    agents_runner: Callable[..., Any] | None = None,
     resolved_port: int | None = None,
     clock: FakeClock | None = None,
     on_shutdown: Callable[[], Any] | None = None,
@@ -2236,6 +2413,8 @@ async def assemble_six_chamber_workbench(
         channels={},
         drivers=sim.drivers,
     )
+    runtime.team_spec = sim.team_spec
+    runtime.agent_harness = sim.harness
     try:
         accounts, authority, delegations = await prepare_six_chamber_runtime(
             runtime,
@@ -2250,7 +2429,12 @@ async def assemble_six_chamber_workbench(
             client=client,
             ai_engine_label=ai_engine_label,
         )
-        router = runtime.workbench({}, client=resolved_client)
+        # Do not advertise a live Protocol Guide LLM advisor when running the offline
+        # GuidedDesignModelClient; live clients still power GuideAdvisor normally.
+        workbench_client = (
+            None if isinstance(resolved_client, GuidedDesignModelClient) else resolved_client
+        )
+        router = runtime.workbench({}, client=workbench_client)
         _wire_workbench_governance(
             router,
             runtime,
@@ -2284,6 +2468,7 @@ async def assemble_six_chamber_workbench(
         client=resolved_client,
         ai_engine_label=resolved_label,
         agent_poll_seconds=poll_seconds,
+        agents_runner=agents_runner,
     )
 
 
