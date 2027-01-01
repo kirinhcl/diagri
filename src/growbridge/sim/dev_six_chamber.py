@@ -1,4 +1,4 @@
-"""Single-process 6-chamber (2+4 multi-user) simulated workbench assembler.
+"""Single-process 6-chamber simulated workbench assembler (default free-claim + optional 2+4).
 
 Assembles six full-capability simulated growth chambers (``CH-01``..``CH-06``) inside a single
 process over DiAGRI's multi-device ``DeviceCell`` runtime, wiring:
@@ -9,11 +9,13 @@ process over DiAGRI's multi-device ``DeviceCell`` runtime, wiring:
 - ``SimulatedChamberDriver`` per chamber + synchronized ``SimulatedTransport`` for ``DeviceCell``
   bridges and archive ingestion;
 - Shared ``SharedImagerPool`` (RGB, multispectral, thermal, 3D) with fair multi-user queueing;
-- Automatic 2+4 multi-user demo scenario:
-  - User A (default ``alice``): holds ``CH-01``, ``CH-02`` greenhouse locks & dedicated project
-    with simulated-chamber L2 setpoint authority and configurable team spec (``research-8``);
-  - User B (default ``bob``): holds ``CH-03``..``CH-06`` greenhouse locks & dedicated project with
-    simulated-chamber L2 setpoint authority and configurable team spec (``research-8``);
+- Two chamber assignment modes:
+  - ``free`` (default): all 6 chambers start unlocked/free while creating demo accounts
+    (``alice`` and ``bob``) and their ready-to-use default projects (``research-8``, ``builtin``,
+    simulated L2 governance); operators claim or release any subset of chambers dynamically via
+    ``POST /wb/greenhouses/lock`` and ``POST /wb/greenhouses/{id}/release``;
+  - ``2+4`` (``--preassign-2-4`` / ``--assignment 2+4``): preassigns ``CH-01``..``CH-02`` to
+    ``alice`` and ``CH-03``..``CH-06`` to ``bob`` with running stages and seeded L2 demo records;
 - Optional deterministic replayable fault script across 2 chambers (``CH-02`` and ``CH-05``);
 - Fast-forward ticking and non-blocking smoke-run status summaries.
 
@@ -127,6 +129,20 @@ DEFAULT_USER_B = "bob"
 DEFAULT_USER_A_CHAMBERS: tuple[str, ...] = ("CH-01", "CH-02")
 DEFAULT_USER_B_CHAMBERS: tuple[str, ...] = ("CH-03", "CH-04", "CH-05", "CH-06")
 DEFAULT_FAULT_CHAMBERS: tuple[str, ...] = ("CH-02", "CH-05")
+ASSIGNMENT_FREE = "free"
+ASSIGNMENT_TWO_PLUS_FOUR = "2+4"
+DEFAULT_ASSIGNMENT = ASSIGNMENT_FREE
+SUPPORTED_ASSIGNMENTS: tuple[str, ...] = (
+    ASSIGNMENT_FREE,
+    ASSIGNMENT_TWO_PLUS_FOUR,
+)
+ASSIGNMENT_ALIASES: Mapping[str, str] = {
+    ASSIGNMENT_FREE: ASSIGNMENT_FREE,
+    ASSIGNMENT_TWO_PLUS_FOUR: ASSIGNMENT_TWO_PLUS_FOUR,
+    "preassign-2-4": ASSIGNMENT_TWO_PLUS_FOUR,
+    "preassign_2_4": ASSIGNMENT_TWO_PLUS_FOUR,
+}
+UNASSIGNED_FLEET_OWNER = "unassigned"
 SIM_CLOCK_FILE = "sim_clock.json"
 _RIGHT_NUMBER_STRIDE = 1_000_000
 MIN_DEMO_SECRET_LENGTH = 12
@@ -204,6 +220,16 @@ _CHAMBER_PRESETS: Mapping[str, tuple[ChamberSetpoints, float]] = {
 def generate_runtime_secret() -> str:
     """Generate a cryptographically random runtime-only demo secret (>= 12 chars)."""
     return secrets.token_urlsafe(15)
+
+
+def normalize_assignment_mode(mode: str) -> str:
+    """Validate and normalize a chamber assignment mode (``free`` or ``2+4``)."""
+    key = mode.strip().lower()
+    canonical = ASSIGNMENT_ALIASES.get(key)
+    if canonical is None:
+        choices = ", ".join(SUPPORTED_ASSIGNMENTS)
+        raise ValueError(f"unsupported assignment mode {mode!r}; expected one of: {choices}")
+    return canonical
 
 
 def normalize_harness_name(name: str) -> str:
@@ -459,7 +485,7 @@ class DemoAccount:
 
 @dataclass(frozen=True)
 class SixChamberWorkbenchConfig:
-    """Configuration for the single-process 6-chamber (2+4) local simulated workbench."""
+    """Configuration for the single-process 6-chamber local simulated workbench."""
 
     data_dir: Path
     port: int = DEFAULT_PORT
@@ -470,6 +496,7 @@ class SixChamberWorkbenchConfig:
     harness: str = DEFAULT_HARNESS
     team_spec: str = DEFAULT_TEAM_SPEC
     seed: int = DEFAULT_SEED
+    assignment: str = DEFAULT_ASSIGNMENT
     user_a: str = DEFAULT_USER_A
     user_b: str = DEFAULT_USER_B
     user_a_secret: str | None = field(default=None, repr=False)
@@ -478,6 +505,14 @@ class SixChamberWorkbenchConfig:
     seed_initial_captures: bool = True
     seed_demo_actions: bool = True
     scrypt_n: int | None = None
+
+    @property
+    def assignment_mode(self) -> str:
+        return normalize_assignment_mode(self.assignment)
+
+    @property
+    def is_preassigned_two_plus_four(self) -> bool:
+        return self.assignment_mode == ASSIGNMENT_TWO_PLUS_FOUR
 
     def __post_init__(self) -> None:
         if not (0 <= self.port <= 65535):
@@ -488,6 +523,7 @@ class SixChamberWorkbenchConfig:
             raise ValueError(
                 f"fast_forward must be a finite positive number, got {self.fast_forward}"
             )
+        normalize_assignment_mode(self.assignment)
         normalize_harness_name(self.harness)
         resolve_team_spec(self.team_spec)
         if not self.user_a.strip() or not self.user_b.strip() or self.user_a == self.user_b:
@@ -510,21 +546,26 @@ def build_six_chamber_settings(
     *,
     resolved_port: int | None = None,
 ) -> Settings:
-    """Build multi-device ``Settings`` for the 6 simulated chambers (2+4 greenhouse mapping)."""
+    """Build multi-device ``Settings`` for the 6 simulated chambers (``gh-01``..``gh-06``)."""
     port = (
         resolved_port
         if resolved_port is not None
         else (pick_free_port(config.host) if config.port == 0 else config.port)
     )
+    preassign = config.is_preassigned_two_plus_four
     chambers = [
         DeviceConfig(
             id=cid,
             kind="simulated",
             profile="full-climate",
             name=(
-                f"Chamber {idx:02d} ({config.user_a})"
-                if cid in DEFAULT_USER_A_CHAMBERS
-                else f"Chamber {idx:02d} ({config.user_b})"
+                (
+                    f"Chamber {idx:02d} ({config.user_a})"
+                    if cid in DEFAULT_USER_A_CHAMBERS
+                    else f"Chamber {idx:02d} ({config.user_b})"
+                )
+                if preassign
+                else f"Chamber {idx:02d} (Simulated)"
             ),
             greenhouse_id=f"gh-{idx:02d}",
         )
@@ -653,10 +694,15 @@ def build_six_chamber_simulation(
     team_spec = resolve_team_spec(config.team_spec)
     fault_script = deterministic_fault_script(config.fault_chambers) if config.faults else {}
     photoperiod = PhotoperiodSchedule()
+    preassign = config.is_preassigned_two_plus_four
     allocations: list[ChamberAllocation] = []
     for idx, cid in enumerate(DEFAULT_CHAMBER_IDS, 1):
-        owner = config.user_a if cid in DEFAULT_USER_A_CHAMBERS else config.user_b
-        exp_id = f"exp-{owner}-{cid.lower()}"
+        if preassign:
+            owner = config.user_a if cid in DEFAULT_USER_A_CHAMBERS else config.user_b
+            exp_id = f"exp-{owner}-{cid.lower()}"
+        else:
+            owner = UNASSIGNED_FLEET_OWNER
+            exp_id = f"exp-free-{cid.lower()}"
         setpoints, initial_vwc = _CHAMBER_PRESETS[cid]
         allocations.append(
             ChamberAllocation(
@@ -1071,13 +1117,173 @@ def _build_project_owner_check(runtime: Any) -> Callable[[Actor, str], None] | N
     return _check
 
 
+def _build_dynamic_chamber_assignment(
+    runtime: Any,
+    accounts: Mapping[str, DemoAccount],
+) -> Callable[[str], ChamberAssignment | None]:
+    """Resolve live chamber-to-project ownership from active stages and greenhouse locks.
+
+    Priority:
+    1. An active workflow stage on ``device_id`` authoritatively binds the chamber to its project.
+    2. Otherwise, when an operator holds the chamber's greenhouse lock, bind it to that operator's
+       active project (latest ``wf_projects`` row owned by the holder, falling back to the demo
+       account's ``project_id``).
+    3. Otherwise the chamber is unlocked/free and returns ``None``.
+    """
+    locks = getattr(getattr(runtime, "access_parts", None), "locks", None)
+    store = runtime.workflow.store
+
+    def _lookup(device_id: str) -> ChamberAssignment | None:
+        active = runtime.workflow.active_stage(device_id)
+        if active is not None:
+            owner = store.project_owner(active.project_id) or "operator"
+            return ChamberAssignment(
+                device_id=device_id,
+                project_id=active.project_id,
+                assigned_by=owner,
+                assigned_at=float(active.started_at or 0.0),
+            )
+        if locks is None:
+            return None
+        holder = locks.holder_of_device(device_id)
+        if not holder:
+            return None
+        project_id: str | None = None
+        row = store.db.one(
+            "SELECT id FROM wf_projects WHERE owner = ? "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (holder,),
+        )
+        if row is not None:
+            project_id = str(row["id"])
+        else:
+            account = accounts.get(holder)
+            if account is not None and account.project_id:
+                project_id = account.project_id
+        if not project_id:
+            return None
+        locked_at = locks.locked_at(device_id)
+        return ChamberAssignment(
+            device_id=device_id,
+            project_id=project_id,
+            assigned_by=holder,
+            assigned_at=float(locked_at if locked_at is not None else runtime.clock.now()),
+        )
+
+    return _lookup
+
+
+class DynamicChamberDelegations(Mapping[tuple[str, str], ChamberDelegation]):
+    """Live ``(project_id, device_id) -> ChamberDelegation`` view backed by dynamic chamber
+    assignments and project simulated-authority level.
+
+    Supports both mapping access (``wb.delegations[(pid, cid)]``) and callable resolution
+    (``delegations(pid, cid)``) so dynamically claimed chambers immediately receive L2 soft bounds
+    and released chambers immediately lose delegation.
+    """
+
+    def __init__(
+        self,
+        authority: MultiChamberAuthorityService,
+        device_ids: Sequence[str],
+        level_resolver: Callable[[str], AuthorityLevel],
+        soft_bounds_factory: Callable[[], dict[str, VariableSoftBound]] = default_l2_soft_bounds,
+    ) -> None:
+        self._authority = authority
+        self._device_ids = tuple(device_ids)
+        self._level_resolver = level_resolver
+        self._soft_bounds_factory = soft_bounds_factory
+
+    def _resolve(self, project_id: str, device_id: str) -> ChamberDelegation | None:
+        if device_id not in self._device_ids:
+            return None
+        assignment = self._authority.assignment_of(device_id)
+        if assignment is None or assignment.project_id != project_id:
+            return None
+        level = self._level_resolver(project_id)
+        return ChamberDelegation(
+            project_id=project_id,
+            device_id=device_id,
+            authority_level=level,
+            soft_bounds=dict(self._soft_bounds_factory()),
+        )
+
+    def __call__(self, project_id: str, device_id: str) -> ChamberDelegation | None:
+        return self._resolve(project_id, device_id)
+
+    def __getitem__(self, key: tuple[str, str]) -> ChamberDelegation:
+        if not isinstance(key, tuple) or len(key) != 2:
+            raise KeyError(key)
+        delegation = self._resolve(key[0], key[1])
+        if delegation is None:
+            raise KeyError(key)
+        return delegation
+
+    def __iter__(self):
+        for cid in self._device_ids:
+            assignment = self._authority.assignment_of(cid)
+            if assignment is not None:
+                yield (assignment.project_id, cid)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+
+def _install_lock_release_cleanup(
+    runtime: Any,
+    authority: MultiChamberAuthorityService,
+) -> None:
+    """Revoke stale AI write rights and clear takeover lockout when a greenhouse is released.
+
+    Wrapped on the ``runtime.access_parts.locks`` instance so releasing a chamber never leaks an
+    active ``RightKind.AGENT`` or human-takeover lock to the next user who claims that chamber.
+    """
+    locks = getattr(getattr(runtime, "access_parts", None), "locks", None)
+    if locks is None or getattr(locks, "_six_chamber_release_wrapped", False):
+        return
+    orig_release = locks.release
+
+    async def _release_with_cleanup(
+        greenhouse_id: str,
+        actor: str,
+        *,
+        force: bool = False,
+        note: str = "",
+        plants_removed: bool = False,
+    ) -> None:
+        device_id = locks.greenhouse(greenhouse_id).device_id
+        await orig_release(
+            greenhouse_id,
+            actor,
+            force=force,
+            note=note,
+            plants_removed=plants_removed,
+        )
+        if device_id in authority.services:
+            active_right = authority.active_agent_right(device_id)
+            if active_right is not None:
+                await authority.revoke_agent_right(
+                    active_right.number,
+                    device_id=device_id,
+                    reason="greenhouse_released",
+                    revoked_by=actor,
+                )
+            if authority.is_taken_over(device_id):
+                svc = authority.for_device(device_id)
+                with svc.ledger.transaction():
+                    svc.ledger.handback_chamber_to_agent(device_id, actor, runtime.clock.now())
+
+    locks.release = _release_with_cleanup
+    locks._six_chamber_release_wrapped = True
+
+
 def _wire_l2_authority(
     runtime: Any,
     sim: SixChamberSimulation,
     accounts: Mapping[str, DemoAccount],
     model_actions_builder: Callable[..., Any] | None = None,
-) -> tuple[MultiChamberAuthorityService, dict[tuple[str, str], ChamberDelegation], Any]:
-    """Attach per-chamber L2 ``AgentAuthorityService`` instances, delegations, and ``imagers``."""
+) -> tuple[MultiChamberAuthorityService, DynamicChamberDelegations, Any]:
+    """Attach per-chamber L2 ``AgentAuthorityService`` instances, dynamic delegations & imagers."""
     autonomy = runtime.workflow.autonomy
     autonomy_check = (
         (lambda pid: autonomy.is_on(pid)) if autonomy is not None else (lambda _pid: False)
@@ -1088,6 +1294,7 @@ def _wire_l2_authority(
         else (lambda _pid: AuthorityLevel.L0)
     )
     owner_check = _build_project_owner_check(runtime)
+    dynamic_assignment = _build_dynamic_chamber_assignment(runtime, accounts)
 
     per_chamber: dict[str, AgentAuthorityService] = {}
     for cid, cell in runtime.cells.items():
@@ -1096,34 +1303,15 @@ def _wire_l2_authority(
             runtime.clock,
             autonomy_check=autonomy_check,
             level_resolver=level_resolver,
+            chamber_assignment=dynamic_assignment,
             project_owner_check=owner_check,
         )
         svc.bind_control_service(cell.control)
         per_chamber[cid] = svc
 
     authority = MultiChamberAuthorityService(per_chamber)
-
-    delegations: dict[tuple[str, str], ChamberDelegation] = {}
-    soft_bounds = default_l2_soft_bounds()
-    now = runtime.clock.now()
-    for account in accounts.values():
-        if not account.project_id:
-            continue
-        for cid in account.chambers:
-            authority.assign_chamber(
-                ChamberAssignment(
-                    device_id=cid,
-                    project_id=account.project_id,
-                    assigned_by=account.username,
-                    assigned_at=now,
-                )
-            )
-            delegations[(account.project_id, cid)] = ChamberDelegation(
-                project_id=account.project_id,
-                device_id=cid,
-                authority_level=AuthorityLevel.L2,
-                soft_bounds=dict(soft_bounds),
-            )
+    delegations = DynamicChamberDelegations(authority, tuple(runtime.cells), level_resolver)
+    _install_lock_release_cleanup(runtime, authority)
 
     authority.reconcile_startup()
 
@@ -1317,8 +1505,10 @@ def _discover_existing_accounts(
     runtime: Any,
     accounts: dict[str, DemoAccount],
 ) -> None:
-    """Populate project/stage IDs when reopening a non-fresh ``--data-dir``."""
+    """Populate project, live lock ownership, and stage IDs when reopening ``--data-dir``."""
     store = runtime.workflow.store
+    locks = getattr(getattr(runtime, "access_parts", None), "locks", None)
+    overview = locks.overview() if locks is not None else []
     for account in accounts.values():
         account.reused_existing = True
         row = store.db.one(
@@ -1329,6 +1519,10 @@ def _discover_existing_accounts(
         if row is not None:
             account.project_id = str(row["id"])
             account.project_name = str(row["name"])
+        if locks is not None:
+            held_rows = [item for item in overview if item["holder"] == account.username]
+            account.chambers = tuple(str(item["device_id"]) for item in held_rows)
+            account.greenhouses = tuple(str(item["id"]) for item in held_rows)
         for cid in account.chambers:
             stage = runtime.workflow.active_stage(cid)
             if stage is not None and stage.project_id == account.project_id:
@@ -1343,10 +1537,8 @@ async def prepare_six_chamber_runtime(
     *,
     fresh: bool,
     model_actions_builder: Callable[..., Any] | None = None,
-) -> tuple[
-    dict[str, DemoAccount], MultiChamberAuthorityService, dict[tuple[str, str], ChamberDelegation]
-]:
-    """Register all 6 ``DeviceCell`` write hosts, start runtime, and seed the 2+4 demo scenario."""
+) -> tuple[dict[str, DemoAccount], MultiChamberAuthorityService, DynamicChamberDelegations]:
+    """Register all 6 ``DeviceCell`` write hosts, start runtime, and seed demo accounts/chambers."""
     if config.scrypt_n is not None and hasattr(runtime, "operators"):
         runtime.operators.scrypt_n = config.scrypt_n
 
@@ -1358,6 +1550,7 @@ async def prepare_six_chamber_runtime(
 
     await runtime.start()
 
+    preassign = config.is_preassigned_two_plus_four
     secret_a = config.user_a_secret or generate_runtime_secret()
     secret_b = config.user_b_secret or generate_runtime_secret()
     accounts: dict[str, DemoAccount] = {
@@ -1365,17 +1558,25 @@ async def prepare_six_chamber_runtime(
             username=config.user_a,
             secret=secret_a,
             role="user",
-            chambers=DEFAULT_USER_A_CHAMBERS,
-            greenhouses=("gh-01", "gh-02"),
-            project_name=f"{config.user_a.title()} 2-Chamber Spectrum & VPD Study",
+            chambers=DEFAULT_USER_A_CHAMBERS if preassign else (),
+            greenhouses=("gh-01", "gh-02") if preassign else (),
+            project_name=(
+                f"{config.user_a.title()} 2-Chamber Spectrum & VPD Study"
+                if preassign
+                else f"{config.user_a.title()} Spectrum & VPD Study"
+            ),
         ),
         config.user_b: DemoAccount(
             username=config.user_b,
             secret=secret_b,
             role="user",
-            chambers=DEFAULT_USER_B_CHAMBERS,
-            greenhouses=("gh-03", "gh-04", "gh-05", "gh-06"),
-            project_name=f"{config.user_b.title()} 4-Chamber Multi-Factor Canopy Trial",
+            chambers=DEFAULT_USER_B_CHAMBERS if preassign else (),
+            greenhouses=("gh-03", "gh-04", "gh-05", "gh-06") if preassign else (),
+            project_name=(
+                f"{config.user_b.title()} 4-Chamber Multi-Factor Canopy Trial"
+                if preassign
+                else f"{config.user_b.title()} Multi-Factor Canopy Trial"
+            ),
         ),
     }
 
@@ -1392,9 +1593,18 @@ async def prepare_six_chamber_runtime(
     max_gap = max(600.0, config.fast_forward * 4.0)
     sampling = SamplingPlan(interval_seconds=20.0, max_gap_seconds=max_gap)
 
+    if not preassign:
+        # Pre-approve default safety rules on all 6 simulated chambers so any user who claims
+        # a chamber dynamically can start stages or device tests without extra setup friction.
+        for cid in DEFAULT_CHAMBER_IDS:
+            ctrl = runtime.control_for(cid)
+            if ctrl.safety() is None:
+                ctrl.approve_safety(make_safety(), "system")
+
     for account in accounts.values():
         runtime.operators.add(account.username, account.secret, account.role)
-        locks.lock(account.username, account.greenhouses)
+        if account.greenhouses:
+            locks.lock(account.username, account.greenhouses)
         actor = Actor(
             kind="operator",
             id=account.username,
@@ -1408,9 +1618,10 @@ async def prepare_six_chamber_runtime(
 
         project_id = flow.create_project(account.project_name, actor)
         account.project_id = project_id
+        budget_calls = 100 * len(account.chambers) if account.chambers else 600
         runtime.budget.set(
             project_id,
-            Budget(max_calls=100 * len(account.chambers), max_cost=20.0),
+            Budget(max_calls=budget_calls, max_cost=20.0),
         )
         if flow.autonomy is not None:
             flow.autonomy.switch(project_id, actor, days=AUTONOMY_DAYS)
@@ -1447,41 +1658,44 @@ async def prepare_six_chamber_runtime(
             account.experiment_ids[cid] = exp_id
 
         if runtime.events is not None:
+            primary_device = account.chambers[0] if account.chambers else None
             runtime.events.publish(
                 "bot.state",
                 {
                     "team_spec": sim.team_spec.spec_id,
                     "harness": sim.harness_name,
                     "autonomy_level": AuthorityLevel.L2.value,
+                    "assignment_mode": config.assignment_mode,
                     "chambers": list(account.chambers),
                     "owner": account.username,
                 },
                 project_id=project_id,
-                device_id=account.chambers[0],
+                device_id=primary_device,
                 needs_you=False,
             )
-            runtime.events.publish(
-                "action.needs_review",
-                {
-                    "summary": (
-                        f"{account.username} 6-chamber demo ready "
-                        f"({len(account.chambers)} chambers, L2 enabled)"
-                    ),
-                    "owner": account.username,
-                    "chambers": list(account.chambers),
-                },
-                project_id=project_id,
-                device_id=account.chambers[0],
-                needs_you=True,
-            )
+            if account.chambers:
+                runtime.events.publish(
+                    "action.needs_review",
+                    {
+                        "summary": (
+                            f"{account.username} 6-chamber demo ready "
+                            f"({len(account.chambers)} chambers, L2 enabled)"
+                        ),
+                        "owner": account.username,
+                        "chambers": list(account.chambers),
+                    },
+                    project_id=project_id,
+                    device_id=primary_device,
+                    needs_you=True,
+                )
 
-    if config.seed_initial_captures:
+    if preassign and config.seed_initial_captures:
         sim.queue_demo_captures()
 
     authority, delegations, model_actions = _wire_l2_authority(
         runtime, sim, accounts, model_actions_builder=model_actions_builder
     )
-    if config.seed_demo_actions:
+    if preassign and config.seed_demo_actions:
         await _seed_demo_l2_actions(runtime, sim, accounts, authority, delegations, model_actions)
     persist_sim_clock(Path(config.data_dir), sim.clock)
     return accounts, authority, delegations
@@ -1497,10 +1711,11 @@ class SixChamberWorkbench:
     runtime: Any
     accounts: dict[str, DemoAccount]
     authority: MultiChamberAuthorityService
-    delegations: dict[tuple[str, str], ChamberDelegation]
+    delegations: DynamicChamberDelegations
     router: Any
     app: Any = None
     _stopped: bool = False
+    _cached_lock_rows: list[dict[str, Any]] = field(default_factory=list, repr=False)
 
     @property
     def authorities(self) -> Mapping[str, AgentAuthorityService]:
@@ -1568,14 +1783,31 @@ class SixChamberWorkbench:
         """Stop runtime cleanly, releasing all 6 ``DeviceCell`` bridges, locks, and databases."""
         if self._stopped:
             return
+        self._live_lock_rows()
         self._stopped = True
         persist_sim_clock(Path(self.settings.data_dir), self.sim.clock)
         await self.runtime.stop()
 
+    def _live_lock_rows(self) -> list[dict[str, Any]]:
+        if self._stopped or getattr(self.runtime, "stopped", False):
+            return list(self._cached_lock_rows)
+        locks = getattr(getattr(self.runtime, "access_parts", None), "locks", None)
+        if locks is None:
+            return list(self._cached_lock_rows)
+        try:
+            rows = list(locks.overview())
+        except sqlite3.ProgrammingError:
+            return list(self._cached_lock_rows)
+        self._cached_lock_rows = rows
+        return rows
+
     def summary(self) -> dict[str, Any]:
-        """Structured snapshot of all 6 chambers, 2+4 accounts, L2 authority, imagers & faults."""
+        """Structured snapshot of all 6 chambers, accounts, live locks, L2 authority & faults."""
+        lock_rows = self._live_lock_rows()
+        holder_by_device = {str(row["device_id"]): row["holder"] for row in lock_rows}
         chambers_out: dict[str, dict[str, Any]] = {}
         active_faults = self.sim.active_faults_by_chamber()
+        free_chambers: list[str] = []
         for cid in DEFAULT_CHAMBER_IDS:
             chamber = self.sim.fleet.chambers[cid]
             alloc = self.sim.fleet.allocations[cid]
@@ -1583,8 +1815,12 @@ class SixChamberWorkbench:
             stage = self.runtime.workflow.active_stage(cid)
             exp_id = stage.experiment_id if stage is not None else alloc.experiment_id
             sample_count = len(self.runtime.archive.samples(exp_id))
+            holder = holder_by_device.get(cid)
+            if holder is None:
+                free_chambers.append(cid)
             chambers_out[cid] = {
-                "owner": alloc.owner_user_id,
+                "owner": holder,
+                "locked": holder is not None,
                 "greenhouse_id": self.settings.device_config(cid).greenhouse_id,
                 "stage_id": None if stage is None else stage.stage_id,
                 "stage_state": (
@@ -1625,9 +1861,18 @@ class SixChamberWorkbench:
                 else AuthorityLevel.L0.value
             )
             autonomy_on = bool(autonomy.is_on(pid)) if autonomy is not None and pid else False
+            held_rows = [row for row in lock_rows if row["holder"] == username]
+            live_chambers = (
+                [str(row["device_id"]) for row in held_rows]
+                if lock_rows
+                else list(account.chambers)
+            )
+            live_greenhouses = (
+                [str(row["id"]) for row in held_rows] if lock_rows else list(account.greenhouses)
+            )
             users_out[username] = {
-                "chambers": list(account.chambers),
-                "greenhouses": list(account.greenhouses),
+                "chambers": live_chambers,
+                "greenhouses": live_greenhouses,
                 "project_id": pid,
                 "project_name": account.project_name,
                 "autonomy_on": autonomy_on,
@@ -1640,6 +1885,8 @@ class SixChamberWorkbench:
             "workbench_url": self.workbench_url,
             "workspace_url": self.workspace_url,
             "data_dir": str(self.settings.data_dir),
+            "assignment_mode": self.config.assignment_mode,
+            "free_chambers": free_chambers,
             "device_cell_count": len(self.runtime.cells),
             "device_ids": list(self.runtime.device_ids()),
             "ticks_executed": self.sim.ticks_executed,
@@ -1661,26 +1908,60 @@ class SixChamberWorkbench:
         }
 
     def format_banner(self) -> str:
-        """Human-readable startup banner with URLs, 2+4 credentials, harness/spec & faults."""
+        """Human-readable startup banner with URLs, assignment mode, credentials & faults."""
         roles_csv = ", ".join(sorted(self.sim.team_spec.roles))
         device_csv = ", ".join(self.runtime.device_ids())
+        lock_rows = self._live_lock_rows()
+        free_count = sum(1 for row in lock_rows if row["holder"] is None)
+        preassign = self.config.is_preassigned_two_plus_four
+        title = (
+            " DiAGRI Local 6-Chamber (2+4) Simulated Multi-Bot Workbench"
+            if preassign
+            else " DiAGRI Local 6-Chamber (Free-Claim) Simulated Multi-Bot Workbench"
+        )
         lines = [
             "========================================================================",
-            " DiAGRI Local 6-Chamber (2+4) Simulated Multi-Bot Workbench",
+            title,
             "========================================================================",
             f" Workbench UI     : {self.workbench_url}",
             f" 3-Column Bot UI  : {self.workspace_url}",
             f" Loopback URL     : {self.loopback_url}/workbench",
             f" Data Directory   : {self.settings.data_dir}",
             f" Device Cells     : {len(self.runtime.cells)} ({device_csv})",
-            (
-                f" Team Spec        : {self.sim.team_spec.spec_id} "
-                f"({len(self.sim.team_spec.roles)} roles: {roles_csv})"
-            ),
-            f" Agent Harness    : {self.sim.harness_name}",
-            f" Fast-Forward     : {self.config.fast_forward:g}x (sim seconds per tick)",
-            f" Seed             : {self.config.seed}",
         ]
+        if preassign:
+            lines.append(
+                f" Assignment Mode  : 2+4 (preassigned: {self.config.user_a}=2, "
+                f"{self.config.user_b}=4)"
+            )
+        else:
+            lines.append(
+                f" Assignment Mode  : free ({free_count}/{len(self.runtime.cells)} free; "
+                "pass --preassign-2-4 for 2+4)"
+            )
+            if free_count == len(self.runtime.cells):
+                lines.append(
+                    f" Free-Claim Hint  : 全部 {len(self.runtime.cells)} 个 chamber 当前空闲，"
+                    f"请登录 {self.config.user_a} / {self.config.user_b} "
+                    "后在工作台左栏或温室页自由认领"
+                )
+            else:
+                lines.append(
+                    f" Free-Claim Hint  : 当前有 {free_count} 个 chamber 空闲，"
+                    f"请登录 {self.config.user_a} / {self.config.user_b} "
+                    "后在工作台左栏或温室页自由认领或释放"
+                )
+        lines.extend(
+            [
+                (
+                    f" Team Spec        : {self.sim.team_spec.spec_id} "
+                    f"({len(self.sim.team_spec.roles)} roles: {roles_csv})"
+                ),
+                f" Agent Harness    : {self.sim.harness_name}",
+                f" Fast-Forward     : {self.config.fast_forward:g}x (sim seconds per tick)",
+                f" Seed             : {self.config.seed}",
+            ]
+        )
         if self.config.faults:
             fault_desc = ", ".join(
                 f"{cid}[{len(events)}]" for cid, events in self.sim.fault_script.items()
@@ -1701,9 +1982,16 @@ class SixChamberWorkbench:
                 if account.project_id
                 else self.workspace_url
             )
+            held_chambers = (
+                tuple(str(row["device_id"]) for row in lock_rows if row["holder"] == username)
+                if lock_rows
+                else account.chambers
+            )
+            chamber_desc = ", ".join(held_chambers) if held_chambers else "free to claim"
+            l2_label = "L2=ON" if held_chambers else "L2=ready"
             lines.append(
-                f"   - {username:<8} | chambers ({len(account.chambers)}): "
-                f"{', '.join(account.chambers)} | L2=ON | project={account.project_id}"
+                f"   - {username:<8} | chambers ({len(held_chambers)}): "
+                f"{chamber_desc} | {l2_label} | project={account.project_id}"
             )
             lines.append(f"     password : {cred_note}")
             lines.append(f"     workspace: {ws_link}")
@@ -1713,9 +2001,10 @@ class SixChamberWorkbench:
 
 def format_smoke_summary(summary: Mapping[str, Any]) -> str:
     """Format a compact 6-chamber status summary for ``--check-only`` / ``--smoke-ticks``."""
+    mode = summary.get("assignment_mode", DEFAULT_ASSIGNMENT)
     lines = [
         (
-            f"6-Chamber Smoke Summary | ticks={summary['ticks_executed']} | "
+            f"6-Chamber Smoke Summary | mode={mode} | ticks={summary['ticks_executed']} | "
             f"elapsed={summary['elapsed_sim_seconds']:.0f}s | "
             f"fast_forward={summary['fast_forward']:g}x | "
             f"harness={summary['harness']} | team={summary['team_spec']['id']} | "
@@ -1743,8 +2032,9 @@ def format_smoke_summary(summary: Mapping[str, Any]) -> str:
         )
         faults = ",".join(info["active_faults"]) if info["active_faults"] else "-"
         state = str(info["stage_state"] or "idle")
+        owner = str(info["owner"] or "free")
         lines.append(
-            f"{cid:<7} | {info['owner']:<5} | {state:<7} | {temp:>5} | {humi:>5} | "
+            f"{cid:<7} | {owner:<5} | {state:<7} | {temp:>5} | {humi:>5} | "
             f"{vpd:>4} | {co2:>4} | {ppfd:>4} | {vwc:>4} | {info['crop_dry_weight_g']:>8.4f} | "
             f"{info['archived_samples']:>7} | {faults}"
         )
@@ -1839,6 +2129,9 @@ async def tick_workbench_forever(
 
 
 __all__ = [
+    "ASSIGNMENT_FREE",
+    "ASSIGNMENT_TWO_PLUS_FOUR",
+    "DEFAULT_ASSIGNMENT",
     "DEFAULT_CHAMBER_IDS",
     "DEFAULT_FAST_FORWARD",
     "DEFAULT_FAULT_CHAMBERS",
@@ -1851,9 +2144,11 @@ __all__ = [
     "DEFAULT_USER_B",
     "DEFAULT_USER_B_CHAMBERS",
     "SIM_CLOCK_FILE",
+    "SUPPORTED_ASSIGNMENTS",
     "SUPPORTED_HARNESSES",
     "SUPPORTED_TEAM_SPECS",
     "DemoAccount",
+    "DynamicChamberDelegations",
     "MultiChamberAuthorityService",
     "SixChamberSimulation",
     "SixChamberWorkbench",
@@ -1867,6 +2162,7 @@ __all__ = [
     "format_smoke_summary",
     "generate_runtime_secret",
     "is_fresh_data_dir",
+    "normalize_assignment_mode",
     "normalize_harness_name",
     "persist_sim_clock",
     "pick_free_port",

@@ -44,6 +44,8 @@ from growbridge.runtime import build_runtime
 from growbridge.runtime_agents import make_dispatcher
 from growbridge.runtime_auto import stop_auto
 from growbridge.sim.dev_six_chamber import (
+    ASSIGNMENT_FREE,
+    ASSIGNMENT_TWO_PLUS_FOUR,
     DEFAULT_CHAMBER_IDS,
     DEFAULT_FAULT_CHAMBERS,
     DEFAULT_USER_A_CHAMBERS,
@@ -105,6 +107,7 @@ async def _start_workbench(
     harness: str = "builtin",
     team_spec: str = "research-8",
     seed: int = 42,
+    assignment: str = ASSIGNMENT_TWO_PLUS_FOUR,
     sensor_noise: bool = True,
     seed_initial_captures: bool = True,
     seed_demo_actions: bool = True,
@@ -117,6 +120,7 @@ async def _start_workbench(
         harness=harness,
         team_spec=team_spec,
         seed=seed,
+        assignment=assignment,
         sensor_noise=sensor_noise,
         seed_initial_captures=seed_initial_captures,
         seed_demo_actions=seed_demo_actions,
@@ -805,7 +809,11 @@ async def test_model_actions_cancelled_error_settles_unknown_via_ledger_adapter(
 async def test_reused_data_dir_preserves_existing_accounts_and_projects(tmp_path):
     data_dir = tmp_path / "persistent"
     cfg = SixChamberWorkbenchConfig(
-        data_dir=data_dir, port=0, fast_forward=60.0, scrypt_n=FAST_SCRYPT
+        data_dir=data_dir,
+        port=0,
+        fast_forward=60.0,
+        assignment=ASSIGNMENT_TWO_PLUS_FOUR,
+        scrypt_n=FAST_SCRYPT,
     )
     wb1 = await assemble_six_chamber_workbench(
         cfg,
@@ -965,6 +973,8 @@ def test_config_validation_rejects_invalid_inputs(tmp_path):
         SixChamberWorkbenchConfig(data_dir=tmp_path / "d", port=80)
     with pytest.raises(ValueError, match="fast_forward"):
         SixChamberWorkbenchConfig(data_dir=tmp_path / "d", fast_forward=0)
+    with pytest.raises(ValueError, match="unsupported assignment mode"):
+        SixChamberWorkbenchConfig(data_dir=tmp_path / "d", assignment="3+3")
     with pytest.raises(ValueError, match="unsupported harness"):
         SixChamberWorkbenchConfig(data_dir=tmp_path / "d", harness="unknown-harness")
     with pytest.raises(ValueError, match="user_a_secret"):
@@ -1017,7 +1027,7 @@ async def test_clean_shutdown_closes_all_databases_bridges_and_file_descriptors(
 def test_cli_smoke_ticks_and_check_only_end_to_end(tmp_path):
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
 
-    # --smoke-ticks with --faults and --json
+    # --smoke-ticks with --preassign-2-4, --faults and --json
     done = subprocess.run(
         [
             sys.executable,
@@ -1026,6 +1036,7 @@ def test_cli_smoke_ticks_and_check_only_end_to_end(tmp_path):
             "0",
             "--data-dir",
             str(tmp_path / "cli-smoke"),
+            "--preassign-2-4",
             "--fast-forward",
             "120",
             "--faults",
@@ -1046,6 +1057,8 @@ def test_cli_smoke_ticks_and_check_only_end_to_end(tmp_path):
     )
     assert done.returncode == 0, done.stderr
     payload = json.loads(done.stdout)
+    assert payload["assignment_mode"] == ASSIGNMENT_TWO_PLUS_FOUR
+    assert payload["free_chambers"] == []
     assert payload["device_cell_count"] == 6
     assert payload["ticks_executed"] == 4
     assert payload["elapsed_sim_seconds"] == pytest.approx(480.0)
@@ -1059,13 +1072,15 @@ def test_cli_smoke_ticks_and_check_only_end_to_end(tmp_path):
     assert "fault-ch-02-temp-stuck" in payload["chambers"]["CH-02"]["active_faults"]
     assert "fault-ch-05-link-drop" in payload["chambers"]["CH-05"]["active_faults"]
 
-    # --check-only text mode with default temp dir
+    # --check-only text mode with --assignment 2+4 and default temp dir
     check = subprocess.run(
         [
             sys.executable,
             str(LAUNCHER_SCRIPT),
             "--port",
             "0",
+            "--assignment",
+            "2+4",
             "--team-spec",
             "classic-5",
             "--check-only",
@@ -1105,6 +1120,7 @@ def test_cli_live_http_and_signal_clean_shutdown(tmp_path, stop_signal):
             "0",
             "--data-dir",
             str(data_dir),
+            "--preassign-2-4",
             "--fast-forward",
             "60",
             "--faults",
@@ -1536,3 +1552,515 @@ async def test_initial_harness_config_respects_startup_options(tmp_path):
     finally:
         await stop_auto(wb.runtime)
         await wb.stop()
+
+
+# --- 8. Default free-claim mode E2E: dynamic claim, harness, governance, release & handoff -------
+
+
+async def test_default_free_claim_mode_e2e_dynamic_claim_harness_governance_release_and_isolation(
+    tmp_path,
+):
+    """Default launcher mode starts all 6 simulated chambers free/unlocked and wires dynamic
+    claim/release directly into /harness, /model-actions, /agents, L2 setpoints, undo & takeover."""
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "free-e2e",
+        port=0,
+        fast_forward=60.0,
+        scrypt_n=FAST_SCRYPT,
+    )
+    assert cfg.assignment_mode == ASSIGNMENT_FREE
+    assert cfg.is_preassigned_two_plus_four is False
+
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+    )
+    try:
+        alice = wb.accounts["alice"]
+        bob = wb.accounts["bob"]
+        assert alice.project_id and bob.project_id and alice.project_id != bob.project_id
+        assert alice.chambers == ()
+        assert bob.chambers == ()
+        assert wb.runtime.device_ids() == DEFAULT_CHAMBER_IDS
+
+        # Startup state: all 6 chambers free, no locks, no assignments, neutral chamber names
+        banner = wb.format_banner()
+        assert "Free-Claim" in banner
+        assert "全部 6 个 chamber 当前空闲" in banner
+        assert "--preassign-2-4" in banner
+        assert "free to claim" in banner
+
+        initial_summary = wb.summary()
+        assert initial_summary["assignment_mode"] == ASSIGNMENT_FREE
+        assert initial_summary["free_chambers"] == list(DEFAULT_CHAMBER_IDS)
+        assert initial_summary["users"]["alice"]["chambers"] == []
+        assert initial_summary["users"]["bob"]["chambers"] == []
+        for cid in DEFAULT_CHAMBER_IDS:
+            assert wb.authority.assignment_of(cid) is None
+            assert initial_summary["chambers"][cid]["owner"] is None
+            assert initial_summary["chambers"][cid]["locked"] is False
+            assert initial_summary["chambers"][cid]["is_simulated"] is True
+            assert "alice" not in wb.settings.device_config(cid).name
+            assert "bob" not in wb.settings.device_config(cid).name
+
+        transport = httpx.ASGITransport(app=wb.app)
+        base_url = wb.base_url
+        headers = {"origin": base_url, "x-growbridge-ui": "1"}
+
+        async with (
+            httpx.AsyncClient(transport=transport, base_url=base_url) as alice_client,
+            httpx.AsyncClient(transport=transport, base_url=base_url) as bob_client,
+        ):
+            r_a = await alice_client.post(
+                "/wb/login",
+                json={"name": alice.username, "secret": alice.secret},
+                headers=headers,
+            )
+            assert r_a.status_code == 200, r_a.text
+            r_b = await bob_client.post(
+                "/wb/login",
+                json={"name": bob.username, "secret": bob.secret},
+                headers=headers,
+            )
+            assert r_b.status_code == 200, r_b.text
+
+            # 1. All 6 greenhouses start free for both users; before claiming, L1/L2 is gated
+            gh_alice = (await alice_client.get("/wb/greenhouses")).json()["greenhouses"]
+            assert len(gh_alice) == 6
+            assert all(row["state"] == "free" for row in gh_alice)
+            gh_bob = (await bob_client.get("/wb/greenhouses")).json()["greenhouses"]
+            assert all(row["state"] == "free" for row in gh_bob)
+
+            pre_h = (await alice_client.get(f"/wb/projects/{alice.project_id}/harness")).json()
+            assert pre_h["current"]["team_spec"] == "research-8"
+            assert pre_h["current"]["harness"] == "builtin"
+            assert pre_h["available_authority_levels"] == ["L0"]
+            pre_ma = (
+                await alice_client.get(f"/wb/projects/{alice.project_id}/model-actions")
+            ).json()
+            assert pre_ma["chambers"] == []
+            assert pre_ma["actions"] == []
+
+            # 2. Alice dynamically claims non-contiguous chambers CH-01 (gh-01) & CH-04 (gh-04)
+            claim_a = await alice_client.post(
+                "/wb/greenhouses/lock",
+                json={"greenhouse_ids": ["gh-01", "gh-04"]},
+                headers=headers,
+            )
+            assert claim_a.status_code == 200, claim_a.text
+            assert claim_a.json()["locked"] == ["gh-01", "gh-04"]
+
+            assert wb.authority.assignment_of("CH-01").project_id == alice.project_id
+            assert wb.authority.assignment_of("CH-04").project_id == alice.project_id
+            assert wb.authority.assignment_of("CH-02") is None
+
+            # Immediately after claim: /harness reflects simulated L0/L1/L2 (never L3) & switches
+            h_alice = await alice_client.get(f"/wb/projects/{alice.project_id}/harness")
+            assert h_alice.status_code == 200, h_alice.text
+            h_body = h_alice.json()
+            assert h_body["current"]["team_spec"] == "research-8"
+            assert h_body["current"]["harness"] == "builtin"
+            assert h_body["current"]["authority_level"] == "L2"
+            assert h_body["available_authority_levels"] == ["L0", "L1", "L2"]
+            assert "L3" not in h_body["available_authority_levels"]
+
+            sw1 = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/harness",
+                json={"team_spec": "steward-per-chamber", "authority_level": "L1"},
+                headers=headers,
+            )
+            assert sw1.status_code == 200, sw1.text
+            assert sw1.json()["current"]["team_spec"] == "steward-per-chamber"
+            assert sw1.json()["current"]["authority_level"] == "L1"
+            sw2 = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/harness",
+                json={"team_spec": "research-8", "authority_level": "L2"},
+                headers=headers,
+            )
+            assert sw2.status_code == 200, sw2.text
+            assert sw2.json()["current"]["team_spec"] == "research-8"
+            assert sw2.json()["current"]["authority_level"] == "L2"
+            l3_denied = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/harness",
+                json={"authority_level": "L3"},
+                headers=headers,
+            )
+            assert l3_denied.status_code == 403
+            assert l3_denied.json()["detail"]["code"] == "model_role"
+
+            # Immediately after claim: /model-actions & /agents show CH-01 and CH-04 simulated=True
+            ma_alice = (
+                await alice_client.get(f"/wb/projects/{alice.project_id}/model-actions")
+            ).json()
+            gov_a = {c["device_id"]: c for c in ma_alice["chambers"]}
+            assert set(gov_a) == {"CH-01", "CH-04"}
+            for cid in ("CH-01", "CH-04"):
+                assert gov_a[cid]["simulated"] is True
+                assert gov_a[cid]["has_driver"] is True
+                assert gov_a[cid]["can_takeover"] is True
+                assert gov_a[cid]["taken_over"] is False
+
+            ag_alice = (await alice_client.get(f"/wb/projects/{alice.project_id}/agents")).json()
+            assert sorted(c["device_id"] for c in ag_alice["chambers"]) == ["CH-01", "CH-04"]
+
+            # 3. Dynamic L2 setpoint write, HTTP undo, takeover & handback on claimed CH-04
+            model_actor = Actor(kind="model", id="controller")
+            ch04_delegation = wb.delegations[(alice.project_id, "CH-04")]
+            assert ch04_delegation.authority_level is AuthorityLevel.L2
+            right_a_ch04 = wb.authority.grant_agent_right(
+                driver=wb.sim.drivers["CH-04"],
+                project_id=alice.project_id,
+                agent_role="controller",
+                run_id="run-free-alice-ch04",
+                delegation=ch04_delegation,
+                expires_at=wb.sim.clock.now() + 3600.0,
+                role_holds_chamber_right=True,
+                actor=model_actor,
+            )
+            res_a = await wb.runtime.model_actions.execute_agent_setpoint(
+                authority=wb.authority,
+                right_number=right_a_ch04.number,
+                driver=wb.sim.drivers["CH-04"],
+                target=SetpointTarget(
+                    variable="air.temperature", value=23.2, reason="dynamic CH-04 trim"
+                ),
+                actor=model_actor,
+                task_id="task-free-ch04",
+                run_id="run-free-alice-ch04",
+                team_spec=wb.sim.team_spec.spec_id,
+            )
+            assert res_a.action.state is ModelActionState.APPLIED
+            assert (await wb.sim.drivers["CH-04"].read()).setpoints[
+                "air.temperature"
+            ] == pytest.approx(23.2)
+
+            undo_a = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/model-actions/{res_a.action.action_id}/undo",
+                json={"reason": "restore CH-04 baseline"},
+                headers=headers,
+            )
+            assert undo_a.status_code == 200, undo_a.text
+            assert (await wb.sim.drivers["CH-04"].read()).setpoints[
+                "air.temperature"
+            ] == pytest.approx(22.5)
+
+            tk_a = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/chambers/CH-04/takeover",
+                json={"reason": "alice check"},
+                headers=headers,
+            )
+            assert tk_a.status_code == 200, tk_a.text
+            assert tk_a.json()["taken_over"] is True
+            assert tk_a.json()["revoked_agent_rights"] == [right_a_ch04.number]
+            assert wb.authority.active_agent_right("CH-04") is None
+
+            hb_a = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/chambers/CH-04/handback",
+                json={},
+                headers=headers,
+            )
+            assert hb_a.status_code == 200, hb_a.text
+            assert hb_a.json()["taken_over"] is False
+
+            # 4. Bob cannot steal/release/operate Alice's chambers; Bob claims the remaining 4
+            steal_single = await bob_client.post(
+                "/wb/greenhouses/lock",
+                json={"greenhouse_ids": ["gh-01"]},
+                headers=headers,
+            )
+            assert steal_single.status_code == 409
+            assert steal_single.json()["detail"]["reason"] == "greenhouses_taken"
+
+            steal_mixed = await bob_client.post(
+                "/wb/greenhouses/lock",
+                json={"greenhouse_ids": ["gh-01", "gh-02"]},
+                headers=headers,
+            )
+            assert steal_mixed.status_code == 409
+            assert steal_mixed.json()["detail"]["reason"] == "greenhouses_taken"
+
+            bob_rel_alice = await bob_client.post(
+                "/wb/greenhouses/gh-01/release",
+                json={"plants_removed": True},
+                headers=headers,
+            )
+            assert bob_rel_alice.status_code == 403
+            assert bob_rel_alice.json()["detail"]["reason"] == "greenhouse_not_held"
+
+            bob_tk_alice = await bob_client.post(
+                f"/wb/projects/{bob.project_id}/chambers/CH-01/takeover",
+                json={},
+                headers=headers,
+            )
+            assert bob_tk_alice.status_code == 403
+            assert bob_tk_alice.json()["detail"]["reason"] == "local_greenhouse_not_held"
+
+            claim_b = await bob_client.post(
+                "/wb/greenhouses/lock",
+                json={"greenhouse_ids": ["gh-02", "gh-03", "gh-05", "gh-06"]},
+                headers=headers,
+            )
+            assert claim_b.status_code == 200, claim_b.text
+
+            h_bob = (await bob_client.get(f"/wb/projects/{bob.project_id}/harness")).json()
+            assert h_bob["available_authority_levels"] == ["L0", "L1", "L2"]
+            ma_bob = (await bob_client.get(f"/wb/projects/{bob.project_id}/model-actions")).json()
+            assert {c["device_id"] for c in ma_bob["chambers"]} == {
+                "CH-02",
+                "CH-03",
+                "CH-05",
+                "CH-06",
+            }
+            assert all(c["simulated"] is True and c["can_takeover"] for c in ma_bob["chambers"])
+            assert ma_bob["actions"] == []
+
+            # 5. Alice releases CH-04 (with an active AI right -> auto-revoked) -> Bob claims CH-04
+            right_a_before_release = wb.authority.grant_agent_right(
+                driver=wb.sim.drivers["CH-04"],
+                project_id=alice.project_id,
+                agent_role="controller",
+                run_id="run-alice-before-release",
+                delegation=wb.delegations[(alice.project_id, "CH-04")],
+                expires_at=wb.sim.clock.now() + 3600.0,
+                role_holds_chamber_right=True,
+                actor=model_actor,
+            )
+            assert wb.authority.active_agent_right("CH-04").number == right_a_before_release.number
+
+            rel_unconfirmed = await alice_client.post(
+                "/wb/greenhouses/gh-04/release",
+                json={"plants_removed": False},
+                headers=headers,
+            )
+            assert rel_unconfirmed.status_code == 409
+            assert rel_unconfirmed.json()["detail"]["reason"] == "plants_not_removed"
+            # Failed release did not disturb the active right
+            assert wb.authority.active_agent_right("CH-04") is not None
+
+            rel_ok = await alice_client.post(
+                "/wb/greenhouses/gh-04/release",
+                json={"plants_removed": True},
+                headers=headers,
+            )
+            assert rel_ok.status_code == 200, rel_ok.text
+            assert wb.authority.active_agent_right("CH-04") is None
+            assert wb.authority.assignment_of("CH-04") is None
+            assert (alice.project_id, "CH-04") not in wb.delegations
+
+            # Alice no longer sees or controls CH-04; CH-01 remains hers
+            ma_alice_after = (
+                await alice_client.get(f"/wb/projects/{alice.project_id}/model-actions")
+            ).json()
+            assert [c["device_id"] for c in ma_alice_after["chambers"]] == ["CH-01"]
+            alice_tk_released = await alice_client.post(
+                f"/wb/projects/{alice.project_id}/chambers/CH-04/takeover",
+                json={},
+                headers=headers,
+            )
+            assert alice_tk_released.status_code == 403
+            assert alice_tk_released.json()["detail"]["reason"] == "local_greenhouse_not_held"
+
+            # Bob claims released CH-04 and operates it with full isolation from Alice
+            claim_b_ch04 = await bob_client.post(
+                "/wb/greenhouses/lock",
+                json={"greenhouse_ids": ["gh-04"]},
+                headers=headers,
+            )
+            assert claim_b_ch04.status_code == 200, claim_b_ch04.text
+            assert wb.authority.assignment_of("CH-04").project_id == bob.project_id
+            assert (bob.project_id, "CH-04") in wb.delegations
+
+            ma_bob_after = (
+                await bob_client.get(f"/wb/projects/{bob.project_id}/model-actions")
+            ).json()
+            bob_gov_after = {c["device_id"]: c for c in ma_bob_after["chambers"]}
+            assert set(bob_gov_after) == {"CH-02", "CH-03", "CH-04", "CH-05", "CH-06"}
+            assert bob_gov_after["CH-04"]["simulated"] is True
+            assert bob_gov_after["CH-04"]["taken_over"] is False
+            assert bob_gov_after["CH-04"]["active_agent_rights"] == []
+            assert ma_bob_after["actions"] == []  # zero leakage of Alice's prior CH-04 actions
+
+            right_b_ch04 = wb.authority.grant_agent_right(
+                driver=wb.sim.drivers["CH-04"],
+                project_id=bob.project_id,
+                agent_role="controller",
+                run_id="run-bob-ch04",
+                delegation=wb.delegations[(bob.project_id, "CH-04")],
+                expires_at=wb.sim.clock.now() + 3600.0,
+                role_holds_chamber_right=True,
+                actor=model_actor,
+            )
+            res_b = await wb.runtime.model_actions.execute_agent_setpoint(
+                authority=wb.authority,
+                right_number=right_b_ch04.number,
+                driver=wb.sim.drivers["CH-04"],
+                target=SetpointTarget(
+                    variable="air.temperature", value=21.8, reason="bob CH-04 setpoint"
+                ),
+                actor=model_actor,
+                task_id="task-bob-ch04",
+                run_id="run-bob-ch04",
+                team_spec=wb.sim.team_spec.spec_id,
+            )
+            assert res_b.action.state is ModelActionState.APPLIED
+
+            tk_b = await bob_client.post(
+                f"/wb/projects/{bob.project_id}/chambers/CH-04/takeover",
+                json={"reason": "bob manual check"},
+                headers=headers,
+            )
+            assert tk_b.status_code == 200, tk_b.text
+            assert tk_b.json()["taken_over"] is True
+            hb_b = await bob_client.post(
+                f"/wb/projects/{bob.project_id}/chambers/CH-04/handback",
+                json={},
+                headers=headers,
+            )
+            assert hb_b.status_code == 200, hb_b.text
+            assert hb_b.json()["taken_over"] is False
+
+            # Live summary reflects Alice=1 (CH-01) and Bob=5 (CH-02..CH-06)
+            live_sum = wb.summary()
+            assert live_sum["free_chambers"] == []
+            assert live_sum["users"]["alice"]["chambers"] == ["CH-01"]
+            assert live_sum["users"]["bob"]["chambers"] == [
+                "CH-02",
+                "CH-03",
+                "CH-04",
+                "CH-05",
+                "CH-06",
+            ]
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+async def test_free_mode_reused_data_dir_preserves_dynamic_claims(tmp_path):
+    """Reopening a persisted free-claim --data-dir restores dynamically claimed locks."""
+    data_dir = tmp_path / "free-persist"
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=data_dir,
+        port=0,
+        fast_forward=60.0,
+        scrypt_n=FAST_SCRYPT,
+    )
+    wb1 = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+    )
+    alice_pid = wb1.accounts["alice"].project_id
+    assert alice_pid
+    transport = httpx.ASGITransport(app=wb1.app)
+    headers = {"origin": wb1.base_url, "x-growbridge-ui": "1"}
+    async with httpx.AsyncClient(transport=transport, base_url=wb1.base_url) as client:
+        login = await client.post(
+            "/wb/login",
+            json={"name": "alice", "secret": wb1.accounts["alice"].secret},
+            headers=headers,
+        )
+        assert login.status_code == 200
+        lock_resp = await client.post(
+            "/wb/greenhouses/lock",
+            json={"greenhouse_ids": ["gh-01", "gh-04"]},
+            headers=headers,
+        )
+        assert lock_resp.status_code == 200
+    await wb1.stop()
+
+    wb2 = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+    )
+    try:
+        assert wb2.accounts["alice"].chambers == ("CH-01", "CH-04")
+        assert wb2.accounts["bob"].chambers == ()
+        assert wb2.authority.assignment_of("CH-01").project_id == alice_pid
+        assert wb2.authority.assignment_of("CH-04").project_id == alice_pid
+        assert wb2.authority.assignment_of("CH-02") is None
+        summary = wb2.summary()
+        assert summary["free_chambers"] == ["CH-02", "CH-03", "CH-05", "CH-06"]
+        assert summary["users"]["alice"]["chambers"] == ["CH-01", "CH-04"]
+        assert summary["users"]["bob"]["chambers"] == []
+    finally:
+        await wb2.stop()
+
+
+def test_cli_default_free_mode_smoke_and_flag_validation(tmp_path):
+    """Default CLI runs in free-claim mode; --preassign-2-4 / --assignment 2+4 toggle 2+4."""
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+
+    # Default (no assignment flag): all 6 chambers free
+    free_json = subprocess.run(
+        [
+            sys.executable,
+            str(LAUNCHER_SCRIPT),
+            "--port",
+            "0",
+            "--data-dir",
+            str(tmp_path / "cli-free"),
+            "--smoke-ticks",
+            "3",
+            "--json",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert free_json.returncode == 0, free_json.stderr
+    payload = json.loads(free_json.stdout)
+    assert payload["assignment_mode"] == ASSIGNMENT_FREE
+    assert payload["ticks_executed"] == 3
+    assert payload["free_chambers"] == list(DEFAULT_CHAMBER_IDS)
+    assert payload["users"]["alice"]["chambers"] == []
+    assert payload["users"]["bob"]["chambers"] == []
+    for cid in DEFAULT_CHAMBER_IDS:
+        assert payload["chambers"][cid]["owner"] is None
+        assert payload["chambers"][cid]["locked"] is False
+        assert payload["chambers"][cid]["is_simulated"] is True
+
+    # Default text mode prints Free-Claim banner & Chinese free-claim hint
+    free_text = subprocess.run(
+        [
+            sys.executable,
+            str(LAUNCHER_SCRIPT),
+            "--port",
+            "0",
+            "--smoke-ticks",
+            "2",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert free_text.returncode == 0, free_text.stderr
+    assert "DiAGRI Local 6-Chamber (Free-Claim) Simulated Multi-Bot Workbench" in free_text.stdout
+    assert "全部 6 个 chamber 当前空闲" in free_text.stdout
+    assert "free to claim" in free_text.stdout
+    assert "mode=free" in free_text.stdout
+
+    # Conflicting --preassign-2-4 and --assignment free is rejected with exit code 2
+    conflict = subprocess.run(
+        [
+            sys.executable,
+            str(LAUNCHER_SCRIPT),
+            "--preassign-2-4",
+            "--assignment",
+            "free",
+            "--smoke-ticks",
+            "1",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert conflict.returncode == 2
+    assert "cannot combine --preassign-2-4 with --assignment free" in conflict.stderr
