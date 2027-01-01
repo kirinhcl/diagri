@@ -2649,3 +2649,114 @@ async def test_agents_workbench_forever_recovers_after_transient_error():
     with pytest.raises(asyncio.CancelledError):
         await agents_workbench_forever(_FlakyWorkbench(), interval_seconds=0.001)
     assert calls == 3
+
+
+@pytest.mark.parametrize("use_runner", [True, False])
+async def test_cross_project_team_spec_and_harness_policy_isolation(tmp_path, use_runner):
+    """User A switching to classic-5/scripted is strictly isolated from User B on
+    research-8/builtin: Bob's research-8 dispatcher never executes Alice's tasks (including a
+    controller task disallowed by classic-5), no fallback to default_dispatcher runs disallowed
+    tasks, and Alice's allowed tasks run strictly under classic-5 + scripted."""
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / f"policy-iso-{use_runner}",
+        port=0,
+        assignment=ASSIGNMENT_TWO_PLUS_FOUR,
+        harness="builtin",
+        team_spec="research-8",
+        ai_mode=AI_MODE_LOCAL,
+        seed_initial_captures=False,
+        seed_demo_actions=False,
+        scrypt_n=FAST_SCRYPT,
+    )
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents if use_runner else None,
+    )
+    try:
+        alice_pid = wb.accounts["alice"].project_id
+        bob_pid = wb.accounts["bob"].project_id
+        assert alice_pid and bob_pid
+        alice_actor = Actor(kind="operator", id="alice", reauth_at=wb.sim.clock.now(), role="user")
+        # Alice downgrades her project to classic-5 + scripted (controller role disallowed)
+        wb.router.harness_store.update(
+            alice_pid,
+            alice_actor,
+            team_spec="classic-5",
+            harness="scripted",
+        )
+
+        # Case 1: Only Alice has a disallowed controller task -> must NOT fall back to research-8
+        alice_ctrl = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_alice_ctrl_disallowed",
+                project_id=alice_pid,
+                question="Disallowed controller task for classic-5",
+                owner_role="controller",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="ev-alice-ctrl-disallowed",
+                correlation_id="corr-alice-ctrl",
+                state=TaskState.IN_PROGRESS,
+            )
+        )
+        assert await wb.run_agents_once() == 0
+        assert wb.runtime.tasks.get(alice_ctrl.id).state is TaskState.IN_PROGRESS
+
+        # Case 2: Bob (research-8/builtin) has an orchestrator task while Alice still has her
+        # disallowed controller task AND an allowed orchestrator task -> strict per-project policy
+        bob_orch = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_bob_orch_r8",
+                project_id=bob_pid,
+                question="Hello, plan a lettuce trial",
+                owner_role="orchestrator",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="goal:bob-orch-r8",
+                correlation_id="corr-bob-orch",
+                state=TaskState.IN_PROGRESS,
+                language="en",
+            )
+        )
+        alice_orch = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_alice_orch_c5",
+                project_id=alice_pid,
+                question="Hello, plan a tomato trial",
+                owner_role="orchestrator",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="goal:alice-orch-c5",
+                correlation_id="corr-alice-orch",
+                state=TaskState.IN_PROGRESS,
+                language="en",
+            )
+        )
+
+        ran = await wb.run_agents_once()
+        assert ran == 2
+        # Alice's disallowed controller task was NEVER executed by Bob's research-8 dispatcher
+        assert wb.runtime.tasks.get(alice_ctrl.id).state is TaskState.IN_PROGRESS
+        assert wb.runtime.tasks.get(bob_orch.id).state is TaskState.DONE
+        assert wb.runtime.tasks.get(alice_orch.id).state is TaskState.DONE
+
+        # Verify each cached dispatcher executed ONLY its own project's policy
+        alice_spec, alice_harness = wb._policy_for_project(alice_pid)
+        bob_spec, bob_harness = wb._policy_for_project(bob_pid)
+        assert alice_spec.name == "classic-5" and alice_harness == "scripted"
+        assert bob_spec.name == "research-8" and bob_harness == "builtin"
+
+        alice_disp = wb._dispatcher_for(team_spec=alice_spec, harness_name=alice_harness)
+        bob_disp = wb._dispatcher_for(team_spec=bob_spec, harness_name=bob_harness)
+        assert alice_disp is not bob_disp
+        assert alice_disp.harness.name == "scripted"
+        assert bob_disp.harness.name == "builtin_tool_loop"
+        assert alice_disp.last_permit is not None
+        assert alice_disp.last_permit.project_id == alice_pid
+        assert alice_disp.last_permit.team_spec.startswith("classic-5")
+        assert bob_disp.last_permit is not None
+        assert bob_disp.last_permit.project_id == bob_pid
+        assert bob_disp.last_permit.team_spec.startswith("research-8")
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()

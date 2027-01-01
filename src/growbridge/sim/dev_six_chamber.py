@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import math
@@ -2031,11 +2032,32 @@ class SixChamberWorkbench:
         self._dispatcher_cache[cache_key] = built
         return built
 
-    async def run_agents_once(self) -> int:
-        """Run one pass of ready agent tasks preserving ``team_spec`` and ``harness``.
+    def _policy_for_project(self, project_id: str) -> tuple[TeamSpec, str]:
+        """Resolve the authoritative ``(TeamSpec, harness_name)`` for ``project_id``."""
+        harness_store = getattr(self.router, "harness_store", None)
+        if harness_store is None:
+            return self.sim.team_spec, self.sim.harness_name
+        cfg = harness_store.get(project_id)
+        spec_name = cfg.team_spec or self.sim.team_spec.name
+        harness_name = cfg.harness or self.sim.harness_name
+        try:
+            spec = (
+                self.sim.team_spec
+                if spec_name == self.sim.team_spec.name
+                else resolve_team_spec(spec_name)
+            )
+        except (FileNotFoundError, ValueError):
+            spec = self.sim.team_spec
+        return spec, harness_name
 
-        Honors both startup ``--team-spec`` / ``--harness`` and per-project overrides saved in
-        ``router.harness_store`` without rebuilding ``Dispatcher`` on every idle poll.
+    async def run_agents_once(self) -> int:
+        """Run one pass of ready agent tasks with strict per-project policy isolation.
+
+        Groups ready tasks and due audits strictly by each project's effective
+        ``(team_spec, harness)`` policy and passes ``project_ids`` to each group's cached
+        ``Dispatcher`` so one user's ``team_spec``/``harness`` can never claim or execute tasks
+        belonging to another user's project, and tasks disallowed by a project's stricter
+        ``team_spec`` are never executed via a fallback dispatcher.
         """
         if self._stopped or self.client is None or getattr(self.runtime, "stopped", False):
             return 0
@@ -2043,73 +2065,73 @@ class SixChamberWorkbench:
         self.runtime.agent_harness = self.sim.harness
         default_dispatcher = self._dispatcher_for()
 
-        # Resolve per-project harness_store overrides for projects that currently have ready tasks.
-        dispatchers_to_run: list[Any] = []
+        all_known_roles: set[str] = set(default_dispatcher.role_registry.names)
         harness_store = getattr(self.router, "harness_store", None)
         if harness_store is not None:
-            seen_keys: set[tuple[str, str]] = set()
-            all_known_roles: set[str] = set(default_dispatcher.role_registry.names)
             for spec_name in harness_store.available_team_spec_names():
                 with contextlib.suppress(FileNotFoundError, ValueError):
                     all_known_roles.update(resolve_team_spec(spec_name).role_names)
-            open_tasks = self.runtime.tasks.open_tasks(all_known_roles)
-            for task in open_tasks:
-                cfg = harness_store.get(task.project_id)
-                spec_name = cfg.team_spec or self.sim.team_spec.name
-                harness_name = cfg.harness or self.sim.harness_name
-                try:
-                    spec = (
-                        self.sim.team_spec
-                        if spec_name == self.sim.team_spec.name
-                        else resolve_team_spec(spec_name)
-                    )
-                except (FileNotFoundError, ValueError):
-                    spec = self.sim.team_spec
-                if task.owner_role not in spec.roles:
-                    continue
-                key = (spec.spec_id, harness_name)
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    dispatchers_to_run.append(
-                        self._dispatcher_for(team_spec=spec, harness_name=harness_name)
-                    )
-        if not dispatchers_to_run:
-            dispatchers_to_run = [default_dispatcher]
 
-        if self.agents_runner is not None:
-            total = 0
-            for disp in dispatchers_to_run:
-                total += int(await self.agents_runner(self.runtime, disp))
-            return total
+        # Partition ready tasks strictly by each project's resolved (team_spec, harness).
+        grouped_projects: dict[tuple[str, str], tuple[TeamSpec, str, set[str]]] = {}
+        grouped_tasks: dict[tuple[str, str], list[Any]] = {}
+        for task in self.runtime.tasks.ready_tasks(all_known_roles):
+            spec, harness_name = self._policy_for_project(task.project_id)
+            if task.owner_role not in spec.roles:
+                continue
+            key = (spec.spec_id, harness_name)
+            if key not in grouped_projects:
+                grouped_projects[key] = (spec, harness_name, set())
+                grouped_tasks[key] = []
+            grouped_projects[key][2].add(task.project_id)
+            grouped_tasks[key].append(task)
 
-        # Fast-path idle check avoids rebuilding Dispatcher/SourceStore on every 0.5s tick when
-        # no tasks are queued and no stages are due for a daily/end audit.
-        known_roles = tuple(
-            dict.fromkeys(role for disp in dispatchers_to_run for role in disp.role_registry.names)
+        # Include projects with stages due for a daily/end audit under their own policy.
+        active_stages = (
+            self.runtime.workflow.active_stages(include_released=True)
+            if hasattr(self.runtime.workflow, "active_stages")
+            else ()
         )
-        if not self.runtime.tasks.ready_tasks(known_roles):
-            active_stages = (
-                self.runtime.workflow.active_stages(include_released=True)
-                if hasattr(self.runtime.workflow, "active_stages")
-                else ()
+        now = self.runtime.clock.now()
+        for stage in active_stages:
+            due = stage.state in (StageState.ENDED, StageState.STOPPED) or (
+                stage.state is StageState.RUNNING
+                and stage.started_at is not None
+                and (now - stage.started_at) >= 86400.0
             )
-            now = self.runtime.clock.now()
-            audit_due = any(
-                stage.state in (StageState.ENDED, StageState.STOPPED)
-                or (
-                    stage.state is StageState.RUNNING
-                    and stage.started_at is not None
-                    and (now - stage.started_at) >= 86400.0
-                )
-                for stage in active_stages
-            )
-            if not audit_due:
-                return 0
+            if not due:
+                continue
+            spec, harness_name = self._policy_for_project(stage.project_id)
+            if "auditor" not in spec.roles:
+                continue
+            key = (spec.spec_id, harness_name)
+            if key not in grouped_projects:
+                grouped_projects[key] = (spec, harness_name, set())
+                grouped_tasks[key] = []
+            grouped_projects[key][2].add(stage.project_id)
+
+        if not grouped_projects:
+            return 0
+
         total = 0
-        for disp in dispatchers_to_run:
-            self.runtime.team_spec = disp.team_spec or self.sim.team_spec
-            self.runtime.agent_harness = disp.harness
-            total += int(await self.runtime.run_agents(self.client))
+        runner = self.agents_runner
+        runner_accepts_projects = (
+            runner is not None and "project_ids" in inspect.signature(runner).parameters
+        )
+        for key, (spec, harness_name, project_ids) in grouped_projects.items():
+            disp = self._dispatcher_for(team_spec=spec, harness_name=harness_name)
+            if runner is not None and runner_accepts_projects:
+                total += int(await runner(self.runtime, disp, project_ids=frozenset(project_ids)))
+            else:
+                # Strict per-project fallback without unfiltered runtime.run_agents() sweep.
+                for task in grouped_tasks[key]:
+                    try:
+                        run = await disp.run_task(task.id)
+                    except Exception:
+                        log.exception("agent task %s failed", task.id)
+                        continue
+                    if run is not None:
+                        total += 1
         return total
 
     async def stop(self) -> None:

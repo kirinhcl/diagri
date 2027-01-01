@@ -5,7 +5,7 @@ Nothing here is reachable from ``Runtime.tick``: a model is only called when som
 """
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -544,12 +544,14 @@ async def run_agents(
     dispatcher: Any,
     *,
     scheduler: AgentScheduler | None = None,
+    project_ids: Collection[str] | None = None,
 ) -> int:
     """Run every open task owned by a model role once; returns how many runs finished.
 
     Single-project default runs preserve exact sequential compatibility. When tasks span multiple
     projects or an ``AgentScheduler`` is provided, projects advance concurrently in isolated
-    ``asyncio.Task`` lanes under per-user Deficit Round-Robin fair scheduling.
+    ``asyncio.Task`` lanes under per-user Deficit Round-Robin fair scheduling. When ``project_ids``
+    is provided, only ready tasks belonging to those projects are executed by ``dispatcher``.
     """
     if not is_free(runtime.budget.db, runtime.tasks.db):
         return 0
@@ -570,6 +572,9 @@ async def run_agents(
     registry = getattr(dispatcher, "role_registry", None)
     known_roles = registry.names if registry is not None else ROLE_TOOLS
     ready = list(runtime.tasks.ready_tasks(known_roles))
+    if project_ids is not None:
+        allowed_projects = frozenset(project_ids)
+        ready = [task for task in ready if task.project_id in allowed_projects]
     if not ready:
         return 0
 
