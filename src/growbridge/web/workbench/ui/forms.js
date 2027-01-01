@@ -227,7 +227,8 @@ export function fieldRow(field, value, timeZone) {
   const isTime = field.type === "datetime";
   const describedBy = [isTime && zoneId, field.hint && hintId, errorId].filter(Boolean).join(" ");
   const list = Array.isArray(field.suggestions) ? h("datalist", { attrs: { id: `${id}-list` } }, suggestionOptions(field.suggestions)) : null;
-  const attrs = { id, name: field.name, required: Boolean(field.required), "aria-describedby": describedBy, list: list && `${id}-list` };
+  const placeholder = ["select", "checkbox", "hidden"].includes(field.type) ? undefined : field.placeholder;
+  const attrs = { id, name: field.name, required: Boolean(field.required), placeholder, "aria-describedby": describedBy, list: list && `${id}-list` };
   const input = control(field, attrs, value);
   const error = h("p", { class: "field-error", attrs: { id: errorId, hidden: true } });
   if (field.type === "hidden") return { field, input, row: h("div", { attrs: { hidden: true } }, input, error), error, list };

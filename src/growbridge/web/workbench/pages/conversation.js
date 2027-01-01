@@ -205,8 +205,9 @@ function chatLog(ctx) {
 function messageForm(ctx, project) {
   const input = h("textarea", { class: "input input-area chat-input", attrs: { rows: 3, "aria-label": ctx.t("chat.placeholder"), placeholder: ctx.t("chat.placeholder") } });
   const rounds = roundPicker(ctx, project);
+  if (openRounds(project).length === 0) rounds.hidden = true;
   const send = h("button", { class: "button button-primary", attrs: { type: "submit" }, text: ctx.t("chat.send") });
-  const hint = h("p", { class: "block-note", text: ctx.t("chat.hint") });
+  const hint = h("p", { class: "block-note chat-hint", text: ctx.t("chat.hint") });
   const form = h("form", { class: "chat-form" }, input, h("div", { class: "chat-actions" }, rounds, send), hint);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) form.requestSubmit();
@@ -274,5 +275,8 @@ export function conversationSection(ctx, project, { onEntries } = {}) {
     sendGoal(ctx, { view, parts, problem, refresh, scrollToEnd });
   });
   const element = h("div", { class: "chat" }, view.empty, log, problem, parts.form);
-  return { element, refresh };
+  const focusInput = () => {
+    if (typeof parts.input.focus === "function") parts.input.focus();
+  };
+  return { element, refresh, focusInput };
 }

@@ -332,6 +332,7 @@ class Workbench:
             access=access,
             holdout=holdout,
             events=self.events,
+            locks=locks,
         )
         add_agent_status_routes(
             self.router,

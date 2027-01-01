@@ -109,7 +109,7 @@ function navigate(href) {
 function onSessionLost() {
   if (parseHash(location.hash).page === "login") return;
   saveAllDrafts();
-  state.returnTo = location.hash || hrefFor("inbox");
+  state.returnTo = location.hash || hrefFor("workspace");
   state.me = null;
   navigate(hrefFor("login"));
 }
@@ -150,7 +150,7 @@ function notFoundView() {
     "section",
     { class: "wb-problem" },
     h("h1", { text: state.t("page.notFound") }),
-    h("p", {}, h("a", { attrs: { href: hrefFor("inbox") }, text: state.t("nav.inbox") })),
+    h("p", {}, h("a", { attrs: { href: hrefFor("workspace") }, text: state.t("nav.workspace") })),
   );
 }
 
@@ -218,6 +218,7 @@ async function showPage(page, params, token) {
   frame.main.removeAttribute("aria-busy");
   clear(frame.main).append(result.element);
   dropDetachedDraftSavers(); // the forms of the page before are gone
+  if (typeof result.onMount === "function") result.onMount();
   // After a move inside the console the clicked link may be gone; put the keyboard at the new content.
   const focusLost = !document.activeElement || document.activeElement === document.body;
   if (!firstView && focusLost) frame.main.focus({ preventScroll: true });
@@ -270,12 +271,20 @@ async function route() {
     }
     state.cleanup = null;
   }
-  const { page, params } = parseHash(location.hash);
+  const rawHash = location.hash;
+  const { page, params } = parseHash(rawHash);
   try {
     if (page === "login") return await showLogin(token);
     if (!state.me && !(await loadMe(token))) return;
     if (token !== state.token) return;
     state.returnTo = null;
+    if (rawHash === "") {
+      const home = homeFor(state.me);
+      history.replaceState(history.state, "", home);
+      const next = parseHash(home);
+      await showPage(next.page, next.params, token);
+      return;
+    }
     await showPage(page, params, token);
   } catch (error) {
     if (token === state.token) showFatal(error);

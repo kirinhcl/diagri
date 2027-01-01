@@ -303,6 +303,7 @@ test("Liquid Glass discipline, narrow-screen 44px touch targets, and workbench.h
   assert.doesNotMatch(wbCss, /\.apple-segment-btn::before/);
   const wbNarrow = wbCss.slice(wbCss.indexOf("@media (max-width: 899px)"));
   assert.match(wbNarrow, /\.apple-segment-btn\s*\{[^}]*min-height:\s*44px/);
+  assert.match(wbNarrow, /\.wb-nav-more-summary\s*\{[^}]*min-height:\s*44px/);
   const pagesNarrow = pagesCss.slice(pagesCss.indexOf("@media (max-width: 899px)"));
   assert.match(pagesNarrow, /\.ws-tab\s*\{[^}]*min-height:\s*44px/);
   // Guard Low #2: workbench.html advertises light dark color-scheme before JS runs
@@ -358,9 +359,16 @@ test("toolbar renders System / Light / Dark theme switcher with localStorage per
       assert.equal(localStorage.getItem(THEME_KEY), "system");
       assert.equal(document.documentElement.getAttribute("data-theme"), null);
 
-      // Verify narrow-screen floating tab bar exists and tracks active page
+      // Verify narrow-screen floating tab bar has 4 core tabs with #/workspace first and tracks active page
       const tabbar = findAll(frame.root, (n) => (n.getAttribute?.("class") || "").includes("wb-tabbar"))[0];
       assert.ok(tabbar, "narrow-screen floating tab bar must exist");
+      const tabLinks = findAll(tabbar, (n) => n.localName === "a");
+      assert.deepEqual(
+        tabLinks.map((a) => a.getAttribute("href")),
+        ["#/workspace", "#/environment", "#/projects", "#/"],
+      );
+      const brandLink = findAll(frame.root, (n) => n.localName === "a" && (n.getAttribute?.("class") || "").includes("wb-brand"))[0];
+      assert.equal(brandLink.getAttribute("href"), "#/workspace");
       frame.setActive("workspace");
       const activeTabs = findAll(tabbar, (n) => n.getAttribute?.("aria-current") === "page");
       assert.equal(activeTabs.length, 1);

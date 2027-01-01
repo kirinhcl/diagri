@@ -594,3 +594,113 @@ test("workspace hides approve-deviation for read-only admin and highlights chief
     if (typeof cleanup === "function") cleanup();
   }
 });
+
+test("workspace empty state renders one-step quickstart form and navigates to the new project", async () => {
+  const went = [];
+  const { element, ctx, cleanup } = await renderPage(
+    "workspace",
+    {},
+    {
+      lang: "zh",
+      fixtures: { "projects.json": { projects: [] } },
+      answers: { "/projects": () => ({ project_id: "project-qs-1" }) },
+    },
+  );
+  ctx.navigate = (href) => went.push(href);
+  try {
+    const form = findAll(element, (n) => n.localName === "form")[0];
+    const input = findAll(form, (n) => n.localName === "input")[0];
+    assert.ok(form && input);
+    input.value = "生菜红蓝光对比";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    const post = ctx.api.calls.find((c) => c.method === "POST" && c.path === "/projects");
+    assert.deepEqual(post.body, { name: "生菜红蓝光对比", language: "zh", welcome: true });
+    assert.deepEqual(went, ["#/workspace?project=project-qs-1"]);
+
+    // Subsequent workspace mount for that new project provides onMount focusing the Orchestrator textarea
+    const wsModule = await import("../../src/growbridge/web/workbench/pages/workspace.js");
+    const { testCtx } = await import("./support/render-page.mjs");
+    const wsCtx = testCtx({
+      lang: "zh",
+      fixtures: {
+        ...AGENTS_FIXTURE,
+        "projects.json": { projects: [{ project_id: "project-qs-1", name: "生菜红蓝光对比" }] },
+      },
+    });
+    const mounted = await wsModule.render(wsCtx, { projectId: "project-qs-1" });
+    try {
+      assert.equal(typeof mounted.onMount, "function");
+      const textarea = findAll(mounted.element, (n) => n.localName === "textarea")[0];
+      let focused = false;
+      textarea.focus = () => { focused = true; };
+      mounted.onMount();
+      assert.equal(focused, true);
+    } finally {
+      if (typeof mounted.cleanup === "function") mounted.cleanup();
+    }
+  } finally {
+    if (typeof cleanup === "function") cleanup();
+  }
+});
+
+test("workspace left rail supports inline + New project creation, center decluttering, and right tab focus", async () => {
+  const { element, ctx, cleanup } = await renderPage(
+    "workspace",
+    {},
+    {
+      lang: "en",
+      fixtures: {
+        ...AGENTS_FIXTURE,
+        "project.json": { ...PROJECT, rounds: [] },
+      },
+      answers: { "/projects": () => ({ project_id: "project-inline-2" }) },
+    },
+  );
+  try {
+    // Center pane uses compact 1-line summary bar and omits duplicate ws-collab-strip
+    assert.equal(findAll(element, (n) => (n.getAttribute?.("class") || "").includes("ws-orch-summary-bar")).length, 1);
+    assert.equal(findAll(element, (n) => (n.getAttribute?.("class") || "").includes("ws-collab-strip")).length, 0);
+
+    // Round picker is hidden when project has 0 open rounds
+    const roundSelect = findAll(element, (n) => (n.getAttribute?.("class") || "").includes("chat-round"))[0];
+    assert.ok(roundSelect);
+    assert.equal(roundSelect.hidden, true);
+
+    // Right inspector defaults to Needs you + Audit (Harness hidden until its tab is clicked)
+    const inspectorCards = findAll(element, (n) => (n.getAttribute?.("class") || "").includes("ws-inspector-card"));
+    assert.equal(inspectorCards.length, 3);
+    assert.equal(inspectorCards[0].hidden, false);
+    assert.equal(inspectorCards[1].hidden, false);
+    assert.equal(inspectorCards[2].hidden, true);
+
+    const harnessTab = findAll(element, (n) => n.localName === "button" && n.getAttribute?.("role") === "tab")[3];
+    harnessTab.dispatchEvent(new Event("click"));
+    assert.equal(inspectorCards[0].hidden, true);
+    assert.equal(inspectorCards[1].hidden, true);
+    assert.equal(inspectorCards[2].hidden, false);
+
+    // Left rail + New toggle reveals inline 1-input + 1-button form and creates + selects project
+    const toggleBtn = findAll(element, (n) => (n.getAttribute?.("class") || "").includes("ws-new-project-toggle"))[0];
+    const inlineForm = findAll(element, (n) => (n.getAttribute?.("class") || "").includes("ws-inline-create"))[0];
+    assert.ok(toggleBtn && inlineForm);
+    assert.equal(inlineForm.hidden, true);
+    toggleBtn.dispatchEvent(new Event("click"));
+    assert.equal(inlineForm.hidden, false);
+
+    const input = findAll(inlineForm, (n) => n.localName === "input")[0];
+    input.value = "Tomato VPD test";
+    inlineForm.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    const post = ctx.api.calls.find((c) => c.method === "POST" && c.path === "/projects");
+    assert.deepEqual(post.body, { name: "Tomato VPD test", language: "en", welcome: true });
+    assert.equal(inlineForm.hidden, true);
+    assert.ok(ctx.hashes.includes("#/workspace?project=project-inline-2"));
+    const select = findAll(element, (n) => (n.getAttribute?.("class") || "").includes("ws-project-select"))[0];
+    assert.equal(select.value, "project-inline-2");
+  } finally {
+    if (typeof cleanup === "function") cleanup();
+  }
+});

@@ -16,7 +16,7 @@ function failureLines(error, ctx) {
 // Only an address inside the console, and never the sign-in page itself.
 function target(returnTo) {
   const valid = typeof returnTo === "string" && IN_CONSOLE.test(returnTo) && !returnTo.startsWith(hrefFor("login"));
-  return valid ? returnTo : hrefFor("inbox");
+  return valid ? returnTo : hrefFor("workspace");
 }
 
 function input(id, name, type, autocomplete) {

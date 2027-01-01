@@ -50,6 +50,7 @@ from growbridge.workflow.tasks import TaskBoard
 
 GOAL_ROLE = "orchestrator"  # the single entry point for a goal (architecture §4)
 GOAL_TASK_BUDGET = Budget(max_calls=20, max_cost=5.0)  # as for tasks the orchestrator creates
+WELCOME_PROJECT_BUDGET = Budget(max_calls=200, max_cost=20.0)
 MAX_ID_CHARS = 100
 MAX_PROTOCOL_VERSION = 1_000_000
 MAX_NAME_CHARS = 200
@@ -80,6 +81,8 @@ class ProjectBudget(Protocol):
 
 class ProjectIn(Body):
     name: str = Field(min_length=1, max_length=MAX_NAME_CHARS)
+    language: Literal["en", "zh"] | None = None
+    welcome: bool = False
 
 
 class ProtocolIn(Body):
@@ -354,15 +357,129 @@ def goal_task(body: GoalIn, actor: Actor, workflow: WorkflowService) -> Research
     )
 
 
+def _chamber_groups(actor: Actor, locks: Any) -> tuple[list[str], list[str]]:
+    """Human display names of chambers currently held by ``actor`` and chambers free to claim."""
+    if locks is None:
+        return [], []
+    rows = locks.overview()
+    mine = [
+        str(row["name"]).strip()
+        for row in rows
+        if row.get("holder") == actor.id and row.get("name")
+    ]
+    free = [
+        str(row["name"]).strip() for row in rows if row.get("holder") is None and row.get("name")
+    ]
+    return mine, free
+
+
+def _welcome_message(
+    project_name: str,
+    actor: Actor,
+    locks: Any,
+    language: Literal["en", "zh"] | None,
+) -> str:
+    """Short bilingual orchestrator greeting written when a project is created with ``welcome``."""
+    title = project_name.strip() or project_name
+    lang = language or TEXT_LANGUAGE
+    mine, free = _chamber_groups(actor, locks)
+    if lang == "zh":
+        sep = "、"
+        if mine:
+            head = f"欢迎开始「{title}」！你当前已认领培养箱：{sep.join(mine)}。"
+            if free:
+                head += f"另有空闲箱子：{sep.join(free)}，可在左侧直接认领。"
+            body = (
+                "直接告诉我你想种什么作物、对比哪些环境条件（如光照、温度或周期），"
+                "我会一步步帮你梳理实验方案。"
+            )
+        elif free:
+            head = (
+                f"欢迎开始「{title}」！当前空闲培养箱：{sep.join(free)}，"
+                "可以先在左侧一键认领培养箱。"
+            )
+            body = (
+                "也可以直接告诉我你的目标作物和实验想法"
+                "（例如：用两台箱子对比生菜的红蓝光配比），我会一步步陪你完成实验设计。"
+            )
+        else:
+            head = f"欢迎开始「{title}」！"
+            body = (
+                "直接告诉我你的目标作物、研究问题和想对比的条件"
+                "（例如光照、温度或周期），我会一步步帮你整理实验方案。"
+            )
+        return f"{head}\n\n{body}"
+    sep = ", "
+    if mine:
+        head = f"Welcome to {title}! Your claimed chambers: {sep.join(mine)}."
+        if free:
+            head += f" Available to claim on the left: {sep.join(free)}."
+        body = (
+            "Tell me your crop and what conditions you want to compare (such as light,"
+            " temperature, or duration), and I will guide you through the experiment design"
+            " step by step."
+        )
+    elif free:
+        head = (
+            f"Welcome to {title}! Available chambers: {sep.join(free)}"
+            " — you can claim one from the left rail anytime."
+        )
+        body = (
+            "Tell me your crop and experiment idea (for example, comparing light levels on"
+            " lettuce across two chambers), and I will guide you through the design step by step."
+        )
+    else:
+        head = f"Welcome to {title}!"
+        body = (
+            "Tell me your target crop, research question, and conditions to compare (such as"
+            " light, temperature, or duration), and I will guide you through the experiment"
+            " design step by step."
+        )
+    return f"{head}\n\n{body}"
+
+
 # --- routes ------------------------------------------------------------------------------------
 
 
-def _design_routes(router: APIRouter, operator: Dependency, workflow: WorkflowService) -> None:
+def _design_routes(
+    router: APIRouter,
+    operator: Dependency,
+    workflow: WorkflowService,
+    budget: ProjectBudget | None = None,
+    conversation: ConversationLog | None = None,
+    locks: Any = None,
+    events: Any = None,
+) -> None:
     Operator = Annotated[Actor, Depends(operator)]  # noqa: N806
 
     @router.post("/projects")
     async def create_project(body: ProjectIn, actor: Operator):
-        return {"project_id": workflow.create_project(body.name, actor)}
+        project_id = workflow.create_project(body.name, actor)
+        if body.welcome:
+            if budget is not None and budget.usage(project_id) is None:
+                budget.set(project_id, WELCOME_PROJECT_BUDGET)
+            if conversation is not None:
+                text = _welcome_message(body.name, actor, locks, body.language)
+                conversation.add(
+                    project_id,
+                    GOAL_ROLE,
+                    "reply",
+                    text,
+                    None,
+                    {"final": True, "guided_welcome": True},
+                )
+            if events is not None:
+                events.publish_best_effort(
+                    "bot.state",
+                    {
+                        "role": GOAL_ROLE,
+                        "state": "idle",
+                        "operator": actor.id,
+                        "welcome": True,
+                    },
+                    project_id=project_id,
+                )
+        return {"project_id": project_id}
 
     @router.post("/protocols")
     async def save_protocol(body: ProtocolIn, actor: Operator):
@@ -538,12 +655,13 @@ def add_round_routes(
     access: Access | None = None,
     holdout: Any = None,
     events: Any = None,
+    locks: Any = None,
 ) -> None:
     """Mount the routes on ``router``. ``operator`` and ``fresh`` are the workbench's operator
     dependencies (session, entry and origin checks; ``fresh`` also asks for a recent
     re-authentication). The budget and goal routes exist only when ``tasks`` and ``budget`` are
     given."""
-    _design_routes(router, operator, workflow)
+    _design_routes(router, operator, workflow, budget, conversation, locks, events)
     _steering_routes(router, operator, workflow, archive, access, holdout)
     if tasks is not None and budget is not None:
         _model_routes(

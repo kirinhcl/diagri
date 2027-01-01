@@ -13,7 +13,7 @@ import { createEventStream } from "../sse.js";
 import { createChamberPicker } from "../ui/chamber-picker.js";
 import { clear, h } from "../ui/dom.js";
 import { deviceName, displayName, roleLabel } from "../ui/names.js";
-import { keyValues, note, techDetails, timeText } from "../ui/section.js";
+import { errorBox, keyValues, note, showErrors, techDetails, timeText } from "../ui/section.js";
 import { conversationSection } from "./conversation.js";
 import { inboxCounts, normalizeInbox } from "./inbox.js";
 import { chamberLabel, createInspector, renderChamberPane } from "./workspace-governance.js";
@@ -21,6 +21,11 @@ import { chamberLabel, createInspector, renderChamberPane } from "./workspace-go
 const FALLBACK_POLL_MS = 8000;
 const MAX_AUDIT_EVENTS = 25;
 const MAX_CONVERSATION_ENTRIES = 500;
+let pendingFocusProjectId = null;
+
+export function focusWorkspaceChatOnMount(projectId) {
+  pendingFocusProjectId = projectId || null;
+}
 
 const array = (value) => (Array.isArray(value) ? value : []);
 
@@ -96,7 +101,7 @@ function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chamberPicke
 
 // --- Center pane updatable views -----------------------------------------------------------------
 
-function updateOrchestratorHeader(ctx, state, actions, { orchHeadSlot, orchOverviewSlot }) {
+function updateOrchestratorHeader(ctx, state, _actions, { orchHeadSlot, orchOverviewSlot }) {
   const { projectDetail, agentsData, inboxData } = state;
   const agents = array(agentsData && agentsData.agents);
   const lead = agents.find((a) => a.is_lead) || { role: "orchestrator" };
@@ -113,36 +118,15 @@ function updateOrchestratorHeader(ctx, state, actions, { orchHeadSlot, orchOverv
       : null,
   );
 
-  const summary = h(
-    "div",
-    { class: "ws-kpi-grid" },
-    h("div", { class: "ws-kpi" }, h("span", { text: ctx.t("ws.orch.rounds") }), h("strong", { class: "num", text: formatNumber(roundsCount, 0, ctx.lang) })),
-    h("div", { class: "ws-kpi" }, h("span", { text: ctx.t("ws.orch.activeBots") }), h("strong", { class: "num", text: formatNumber(activeCount, 0, ctx.lang) })),
-    h("div", { class: "ws-kpi" }, h("span", { text: ctx.t("ws.orch.pending") }), h("strong", { class: "num", text: formatNumber(inboxItems.length, 0, ctx.lang) })),
-    h("div", { class: "ws-kpi" }, h("span", { text: ctx.t("ws.orch.autonomy") }), h("strong", { text: autonomyOn ? ctx.t("ws.orch.autonomyOn") : ctx.t("ws.orch.autonomyOff") })),
-  );
-
-  const collabPills = h(
-    "div",
-    { class: "ws-collab-strip" },
-    agents
-      .filter((a) => !a.is_lead)
-      .map((agent) =>
-        h(
-          "button",
-          {
-            class: "ws-collab-pill",
-            attrs: { type: "button" },
-            on: { click: () => actions.select({ kind: "bot", id: agent.role }) },
-          },
-          h("span", { class: botDotClass(agent.state), attrs: { "aria-hidden": "true" } }),
-          h("span", { text: roleLabel(ctx.t, agent.role) }),
-        ),
-      ),
-  );
+  const summaryLine = ctx.t("ws.orch.summary", {
+    rounds: formatNumber(roundsCount, 0, ctx.lang),
+    active: formatNumber(activeCount, 0, ctx.lang),
+    pending: formatNumber(inboxItems.length, 0, ctx.lang),
+    autonomy: autonomyOn ? ctx.t("ws.orch.autonomyOn") : ctx.t("ws.orch.autonomyOff"),
+  });
 
   clear(orchOverviewSlot);
-  orchOverviewSlot.append(h("h3", { text: ctx.t("ws.orch.overview") }), summary, collabPills);
+  orchOverviewSlot.append(h("span", { class: "ws-orch-summary-text num", text: summaryLine }));
 }
 
 function renderBotPane(ctx, state, agent, actions) {
@@ -237,6 +221,39 @@ function renderBotPane(ctx, state, agent, actions) {
   );
 }
 
+function quickProjectForm(ctx, { formClass, inputClass, buttonClass, rowClass, hidden = false, onCreated }) {
+  const input = h("input", {
+    class: ["input", inputClass],
+    attrs: { type: "text", name: "name", required: true, maxlength: "200", placeholder: ctx.t("ws.quickstart.placeholder"), "aria-label": ctx.t("projects.newName") },
+  });
+  const submit = h("button", { class: ["button", "button-primary", buttonClass], attrs: { type: "submit" }, text: ctx.t("ws.quickstart.start") });
+  const errBox = errorBox();
+  const body = rowClass ? [h("div", { class: rowClass }, input, submit), errBox] : [h("div", { class: "ws-quickstart-form" }, input, submit), errBox];
+  const form = h("form", { class: formClass, attrs: hidden ? { hidden: true } : {} }, ...body);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const name = input.value.trim();
+    if (!name) {
+      input.focus();
+      return;
+    }
+    errBox.hidden = true;
+    submit.disabled = true;
+    try {
+      const made = await ctx.api.post("/projects", { name, language: ctx.lang, welcome: true }, { action: ctx.t("projects.create") });
+      input.value = "";
+      ctx.notify(ctx.t("projects.madeNotice", { name }), "ok");
+      await onCreated(made, name);
+    } catch (error) {
+      showErrors(errBox, error, ctx);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return { form, input, errBox };
+}
+
 // --- Page entry ----------------------------------------------------------------------------------
 
 export async function render(ctx, params = {}) {
@@ -248,14 +265,21 @@ export async function render(ctx, params = {}) {
   ctx.setCounts(inboxCounts(inboxPayload));
 
   if (!projects.length) {
-    const empty = h(
-      "div",
-      { class: "page ws-empty-page" },
-      h("h1", { text: ctx.t("ws.title") }),
-      note(ctx.t("ws.emptyProject")),
-      h("p", {}, h("a", { class: "button button-primary", attrs: { href: hrefFor("projects") }, text: ctx.t("ws.rail.createProject") })),
-    );
-    return { element: empty };
+    const { form } = quickProjectForm(ctx, {
+      formClass: "ws-quickstart-wrap",
+      inputClass: "ws-quickstart-input",
+      buttonClass: "",
+      onCreated: (made) => {
+        if (made && made.project_id) {
+          focusWorkspaceChatOnMount(made.project_id);
+          ctx.navigate(hrefFor("workspace", { projectId: made.project_id }));
+        } else {
+          ctx.reload();
+        }
+      },
+    });
+    const card = h("section", { class: "ws-card ws-quickstart-card" }, h("h1", { text: ctx.t("ws.title") }), note(ctx.t("ws.quickstart.lead")), form);
+    return { element: h("div", { class: "page ws-empty-page" }, card) };
   }
 
   const initialProject = projects.find((p) => p.project_id === params.projectId) || projects[0];
@@ -303,7 +327,7 @@ export async function render(ctx, params = {}) {
     h("div", { class: "ws-top-actions" }, refreshBtn),
   );
 
-  // Left rail: persistent operator/project switcher + updatable bot/chamber slots.
+  // Left rail: persistent operator/project switcher + inline one-step project creation.
   const operatorName = (ctx.me && ctx.me.operator) || ctx.t("common.unknown");
   const projectSelect = h(
     "select",
@@ -319,13 +343,59 @@ export async function render(ctx, params = {}) {
       }),
     ),
   );
+  const newToggle = h("button", {
+    class: "button button-quiet ws-new-project-toggle",
+    attrs: { type: "button", "aria-expanded": "false" },
+    text: ctx.t("ws.rail.newProject"),
+  });
+  let closeQuickCreate = () => {};
+  const { form: quickForm, input: quickInput, errBox: quickErr } = quickProjectForm(ctx, {
+    formClass: "ws-inline-create",
+    inputClass: "ws-inline-create-input",
+    buttonClass: "ws-inline-create-btn",
+    rowClass: "ws-inline-create-row",
+    hidden: true,
+    onCreated: async (made, name) => {
+      if (disposed) return;
+      closeQuickCreate();
+      if (made && made.project_id) {
+        const created = { project_id: made.project_id, name };
+        state.projects = [created, ...state.projects.filter((p) => p.project_id !== made.project_id)];
+        const option = h("option", { attrs: { value: made.project_id }, text: displayName(ctx, "project", created) });
+        projectSelect.insertBefore(option, projectSelect.firstChild);
+        projectSelect.value = made.project_id;
+        await actions.selectProject(made.project_id, { focusChat: true });
+      }
+    },
+  });
+  closeQuickCreate = () => {
+    quickForm.hidden = true;
+    newToggle.setAttribute("aria-expanded", "false");
+    quickErr.hidden = true;
+  };
+  newToggle.addEventListener("click", () => {
+    const opening = quickForm.hidden;
+    quickForm.hidden = !opening;
+    newToggle.setAttribute("aria-expanded", opening ? "true" : "false");
+    if (opening) {
+      quickErr.hidden = true;
+      quickInput.focus();
+    }
+  });
+  quickInput.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeQuickCreate();
+      newToggle.focus();
+    }
+  });
   const switcher = h(
     "div",
     { class: "ws-rail-block ws-switcher" },
     h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.operator") }),
     h("p", { class: "ws-operator-name", text: operatorName }),
-    h("label", { class: "ws-rail-kicker", text: ctx.t("ws.rail.project") }),
+    h("div", { class: "ws-project-bar-head" }, h("label", { class: "ws-rail-kicker", text: ctx.t("ws.rail.project") }), newToggle),
     projectSelect,
+    quickForm,
   );
   const leadSlot = h("div", { class: "ws-rail-block" });
   const botsSlot = h("div", { class: "ws-rail-block" });
@@ -334,7 +404,7 @@ export async function render(ctx, params = {}) {
 
   // Center pane: persistent Orchestrator pane (keeps chatHost mounted!) + detail pane for bot/chamber.
   const orchHeadSlot = h("header", { class: "ws-pane-head" });
-  const orchOverviewSlot = h("div", { class: "ws-card" });
+  const orchOverviewSlot = h("div", { class: "ws-orch-summary-bar" });
   const orchPane = h(
     "section",
     { class: "ws-pane ws-center-inner" },
@@ -404,9 +474,10 @@ export async function render(ctx, params = {}) {
       updateTabs();
       inspector.update();
     },
-    async selectProject(projectId) {
+    async selectProject(projectId, { focusChat = false } = {}) {
       if (!projectId || projectId === state.selectedProjectId) return;
       state.selectedProjectId = projectId;
+      projectSelect.value = projectId;
       state.selection = { kind: "bot", id: "orchestrator" };
       state.auditEvents = [];
       state.seenAuditSeqs = new Set();
@@ -414,7 +485,11 @@ export async function render(ctx, params = {}) {
       ctx.replaceHash(hrefFor("workspace", { projectId }));
       try {
         await loadProjectData(projectId, { rebuildChat: true });
+        if (disposed || state.selectedProjectId !== projectId) return;
         connectStreams();
+        if (focusChat && state.chat && typeof state.chat.focusInput === "function") {
+          state.chat.focusInput();
+        }
       } catch {
         // Leave connection badge / fallback intact if project switch fails transiently.
       }
@@ -643,6 +718,7 @@ export async function render(ctx, params = {}) {
   };
 
   const connectStreams = () => {
+    if (disposed) return;
     if (projectStream) projectStream.close();
     if (meStream) meStream.close();
     const initialSeq =
@@ -688,10 +764,13 @@ export async function render(ctx, params = {}) {
 
   await loadProjectData(state.selectedProjectId, { rebuildChat: true });
   connectStreams();
+  const shouldFocusChat = Boolean(pendingFocusProjectId && pendingFocusProjectId === state.selectedProjectId);
+  if (shouldFocusChat) pendingFocusProjectId = null;
 
   return {
     element: root,
     refresh: scheduleRefresh,
+    onMount: shouldFocusChat ? () => { if (!disposed && state.chat?.focusInput) state.chat.focusInput(); } : undefined,
     cleanup: () => {
       disposed = true;
       if (projectStream) projectStream.close();

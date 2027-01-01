@@ -63,10 +63,24 @@ test("the projects list has no id column and names the latest round", async () =
   }
 });
 
-test("a new project is announced by its name", async () => {
-  const { element, notices } = await withNotices("projects", {}, { lang: "zh" });
-  await submit(formIn(element, zh["projects.new"]), { name: "Basil trial" });
+test("a new project is announced by its name and opens directly in the workspace", async () => {
+  const went = [];
+  const { element, ctx, notices } = await withNotices("projects", {}, {
+    lang: "zh",
+    answers: { "/projects": () => ({ project_id: "project-new-1" }) },
+  });
+  ctx.navigate = (href) => went.push(href);
+  const form = formIn(element, zh["projects.new"]);
+  const nameInput = elements(form, "input").find((node) => node.getAttribute("name") === "name");
+  assert.equal(nameInput.getAttribute("placeholder"), zh["ws.quickstart.placeholder"]);
+  await submit(form, { name: "Basil trial" });
   assert.deepEqual(notices, [{ message: "已创建项目 Basil trial。", tone: "ok" }]);
+  const post = ctx.api.calls.find((call) => call.method === "POST" && call.path === "/projects");
+  assert.deepEqual(post.body, { name: "Basil trial", language: "zh", welcome: true });
+  assert.deepEqual(went, ["#/workspace?project=project-new-1"]);
+  const advanced = elements(element, "details").find((node) => hasClass(node, "projects-advanced-new"));
+  assert.ok(advanced);
+  assert.equal(advanced.open, false);
 });
 
 // --- the project page ----------------------------------------------------------------------------
