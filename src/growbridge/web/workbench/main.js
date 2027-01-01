@@ -12,6 +12,7 @@ import { clear, h } from "./ui/dom.js";
 import { bindFormContext, dropDetachedDraftSavers, errorDetail, errorLines, saveAllDrafts } from "./ui/forms.js";
 import { shell } from "./ui/layout.js";
 import { loadFailedView, problemView } from "./ui/problem.js";
+import { applyTheme, initTheme, normalizeTheme, writeTheme } from "./ui/theme.js";
 
 const LANGUAGE_KEY = "growbridge-workbench-language";
 const NOTICE_MS = 6000;
@@ -28,6 +29,7 @@ const app = document.getElementById("app");
 const notices = h("div", { class: "notice-region", attrs: { "aria-live": "polite" } });
 const state = {
   lang: "en",
+  theme: "system",
   t: makeT("en"),
   me: null,
   lastOperator: null, // who was signed in before; survives sign-out and a lost session
@@ -77,6 +79,14 @@ async function setLang(lang) {
   if (select) select.focus();
 }
 
+function setTheme(theme) {
+  const next = normalizeTheme(theme);
+  state.theme = next;
+  writeTheme(next);
+  applyTheme(next);
+  if (state.frame && typeof state.frame.setTheme === "function") state.frame.setTheme(next);
+}
+
 // --- notices, navigation and the page context ----------------------------------------------------
 function notify(message, kind = "info") {
   clear(notices);
@@ -110,6 +120,7 @@ function makeCtx(frame) {
     api,
     t: state.t,
     lang: state.lang,
+    theme: state.theme,
     me: state.me,
     navigate,
     notify,
@@ -121,6 +132,7 @@ function makeCtx(frame) {
       state.at = location.hash;
     },
     setLang,
+    setTheme,
     setBreadcrumbs: (items) => frame && frame.setBreadcrumbs(items),
     setCounts: (counts) => frame && frame.setCounts(counts),
   };
@@ -318,6 +330,7 @@ function onVisibilityChange() {
 }
 
 function start() {
+  state.theme = initTheme();
   applyLanguage(initialLang(readLanguage(), navigator.language));
   state.pwa = initPwa(() => state.t);
   document.body.append(notices);

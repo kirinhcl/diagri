@@ -1,0 +1,372 @@
+/*
+ * Apple HIG semantic design tokens for the DiAGRI Workbench.
+ *
+ * Two-layer material discipline:
+ * - Content layer (telemetry cards, phenotype logs, bot activity feeds, L2 audit tables)
+ *   uses opaque grouped surfaces (--bg-grouped, --bg-cell, --bg-sub) for clean readability.
+ * - Navigation & control layer (sidebar, sticky toolbar, narrow-screen floating tab bar)
+ *   uses restrained Liquid Glass (--glass-bg, --glass-border, --glass-highlight) with
+ *   automatic solid fallback under prefers-reduced-transparency.
+ *
+ * Every foreground/background text pair in Light, Dark, and Increased Contrast modes is
+ * verified mathematically to meet WCAG AA (>= 4.5:1) by tests/web/apple-hig.test.mjs.
+ */
+
+/* ---------- Light mode (default) ---------- */
+:root {
+  color-scheme: light dark;
+
+  /* Semantic surfaces */
+  --bg: #ffffff;
+  --bg-2: #f2f2f7;
+  --bg-grouped: #f2f2f7;
+  --bg-cell: #ffffff;
+  --bg-elevated: #f2f2f7;
+  --bg-sub: #f6f6fa;
+
+  /* Semantic labels (all text tokens >= 4.5:1 on --bg-cell, --bg-grouped, and --bg-sub) */
+  --label: #000000;
+  --secondary-label: rgba(60, 60, 67, 0.78);
+  --tertiary-label: rgba(60, 60, 67, 0.75);
+  --label-2: var(--secondary-label);
+  --label-3: var(--tertiary-label);
+  --placeholder: rgba(60, 60, 67, 0.80);
+  --decorative-label: rgba(60, 60, 67, 0.30);
+  --separator: rgba(60, 60, 67, 0.22);
+
+  /* Fills & controls */
+  --fill: rgba(120, 120, 128, 0.18);
+  --fill-2: rgba(120, 120, 128, 0.10);
+  --switch-off: #e5e5ea;
+  --segment-track: rgba(118, 118, 128, 0.12);
+  --segment-selected: #ffffff;
+
+  /* Brand & Apple system colors */
+  --on-accent: #ffffff;
+  --accent: #1d6b4c;
+  --accent-fill: #1d6b4c;
+  --accent-fill-hover: #15523a;
+  --accent-text: #185c41;
+  --accent-tint: #e4f2eb;
+
+  --system-blue: #007aff;
+  --blue-fill: #0071ec;
+  --blue-text: #005cc4;
+  --blue-tint: #e6f0fc;
+
+  --red-fill: #cf2c24;
+  --red-fill-hover: #b0221b;
+  --red-text: #b42318;
+  --red-tint: #fdeceb;
+
+  --orange-fill: #ad4f00;
+  --orange-text: #8a4700;
+  --orange-tint: #fdf0de;
+
+  --system-green: #28a745;
+  --system-orange: #ff9500;
+  --system-red: #ff3b30;
+  --system-gray: #8e8e93;
+
+  --notice-bg: #1c1c1e;
+  --notice-fg: #ffffff;
+
+  /* Liquid Glass (navigation & controls only) */
+  --glass-bg: rgba(255, 255, 255, 0.64);
+  --glass-border: rgba(255, 255, 255, 0.68);
+  --glass-highlight: rgba(255, 255, 255, 0.82);
+  --glass-outline: rgba(60, 60, 67, 0.14);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 8px 24px -12px rgba(0, 0, 0, 0.08);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+
+  /* Radii & spacing scale */
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* System font stack (zero external CDN dependencies) */
+  --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* rem typography scale — macOS 13pt desktop information density by default */
+  --text-large-title: 1.75rem;
+  --text-title-1: 1.5rem;
+  --text-title-2: 1.25rem;
+  --text-title-3: 1.0625rem;
+  --text-headline: 0.9375rem;
+  --text-body: 0.875rem;
+  --text-callout: 0.8125rem;
+  --text-subhead: 0.8125rem;
+  --text-footnote: 0.75rem;
+  --text-caption-1: 0.6875rem;
+  --leading-body: 1.375rem;
+  --leading-subhead: 1.2rem;
+  --leading-footnote: 1.05rem;
+
+  /* Motion (Apple 0.3–0.4s sheet/spring curve) */
+  --ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-fast: 0.18s;
+  --dur-base: 0.34s;
+
+  /* Legacy DiAGRI token bridge so every existing workbench page adapts seamlessly */
+  --ink: var(--label);
+  --muted: var(--secondary-label);
+  --green: var(--accent-text);
+  --green-dark: var(--accent-fill);
+  --pale: var(--accent-tint);
+  --line: var(--separator);
+  --paper: var(--bg-cell);
+  --amber: var(--orange-text);
+  --red: var(--red-text);
+  --radius: var(--radius-md);
+
+  font-family: var(--font-system);
+  color: var(--label);
+  background: var(--bg-grouped);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* ---------- Dark mode (automatic via system preference) ---------- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #000000;
+    --bg-2: #1c1c1e;
+    --bg-grouped: #000000;
+    --bg-cell: #1c1c1e;
+    --bg-elevated: #1c1c1e;
+    --bg-sub: #262629;
+
+    --label: #ffffff;
+    --secondary-label: rgba(235, 235, 245, 0.74);
+    --tertiary-label: rgba(235, 235, 245, 0.66);
+    --placeholder: rgba(235, 235, 245, 0.72);
+    --decorative-label: rgba(235, 235, 245, 0.30);
+    --separator: rgba(84, 84, 88, 0.62);
+
+    --fill: rgba(120, 120, 128, 0.34);
+    --fill-2: rgba(120, 120, 128, 0.22);
+    --switch-off: #39393d;
+    --segment-track: rgba(118, 118, 128, 0.26);
+    --segment-selected: #48484a;
+
+    --accent: #34d399;
+    --accent-fill: #1b6e4d;
+    --accent-fill-hover: #165a3f;
+    --accent-text: #4ade9a;
+    --accent-tint: #143226;
+
+    --system-blue: #0a84ff;
+    --blue-fill: #0974df;
+    --blue-text: #54a8ff;
+    --blue-tint: #142a44;
+
+    --red-fill: #c9332b;
+    --red-fill-hover: #ad2821;
+    --red-text: #ff7a70;
+    --red-tint: #3b1817;
+
+    --orange-fill: #b35200;
+    --orange-text: #ffb340;
+    --orange-tint: #362410;
+
+    --system-green: #30d158;
+    --system-orange: #ff9f0a;
+    --system-red: #ff453a;
+    --system-gray: #8e8e93;
+
+    --notice-bg: #2c2c2e;
+    --notice-fg: #ffffff;
+
+    --glass-bg: rgba(28, 28, 30, 0.64);
+    --glass-border: rgba(255, 255, 255, 0.14);
+    --glass-highlight: rgba(255, 255, 255, 0.16);
+    --glass-outline: rgba(255, 255, 255, 0.12);
+    --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px -12px rgba(0, 0, 0, 0.48);
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+}
+
+/* ---------- Dark mode (explicit toolbar selection) ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-2: #1c1c1e;
+  --bg-grouped: #000000;
+  --bg-cell: #1c1c1e;
+  --bg-elevated: #1c1c1e;
+  --bg-sub: #262629;
+
+  --label: #ffffff;
+  --secondary-label: rgba(235, 235, 245, 0.74);
+  --tertiary-label: rgba(235, 235, 245, 0.66);
+  --placeholder: rgba(235, 235, 245, 0.72);
+  --decorative-label: rgba(235, 235, 245, 0.30);
+  --separator: rgba(84, 84, 88, 0.62);
+
+  --fill: rgba(120, 120, 128, 0.34);
+  --fill-2: rgba(120, 120, 128, 0.22);
+  --switch-off: #39393d;
+  --segment-track: rgba(118, 118, 128, 0.26);
+  --segment-selected: #48484a;
+
+  --accent: #34d399;
+  --accent-fill: #1b6e4d;
+  --accent-fill-hover: #165a3f;
+  --accent-text: #4ade9a;
+  --accent-tint: #143226;
+
+  --system-blue: #0a84ff;
+  --blue-fill: #0974df;
+  --blue-text: #54a8ff;
+  --blue-tint: #142a44;
+
+  --red-fill: #c9332b;
+  --red-fill-hover: #ad2821;
+  --red-text: #ff7a70;
+  --red-tint: #3b1817;
+
+  --orange-fill: #b35200;
+  --orange-text: #ffb340;
+  --orange-tint: #362410;
+
+  --system-green: #30d158;
+  --system-orange: #ff9f0a;
+  --system-red: #ff453a;
+  --system-gray: #8e8e93;
+
+  --notice-bg: #2c2c2e;
+  --notice-fg: #ffffff;
+
+  --glass-bg: rgba(28, 28, 30, 0.64);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-highlight: rgba(255, 255, 255, 0.16);
+  --glass-outline: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px -12px rgba(0, 0, 0, 0.48);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* ---------- Increased contrast (Light) ---------- */
+@media (prefers-contrast: more) {
+  :root:not([data-theme="dark"]) {
+    --bg-grouped: #ececf2;
+    --bg-sub: #f0f0f6;
+    --secondary-label: rgba(28, 28, 30, 0.88);
+    --tertiary-label: rgba(28, 28, 30, 0.84);
+    --placeholder: rgba(28, 28, 30, 0.88);
+    --decorative-label: rgba(28, 28, 30, 0.68);
+    --separator: rgba(60, 60, 67, 0.68);
+    --accent-fill: #124a33;
+    --accent-fill-hover: #0d3826;
+    --accent-text: #10422e;
+    --accent-tint: #d8ece2;
+    --blue-fill: #0051b3;
+    --blue-text: #004299;
+    --red-fill: #a81d17;
+    --red-fill-hover: #8c1611;
+    --red-text: #911912;
+    --red-tint: #fadad8;
+    --orange-fill: #8c3f00;
+    --orange-text: #6e3700;
+    --orange-tint: #fae3c4;
+    --glass-bg: rgba(255, 255, 255, 0.92);
+    --glass-border: rgba(60, 60, 67, 0.48);
+    --glass-outline: rgba(60, 60, 67, 0.56);
+  }
+}
+
+/* ---------- Increased contrast (Dark, automatic) ---------- */
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-cell: #141416;
+    --bg-sub: #222226;
+    --secondary-label: rgba(242, 242, 247, 0.88);
+    --tertiary-label: rgba(242, 242, 247, 0.82);
+    --placeholder: rgba(242, 242, 247, 0.86);
+    --decorative-label: rgba(242, 242, 247, 0.62);
+    --separator: rgba(235, 235, 245, 0.56);
+    --segment-selected: #3a3a3c;
+    --accent-fill: #166243;
+    --accent-fill-hover: #124e35;
+    --accent-text: #6ef0b0;
+    --accent-tint: #102a20;
+    --blue-fill: #0063cc;
+    --blue-text: #78bcff;
+    --red-fill: #b82720;
+    --red-fill-hover: #991f19;
+    --red-text: #ff968e;
+    --red-tint: #331211;
+    --orange-fill: #9e4700;
+    --orange-text: #ffc86e;
+    --orange-tint: #2e1d0b;
+    --glass-bg: rgba(20, 20, 22, 0.92);
+    --glass-border: rgba(255, 255, 255, 0.30);
+    --glass-outline: rgba(255, 255, 255, 0.38);
+  }
+}
+
+/* ---------- Increased contrast (Dark, explicit) ---------- */
+@media (prefers-contrast: more) {
+  :root[data-theme="dark"] {
+    --bg-cell: #141416;
+    --bg-sub: #222226;
+    --secondary-label: rgba(242, 242, 247, 0.88);
+    --tertiary-label: rgba(242, 242, 247, 0.82);
+    --placeholder: rgba(242, 242, 247, 0.86);
+    --decorative-label: rgba(242, 242, 247, 0.62);
+    --separator: rgba(235, 235, 245, 0.56);
+    --segment-selected: #3a3a3c;
+    --accent-fill: #166243;
+    --accent-fill-hover: #124e35;
+    --accent-text: #6ef0b0;
+    --accent-tint: #102a20;
+    --blue-fill: #0063cc;
+    --blue-text: #78bcff;
+    --red-fill: #b82720;
+    --red-fill-hover: #991f19;
+    --red-text: #ff968e;
+    --red-tint: #331211;
+    --orange-fill: #9e4700;
+    --orange-text: #ffc86e;
+    --orange-tint: #2e1d0b;
+    --glass-bg: rgba(20, 20, 22, 0.92);
+    --glass-border: rgba(255, 255, 255, 0.30);
+    --glass-outline: rgba(255, 255, 255, 0.38);
+  }
+}
+
+/* ---------- Narrow viewport (< 900px): iOS type scale ---------- */
+@media (max-width: 899px) {
+  :root {
+    --text-large-title: 1.875rem;
+    --text-title-1: 1.5rem;
+    --text-title-2: 1.25rem;
+    --text-title-3: 1.125rem;
+    --text-headline: 1rem;
+    --text-body: 0.9375rem;
+    --text-callout: 0.9375rem;
+    --text-subhead: 0.875rem;
+    --text-footnote: 0.8125rem;
+    --text-caption-1: 0.75rem;
+    --leading-body: 1.45rem;
+    --leading-subhead: 1.3rem;
+    --leading-footnote: 1.15rem;
+  }
+}
+
+/* ---------- Reduced transparency fallback ---------- */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-bg: var(--bg-elevated);
+  }
+}

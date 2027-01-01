@@ -10,6 +10,7 @@ import { hrefFor } from "../router.js";
 import { clear, h } from "../ui/dom.js";
 import { deviceName, roleLabel } from "../ui/names.js";
 import { errorBox, keyValues, note, showErrors, techDetails, timeText } from "../ui/section.js";
+import { createSegmentedControl } from "../ui/segmented.js";
 import { statePill } from "../ui/status.js";
 import { describe, inboxTarget, normalizeInbox } from "./inbox.js";
 
@@ -155,7 +156,8 @@ export function createInspector(ctx, state, actions) {
   const auditCard = h("section", { class: "ws-card ws-inspector-card" });
   const harnessCard = h("section", { class: "ws-card ws-inspector-card" });
 
-  // Persistent Harness switcher form so select dropdowns keep focus and selection across SSE updates.
+  // Persistent Harness switcher form: Apple Segmented Controls (2–5 options) synced 2-way with
+  // persistent <select> elements so focus and unsaved selections survive live SSE refreshes.
   const harnessKvSlot = h("div");
   const harnessErrBox = errorBox();
   const harnessMsg = h("p", { class: "ws-harness-status", attrs: { hidden: true } });
@@ -171,25 +173,62 @@ export function createInspector(ctx, state, actions) {
     class: "input ws-harness-level-select",
     attrs: { "aria-label": ctx.t("ws.harness.level") },
   });
+  let harnessDirty = false;
+  let lastHarnessProjectId = null;
+
+  const markDirty = () => {
+    harnessDirty = true;
+    harnessMsg.hidden = true;
+  };
+
+  const teamSegmented = createSegmentedControl({
+    label: ctx.t("ws.harness.team"),
+    name: "team_spec",
+    onChange: (value) => {
+      teamSelect.value = value;
+      markDirty();
+    },
+  });
+  const harnessSegmented = createSegmentedControl({
+    label: ctx.t("ws.harness.name"),
+    name: "harness",
+    onChange: (value) => {
+      harnessSelect.value = value;
+      markDirty();
+    },
+  });
+  const levelSegmented = createSegmentedControl({
+    label: ctx.t("ws.harness.level"),
+    name: "authority_level",
+    onChange: (value) => {
+      levelSelect.value = value;
+      markDirty();
+    },
+  });
+
+  const pairs = [
+    [teamSelect, teamSegmented],
+    [harnessSelect, harnessSegmented],
+    [levelSelect, levelSegmented],
+  ];
+  for (const [sel, seg] of pairs) {
+    sel.addEventListener("change", () => {
+      seg.setValue(sel.value);
+      markDirty();
+    });
+  }
+
   const applyBtn = h("button", {
     class: "button button-primary ws-harness-apply",
     attrs: { type: "submit" },
     text: ctx.t("ws.harness.apply"),
   });
-  let harnessDirty = false;
-  let lastHarnessProjectId = null;
-  for (const sel of [teamSelect, harnessSelect, levelSelect]) {
-    sel.addEventListener("change", () => {
-      harnessDirty = true;
-      harnessMsg.hidden = true;
-    });
-  }
   const harnessForm = h(
     "form",
     { class: "ws-harness-form" },
-    h("label", { class: "ws-harness-field" }, h("span", { text: ctx.t("ws.harness.team") }), teamSelect),
-    h("label", { class: "ws-harness-field" }, h("span", { text: ctx.t("ws.harness.name") }), harnessSelect),
-    h("label", { class: "ws-harness-field" }, h("span", { text: ctx.t("ws.harness.level") }), levelSelect),
+    h("div", { class: "ws-harness-field" }, h("span", { class: "ws-harness-field-label", text: ctx.t("ws.harness.team") }), teamSegmented.element, teamSelect),
+    h("div", { class: "ws-harness-field" }, h("span", { class: "ws-harness-field-label", text: ctx.t("ws.harness.name") }), harnessSegmented.element, harnessSelect),
+    h("div", { class: "ws-harness-field" }, h("span", { class: "ws-harness-field-label", text: ctx.t("ws.harness.level") }), levelSegmented.element, levelSelect),
     applyBtn,
     harnessMsg,
     harnessErrBox,
@@ -199,6 +238,7 @@ export function createInspector(ctx, state, actions) {
     harnessErrBox.hidden = true;
     harnessMsg.hidden = true;
     applyBtn.disabled = true;
+    for (const [, seg] of pairs) seg.setDisabled(true);
     try {
       await actions.updateHarness({
         team_spec: teamSelect.value,
@@ -212,6 +252,7 @@ export function createInspector(ctx, state, actions) {
       showErrors(harnessErrBox, error, ctx);
     } finally {
       applyBtn.disabled = false;
+      for (const [, seg] of pairs) seg.setDisabled(false);
     }
   });
   const harnessReadOnlyNote = note(ctx.t("ws.harness.readOnly"));
@@ -231,7 +272,7 @@ export function createInspector(ctx, state, actions) {
 
   const root = h("div", { class: "ws-inspector-sections" }, needsCard, auditCard, harnessCard);
 
-  function syncSelectOptions(selectEl, values, prefix, selectedValue) {
+  function syncControlOptions(selectEl, segmented, values, prefix, selectedValue) {
     const existing = [...selectEl.children].map((opt) => opt.getAttribute("value"));
     if (existing.length !== values.length || existing.some((v, i) => v !== values[i])) {
       clear(selectEl);
@@ -246,6 +287,16 @@ export function createInspector(ctx, state, actions) {
     }
     if (selectedValue && values.includes(selectedValue)) {
       selectEl.value = selectedValue;
+    }
+    const items = values.map((val) => ({ value: val, label: optionText(ctx, prefix, val) }));
+    const usingSegmented = segmented.setOptions(items, selectEl.value);
+    selectEl.classList.toggle("sr-only", usingSegmented);
+    if (usingSegmented) {
+      selectEl.setAttribute("tabindex", "-1");
+      selectEl.setAttribute("aria-hidden", "true");
+    } else {
+      selectEl.removeAttribute("tabindex");
+      selectEl.removeAttribute("aria-hidden");
     }
   }
 
@@ -285,7 +336,7 @@ export function createInspector(ctx, state, actions) {
     const modeLabel = takenOver ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", modeKey);
     const btn = canTakeover
       ? h("button", {
-          class: ["button", takenOver ? "button-quiet" : "button-primary", "ws-revert-btn"],
+          class: ["button", takenOver ? "button-tinted" : "button-destructive", "ws-revert-btn"],
           attrs: { type: "button", "data-takeover-device": chamber.device_id },
           text: takenOver ? ctx.t("ws.audit.handback") : ctx.t("ws.audit.takeover"),
           on: {
@@ -344,7 +395,7 @@ export function createInspector(ctx, state, actions) {
     if (action.can_undo) {
       buttons.push(
         h("button", {
-          class: ["button", conflict ? "button-primary" : "button-quiet", "ws-revert-btn"],
+          class: ["button", conflict ? "button-destructive" : "button-quiet", "ws-revert-btn"],
           attrs: { type: "button", "data-undo-action": action.action_id },
           text: conflict ? ctx.t("ws.audit.forceUndo") : ctx.t("ws.audit.undo"),
           on: {
@@ -369,7 +420,7 @@ export function createInspector(ctx, state, actions) {
     if (action.can_review) {
       buttons.push(
         h("button", {
-          class: "button button-quiet ws-revert-btn",
+          class: "button button-tinted ws-revert-btn",
           attrs: { type: "button", "data-review-approve": action.action_id },
           text: ctx.t("ws.audit.approve"),
           on: {
@@ -384,7 +435,7 @@ export function createInspector(ctx, state, actions) {
           },
         }),
         h("button", {
-          class: "button button-quiet ws-revert-btn",
+          class: "button button-destructive-quiet ws-revert-btn",
           attrs: { type: "button", "data-review-veto": action.action_id },
           text: ctx.t("ws.audit.veto"),
           on: {
@@ -580,9 +631,9 @@ export function createInspector(ctx, state, actions) {
       const levels = hData && Array.isArray(hData.available_authority_levels)
         ? hData.available_authority_levels
         : ["L0", "L1", "L2"];
-      syncSelectOptions(teamSelect, specs, "ws.harness.team", current.team_spec);
-      syncSelectOptions(harnessSelect, harnesses, "ws.harness.name", current.harness);
-      syncSelectOptions(levelSelect, levels, "ws.harness.level", current.authority_level);
+      syncControlOptions(teamSelect, teamSegmented, specs, "ws.harness.team", current.team_spec);
+      syncControlOptions(harnessSelect, harnessSegmented, harnesses, "ws.harness.name", current.harness);
+      syncControlOptions(levelSelect, levelSegmented, levels, "ws.harness.level", current.authority_level);
     }
   }
 

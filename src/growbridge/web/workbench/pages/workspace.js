@@ -10,12 +10,13 @@ import { formatMoney, formatNumber } from "../format.js";
 import { labelOr } from "../i18n.js";
 import { hrefFor } from "../router.js";
 import { createEventStream } from "../sse.js";
+import { createChamberPicker } from "../ui/chamber-picker.js";
 import { clear, h } from "../ui/dom.js";
 import { deviceName, displayName, roleLabel } from "../ui/names.js";
 import { keyValues, note, techDetails, timeText } from "../ui/section.js";
 import { conversationSection } from "./conversation.js";
 import { inboxCounts, normalizeInbox } from "./inbox.js";
-import { chamberLabel, chamberMetrics, createInspector, renderChamberPane } from "./workspace-governance.js";
+import { chamberLabel, createInspector, renderChamberPane } from "./workspace-governance.js";
 
 const FALLBACK_POLL_MS = 8000;
 const MAX_AUDIT_EVENTS = 25;
@@ -74,7 +75,7 @@ function makeBotItem(ctx, state, actions, agent, isLead) {
   return h("li", {}, button);
 }
 
-function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot }) {
+function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chamberPicker }) {
   const agents = array(state.agentsData && state.agentsData.agents);
   const lead = agents.find((a) => a.is_lead) || agents[0] || null;
   const specialists = agents.filter((a) => a !== lead);
@@ -90,44 +91,7 @@ function updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot
     h("ul", { class: "ws-bot-list" }, specialists.map((agent) => makeBotItem(ctx, state, actions, agent, false))),
   );
 
-  clear(chambersSlot);
-  const chambers = array(state.agentsData && state.agentsData.chambers);
-  const chamberCards = chambers.length
-    ? h(
-        "ul",
-        { class: "ws-chamber-list" },
-        chambers.map((chamber) => {
-          const active = state.selection.kind === "chamber" && state.selection.id === chamber.device_id;
-          const liveEnv = state.chamberEnvByDevice.get(chamber.device_id) || null;
-          const metrics = chamberMetrics(ctx, chamber, liveEnv).slice(0, 4);
-          const modeLabel = chamber.taken_over ? ctx.t("ws.audit.takenOver") : labelOr(ctx.t, "ws.chamber.mode", chamber.control_mode || "idle");
-          return h(
-            "li",
-            {},
-            h(
-              "button",
-              {
-                class: ["ws-chamber-card", active ? "ws-item-active" : ""],
-                attrs: { type: "button", "aria-pressed": active ? "true" : "false" },
-                on: { click: () => actions.select({ kind: "chamber", id: chamber.device_id, greenhouseId: chamber.greenhouse_id || null }) },
-              },
-              h(
-                "span",
-                { class: "ws-chamber-head" },
-                h("strong", { text: chamberLabel(ctx, chamber) }),
-                h("span", { class: ["ws-mode-tag", `ws-mode-${chamber.taken_over ? "manual" : chamber.control_mode || "idle"}`], text: modeLabel }),
-              ),
-              h(
-                "span",
-                { class: "ws-chamber-mini" },
-                metrics.map((m) => h("span", { class: "ws-mini-cell" }, h("span", { class: "ws-mini-label", text: m.label }), h("strong", { class: "num", text: m.value }))),
-              ),
-            ),
-          );
-        }),
-      )
-    : note(ctx.t("ws.rail.noChambers"));
-  chambersSlot.append(h("p", { class: "ws-rail-kicker", text: ctx.t("ws.rail.chambers") }), chamberCards);
+  chamberPicker.update();
 }
 
 // --- Center pane updatable views -----------------------------------------------------------------
@@ -300,6 +264,7 @@ export async function render(ctx, params = {}) {
     selectedProjectId: initialProject.project_id,
     projectDetail: null,
     agentsData: null,
+    greenhousesData: [],
     modelActionsData: null,
     harnessData: null,
     inboxData: inboxPayload,
@@ -310,7 +275,6 @@ export async function render(ctx, params = {}) {
     selection: { kind: "bot", id: "orchestrator" },
     rightTab: "all",
     connState: typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "connecting",
-    darkTheme: false,
     chat: null,
     chatHost: h("div", { class: "ws-chat-host" }),
   };
@@ -326,18 +290,6 @@ export async function render(ctx, params = {}) {
   const root = h("div", { class: "page workspace-page" });
 
   const connSlot = h("span", { class: "ws-conn-slot" });
-  const themeBtn = h("button", {
-    class: "button button-quiet",
-    attrs: { type: "button" },
-    text: ctx.t("ws.themeDark"),
-    on: {
-      click: () => {
-        state.darkTheme = !state.darkTheme;
-        root.className = state.darkTheme ? "page workspace-page ws-dark" : "page workspace-page";
-        themeBtn.textContent = state.darkTheme ? ctx.t("ws.themeLight") : ctx.t("ws.themeDark");
-      },
-    },
-  });
   const refreshBtn = h("button", {
     class: "button button-quiet",
     attrs: { type: "button" },
@@ -348,7 +300,7 @@ export async function render(ctx, params = {}) {
     "div",
     { class: "ws-topstrip" },
     h("div", { class: "ws-top-title" }, h("h1", { text: ctx.t("ws.title") }), connSlot),
-    h("div", { class: "ws-top-actions" }, themeBtn, refreshBtn),
+    h("div", { class: "ws-top-actions" }, refreshBtn),
   );
 
   // Left rail: persistent operator/project switcher + updatable bot/chamber slots.
@@ -377,8 +329,8 @@ export async function render(ctx, params = {}) {
   );
   const leadSlot = h("div", { class: "ws-rail-block" });
   const botsSlot = h("div", { class: "ws-rail-block" });
-  const chambersSlot = h("div", { class: "ws-rail-block" });
-  const railEl = h("aside", { class: "ws-rail", attrs: { "aria-label": ctx.t("ws.rail.bots") } }, switcher, leadSlot, botsSlot, chambersSlot);
+  let chamberPicker = null;
+  const railEl = h("aside", { class: "ws-rail", attrs: { "aria-label": ctx.t("ws.rail.bots") } }, switcher, leadSlot, botsSlot);
 
   // Center pane: persistent Orchestrator pane (keeps chatHost mounted!) + detail pane for bot/chamber.
   const orchHeadSlot = h("header", { class: "ws-pane-head" });
@@ -436,12 +388,12 @@ export async function render(ctx, params = {}) {
   const actions = {
     select(next) {
       state.selection = next;
-      updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+      updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chamberPicker });
       updateCenterPane();
       if (next.kind === "chamber") {
         loadSelectedChamberEnv().then(() => {
           if (!disposed && state.selection.kind === "chamber" && state.selection.id === next.id) {
-            updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+            updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chamberPicker });
             updateCenterPane();
           }
         });
@@ -466,6 +418,25 @@ export async function render(ctx, params = {}) {
       } catch {
         // Leave connection badge / fallback intact if project switch fails transiently.
       }
+    },
+    async claimChamber(row) {
+      await ctx.api.post("/greenhouses/lock", { greenhouse_ids: [row.id] }, { action: ctx.t("ws.chamber.claim") });
+      ctx.notify(ctx.t("ws.chamber.claimed", { name: row.name }), "ok");
+      await scheduleRefresh();
+      const matched = array(state.agentsData && state.agentsData.chambers).find((c) => c.greenhouse_id === row.id);
+      if (matched) {
+        actions.select({ kind: "chamber", id: matched.device_id, greenhouseId: matched.greenhouse_id || row.id });
+      }
+    },
+    async releaseChamber(row) {
+      const gid = encodeURIComponent(row.id);
+      await ctx.api.post(`/greenhouses/${gid}/release`, { plants_removed: true }, { action: ctx.t("ws.chamber.release") });
+      ctx.notify(ctx.t("greenhouses.released", { name: row.name }), "ok");
+      if (state.selection.kind === "chamber" && state.selection.greenhouseId === row.id) {
+        const lead = array(state.agentsData && state.agentsData.agents).find((a) => a.is_lead);
+        state.selection = { kind: "bot", id: lead ? lead.role : "orchestrator" };
+      }
+      await scheduleRefresh();
     },
     async undoAction(actionId, { force = false } = {}) {
       const pid = encodeURIComponent(state.selectedProjectId);
@@ -505,6 +476,9 @@ export async function render(ctx, params = {}) {
       await scheduleRefresh();
     },
   };
+
+  chamberPicker = createChamberPicker(ctx, state, actions);
+  railEl.append(chamberPicker.element);
 
   const inspector = createInspector(ctx, state, actions);
   const rightEl = h("aside", { class: "ws-inspector", attrs: { "aria-label": ctx.t("ws.needs.title") } }, tabBar, inspector.element);
@@ -556,7 +530,7 @@ export async function render(ctx, params = {}) {
   const redraw = () => {
     if (disposed) return;
     updateConnBadge();
-    updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chambersSlot });
+    updateRailLists(ctx, state, actions, { leadSlot, botsSlot, chamberPicker });
     updateCenterPane();
     updateTabs();
     inspector.update();
@@ -587,16 +561,18 @@ export async function render(ctx, params = {}) {
 
   const loadProjectData = async (projectId, { rebuildChat = false } = {}) => {
     const encoded = encodeURIComponent(projectId);
-    const [detail, agents, modelActions, harness, inbox] = await Promise.all([
+    const [detail, agents, modelActions, harness, inbox, greenhouses] = await Promise.all([
       ctx.api.get(`/projects/${encoded}`),
       ctx.api.get(`/projects/${encoded}/agents`),
       ctx.api.get(`/projects/${encoded}/model-actions`).catch(() => null),
       ctx.api.get(`/projects/${encoded}/harness`).catch(() => null),
       ctx.api.get("/inbox").catch(() => ({ items: [], truncated: {} })),
+      ctx.api.get("/greenhouses").catch(() => null),
     ]);
     if (disposed || state.selectedProjectId !== projectId) return;
     state.projectDetail = detail;
     state.agentsData = agents;
+    state.greenhousesData = array(greenhouses && greenhouses.greenhouses);
     const loadedAgents = array(agents && agents.agents);
     const leadAgent = loadedAgents.find((a) => a.is_lead);
     if (
@@ -605,6 +581,12 @@ export async function render(ctx, params = {}) {
       !loadedAgents.some((a) => a.role === state.selection.id)
     ) {
       state.selection = { kind: "bot", id: leadAgent.role };
+    }
+    if (
+      state.selection.kind === "chamber" &&
+      !array(agents && agents.chambers).some((c) => c.device_id === state.selection.id)
+    ) {
+      state.selection = { kind: "bot", id: leadAgent ? leadAgent.role : "orchestrator" };
     }
     state.modelActionsData = modelActions;
     state.harnessData = harness;
