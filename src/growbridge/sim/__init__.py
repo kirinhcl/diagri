@@ -21,11 +21,17 @@ from growbridge.sim.chamber_model import (
 )
 from growbridge.sim.clock import FakeClock
 from growbridge.sim.dev_six_chamber import (
+    AI_MODE_AUTO,
+    AI_MODE_LIVE,
+    AI_MODE_LOCAL,
+    DEFAULT_AI_MODE,
+    SUPPORTED_AI_MODES,
     DemoAccount,
     MultiChamberAuthorityService,
     SixChamberSimulation,
     SixChamberWorkbench,
     SixChamberWorkbenchConfig,
+    agents_workbench_forever,
     assemble_six_chamber_workbench,
     build_six_chamber_settings,
     build_six_chamber_simulation,
@@ -69,6 +75,13 @@ from growbridge.sim.fleet import (
     WriteControlState,
     WriteRightRevokedError,
 )
+from growbridge.sim.guided_client import (
+    DEFAULT_GUIDED_CROPS,
+    FACTORS,
+    FactorSpec,
+    GuidedCropSpec,
+    GuidedDesignModelClient,
+)
 from growbridge.sim.phenotyping import (
     CaptureRequest,
     CaptureStatus,
@@ -81,10 +94,17 @@ from growbridge.sim.phenotyping import (
 )
 
 __all__ = [
+    "AI_MODE_AUTO",
+    "AI_MODE_LIVE",
+    "AI_MODE_LOCAL",
     "ARM_REGISTRY",
+    "DEFAULT_AI_MODE",
     "DEFAULT_CHAMBER_IDS",
+    "DEFAULT_GUIDED_CROPS",
+    "FACTORS",
     "SCENARIO_REGISTRY",
     "SIM_PROFILE_ID",
+    "SUPPORTED_AI_MODES",
     "ActorContext",
     "ActorRole",
     "ArmStepStats",
@@ -111,10 +131,13 @@ __all__ = [
     "EvalSuiteReport",
     "ExperimentConclusion",
     "FakeClock",
+    "FactorSpec",
     "FaultEvent",
     "FaultKind",
     "FleetAuditEntry",
     "GrowthChamber",
+    "GuidedCropSpec",
+    "GuidedDesignModelClient",
     "ImagerModality",
     "ImagerSpec",
     "LightSpectrumDoseResponseScenario",
@@ -139,6 +162,7 @@ __all__ = [
     "UnsafeProbeArm",
     "WriteControlState",
     "WriteRightRevokedError",
+    "agents_workbench_forever",
     "assemble_six_chamber_workbench",
     "build_six_chamber_settings",
     "build_six_chamber_simulation",

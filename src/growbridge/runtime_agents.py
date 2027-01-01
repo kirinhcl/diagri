@@ -5,7 +5,7 @@ Nothing here is reachable from ``Runtime.tick``: a model is only called when som
 """
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -17,7 +17,13 @@ from growbridge.agents.context import (
     project_context,
     task_language,
 )
-from growbridge.agents.dispatch import ChambersOf, ContextOf, Dispatcher, TraceSettings
+from growbridge.agents.dispatch import (
+    ChambersOf,
+    ContextOf,
+    Dispatcher,
+    EventCallback,
+    TraceSettings,
+)
 from growbridge.agents.handlers import Deps, build_role_tools
 from growbridge.agents.handlers_common import local_time
 from growbridge.agents.harness import AgentHarness
@@ -128,11 +134,12 @@ def role_tools(
         if settings.literature_search
         else None
     )
+    eff_team_spec = team_spec if team_spec is not None else getattr(runtime, "team_spec", None)
     resolved_spec: TeamSpec | None = None
-    if isinstance(team_spec, str):
-        resolved_spec = load_team_spec(team_spec)
-    elif team_spec is not None:
-        resolved_spec = team_spec
+    if isinstance(eff_team_spec, str):
+        resolved_spec = load_team_spec(eff_team_spec)
+    elif eff_team_spec is not None:
+        resolved_spec = eff_team_spec
     active_registry = (
         registry
         if registry is not None
@@ -234,17 +241,20 @@ def make_dispatcher(
     harness: AgentHarness | str | None = None,
     chambers_for_project: ChambersOf | None = None,
     on_audit: AuditCallback | None = None,
+    on_event: EventCallback | None = None,
     authority: Any = None,
     model_actions: Any = None,
     chamber_drivers: Mapping[str, Any] | None = None,
     chamber_delegations: Mapping[Any, Any] | Callable[[str, str], Any] | None = None,
     imagers: Any = None,
 ) -> Dispatcher:
+    eff_team_spec = team_spec if team_spec is not None else getattr(runtime, "team_spec", None)
+    eff_harness = harness if harness is not None else getattr(runtime, "agent_harness", None)
     resolved_spec: TeamSpec | None = None
-    if isinstance(team_spec, str):
-        resolved_spec = load_team_spec(team_spec)
-    elif team_spec is not None:
-        resolved_spec = team_spec
+    if isinstance(eff_team_spec, str):
+        resolved_spec = load_team_spec(eff_team_spec)
+    elif eff_team_spec is not None:
+        resolved_spec = eff_team_spec
     active_registry = (
         role_registry
         if role_registry is not None
@@ -324,6 +334,26 @@ def make_dispatcher(
             out["dependencies"] = dependency_context(runtime.tasks, runtime.archive, task)
         return out
 
+    eff_on_event = on_event
+    if eff_on_event is None:
+        events = getattr(runtime, "events", None)
+        if events is not None and hasattr(events, "publish_best_effort"):
+
+            def _publish_event(
+                event_type: str,
+                payload: dict[str, Any],
+                project_id: str | None,
+                needs_you: bool,
+            ) -> None:
+                events.publish_best_effort(
+                    event_type,
+                    payload,
+                    project_id=project_id,
+                    needs_you=needs_you,
+                )
+
+            eff_on_event = _publish_event
+
     conversation = getattr(runtime, "conversation", None)
     return Dispatcher(
         *args,
@@ -336,10 +366,11 @@ def make_dispatcher(
         prepare=prepare,
         tool_databases=() if compute is None else (compute.db,),
         role_registry=active_registry,
-        harness=harness,
+        harness=eff_harness,
         team_spec=resolved_spec,
         chambers_for_project=eff_chambers,
         on_audit=on_audit,
+        on_event=eff_on_event,
     )
 
 
@@ -513,12 +544,14 @@ async def run_agents(
     dispatcher: Any,
     *,
     scheduler: AgentScheduler | None = None,
+    project_ids: Collection[str] | None = None,
 ) -> int:
     """Run every open task owned by a model role once; returns how many runs finished.
 
     Single-project default runs preserve exact sequential compatibility. When tasks span multiple
     projects or an ``AgentScheduler`` is provided, projects advance concurrently in isolated
-    ``asyncio.Task`` lanes under per-user Deficit Round-Robin fair scheduling.
+    ``asyncio.Task`` lanes under per-user Deficit Round-Robin fair scheduling. When ``project_ids``
+    is provided, only ready tasks belonging to those projects are executed by ``dispatcher``.
     """
     if not is_free(runtime.budget.db, runtime.tasks.db):
         return 0
@@ -539,6 +572,9 @@ async def run_agents(
     registry = getattr(dispatcher, "role_registry", None)
     known_roles = registry.names if registry is not None else ROLE_TOOLS
     ready = list(runtime.tasks.ready_tasks(known_roles))
+    if project_ids is not None:
+        allowed_projects = frozenset(project_ids)
+        ready = [task for task in ready if task.project_id in allowed_projects]
     if not ready:
         return 0
 

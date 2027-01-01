@@ -38,9 +38,12 @@ if _REPO_SRC.is_dir() and str(_REPO_SRC) not in sys.path:
 
 from growbridge.api import create_app  # noqa: E402
 from growbridge.runtime import build_runtime  # noqa: E402
+from growbridge.runtime_agents import run_agents  # noqa: E402
 from growbridge.runtime_auto import before_bridge_closes, stop_auto  # noqa: E402
 from growbridge.sim.dev_six_chamber import (  # noqa: E402
+    AI_MODE_LOCAL,
     ASSIGNMENT_TWO_PLUS_FOUR,
+    DEFAULT_AI_MODE,
     DEFAULT_ASSIGNMENT,
     DEFAULT_FAST_FORWARD,
     DEFAULT_HARNESS,
@@ -49,11 +52,13 @@ from growbridge.sim.dev_six_chamber import (  # noqa: E402
     DEFAULT_TEAM_SPEC,
     DEFAULT_USER_A,
     DEFAULT_USER_B,
+    SUPPORTED_AI_MODES,
     SUPPORTED_ASSIGNMENTS,
     SUPPORTED_HARNESSES,
     SUPPORTED_TEAM_SPECS,
     SixChamberWorkbench,
     SixChamberWorkbenchConfig,
+    agents_workbench_forever,
     assemble_six_chamber_workbench,
     bind_listen_socket,
     format_smoke_summary,
@@ -141,6 +146,31 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Deterministic random seed (default: {DEFAULT_SEED}).",
     )
     parser.add_argument(
+        "--ai-mode",
+        default=DEFAULT_AI_MODE,
+        choices=SUPPORTED_AI_MODES,
+        help=(
+            f"AI engine mode (default: {DEFAULT_AI_MODE}): "
+            "'auto' uses configured live models (--roles/--claude-code/ANTHROPIC_API_KEY) "
+            "and otherwise enables the zero-config local guided design engine; "
+            "'local' always uses the offline local guided engine; "
+            "'live' requires real model credentials."
+        ),
+    )
+    parser.add_argument(
+        "--roles",
+        type=Path,
+        default=None,
+        help="Optional TOML file of model role configurations (same format as dev_workbench.py).",
+    )
+    parser.add_argument(
+        "--claude-code",
+        action="store_true",
+        help=(
+            "Run model roles via the local Claude Code CLI (claude -p) when not in --ai-mode local."
+        ),
+    )
+    parser.add_argument(
         "--check-only",
         action="store_true",
         help=(
@@ -185,11 +215,24 @@ def config_from_args(args: argparse.Namespace, *, data_dir: Path) -> SixChamberW
         team_spec=args.team_spec,
         seed=args.seed,
         assignment=assignment,
+        ai_mode=getattr(args, "ai_mode", DEFAULT_AI_MODE),
+        roles_path=getattr(args, "roles", None),
+        claude_code=bool(getattr(args, "claude_code", False)),
         user_a=DEFAULT_USER_A,
         user_b=DEFAULT_USER_B,
         user_a_secret=alice_secret,
         user_b_secret=bob_secret,
     )
+
+
+def _claude_code_client() -> Any:
+    """Load the local Claude Code CLI client next to this script (``scripts/`` is not a package)."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from claude_code_client import ClaudeCodeClient
+
+    return ClaudeCodeClient()
 
 
 async def build_workbench(
@@ -198,15 +241,25 @@ async def build_workbench(
     resolved_port: int | None = None,
     on_shutdown: Any = None,
     build_app: bool = True,
+    client: Any = None,
+    ai_engine_label: str | None = None,
 ) -> SixChamberWorkbench:
     """Assemble a full ``SixChamberWorkbench`` wired to DiAGRI's real runtime and FastAPI app."""
+    eff_client = client
+    eff_label = ai_engine_label
+    if eff_client is None and config.claude_code and config.ai_mode != AI_MODE_LOCAL:
+        eff_client = _claude_code_client()
+        eff_label = eff_label or "live (claude-code)"
     return await assemble_six_chamber_workbench(
         config,
         runtime_builder=build_runtime,
         app_builder=create_app if build_app else None,
         model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents,
         resolved_port=resolved_port,
         on_shutdown=on_shutdown,
+        client=eff_client,
+        ai_engine_label=eff_label,
     )
 
 
@@ -277,19 +330,24 @@ async def serve_workbench(
     config: SixChamberWorkbenchConfig,
     *,
     tick_interval_seconds: float = 1.0,
+    agent_interval_seconds: float | None = None,
 ) -> None:
-    """Start the 6-chamber workbench HTTP server and background ticker until Ctrl+C / SIGTERM."""
+    """Start the 6-chamber workbench HTTP server, background ticker, and agent consumer loop."""
     import uvicorn
 
     sock, bound_port = bind_listen_socket(config.host, config.port)
     ticker: asyncio.Task[Any] | None = None
+    agents_task: asyncio.Task[Any] | None = None
     workbench: SixChamberWorkbench | None = None
     try:
         workbench = await build_workbench(config, resolved_port=bound_port, build_app=False)
         ticker = asyncio.create_task(
             tick_workbench_forever(workbench, interval_seconds=tick_interval_seconds)
         )
-        stopping = before_bridge_closes(workbench.runtime, ticker)
+        agents_task = asyncio.create_task(
+            agents_workbench_forever(workbench, interval_seconds=agent_interval_seconds)
+        )
+        stopping = before_bridge_closes(workbench.runtime, ticker, agents_task)
         workbench.app = create_app(
             workbench.settings,
             bridge=workbench.runtime.bridge,
@@ -313,9 +371,11 @@ async def serve_workbench(
         await server.serve(sockets=[sock])
     finally:
         try:
-            if ticker is not None:
-                ticker.cancel()
-                await asyncio.gather(ticker, return_exceptions=True)
+            background = [task for task in (ticker, agents_task) if task is not None]
+            for task in background:
+                task.cancel()
+            if background:
+                await asyncio.gather(*background, return_exceptions=True)
             if sock.fileno() != -1:
                 sock.close()
         finally:

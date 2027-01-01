@@ -34,16 +34,19 @@ from pathlib import Path
 import httpx
 import pytest
 
-from growbridge.agents.llm import ModelReply, ToolCall
+from growbridge.agents.llm import ModelReply, OpenAICompatibleClient, ToolCall
 from growbridge.api import create_app
 from growbridge.archive.models import ActionState, AuthorityLevel, Budget, ResearchTask
 from growbridge.control.driver import SetpointTarget
 from growbridge.control.ledger import FLAG_INTERLOCK
 from growbridge.ports import Actor, Denied
 from growbridge.runtime import build_runtime
-from growbridge.runtime_agents import make_dispatcher
+from growbridge.runtime_agents import make_dispatcher, run_agents
 from growbridge.runtime_auto import stop_auto
 from growbridge.sim.dev_six_chamber import (
+    AI_MODE_AUTO,
+    AI_MODE_LIVE,
+    AI_MODE_LOCAL,
     ASSIGNMENT_FREE,
     ASSIGNMENT_TWO_PLUS_FOUR,
     DEFAULT_CHAMBER_IDS,
@@ -55,10 +58,16 @@ from growbridge.sim.dev_six_chamber import (
     SUPPORTED_TEAM_SPECS,
     SixChamberWorkbench,
     SixChamberWorkbenchConfig,
+    _free_chambers_provider,
+    agents_workbench_forever,
     assemble_six_chamber_workbench,
+    build_six_chamber_settings,
     format_smoke_summary,
+    load_role_models,
+    resolve_six_chamber_ai_client,
 )
 from growbridge.sim.fleet import ActorContext, ActorRole, PermissionDeniedError
+from growbridge.sim.guided_client import GuidedDesignModelClient
 from growbridge.sim.phenotyping import ImagerModality
 from growbridge.workflow.model_actions import ModelActionLedger, ModelActionState
 from growbridge.workflow.states import StageState, TaskState
@@ -2064,3 +2073,690 @@ def test_cli_default_free_mode_smoke_and_flag_validation(tmp_path):
     )
     assert conflict.returncode == 2
     assert "cannot combine --preassign-2-4 with --assignment free" in conflict.stderr
+
+
+# --- 9. Interactive local AI guided design engine, HTTP goals & live background agent loop ------
+
+
+async def test_ai_mode_resolution_and_banner_summary(tmp_path, monkeypatch):
+    """--ai-mode auto/local/live selects GuidedDesignModelClient or live client cleanly."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    wb = await _start_workbench(
+        tmp_path,
+        name="ai-mode-auto",
+        assignment=ASSIGNMENT_FREE,
+        seed_initial_captures=False,
+        seed_demo_actions=False,
+    )
+    try:
+        assert isinstance(wb.client, GuidedDesignModelClient)
+        assert wb.config.ai_mode == AI_MODE_AUTO
+        assert "local-guided" in wb.ai_engine_label
+        summary = wb.summary()
+        assert summary["ai_mode"] == AI_MODE_AUTO
+        assert "local-guided" in summary["ai_engine"]
+        banner = wb.format_banner()
+        assert "AI Engine" in banner and "local-guided" in banner
+
+        # Explicit local mode always chooses GuidedDesignModelClient even when API key is set
+        local_cfg = SixChamberWorkbenchConfig(
+            data_dir=tmp_path / "ai-mode-local",
+            port=0,
+            ai_mode=AI_MODE_LOCAL,
+            scrypt_n=FAST_SCRYPT,
+        )
+        local_client, local_label, local_poll = resolve_six_chamber_ai_client(
+            local_cfg,
+            wb.runtime,
+            env={"ANTHROPIC_API_KEY": "sk-ant-fake-key"},
+        )
+        assert isinstance(local_client, GuidedDesignModelClient)
+        assert "local-guided" in local_label
+        assert local_poll == pytest.approx(0.5)
+
+        # Explicit live mode without credentials or custom client fails clearly
+        live_cfg = SixChamberWorkbenchConfig(
+            data_dir=tmp_path / "ai-mode-live",
+            port=0,
+            ai_mode=AI_MODE_LIVE,
+            scrypt_n=FAST_SCRYPT,
+        )
+        with pytest.raises(ValueError, match="--ai-mode live requires"):
+            resolve_six_chamber_ai_client(live_cfg, wb.runtime, env={})
+
+        # Invalid ai_mode is rejected by config validation
+        with pytest.raises(ValueError, match="unsupported ai_mode"):
+            SixChamberWorkbenchConfig(data_dir=tmp_path / "bad-ai", ai_mode="magic")
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+async def test_six_chamber_http_goals_background_agents_and_sse_realtime_reply(
+    tmp_path, monkeypatch
+):
+    """Create project + set budget -> POST /wb/goals -> background run_agents consumes within <1s
+    -> GET /wb/projects/{id}/conversation returns real Orchestrator + Planner replies & SSE."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "guided-http",
+        port=0,
+        fast_forward=60.0,
+        assignment=ASSIGNMENT_FREE,
+        ai_mode=AI_MODE_LOCAL,
+        agent_poll_seconds=0.1,
+        scrypt_n=FAST_SCRYPT,
+    )
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+    )
+    agents_task = asyncio.create_task(agents_workbench_forever(wb, interval_seconds=0.1))
+    try:
+        alice = wb.accounts["alice"]
+        transport = httpx.ASGITransport(app=wb.app)
+        base_url = wb.base_url
+        headers = {"origin": base_url, "x-growbridge-ui": "1"}
+
+        async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
+            login = await client.post(
+                "/wb/login",
+                json={"name": alice.username, "secret": alice.secret},
+                headers=headers,
+            )
+            assert login.status_code == 200, login.text
+
+            # 1. Create a brand-new project and set its budget
+            created = await client.post(
+                "/wb/projects",
+                json={"name": "Interactive Lettuce Trial"},
+                headers=headers,
+            )
+            assert created.status_code == 200, created.text
+            project_id = created.json()["project_id"]
+
+            reauth = await client.post(
+                "/wb/reauth",
+                json={"secret": alice.secret},
+                headers=headers,
+            )
+            assert reauth.status_code == 200, reauth.text
+            budget_resp = await client.post(
+                f"/wb/projects/{project_id}/budget",
+                json={"max_calls": 40, "max_cost": 10.0},
+                headers=headers,
+            )
+            assert budget_resp.status_code == 200, budget_resp.text
+
+            async def _wait_for_reply(min_replies: int, *, role: str | None = None) -> list[dict]:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    resp = await client.get(f"/wb/projects/{project_id}/conversation")
+                    assert resp.status_code == 200, resp.text
+                    entries = resp.json()["entries"]
+                    replies = [
+                        e
+                        for e in entries
+                        if e["kind"] == "reply" and (role is None or e["role"] == role)
+                    ]
+                    if len(replies) >= min_replies:
+                        return entries
+                    await asyncio.sleep(0.05)
+                raise AssertionError(
+                    f"timed out waiting for {min_replies} reply(s) (role={role!r})"
+                )
+
+            # 2. Before claiming chambers: POST /wb/goals -> Orchestrator replies with Step 1
+            g1 = await client.post(
+                "/wb/goals",
+                json={
+                    "project_id": project_id,
+                    "goal": "你好，我想设计一个生菜实验",
+                    "language": "zh",
+                    "request_id": "wb-guided-turn-001",
+                },
+                headers=headers,
+            )
+            assert g1.status_code == 200, g1.text
+            entries1 = await _wait_for_reply(1, role="orchestrator")
+            r1 = [e["text"] for e in entries1 if e["kind"] == "reply"][-1]
+            assert "CH-01 ~ CH-06" in r1
+            assert "认领" in r1
+
+            # 3. Claim CH-01 & CH-02 and ask for a light intensity trial -> Step 3 structured draft
+            lock_resp = await client.post(
+                "/wb/greenhouses/lock",
+                json={"greenhouse_ids": ["gh-01", "gh-02"]},
+                headers=headers,
+            )
+            assert lock_resp.status_code == 200, lock_resp.text
+
+            g2 = await client.post(
+                "/wb/goals",
+                json={
+                    "project_id": project_id,
+                    "goal": "已认领两台箱子，对比光照强度 220 和 380 μmol/m²/s，周期 21 天",
+                    "language": "zh",
+                    "request_id": "wb-guided-turn-002",
+                },
+                headers=headers,
+            )
+            assert g2.status_code == 200, g2.text
+            entries2 = await _wait_for_reply(2, role="orchestrator")
+            r2 = [e["text"] for e in entries2 if e["kind"] == "reply"][-1]
+            assert "实验设计方案草稿" in r2
+            assert "CH-01" in r2 and "CH-02" in r2
+            assert "220" in r2 and "380" in r2
+
+            # 4. Confirm draft -> real delegate_task -> Planner + Orchestrator follow-up
+            g3 = await client.post(
+                "/wb/goals",
+                json={
+                    "project_id": project_id,
+                    "goal": "确认方案，交给规划助手",
+                    "language": "zh",
+                    "request_id": "wb-guided-turn-003",
+                },
+                headers=headers,
+            )
+            assert g3.status_code == 200, g3.text
+            # Wait until planner replied AND orchestrator wrote its follow-up summary
+            entries3 = await _wait_for_reply(1, role="planner")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                resp = await client.get(f"/wb/projects/{project_id}/conversation")
+                entries3 = resp.json()["entries"]
+                if any(
+                    e["kind"] == "reply"
+                    and e["role"] == "orchestrator"
+                    and "下一步建议" in e["text"]
+                    for e in entries3
+                ):
+                    break
+                await asyncio.sleep(0.05)
+            assert any(e["kind"] == "reply" and e["role"] == "planner" for e in entries3), entries3
+            assert any(
+                e["kind"] == "reply" and e["role"] == "orchestrator" and "下一步建议" in e["text"]
+                for e in entries3
+            ), entries3
+
+            # 5. SSE event stream contains instant bot.state events emitted by Dispatcher
+            sse_resp = await client.get(f"/wb/projects/{project_id}/events?follow=false")
+            assert sse_resp.status_code == 200
+            sse_events = _parse_sse(sse_resp.text)
+            bot_events = [e for e in sse_events if e["event"] == "bot.state"]
+            assert any(e["data"]["payload"].get("has_reply") is True for e in bot_events)
+            assert any(e["data"]["payload"].get("role") == "planner" for e in bot_events)
+    finally:
+        agents_task.cancel()
+        await asyncio.gather(agents_task, return_exceptions=True)
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_cli_live_guided_orchestrator_replies_within_seconds_and_exits_cleanly(
+    tmp_path, stop_signal
+):
+    """Subprocess launcher with --ai-mode local answers POST /wb/goals via background agents_task
+    and shuts down cleanly on SIGINT and SIGTERM without hanging."""
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    env.pop("ANTHROPIC_API_KEY", None)
+    data_dir = tmp_path / f"live-guided-{stop_signal.name.lower()}"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(LAUNCHER_SCRIPT),
+            "--port",
+            "0",
+            "--data-dir",
+            str(data_dir),
+            "--ai-mode",
+            "local",
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    selector = selectors.DefaultSelector()
+    selector.register(proc.stdout, selectors.EVENT_READ)
+    output_lines: list[str] = []
+    port: int | None = None
+    alice_secret: str | None = None
+    alice_project: str | None = None
+    current_user: str | None = None
+    started = False
+
+    try:
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            remaining = max(0.05, deadline - time.monotonic())
+            events = selector.select(timeout=min(0.25, remaining))
+            if not events:
+                if proc.poll() is not None:
+                    break
+                continue
+            line = proc.stdout.readline()
+            if not line:
+                if proc.poll() is not None:
+                    break
+                continue
+            stripped = line.rstrip()
+            output_lines.append(stripped)
+            port_match = re.search(r"http://localhost:(\d+)/workbench", stripped)
+            if port_match:
+                port = int(port_match.group(1))
+            user_match = re.search(r"-\s+(alice|bob)\s+\|.*project=(\S+)", stripped)
+            if user_match:
+                current_user = user_match.group(1)
+                if current_user == "alice":
+                    alice_project = user_match.group(2)
+            pw_match = re.search(r"password\s*:\s*(\S+)", stripped)
+            if pw_match and current_user == "alice":
+                alice_secret = pw_match.group(1)
+            if "Application startup complete" in stripped:
+                started = True
+                break
+
+        log_dump = "\n".join(output_lines)
+        assert started and port is not None, f"server failed to start:\n{log_dump}"
+        assert "AI Engine" in log_dump and "local-guided" in log_dump, log_dump
+        assert alice_secret and alice_project, log_dump
+
+        base_url = f"http://localhost:{port}"
+        headers = {"origin": base_url, "x-growbridge-ui": "1"}
+        with httpx.Client(base_url=base_url, timeout=5.0) as client:
+            login = client.post(
+                "/wb/login",
+                json={"name": "alice", "secret": alice_secret},
+                headers=headers,
+            )
+            assert login.status_code == 200, login.text
+            posted = client.post(
+                "/wb/goals",
+                json={
+                    "project_id": alice_project,
+                    "goal": "你好，帮我规划一个生菜光照实验",
+                    "language": "zh",
+                    "request_id": "wb-subproc-goal-001",
+                },
+                headers=headers,
+            )
+            assert posted.status_code == 200, posted.text
+
+            reply_text = ""
+            wait_deadline = time.monotonic() + 3.0
+            while time.monotonic() < wait_deadline:
+                conv = client.get(f"/wb/projects/{alice_project}/conversation")
+                assert conv.status_code == 200, conv.text
+                replies = [
+                    e["text"]
+                    for e in conv.json()["entries"]
+                    if e["kind"] == "reply" and e["role"] == "orchestrator"
+                ]
+                if replies:
+                    reply_text = replies[-1]
+                    break
+                time.sleep(0.1)
+            assert "CH-01 ~ CH-06" in reply_text, f"missing guided reply: {reply_text!r}"
+
+        proc.send_signal(stop_signal)
+        rc = proc.wait(timeout=10.0)
+        rest = proc.stdout.read()
+        assert rc == 0, f"expected clean exit 0 on {stop_signal.name}, got {rc}\n{rest}"
+        assert "Application shutdown complete" in rest, rest
+    finally:
+        selector.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5.0)
+        if proc.stdout is not None:
+            proc.stdout.close()
+
+
+async def test_local_mode_disables_outbound_network_and_guide_advisor(tmp_path):
+    """--ai-mode local must disable ncbi_lookup, literature_search, roles, and GuideAdvisor."""
+    bad_roles = tmp_path / "roles.toml"
+    bad_roles.write_text('[orchestrator]\nmodel = "claude-opus-5-5"\n', encoding="utf-8")
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "local-offline",
+        port=0,
+        ai_mode=AI_MODE_LOCAL,
+        roles_path=bad_roles,
+        scrypt_n=FAST_SCRYPT,
+    )
+    settings = build_six_chamber_settings(cfg)
+    assert settings.ncbi_lookup is False
+    assert settings.literature_search is False
+    assert settings.roles == {}
+
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents,
+    )
+    try:
+        assert wb.settings.ncbi_lookup is False
+        assert wb.settings.literature_search is False
+        transport = httpx.ASGITransport(app=wb.app)
+        headers = {"origin": wb.base_url, "x-growbridge-ui": "1"}
+        async with httpx.AsyncClient(transport=transport, base_url=wb.base_url) as client:
+            login = await client.post(
+                "/wb/login",
+                json={"name": "alice", "secret": wb.accounts["alice"].secret},
+                headers=headers,
+            )
+            assert login.status_code == 200
+            guide_create = await client.post(
+                "/wb/guide/sessions",
+                json={"project_id": wb.accounts["alice"].project_id},
+                headers=headers,
+            )
+            assert guide_create.status_code == 200, guide_create.text
+            session_id = guide_create.json()["session_id"]
+            guide_get = await client.get(f"/wb/guide/sessions/{session_id}")
+            assert guide_get.status_code == 200, guide_get.text
+            sheet = guide_get.json()["sheet"]
+            # Offline local mode disables both live Protocol Guide LLM advisor and NCBI lookup
+            assert sheet["model"] is False
+            assert sheet["lookup"] is False
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+def test_secret_redaction_in_roles_validation_and_live_client_errors(tmp_path, monkeypatch, caplog):
+    """Accidental secrets in --roles TOML or SDK init exceptions must never leak to stderr/logs."""
+    secret = "sk-ant-SECRET-TOKEN-DO-NOT-ECHO-987654"
+    roles_toml = tmp_path / "bad_roles.toml"
+    roles_toml.write_text(
+        f'[orchestrator]\nmodel = "claude-opus-5-5"\napi_key = "{secret}"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc_info:
+        load_role_models(roles_toml)
+    assert secret not in str(exc_info.value)
+    assert "api_key" in str(exc_info.value)
+
+    def _boom_builder(_provider, **_kwargs):
+        raise RuntimeError(f"upstream rejected credential {secret}")
+
+    monkeypatch.setattr(
+        "growbridge.sim.dev_six_chamber.build_model_client",
+        _boom_builder,
+    )
+    live_cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "redact-live",
+        port=0,
+        ai_mode=AI_MODE_LIVE,
+        scrypt_n=FAST_SCRYPT,
+    )
+    with pytest.raises(ValueError) as live_err:
+        resolve_six_chamber_ai_client(
+            live_cfg,
+            runtime=object(),
+            env={"ANTHROPIC_API_KEY": secret},
+        )
+    assert secret not in str(live_err.value)
+    assert "RuntimeError" in str(live_err.value)
+
+    auto_cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "redact-auto",
+        port=0,
+        ai_mode=AI_MODE_AUTO,
+        scrypt_n=FAST_SCRYPT,
+    )
+    with caplog.at_level("WARNING"):
+        client, label, _poll = resolve_six_chamber_ai_client(
+            auto_cfg,
+            runtime=object(),
+            env={"ANTHROPIC_API_KEY": secret},
+        )
+    assert isinstance(client, GuidedDesignModelClient)
+    assert "local-guided" in label
+    assert secret not in caplog.text
+
+
+def test_provider_dispatch_and_credential_checks(tmp_path):
+    """resolve_six_chamber_ai_client checks provider credentials and supports openai_compatible."""
+    anth_roles = tmp_path / "anth_roles.toml"
+    anth_roles.write_text('[orchestrator]\nprovider = "anthropic"\n', encoding="utf-8")
+
+    # auto mode with roles.toml but NO API key must fall back cleanly to local guided engine
+    auto_no_key = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "auto-nokey",
+        port=0,
+        ai_mode=AI_MODE_AUTO,
+        roles_path=anth_roles,
+        scrypt_n=FAST_SCRYPT,
+    )
+    client, label, _poll = resolve_six_chamber_ai_client(auto_no_key, runtime=object(), env={})
+    assert isinstance(client, GuidedDesignModelClient)
+    assert "local-guided" in label
+
+    # live mode with claude_code=True but client=None must fail loudly (never fall to Anthropic)
+    live_cc = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "live-cc",
+        port=0,
+        ai_mode=AI_MODE_LIVE,
+        claude_code=True,
+        scrypt_n=FAST_SCRYPT,
+    )
+    with pytest.raises(ValueError, match="ClaudeCodeClient"):
+        resolve_six_chamber_ai_client(live_cc, runtime=object(), env={})
+
+    # live mode with openai_compatible roles + OPENAI_API_KEY builds OpenAICompatibleClient
+    oai_roles = tmp_path / "oai_roles.toml"
+    oai_roles.write_text(
+        '[orchestrator]\nprovider = "openai_compatible"\nmodel = "gpt-4o-mini"\n'
+        "input_per_mtok = 0.15\noutput_per_mtok = 0.6\n",
+        encoding="utf-8",
+    )
+    live_oai = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "live-oai",
+        port=0,
+        ai_mode=AI_MODE_LIVE,
+        roles_path=oai_roles,
+        scrypt_n=FAST_SCRYPT,
+    )
+    oai_client, oai_label, _oai_poll = resolve_six_chamber_ai_client(
+        live_oai,
+        runtime=object(),
+        env={"OPENAI_API_KEY": "sk-test-openai-key"},
+    )
+    assert isinstance(oai_client, OpenAICompatibleClient)
+    assert oai_label == "live (openai_compatible)"
+
+
+async def test_run_agents_once_preserves_team_spec_harness_and_free_chamber_zero(tmp_path):
+    """run_agents_once preserves research-8 (consuming controller tasks) and scripted harness,
+    caches Dispatcher, and reports 0 free chambers honestly when all 6 are occupied."""
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / "preserve-spec",
+        port=0,
+        assignment=ASSIGNMENT_TWO_PLUS_FOUR,
+        harness="scripted",
+        team_spec="research-8",
+        ai_mode=AI_MODE_LOCAL,
+        seed_initial_captures=False,
+        seed_demo_actions=False,
+        scrypt_n=FAST_SCRYPT,
+    )
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents,
+    )
+    try:
+        # All 6 chambers are locked in 2+4 mode -> free_chambers_provider MUST return ()
+        assert _free_chambers_provider(wb.runtime)() == ()
+
+        # Cached dispatcher uses research-8 + ScriptedHarness
+        d1 = wb._dispatcher_for()
+        d2 = wb._dispatcher_for()
+        assert d1 is d2
+        assert d1.team_spec is not None and d1.team_spec.name == "research-8"
+        assert d1.harness.name == "scripted"
+        assert "controller" in d1.role_registry.names
+
+        # A controller task (not present in classic-5) is consumed by run_agents_once()
+        alice_pid = wb.accounts["alice"].project_id
+        assert alice_pid
+        ctrl_task = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_ctrl_r8",
+                project_id=alice_pid,
+                question="Check CH-01 climate tracking",
+                owner_role="controller",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="ev-ctrl-r8",
+                correlation_id="corr-ctrl-r8",
+                state=TaskState.IN_PROGRESS,
+            )
+        )
+        assert await wb.run_agents_once() == 1
+        assert wb.runtime.tasks.get(ctrl_task.id).state is TaskState.DONE
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
+
+
+async def test_agents_workbench_forever_recovers_after_transient_error():
+    """agents_workbench_forever logs transient exceptions and keeps consuming on the next pass."""
+    calls = 0
+
+    class _FlakyWorkbench:
+        agent_poll_seconds = 0.01
+
+        async def run_agents_once(self) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("transient sqlite busy")
+            if calls >= 3:
+                raise asyncio.CancelledError()
+            return 1
+
+    with pytest.raises(asyncio.CancelledError):
+        await agents_workbench_forever(_FlakyWorkbench(), interval_seconds=0.001)
+    assert calls == 3
+
+
+@pytest.mark.parametrize("use_runner", [True, False])
+async def test_cross_project_team_spec_and_harness_policy_isolation(tmp_path, use_runner):
+    """User A switching to classic-5/scripted is strictly isolated from User B on
+    research-8/builtin: Bob's research-8 dispatcher never executes Alice's tasks (including a
+    controller task disallowed by classic-5), no fallback to default_dispatcher runs disallowed
+    tasks, and Alice's allowed tasks run strictly under classic-5 + scripted."""
+    cfg = SixChamberWorkbenchConfig(
+        data_dir=tmp_path / f"policy-iso-{use_runner}",
+        port=0,
+        assignment=ASSIGNMENT_TWO_PLUS_FOUR,
+        harness="builtin",
+        team_spec="research-8",
+        ai_mode=AI_MODE_LOCAL,
+        seed_initial_captures=False,
+        seed_demo_actions=False,
+        scrypt_n=FAST_SCRYPT,
+    )
+    wb = await assemble_six_chamber_workbench(
+        cfg,
+        runtime_builder=build_runtime,
+        app_builder=create_app,
+        model_actions_builder=ModelActionLedger,
+        agents_runner=run_agents if use_runner else None,
+    )
+    try:
+        alice_pid = wb.accounts["alice"].project_id
+        bob_pid = wb.accounts["bob"].project_id
+        assert alice_pid and bob_pid
+        alice_actor = Actor(kind="operator", id="alice", reauth_at=wb.sim.clock.now(), role="user")
+        # Alice downgrades her project to classic-5 + scripted (controller role disallowed)
+        wb.router.harness_store.update(
+            alice_pid,
+            alice_actor,
+            team_spec="classic-5",
+            harness="scripted",
+        )
+
+        # Case 1: Only Alice has a disallowed controller task -> must NOT fall back to research-8
+        alice_ctrl = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_alice_ctrl_disallowed",
+                project_id=alice_pid,
+                question="Disallowed controller task for classic-5",
+                owner_role="controller",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="ev-alice-ctrl-disallowed",
+                correlation_id="corr-alice-ctrl",
+                state=TaskState.IN_PROGRESS,
+            )
+        )
+        assert await wb.run_agents_once() == 0
+        assert wb.runtime.tasks.get(alice_ctrl.id).state is TaskState.IN_PROGRESS
+
+        # Case 2: Bob (research-8/builtin) has an orchestrator task while Alice still has her
+        # disallowed controller task AND an allowed orchestrator task -> strict per-project policy
+        bob_orch = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_bob_orch_r8",
+                project_id=bob_pid,
+                question="Hello, plan a lettuce trial",
+                owner_role="orchestrator",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="goal:bob-orch-r8",
+                correlation_id="corr-bob-orch",
+                state=TaskState.IN_PROGRESS,
+                language="en",
+            )
+        )
+        alice_orch = wb.runtime.tasks.create(
+            ResearchTask(
+                id="task_alice_orch_c5",
+                project_id=alice_pid,
+                question="Hello, plan a tomato trial",
+                owner_role="orchestrator",
+                budget=Budget(max_calls=4, max_cost=1.0),
+                trigger_event_id="goal:alice-orch-c5",
+                correlation_id="corr-alice-orch",
+                state=TaskState.IN_PROGRESS,
+                language="en",
+            )
+        )
+
+        ran = await wb.run_agents_once()
+        assert ran == 2
+        # Alice's disallowed controller task was NEVER executed by Bob's research-8 dispatcher
+        assert wb.runtime.tasks.get(alice_ctrl.id).state is TaskState.IN_PROGRESS
+        assert wb.runtime.tasks.get(bob_orch.id).state is TaskState.DONE
+        assert wb.runtime.tasks.get(alice_orch.id).state is TaskState.DONE
+
+        # Verify each cached dispatcher executed ONLY its own project's policy
+        alice_spec, alice_harness = wb._policy_for_project(alice_pid)
+        bob_spec, bob_harness = wb._policy_for_project(bob_pid)
+        assert alice_spec.name == "classic-5" and alice_harness == "scripted"
+        assert bob_spec.name == "research-8" and bob_harness == "builtin"
+
+        alice_disp = wb._dispatcher_for(team_spec=alice_spec, harness_name=alice_harness)
+        bob_disp = wb._dispatcher_for(team_spec=bob_spec, harness_name=bob_harness)
+        assert alice_disp is not bob_disp
+        assert alice_disp.harness.name == "scripted"
+        assert bob_disp.harness.name == "builtin_tool_loop"
+        assert alice_disp.last_permit is not None
+        assert alice_disp.last_permit.project_id == alice_pid
+        assert alice_disp.last_permit.team_spec.startswith("classic-5")
+        assert bob_disp.last_permit is not None
+        assert bob_disp.last_permit.project_id == bob_pid
+        assert bob_disp.last_permit.team_spec.startswith("research-8")
+    finally:
+        await stop_auto(wb.runtime)
+        await wb.stop()
