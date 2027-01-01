@@ -1,12 +1,18 @@
-"""One-command launcher for the local 6-chamber (2+4) simulated DiAGRI multi-bot workbench.
+"""One-command launcher for the local 6-chamber simulated DiAGRI multi-bot workbench.
 
 Starts six full-capability simulated growth chambers (``CH-01``..``CH-06``) in a single process
-with multi-user 2+4 isolation (``alice`` owns ``CH-01``..``CH-02``, ``bob`` owns
-``CH-03``..``CH-06``), simulated-chamber L2 authority enabled, shared phenotyping imager queueing,
-fast-forward simulation ticks, and optional deterministic faults:
+with simulated-chamber L2 governance ready, shared phenotyping imager queueing, fast-forward
+simulation ticks, and optional deterministic faults:
+
+- Default ``--assignment free``: all 6 chambers start unlocked/free so ``alice`` and ``bob`` can
+  log in and freely claim or release any subset of chambers from the workbench;
+- Optional ``--preassign-2-4`` (or ``--assignment 2+4``): preassigns ``CH-01``..``CH-02`` to
+  ``alice`` and ``CH-03``..``CH-06`` to ``bob`` with running stages and seeded L2 demo records.
+
+Examples::
 
     PYTHONPATH=src .venv/bin/python scripts/dev_workbench_6chamber.py
-    PYTHONPATH=src .venv/bin/python scripts/dev_workbench_6chamber.py --faults --smoke-ticks 6
+    PYTHONPATH=src .venv/bin/python scripts/dev_workbench_6chamber.py --preassign-2-4 --faults
     PYTHONPATH=src .venv/bin/python scripts/dev_workbench_6chamber.py --port 0 --check-only
 """
 
@@ -34,6 +40,8 @@ from growbridge.api import create_app  # noqa: E402
 from growbridge.runtime import build_runtime  # noqa: E402
 from growbridge.runtime_auto import before_bridge_closes, stop_auto  # noqa: E402
 from growbridge.sim.dev_six_chamber import (  # noqa: E402
+    ASSIGNMENT_TWO_PLUS_FOUR,
+    DEFAULT_ASSIGNMENT,
     DEFAULT_FAST_FORWARD,
     DEFAULT_HARNESS,
     DEFAULT_PORT,
@@ -41,6 +49,7 @@ from growbridge.sim.dev_six_chamber import (  # noqa: E402
     DEFAULT_TEAM_SPEC,
     DEFAULT_USER_A,
     DEFAULT_USER_B,
+    SUPPORTED_ASSIGNMENTS,
     SUPPORTED_HARNESSES,
     SUPPORTED_TEAM_SPECS,
     SixChamberWorkbench,
@@ -63,7 +72,8 @@ log = logging.getLogger(__name__)
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Launch a local single-process 6-chamber (2+4 multi-user) simulated DiAGRI workbench."
+            "Launch a local single-process 6-chamber simulated DiAGRI workbench "
+            "(default: all 6 chambers free to claim; pass --preassign-2-4 for 2+4 demo)."
         )
     )
     parser.add_argument(
@@ -71,6 +81,24 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_PORT,
         help=f"HTTP listen port (default: {DEFAULT_PORT}; use 0 to auto-select a free port).",
+    )
+    parser.add_argument(
+        "--assignment",
+        default=None,
+        choices=SUPPORTED_ASSIGNMENTS,
+        help=(
+            f"Initial chamber assignment mode (default: {DEFAULT_ASSIGNMENT}; "
+            "'free' starts all 6 chambers unlocked for self-claim, "
+            "'2+4' preassigns CH-01..CH-02 to alice and CH-03..CH-06 to bob)."
+        ),
+    )
+    parser.add_argument(
+        "--preassign-2-4",
+        action="store_true",
+        help=(
+            "Shorthand for --assignment 2+4 (preassign CH-01..CH-02 to alice and "
+            "CH-03..CH-06 to bob with running stages and seeded L2 demo records)."
+        ),
     )
     parser.add_argument(
         "--data-dir",
@@ -139,6 +167,15 @@ def build_parser() -> argparse.ArgumentParser:
 def config_from_args(args: argparse.Namespace, *, data_dir: Path) -> SixChamberWorkbenchConfig:
     alice_secret = os.environ.get(ALICE_SECRET_ENV) or None
     bob_secret = os.environ.get(BOB_SECRET_ENV) or None
+    raw_assignment = getattr(args, "assignment", None)
+    preassign = bool(getattr(args, "preassign_2_4", False))
+    if preassign and raw_assignment is not None and raw_assignment != ASSIGNMENT_TWO_PLUS_FOUR:
+        raise ValueError("cannot combine --preassign-2-4 with --assignment free")
+    assignment = (
+        ASSIGNMENT_TWO_PLUS_FOUR
+        if preassign
+        else (raw_assignment if raw_assignment is not None else DEFAULT_ASSIGNMENT)
+    )
     return SixChamberWorkbenchConfig(
         data_dir=data_dir,
         port=args.port,
@@ -147,6 +184,7 @@ def config_from_args(args: argparse.Namespace, *, data_dir: Path) -> SixChamberW
         harness=args.harness,
         team_spec=args.team_spec,
         seed=args.seed,
+        assignment=assignment,
         user_a=DEFAULT_USER_A,
         user_b=DEFAULT_USER_B,
         user_a_secret=alice_secret,
